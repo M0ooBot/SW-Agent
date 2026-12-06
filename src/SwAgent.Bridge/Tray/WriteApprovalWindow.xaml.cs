@@ -46,13 +46,7 @@ internal partial class WriteApprovalWindow : Window
             "Recover first open part" or "Restore first open part";
         var capture = approval.Action == "Capture study copy";
         var firstSaveSet = approval.FirstSaveDocumentCount > 1;
-        Heading.Text = firstSaveSet
-            ? FormattableString.Invariant($"First save of {approval.FirstSaveDocumentCount} documents?")
-            : pairedParts ? $"{approval.Action}?" : configurations
-            ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
-            : approval.PartCount > 1
-            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
-            : approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
+        Heading.Text = Question(approval) + "?";
         Heading.ToolTip = approval.Destination;
         AutomationProperties.SetName(Heading, Heading.Text + " " + approval.Destination);
         if (approval.Code is { } code)
@@ -132,7 +126,27 @@ internal partial class WriteApprovalWindow : Window
         .First(line => line.StartsWith("Requested by ", StringComparison.Ordinal)).TrimEnd('\r');
 #endif
 
-    private static string Describe(WriteApproval approval)
+    /// <summary>What the review asks, without its question mark: the action and its file or parts.</summary>
+    /// <param name="approval">The review.</param>
+    /// <returns>The question.</returns>
+    internal static string Question(WriteApproval approval)
+    {
+        var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
+        var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
+            "Recover first open part" or "Restore first open part";
+        return approval.FirstSaveDocumentCount > 1
+            ? FormattableString.Invariant($"First save of {approval.FirstSaveDocumentCount} documents")
+            : pairedParts ? approval.Action : configurations
+            ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)")
+            : approval.PartCount > 1
+            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts")
+            : approval.Action + " " + Path.GetFileName(approval.Destination);
+    }
+
+    /// <summary>The review's scope, backup, evidence and plan hash, as the scope box shows them.</summary>
+    /// <param name="approval">The review.</param>
+    /// <returns>The text.</returns>
+    internal static string Describe(WriteApproval approval)
     {
         var text = new StringBuilder();
         foreach (var path in approval.Paths.OrderBy(path => path.Path != approval.Destination))

@@ -29,22 +29,18 @@ internal sealed partial class WriteAdmission
     internal FloorBreachNotices FloorBreaches { get; } = new();
 
     /// <summary>
-    /// The refusal of an unrestricted snippet under a mode that does not run it, before any change is admitted (SPEC/11 §7.1), or null
-    /// when the mode runs it.
+    /// The refusal of an unrestricted snippet under a mode that neither runs it (Auto) nor asks about it (Ask), before any change is
+    /// admitted (SPEC/11 §7.1), or null when the mode runs it or asks.
     /// </summary>
     internal static ToolResult? UnrestrictedModeRefusal(SafetyMode mode, string? revision, string[] targets, string? outputFolder)
     {
-        if (SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ModeUnrestricted), mode) == SafetyDecision.Warn)
+        if (SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ModeUnrestricted), mode) is SafetyDecision.Warn or SafetyDecision.Ask)
             return null;
-        var (reason, next) = mode == SafetyMode.Ask
-            ? ("Ask mode cannot approve unrestricted snippets in this version of SW-Agent. The tray question for them arrives in a later update.",
-                "Tell the user the refusal's ruleId (mode.unrestricted). They can switch the SW-Agent tray to Auto to run unrestricted snippets, " +
-                "or you can use a scoped route from sw_status.writeCapabilities. Do not fall back to raw COM.")
-            : ("Unrestricted snippets run only in Auto mode, and the user's SW-Agent safety mode is " + SafetyModeText.Name(mode) + ".",
-                "Tell the user the refusal's ruleId (mode.unrestricted) and ask whether to switch the SW-Agent tray to Auto, or use a scoped route " +
-                "from sw_status.writeCapabilities. Do not fall back to raw COM.");
-        return WriteDiagnostic(revision, UnrestrictedSnippetRequest.Route, targets, "mode", reason, next, outputFolder,
-            ruleId: SafetyRules.ModeUnrestricted, ruleNextStep: next);
+        const string next = "Tell the user the refusal's ruleId (mode.unrestricted) and ask whether to switch the SW-Agent tray to Ask, which asks " +
+            "before each unrestricted snippet, or Auto; or use a scoped route from sw_status.writeCapabilities. Do not fall back to raw COM.";
+        return WriteDiagnostic(revision, UnrestrictedSnippetRequest.Route, targets, "mode",
+            "Unrestricted snippets run only in Ask mode, after the user allows them, or in Auto mode, and the user's SW-Agent safety mode is " +
+            SafetyModeText.Name(mode) + ".", next, outputFolder, ruleId: SafetyRules.ModeUnrestricted, ruleNextStep: next);
     }
 
     /// <summary>
@@ -66,12 +62,17 @@ internal sealed partial class WriteAdmission
         });
     }
 
-    private static ChangePolicy UnrestrictedPolicy(SafetyMode mode, string[] targets) => ChangePolicy.Admitted(mode) with
-    {
-        Waivers = [ChangeWaiver.From(new SafetyWaiver(SafetyRules.ModeUnrestricted, [.. targets.Take(SafetyWaiver.MaxTargets)],
-            "The snippet runs with full SolidWorks access under Auto. SW-Agent keeps best-effort copies and restores nothing automatically."),
-            RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto)],
-    };
+    // Auto records its mode.unrestricted waiver at admission; Ask records it once the user answered the override review (SPEC/11 §8.2).
+    private static ChangePolicy UnrestrictedPolicy(SafetyMode mode, string[] targets) => mode != SafetyMode.Auto ? ChangePolicy.Admitted(mode) :
+        ChangePolicy.Admitted(mode) with
+        {
+            Waivers = [ChangeWaiver.From(UnrestrictedWaiver(mode, targets), RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto)],
+        };
+
+    private static SafetyWaiver UnrestrictedWaiver(SafetyMode mode, string[] targets) =>
+        new(SafetyRules.ModeUnrestricted, [.. targets.Take(SafetyWaiver.MaxTargets)],
+            $"The snippet runs with full SolidWorks access{(mode == SafetyMode.Auto ? " under Auto" : "")}. SW-Agent keeps best-effort copies of unsaved documents, " +
+            "refuses saves of other unsaved documents, and restores nothing automatically.");
 
     private static PreparedWrite PrepareUnrestricted(RunningWrite running, UnrestrictedSnippetRequest request, JsonObject observed)
     {
@@ -85,7 +86,9 @@ internal sealed partial class WriteAdmission
         var nonce = Guid.NewGuid();
         var act = new UnrestrictedSnippetActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan);
         running.UnrestrictedPlan = plan;
-        // Only Auto admits an unrestricted change in this build, so there is nothing to show; Ask's review is SPEC/11 §8.
+        // Auto runs it without a question; Ask shows the code, purpose and targets in one override review (SPEC/11 §7.1).
+        if (running.Mode == SafetyMode.Ask)
+            running.AskWaivers = [new ModeWaiver(UnrestrictedWaiver(SafetyMode.Ask, request.Targets), null)];
         return new(UnrestrictedSnippetActRequest.Tool, act.ToPayload(), nonce, hash, Display: null);
     }
 

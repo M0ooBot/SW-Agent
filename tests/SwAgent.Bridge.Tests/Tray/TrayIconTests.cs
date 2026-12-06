@@ -55,6 +55,35 @@ public sealed class TrayIconTests
     }
 
     [Fact]
+    public async Task The_safety_mode_menu_lists_session_allowances_and_Revoke_ends_one()
+    {
+        // SPEC/11 §8.3: each allowance in force is a Revoke item under the modes; none adds nothing.
+        Assert.SkipUnless(Live, "Puts a real icon in the notification area: set SWAGENT_TRAY_LIVE=1 to run it (CI does).");
+        await using var bridge = await BridgeUnderTest.StartAsync();
+        OnSta(() =>
+        {
+            using var tray = new TrayIcon(bridge.Host, "allowances-" + Guid.NewGuid().ToString("N")[..8], () => { }, bridge.Log);
+            var submenu = tray.NotifyIcon.ContextMenuStrip!.Items.OfType<System.Windows.Forms.ToolStripMenuItem>()
+                .Single(item => item.Text?.StartsWith("Safety mode", StringComparison.Ordinal) == true);
+            tray.FillAllowances();
+            Assert.Equal(3, submenu.DropDownItems.Count);
+
+            var allowance = bridge.Host.Allowances.Grant("tray-session", "Claude Code", [SwAgent.Core.Safety.SafetyRules.ScopeStepEquations], "c_01JD0000000000000000000000")!;
+            tray.FillAllowances();
+            var items = submenu.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>().ToArray();
+            Assert.Equal(6, items.Length);
+            Assert.IsType<System.Windows.Forms.ToolStripSeparator>(items[3]);
+            Assert.False(items[4].Enabled);
+            Assert.StartsWith("Revoke · Claude Code · scope.step-equations · until ", items[5].Text, StringComparison.Ordinal);
+            Assert.Equal(TrayIcon.AllowanceItemText(allowance), items[5].Text);
+            items[5].PerformClick();
+            Assert.Empty(bridge.Host.Allowances.Current());
+            tray.FillAllowances();
+            Assert.Equal(3, submenu.DropDownItems.Count);
+        });
+    }
+
+    [Fact]
     public async Task The_icon_is_shown_with_its_name_and_icon_and_the_log_says_where_Windows_shows_it()
     {
         Assert.SkipUnless(Live, "Puts a real icon in the notification area: set SWAGENT_TRAY_LIVE=1 to run it (CI does).");

@@ -26,9 +26,9 @@ public sealed class SafetyPolicyTests
         // Approvals ask in Guarded and Ask; Auto skips them once the skip path (§6.2) exists.
         { SafetyRuleClass.Approval, null, SafetyDecision.Ask, SafetyDecision.Ask, SafetyDecision.Ask },
         { SafetyRuleClass.Approval, "§6.2", SafetyDecision.Ask, SafetyDecision.Ask, SafetyDecision.Skip },
-        // A mode capability runs only in Auto until Ask's override review exists (SPEC/11 §7.1, §8).
+        // A mode capability runs in Auto and asks in Ask through the override review (SPEC/11 §7.1, §8).
         { SafetyRuleClass.Mode, null, SafetyDecision.Refuse, SafetyDecision.Refuse, SafetyDecision.Refuse },
-        { SafetyRuleClass.Mode, "§7", SafetyDecision.Refuse, SafetyDecision.Refuse, SafetyDecision.Warn },
+        { SafetyRuleClass.Mode, "§7", SafetyDecision.Refuse, SafetyDecision.Ask, SafetyDecision.Warn },
     };
 
     [Theory]
@@ -63,7 +63,7 @@ public sealed class SafetyPolicyTests
         { SafetyRuleClass.Backup, "§6.5", true, null, true },
         { SafetyRuleClass.Approval, null, false, SafetyRefusalReasons.NoRelaxedPath, true },
         { SafetyRuleClass.Approval, "§6.2", true, null, true },
-        { SafetyRuleClass.Mode, "§7", true, null, false },
+        { SafetyRuleClass.Mode, "§7", true, null, true },
     };
 
     [Theory]
@@ -110,18 +110,18 @@ public sealed class SafetyPolicyTests
     }
 
     [Fact]
-    public void Auto_skips_confirmations_and_runs_unrestricted_snippets_while_Guarded_and_Ask_do_not()
+    public void Auto_skips_confirmations_and_runs_unrestricted_snippets_Ask_asks_and_Guarded_refuses()
     {
         var approval = SafetyRules.Find(SafetyRules.ApprovalWriteConfirmation);
         var unrestricted = SafetyRules.Find(SafetyRules.ModeUnrestricted);
         Assert.Equal(SafetyDecision.Skip, SafetyPolicy.Decide(approval, SafetyMode.Auto));
         Assert.Equal(SafetyDecision.Ask, SafetyPolicy.Decide(approval, SafetyMode.Ask));
         Assert.Equal(SafetyDecision.Warn, SafetyPolicy.Decide(unrestricted, SafetyMode.Auto));
-        Assert.Equal(SafetyDecision.Refuse, SafetyPolicy.Decide(unrestricted, SafetyMode.Ask));
+        Assert.Equal(SafetyDecision.Ask, SafetyPolicy.Decide(unrestricted, SafetyMode.Ask));
         Assert.Equal(SafetyDecision.Refuse, SafetyPolicy.Decide(unrestricted, SafetyMode.Guarded));
         Assert.Equal(SafetyDecision.Ask, SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.FloorAskDiscardUnsaved), SafetyMode.Auto));
     }
 
     [Fact]
     public void The_default_mode_source_is_Guarded() => Assert.Equal(SafetyMode.Guarded, GuardedSafetyModeSource.Instance.Current);
-}
+}

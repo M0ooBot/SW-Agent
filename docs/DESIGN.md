@@ -1510,8 +1510,8 @@ targets (§12.1, §15).
 
 - **Observed reads (SPEC/11 §6.1, stage S3; amended 2026-12-06).** A read-only snippet may ask for
   `verification: "observed"` or `"auto"` (default `auto` where the mode allows observed reads, `verified` elsewhere).
-  Only Auto runs observed reads (`mode.observed-read`); Guarded and Ask refuse them, and a worker without the
-  `observed-read-v1` capability gets verified reads only. `auto` is decided on the worker before anything runs: observed
+  Auto runs observed reads (`mode.observed-read`); Ask runs one after the user allows it in the override review (§12.4,
+  stage S5), and Guarded refuses them. A worker without the `observed-read-v1` capability gets verified reads only. `auto` is decided on the worker before anything runs: observed
   for an assembly or drawing target, a closed or invisible target, or a part a visible assembly holds; verified otherwise.
   An observed read skips the verified read scope (`ReadScope`), document events (#51) and disk observation. It snapshots
   the open documents (path, title, visibility, dirty flag, update stamp, configuration, file stamp and, for an assembly, its
@@ -1752,6 +1752,21 @@ The dialog is a WPF window from the tray app:
   safety mode in the tray (SPEC/11) does.
 - The agent's call does not block on it: it returns `{pending, changeId, stage: "confirming"}`
   after the inline window (§10.2).
+
+**Ask mode's override review (SPEC/11 §8, stage S5).** In Ask, a change whose plan carries waivers, an unrestricted
+snippet and an observed read are shown in a second tray window, `OverrideReviewWindow`, with the dialog's safety
+properties above (topmost without focus, no default button, Enter and Space ignored, the verb arming after 1.5 s,
+10 minutes to `not_confirmed`). It shows the session and agent, the purpose, the targets and destinations, each waiver
+(the rule's summary, its id and the specific message), the recovery and verification the job will have, the code, and
+for a change that also trips this dialog, the write review in the same window: one window per change. Its buttons are
+**Cancel** and **Allow once**, with a checkbox **Allow these rules for this agent session**. The approval binds the plan
+hash, which covers the preflight waivers. Cancel or expiry ends the change `not_confirmed` with the first waiver's rule and
+`declined: true` or `expired: true`; a decline is final in every mode, and the change releases its request key. An
+observed read waits in a read-pending ledger kept apart from the change history, so it never holds the write slot; the
+agent polls its `r_` read id with `sw_change`. A session allowance lets later requests of the same session that raise only
+allowed rules pass without a window, for 8 hours or until the session ends, the mode changes or the bridge restarts; it
+never covers a floor-ask rule or this dialog itself, and `sw_status.safetyMode.allowances` and the tray's Safety mode menu
+(with Revoke) list them. Moving to a stricter mode withdraws every open review (`withdrawn: true`).
 
 ### 12.5 Backup
 

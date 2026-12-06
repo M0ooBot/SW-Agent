@@ -20,11 +20,12 @@ public sealed class ObservedReadTests
     private static readonly string[] LiveTarget = ["doc:Part1"];
     private static readonly string[] AgentWrite = ["--fake-agent-write", "ok"];
 
-    [Theory]
-    [InlineData(SafetyMode.Guarded, SafetyRefusals.ObservedReadGuarded)]
-    [InlineData(SafetyMode.Ask, SafetyRefusals.ObservedReadAsk)]
-    public async Task An_observed_read_is_refused_outside_Auto_with_an_overridable_rule(SafetyMode mode, string nextStep)
+    [Fact]
+    public async Task Guarded_refuses_an_observed_read_with_an_overridable_rule()
     {
+        // Ask asks the user instead (AskModeTests).
+        const SafetyMode mode = SafetyMode.Guarded;
+        const string nextStep = SafetyRefusals.ObservedReadGuarded;
         await using var bridge = await Ready(mode);
         await using var client = await bridge.ConnectAsync();
         var (result, isError) = await client.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed"));

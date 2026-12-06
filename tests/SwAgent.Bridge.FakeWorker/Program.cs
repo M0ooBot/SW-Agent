@@ -1020,7 +1020,7 @@ internal static class Program
                 if (!SendBoundary(agentTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                     Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
-                if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest")
+                if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest" || _agentWriteMode.StartsWith("closed-waive:", StringComparison.Ordinal))
                     return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
                 if (agentAct.Plan.Route == AgentWritePlan.CreatePart)
                     return FakeAgentCreatedReceipt(run, agentAct);
@@ -1824,12 +1824,13 @@ internal static class Program
     }
 
     // SPEC/11 §2.3, as AgentWritePreflight's WaiverCollector: "waive:<rule>" continues past the rule where the request's waivable
-    // set allows it and records a preflight waiver; otherwise it refuses with the rule, as a Guarded worker does. A resubmission
-    // carries an earlier change's act waivers into the plan.
+    // set allows it and records a preflight waiver; otherwise it refuses with the rule, as a Guarded worker does. "closed-waive:<rule>"
+    // does the same for a closed edit, whose plan also needs today's confirmation. A resubmission carries an earlier change's act
+    // waivers into the plan.
     private static (AgentWritePlan? Plan, ResultMessage? Refusal) FakeWaivers(RunMessage run, AgentWriteRequest agent, AgentWritePlan plan)
     {
         List<SafetyWaiver> waivers = [.. agent.CarriedWaivers ?? []];
-        if (_agentWriteMode?.Split(':', 2) is ["waive", var rule])
+        if (_agentWriteMode?.Split(':', 2) is ["waive" or "closed-waive", var rule])
         {
             if (!SafetyWaivers.Allows(agent.Waivable, rule))
                 return (null, ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,

@@ -25,12 +25,6 @@ internal static class SafetyModePolicy
     public const int AutoPolicyVersion = 4;
 
     /// <summary>
-    /// Whether the tray's override review exists (SPEC/11 §8, stage S5). Until it does, Ask refuses what it would ask about, with
-    /// <c>overridable: true</c> and a next step, so Ask relaxes nothing yet.
-    /// </summary>
-    public const bool OverrideReviewAvailable = false;
-
-    /// <summary>
     /// What Auto skips in this build, for the user: tray confirmations and unrestricted snippets (stage S2), the verified read
     /// where an observed read covers it (stage S3), and the STEP export scope checks (SPEC/11 §6.3) and disk observation and
     /// reparse identity (§6.7) (stage S4a).
@@ -57,7 +51,6 @@ internal static class SafetyModePolicy
     public static string Description(SafetyMode mode) => mode switch
     {
         SafetyMode.Guarded => "Every safety rule applies, as before.",
-        SafetyMode.Ask when Relaxes(mode).Count == 0 => "Recorded on each change; asking before a check is skipped comes in a later update.",
         SafetyMode.Ask => "Asks you in the tray before a check is skipped.",
         SafetyMode.Auto when Relaxes(mode).Count == 0 && RelaxedPaths(mode).Count == 0 => "Recorded on each change; skipping checks comes in a later update.",
         SafetyMode.Auto when Relaxes(mode).Count == 0 => "Runs reads it cannot verify as recorded observed reads; write checks come later.",
@@ -75,35 +68,34 @@ internal static class SafetyModePolicy
         SafetyMode.Auto when Relaxes(mode).Count == 0 => "Agents can read what SW-Agent cannot verify as observed reads, and each one is recorded. Write checks still apply.",
         SafetyMode.Auto when RelaxedPaths(mode).Count == 0 => "Agent changes run without tray confirmations, and agents can run unrestricted snippets. Every change is recorded.",
         SafetyMode.Auto => "Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope or a read SW-Agent cannot verify. Each one is recorded.",
-        SafetyMode.Ask when Relaxes(mode).Count == 0 => "Changes are recorded under Ask; this version does not ask about any checks yet.",
-        SafetyMode.Ask => "SW-Agent asks you here before an agent skips a safety check.",
+        SafetyMode.Ask => "SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer.",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Only Ask and Auto have a notice."),
     };
 
     /// <summary>
     /// The rule classes a mode relaxes across its routes in this build: those with a registered rule the mode lets through that Guarded
     /// stops, read from the registry and the policy, so the status never claims a relaxation that does not run. Rules relaxed only
-    /// through the observed read are reported by <see cref="RelaxedPaths"/> instead: they relax one request, not the class. A rule
-    /// Ask would ask about counts only once the override review exists.
+    /// through the observed read are reported by <see cref="RelaxedPaths"/> instead: they relax one request, not the class. Ask relaxes
+    /// a class through the override review (SPEC/11 §8).
     /// </summary>
     /// <param name="mode">The mode.</param>
     /// <returns>The classes, by their SPEC/11 §1 names, in class order.</returns>
     public static IReadOnlyList<string> Relaxes(SafetyMode mode) => [.. SafetyRules.All
         .Where(rule => rule.RelaxedPath != SafetyRules.ObservedReadPath &&
             SafetyPolicy.Decide(rule, mode) is var decision && decision != SafetyDecision.Refuse &&
-            decision != SafetyPolicy.Decide(rule, SafetyMode.Guarded) && (decision != SafetyDecision.Ask || OverrideReviewAvailable))
+            decision != SafetyPolicy.Decide(rule, SafetyMode.Guarded))
         .Select(rule => rule.Class).Distinct().Order().Select(@class => @class.ToWire())];
 
     /// <summary>
     /// The SPEC/11 §6 relaxed paths a mode runs in this build: the observed read (§6.1, stage S3), and from stage S4a the STEP export
     /// outside the tested scope (§6.3: the scope checks waived, the loaded-model export, the batch) and the disk observation and
-    /// reparse paths (§6.7). Auto runs them; Ask runs none until it can ask (stage S5). The approval skip and the unrestricted
-    /// snippet are reported by <see cref="Relaxes"/> and <see cref="UnrestrictedSnippets"/>.
+    /// reparse paths (§6.7). Auto runs them; Ask runs them once the user allows them in the override review (§8). The approval skip
+    /// and the unrestricted snippet are reported by <see cref="Relaxes"/> and <see cref="UnrestrictedSnippets"/>.
     /// </summary>
     /// <param name="mode">The mode.</param>
     /// <returns>The paths' names.</returns>
     public static IReadOnlyList<string> RelaxedPaths(SafetyMode mode) =>
-        [.. ObservedReads(mode) == "available" ? ObservedReadPaths : [], .. RelaxesWrites(mode) ? WritePaths : []];
+        [.. ObservedReads(mode) != "unavailable" ? ObservedReadPaths : [], .. RelaxesWrites(mode) ? WritePaths : []];
 
     private static bool RelaxesWrites(SafetyMode mode) => Relaxes(mode).Any(@class => SafetyWaivers.Relaxable.Contains(@class));
 
@@ -113,7 +105,7 @@ internal static class SafetyModePolicy
     private static readonly string[] WritePaths =
         ["step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity"];
 
-    /// <summary>Whether unrestricted snippets run in a mode in this build (SPEC/11 §7): in Auto; Ask asks once the override review exists.</summary>
+    /// <summary>Whether unrestricted snippets run in a mode (SPEC/11 §7): in Auto; Ask asks in the override review (§7.1).</summary>
     /// <param name="mode">The mode.</param>
     /// <returns><c>available</c>, <c>ask</c> or <c>unavailable</c>.</returns>
     public static string UnrestrictedSnippets(SafetyMode mode) =>
@@ -125,13 +117,18 @@ internal static class SafetyModePolicy
         };
 
     /// <summary>
-    /// Whether observed reads run in a mode in this build (SPEC/11 §6.1): in Auto. Ask would ask, and refuses until its question
-    /// exists (stage S5); Guarded never runs them. Follows <see cref="SafetyPolicy.Decide"/> for <c>mode.observed-read</c>.
+    /// Whether observed reads run in a mode (SPEC/11 §6.1): in Auto; Ask asks the user before each (§6.1 item 7); Guarded never runs
+    /// them. Follows <see cref="SafetyPolicy.Decide"/> for <c>mode.observed-read</c>.
     /// </summary>
     /// <param name="mode">The mode.</param>
     /// <returns><c>available</c>, <c>ask</c> or <c>unavailable</c>.</returns>
     public static string ObservedReads(SafetyMode mode) =>
-        SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ModeObservedRead), mode) == SafetyDecision.Warn ? "available" : "unavailable";
+        SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ModeObservedRead), mode) switch
+        {
+            SafetyDecision.Warn => "available",
+            SafetyDecision.Ask => "ask",
+            _ => "unavailable",
+        };
 
     /// <summary>
     /// The approval policy a write boundary has in a mode. Auto skips tray confirmations (SPEC/11 §6.2): a boundary that always
@@ -160,8 +157,9 @@ internal static class SafetyModePolicy
 
     /// <summary><c>sw_status.safetyMode</c> (SPEC/11 §5.1 item 7).</summary>
     /// <param name="stored">The mode the bridge holds.</param>
+    /// <param name="allowances">The calling session's allowances (SPEC/11 §8.3); none when null.</param>
     /// <returns>The object.</returns>
-    public static JsonObject Status(StoredSafetyMode stored)
+    public static JsonObject Status(StoredSafetyMode stored, JsonArray? allowances = null)
     {
         ArgumentNullException.ThrowIfNull(stored);
         var mode = stored.Mode;
@@ -175,7 +173,7 @@ internal static class SafetyModePolicy
             ["floorAsk"] = Texts(FloorAsk),
             ["unrestrictedSnippets"] = UnrestrictedSnippets(mode),
             ["observedReads"] = ObservedReads(mode),
-            ["allowances"] = new JsonArray(),
+            ["allowances"] = allowances ?? [],
         };
     }
 
@@ -193,4 +191,4 @@ internal static class SafetyModePolicy
     private static string? Time(DateTimeOffset? time) => time?.ToString("O", CultureInfo.InvariantCulture);
 
     private static JsonArray Texts(IEnumerable<string> values) => new([.. values.Select(value => (JsonNode?)JsonValue.Create(value))]);
-}
+}

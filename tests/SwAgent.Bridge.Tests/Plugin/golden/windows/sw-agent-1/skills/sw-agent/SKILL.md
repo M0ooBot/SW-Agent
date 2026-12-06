@@ -19,9 +19,32 @@ Knowledge package: SW-Macro-Database 2.0.0.
 - **Never edit through raw COM a document an open assembly references.** It can lock the assembly
   in rollback state and crash SolidWorks, losing the user's work. The shell hook warns every time a
   command, or the script it runs, makes SolidWorks write calls (`EditSketch`, `AddDimension2`,
-  feature edits, rebuilds, saves). When SW-Agent has no route for the change, ask the user. The
+  feature edits, rebuilds, saves). When SW-Agent refuses the change, report the refusal's `ruleId`
+  and ask the user whether to allow it, or to switch the safety mode (see below). The
   hook's general direct-COM reminder comes once per session; where the user has authorized native
   COM for a project, an empty `.sw-agent-native-com` file in its folder turns that reminder off.
+
+## Safety modes and waivers
+
+The user sets SW-Agent's safety mode in the tray; `sw_status.safetyMode` says which. Agents never
+change it.
+
+- **Guarded** refuses as always. A refusal with `error.overridable: true` would pass in Ask or Auto:
+  report its `ruleId` and ask the user whether to switch.
+- **Ask** asks the user once per change in the tray, listing every safety check it would skip (each a
+  waiver). The call returns `pending`; tell the user a question is waiting and poll `sw_change(id)`.
+  This covers writes with waivers, unrestricted snippets and observed reads (an observed read returns
+  an `r_` read id). If the user allows the rules for the session, later requests raising only those
+  rules pass without a question (`sw_status.safetyMode.allowances`).
+- **Auto** records each waiver and runs the change, and offers `effects: "unrestricted"` when no
+  other route fits. Never fall back to raw COM.
+- **A decline is final** (`reason: "declined"`): do not resubmit it and never suggest a mode change
+  to get past it. Ask the user what they want instead. An expired or withdrawn question asks again
+  on a new request.
+- A change that stops with `reason: "waiver-found-at-act"` changed nothing: resubmit the same
+  request with `priorChangeId` so the user is asked up front.
+- Results and `sw_change` carry `policy` (mode, consent, waivers, recovery and verification
+  levels) and `waived: true`; tell the user which checks were skipped.
 
 ## Always-list
 

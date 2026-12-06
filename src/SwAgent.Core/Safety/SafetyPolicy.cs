@@ -54,8 +54,13 @@ public static class SafetyPolicy
         {
             SafetyRuleClass.FloorAsk => SafetyDecision.Ask,
             SafetyRuleClass.Approval => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Skip : SafetyDecision.Ask,
-            // Ask asks about a mode capability once the override review exists (SPEC/11 §8, stage S5); until then only Auto runs it.
-            SafetyRuleClass.Mode => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Warn : SafetyDecision.Refuse,
+            // A mode capability (the unrestricted snippet, the observed read) runs in Auto and asks in Ask (SPEC/11 §7.1, §6.1 item 7).
+            SafetyRuleClass.Mode when rule.RelaxedPath is not null => mode switch
+            {
+                SafetyMode.Ask => SafetyDecision.Ask,
+                SafetyMode.Auto => SafetyDecision.Warn,
+                _ => SafetyDecision.Refuse,
+            },
             SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup when rule.RelaxedPath is not null => mode switch
             {
                 SafetyMode.Ask => SafetyDecision.Ask,

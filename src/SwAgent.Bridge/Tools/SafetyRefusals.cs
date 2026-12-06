@@ -182,8 +182,8 @@ internal static class SafetyRefusals
         "user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray.";
 
     internal const string ObservedReadAsk =
-        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification. Ask mode " +
-        "cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto.";
+        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification once the " +
+        "user allows it in the SW-Agent tray: submit it, tell the user to answer the tray question, and poll sw_change with the returned id.";
 
     internal const string ObservedReadAuto =
         "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": instead of verifying the read it compares " +
@@ -231,4 +231,4 @@ internal static class SafetyRefusals
             WriteCapabilityStatus.AgentPartCreationNextStep,
         _ => AgentV1Generic,
     };
-}
+}

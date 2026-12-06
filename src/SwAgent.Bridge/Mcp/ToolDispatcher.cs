@@ -59,6 +59,12 @@ internal sealed record DispatcherServices(
 
     /// <summary>The recent observed reads (SPEC/11 §6.1 item 6); null where the host keeps none.</summary>
     public ObservedReadHistory? ObservedReads { get; init; }
+
+    /// <summary>The read-pending ledger of Ask mode (SPEC/11 §6.1 item 7); null where the host keeps none (Ask then refuses observed reads).</summary>
+    public ReadReviews? ReadReviews { get; init; }
+
+    /// <summary>The session allowances <c>sw_status</c> lists (SPEC/11 §8.3); null where the host keeps none.</summary>
+    public SessionAllowances? Allowances { get; init; }
     public Func<HeldWrite?>? StudyStatus { get; init; }
 
     public WriteAdmission? Writes { get; init; }
@@ -224,7 +230,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var user = services.Slots.User;
                 var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
-                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full") { SafetyMode = services.SafetyMode() });
+                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full")
+                    {
+                        SafetyMode = services.SafetyMode(),
+                        Allowances = services.Allowances?.Describe(session.SessionId),
+                    });
                 status = status.WithField("queue", QueueStatus.Answer(services.Slots.All, services.Time.GetUtcNow()));
                 if (services.Changes?.SlotStatus is { } write)
                     status = status.WithField("writeChange", write.ToJson());
@@ -357,6 +367,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (verification.Refusal is { } observedRefusal)
                     return new(observedRefusal, FrozenMode: readMode);
                 payload = ObservedReads.Payload(payload, verification.Verification);
+                if (verification.Asks)
+                    return await AskObservedReadAsync(session, snippet, payload, minutes, progress, cancellationToken).ConfigureAwait(false);
                 if (extension is not null)
                     payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
                 var read = await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
@@ -502,6 +514,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var restored = await writer.UndoAsync(session, prior, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
                 return new(services.Cut.Apply(restored, restored.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
             }
+            case "sw_change" when ReadReviews.IsId(args.String("id")!.Trim()):
+                return await PollReadAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, progress, cancellationToken).ConfigureAwait(false);
             case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
                 return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
             case "sw_change" when services.ExtensionRouter is { } router && ExtensionRouter.IsCallId(args.String("id")!.Trim()):
@@ -514,6 +528,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), session, progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
+                if (ReadReviews.IsId(args.String("id")!.Trim()))
+                    return CancelRead(session, args.String("id")!.Trim());
                 if (services.ExtensionRouter is { } extensionRouter && ExtensionRouter.IsCallId(args.String("id")!.Trim()))
                     return new(await extensionRouter.CancelAsync(session, args.String("id")!.Trim()).ConfigureAwait(false));
                 if (args.String("id")!.Trim() is { } changeId && ChangeHistory.IsId(changeId) && services.Writes is { } writeAdmission)
@@ -592,19 +608,129 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         JobResultReader reader, IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
         DurableJobAttribution? durable = null)
     {
-        var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
-            ? ReadWriteOverlap.Capture(changes, readPaths) : null;
+        var job = SubmitJob(slot, session, tool, kind, payload, deadlines, reader, readPaths, durable);
         var service = session.ServiceDispatch;
-        var jobRequest = new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap,
-            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
-        var job = service is null ? slot.Scheduler.Submit(jobRequest) :
-            slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
         using var serviceCancel = service?.Cancellation.Register(() => slot.Scheduler.CancelService(job.Id)) ?? default;
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, service is null ? services.Options.InlineWindow : Timeout.InfiniteTimeSpan,
                 untilDone: true, cancellationToken).ConfigureAwait(false);
         return Outcome(job, slot.Id, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
+    }
+
+    private Job SubmitJob(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
+        JobResultReader reader, IReadOnlyList<string>? readPaths = null, DurableJobAttribution? durable = null)
+    {
+        var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
+            ? ReadWriteOverlap.Capture(changes, readPaths) : null;
+        var service = session.ServiceDispatch;
+        var jobRequest = new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap,
+            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
+        return service is null ? slot.Scheduler.Submit(jobRequest) :
+            slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
+    }
+
+    // SPEC/11 §6.1 item 7: an observed read in Ask runs once the user allows it in the tray, or at once under a session allowance. The
+    // question waits in the read-pending ledger, never in the change history, so it holds no write slot; the agent polls sw_change
+    // with the read id.
+    private async Task<Answer> AskObservedReadAsync(AgentSession session, SnippetRequest snippet, System.Text.Json.JsonElement payload,
+        int minutes, IProgressSink? progress, CancellationToken cancellationToken)
+    {
+        if (services.ReadReviews is not { Gate.CanAsk: true } reads)
+            return new(SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
+                "sw_run_snippet: an observed read needs the user's answer in the SW-Agent tray (the safety mode is Ask), and no tray is " +
+                "available to ask. No read was started."), SafetyRules.ModeObservedRead), FrozenMode: SafetyMode.Ask);
+        var admittedAt = reads.Gate.Tightenings;
+        var slot = services.Slots.User;
+        var caller = session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {session.Caller.Distro}" : "Windows";
+        var targets = snippet.Targets.Count == 0 ? ["Target · the active document (no targets declared)"]
+            : snippet.Targets.Select(target => "Target · " + target).ToArray();
+        var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, [.. snippet.Targets.Take(SafetyWaiver.MaxTargets)],
+            "The read runs without SW-Agent's verification: SW-Agent compares the open documents before and after it instead, and reports what changed.");
+        var review = new OverrideReview(ReadReviews.Prefix + JobId.New().Value[JobId.Prefix.Length..], OverrideReviewKind.ObservedRead,
+            $"{session.DisplayClient} · session {AgentSession.SessionRef(session.SessionId)}", caller, snippet.Purpose, [.. targets],
+            [OverrideWaiver.From(waiver)],
+            "Not needed: the read is read-only. SW-Agent puts back the hidden-document defaults and the working directory if the code changed them.",
+            "Observed: SW-Agent compares the open documents before and after the read instead of verifying it, and reports any difference.",
+            snippet.Code, null, OverrideReview.CodeHash(snippet.Code))
+        {
+#if DEBUG
+            TestBinding = slot.Supervisor.Snapshot().Attached,
+#endif
+        };
+        var read = reads.Start(session, review, admittedAt, () =>
+        {
+            var job = SubmitJob(slot, session, SnippetRequest.Tool, JobKind.Snippet, payload,
+                new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, snippet.Targets);
+            services.ObservedReads?.Track(job, session, snippet, SafetyMode.Ask, observed: true);
+            return job;
+        });
+        if (read is null)
+            return new(ToolResult.Failure(ErrorCode.SwBusy,
+                "sw_run_snippet: too many observed reads already wait for the user's answer in the SW-Agent tray. No read was started; " +
+                "poll the pending ones with sw_change first."), FrozenMode: SafetyMode.Ask);
+        return await ReadAnswerAsync(read, services.Options.InlineWindow, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<Answer> PollReadAsync(string id, int waitSeconds, AgentSession session, IProgressSink? progress, CancellationToken cancellationToken)
+    {
+        if (services.ReadReviews?.Find(id) is not { } read)
+            return new(ToolResult.Failure(ErrorCode.NotFound, $"No observed read has the id {id}: it never existed, finished more than an hour ago, " +
+                "or SW-Agent restarted since it was asked."));
+        if (read.Session.SessionId != session.SessionId)
+            return new(ToolResult.Failure(ErrorCode.NotOwner, $"Observed read {id} belongs to another session."));
+        return await ReadAnswerAsync(read, TimeSpan.FromSeconds(waitSeconds), progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    // A pending read's answer: the result that ended it, its question still waiting, or its job's outcome under the read id.
+    private async Task<Answer> ReadAnswerAsync(PendingRead read, TimeSpan wait, IProgressSink? progress, CancellationToken cancellationToken)
+    {
+        var started = services.Time.GetTimestamp();
+        if (!read.Settled.IsCompleted)
+        {
+            try { await read.Settled.WaitAsync(wait, services.Time, cancellationToken).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+        if (read.Ended is { } ended)
+            return new(ended.WithField("readId", JsonValue.Create(read.Id)!), FrozenMode: SafetyMode.Ask);
+        if (read.Job is not { } job)
+            return new(ToolResult.Success("The observed read is waiting for the user's answer in the SW-Agent tray. Tell the user, and poll " +
+                $"sw_change(\"{read.Id}\") for the result.", ("pending", true), ("id", read.Id), ("stage", "confirming")), FrozenMode: SafetyMode.Ask);
+        var remaining = wait - services.Time.GetElapsedTime(started);
+        if (remaining > TimeSpan.Zero)
+        {
+            var following = Follow(job, progress);
+            await using (following.ConfigureAwait(false))
+                await WaitAsync(job, remaining, untilDone: true, cancellationToken).ConfigureAwait(false);
+        }
+        var answer = Outcome(job, SlotId.User, "", SnippetRequest.Tool);
+        return answer with { Result = WithRead(answer.Result, read, job), FrozenMode = SafetyMode.Ask };
+    }
+
+    // The read job's result under the read id, its waiver recorded as the user's answer or the session's allowance (SPEC/11 §9).
+    private static ToolResult WithRead(ToolResult result, PendingRead read, Job job) => result.Edit(body =>
+    {
+        body["readId"] = read.Id;
+        if (body["id"] is JsonValue id && id.TryGetValue<string>(out var text) && text == job.Id.Value)
+        {
+            body["id"] = read.Id;
+            body["jobId"] = job.Id.Value;
+        }
+        if (body["waivers"] is JsonArray waivers && read.Decision is { } decision)
+            foreach (var waiver in waivers.OfType<JsonObject>())
+                waiver["decision"] = decision;
+    });
+
+    private Answer CancelRead(AgentSession session, string id)
+    {
+        if (services.ReadReviews?.Find(id) is not { } read)
+            return new(ToolResult.Failure(ErrorCode.NotFound, $"No observed read has the id {id}."));
+        if (read.Session.SessionId != session.SessionId)
+            return new(ToolResult.Failure(ErrorCode.NotOwner, $"Only the session that asked can cancel observed read {id}."));
+        if (ReadReviews.CancelQuestion(read))
+            return new(ToolResult.Success($"Cancelled observed read {id} before the user answered.", ("id", id)));
+        return read.Job is { } job ? Cancel(session, job.Id.Value) with { FrozenMode = SafetyMode.Ask }
+            : new(ToolResult.Failure(ErrorCode.InvalidArgument, $"Observed read {id} has already ended."));
     }
 
     private async Task<Answer> PollChangeAsync(string id, int waitSeconds, AgentSession session, CancellationToken cancellationToken)

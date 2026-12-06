@@ -17,14 +17,12 @@ public sealed class UnrestrictedSnippetTests
 {
     private static readonly string[] Targets = [@"C:\Work\assembly.SLDASM"];
 
-    [Theory]
-    [InlineData(SafetyMode.Guarded, "only in Auto mode")]
-    [InlineData(SafetyMode.Ask, "later update")]
-    public async Task A_mode_that_does_not_run_it_refuses_before_admission(SafetyMode mode, string reason)
+    [Fact]
+    public async Task Guarded_refuses_it_before_admission()
     {
-        await using var bridge = await Ready(Setup("ok", mode));
+        await using var bridge = await Ready(Setup("ok", SafetyMode.Guarded));
         await using var client = await bridge.ConnectAsync();
-        var (result, _) = await client.CallAsync("sw_run_snippet", Snippet("gate-" + mode));
+        var (result, _) = await client.CallAsync("sw_run_snippet", Snippet("gate-guarded"));
 
         Assert.Equal("preflight_failed", Code(result));
         var error = result["error"]!;
@@ -32,8 +30,9 @@ public sealed class UnrestrictedSnippetTests
         Assert.True(error["overridable"]!.GetValue<bool>());
         Assert.Null(error["reason"]);
         Assert.Contains("Auto", error["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains(reason, error["message"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.False(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
+        Assert.Contains("only in Ask mode, after the user allows them, or in Auto mode", error["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        // Ask would ask the user and run it (SPEC/11 §7.1).
+        Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
         Assert.Equal(UnrestrictedSnippetRequest.Route, result["diagnostic"]!["attemptedRoute"]!.GetValue<string>());
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
