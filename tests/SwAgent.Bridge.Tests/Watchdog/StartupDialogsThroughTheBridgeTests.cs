@@ -78,7 +78,8 @@ public sealed class StartupDialogsThroughTheBridgeTests
         await Until(() => !inspector.Presses.IsEmpty, "the press");
         await Until(() => bridge.Host.Supervisor.Snapshot().Health?.Warnings.Any(w => w.Kind == HealthKind.Acknowledged) == true, "the health entry");
         var (status, _) = await agent.CallAsync("sw_status");
-        Assert.NotEqual("waiting_on_dialog", status["connection"]!.GetValue<string>());
+        // Once the box is answered, the start may already be past its connection answer (null) or on to attaching: either is not waiting.
+        Assert.NotEqual("waiting_on_dialog", status["connection"]?.GetValue<string>());
         var entry = Assert.Single(status["health"]!["warnings"]!.AsArray(), w => w!["kind"]!.GetValue<string>() == "acknowledged")!;
         Assert.Equal((Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, "toolbar-inconsistent", false),
             (entry["pid"]!.GetValue<int>(), entry["title"]!.GetValue<string>(), entry["text"]!.GetValue<string>(), entry["pattern"]!.GetValue<string>(), entry["restart"]!.GetValue<bool>()));
