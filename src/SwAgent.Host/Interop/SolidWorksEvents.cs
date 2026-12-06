@@ -9,19 +9,24 @@ namespace SwAgent.Host.Interop;
 
 /// <summary>
 /// The worker's SolidWorks event subscriptions: at most one connection-point <c>Advise</c> per event source (the
-/// application or one document) and event interface, however many handlers and subscribers there are (#51).
+/// application or one document) and event interface, however many handlers and subscribers there are.
 /// </summary>
 /// <remarks>
-/// <para>Each <c>+=</c> on an interop event interface (<c>DAssemblyDocEvents_Event</c>, ...) is its own
-/// <c>Advise</c> with its own sink. Two or more of them on an assembly document, while SolidWorks is still busy with
-/// the first event connection to an assembly in its session, crash SolidWorks (c0000005 at address 0;
-/// docs/spikes/51-assembly-event-crash.md). So SolidWorks events are never subscribed with <c>+=</c>: every
-/// subscriber goes through <see cref="Subscribe"/>, which multiplexes all of them over one
-/// <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one leaves.</para>
+/// <para>Never touch the interop's <c>_Event</c> interfaces (<c>DPartDocEvents_Event</c>, ...) on a SolidWorks
+/// object (#51, docs/spikes/51-assembly-event-crash.md). The runtime answers a type test or cast to one of them
+/// (<c>model is DPartDocEvents_Event</c>) with <c>IConnectionPointContainer.FindConnectionPoint</c> for that event
+/// interface, and on an assembly document a lookup of the part event interface faults inside SolidWorks
+/// (c0000005 at address 0) and hangs it for 7-10 s, the first time in a session. Documents are classified by their
+/// document interfaces instead (<see cref="DocumentInterface"/>), and each <c>+=</c> on an <c>_Event</c> interface
+/// would be one more <c>Advise</c> with its own sink. Both are banned in product code (src/BannedSymbols.txt and
+/// SolidWorksEventsTests): every subscriber goes through <see cref="Subscribe"/>, which multiplexes all of them
+/// over one <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one
+/// leaves.</para>
 /// <para>Callbacks arrive on COM RPC threads (the sink is agile, as the interop's own sink helpers are), possibly
 /// while the STA is inside a SolidWorks call. Handlers must be thread-safe and must not call SolidWorks. A handler
 /// returns the event's answer: 0 for a post-notify; for a pre-notify, the first non-zero answer of all handlers is
-/// what SolidWorks receives. Subscribe and dispose on the STA, as every SolidWorks call.</para>
+/// what SolidWorks receives. Subscribe and dispose on the STA, as every SolidWorks call. A subscriber that needs its
+/// callback on the STA (AssemblyRebuildSubscription) keeps its own STA-marshaled sink.</para>
 /// <para>A managed event source (a test double that implements the interop's <c>_Event</c> interface but not
 /// <see cref="IConnectionPointContainer"/>) is bound through its .NET events instead; no COM is involved.</para>
 /// </remarks>
@@ -33,7 +38,8 @@ internal static class SolidWorksEvents
     /// <summary>The live connection points (one per source and interface), for tests and diagnostics.</summary>
     internal static int ConnectionCount { get { lock (Gate) return Connections.Count; } }
 
-    /// <summary>The document event interface of a part, assembly or drawing, or null for anything else.</summary>
+    /// <summary>The document event interface of a part, assembly or drawing, or null for anything else. Asks for the
+    /// document interfaces (plain QueryInterface), never for the <c>_Event</c> interfaces (FindConnectionPoint).</summary>
     internal static Type? DocumentInterface(object model) => model switch
     {
         PartDoc => typeof(DPartDocEvents),

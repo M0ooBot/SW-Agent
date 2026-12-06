@@ -13,7 +13,7 @@ namespace SwAgent.Host.Tests.Interop;
 /// The worker's SolidWorks event subscriptions (#51): one connection-point Advise per source and interface, however
 /// many handlers and subscribers, and the sink's decoding of what SolidWorks sends.
 /// </summary>
-public sealed class SolidWorksEventsTests
+public sealed partial class SolidWorksEventsTests
 {
     // Documents as SolidWorks hands them out: models that are also connection-point containers.
     public interface IComPart : ModelDoc2, PartDoc, IConnectionPointContainer;
@@ -199,6 +199,26 @@ public sealed class SolidWorksEventsTests
         }
         Assert.Equal((1, 1), (appPoint.Unadvised, partPoint.Unadvised));
     }
+
+    [Fact]
+    public void Product_code_never_names_an_interop_event_interface()
+    {
+        // A type test against one (model is DPartDocEvents_Event) is a FindConnectionPoint that faults SolidWorks on
+        // an assembly (#51); the banned-symbol analyzer catches += but not casts or patterns.
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var offending = Directory.EnumerateFiles(Path.Combine(root.FullName, "src"), "*.cs", SearchOption.AllDirectories)
+            .SelectMany(path => File.ReadLines(path).Select((line, index) => (path, line, index)))
+            .Where(entry => !entry.line.TrimStart().StartsWith("//", StringComparison.Ordinal) && EventInterfaceName().IsMatch(entry.line))
+            .Select(entry => $"{Path.GetRelativePath(root.FullName, entry.path)}:{entry.index + 1}")
+            .ToArray();
+        Assert.Empty(offending);
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\bD\w+Events_Event\b")]
+    private static partial System.Text.RegularExpressions.Regex EventInterfaceName();
 
     private static int DispId<T>(string name) => DispId(typeof(T), name);
 
