@@ -263,6 +263,41 @@ public sealed class ScriptContractTests
         Assert.Contains(script.Error.Problems, problem => problem.Name == member && problem.Line == 1);
     }
 
+    [Theory]
+    [InlineData("var doc = (ModelDoc2)ctx.Sw.ActiveDoc;\nctx.SetResult(doc is DPartDocEvents_Event);", "DPartDocEvents_Event", 2)]
+    [InlineData("var doc = (ModelDoc2)ctx.Sw.ActiveDoc;\nvar events = doc as DAssemblyDocEvents_Event;", "DAssemblyDocEvents_Event", 2)]
+    [InlineData("var doc = (ModelDoc2)ctx.Sw.ActiveDoc;\n((DPartDocEvents_Event)doc).ModifyNotify += () => 0;", "DPartDocEvents_Event", 2)]
+    [InlineData("var doc = (ModelDoc2)ctx.Sw.ActiveDoc;\nswitch (doc) { case DDrawingDocEvents_Event drawing: break; }", "DDrawingDocEvents_Event", 2)]
+    [InlineData("object app = ctx.Sw;\nctx.SetResult(app is DSldWorksEvents_Event { } events);", "DSldWorksEvents_Event", 2)]
+    [InlineData("var doc = (ModelDoc2)ctx.Sw.ActiveDoc;\nctx.SetResult(typeof(DPartDocEvents_Event).Name);", "DPartDocEvents_Event", 2)]
+    public void Event_interface_type_tests_and_casts_are_refused(string code, string type, int line)
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        using var script = cache.GetOrCompileScript(code, TestContext.Current.CancellationToken);
+        Assert.False(script.Succeeded);
+        Assert.Equal(ErrorCode.CompileError, script.Error.Code);
+        Assert.Contains(script.Error.Problems, problem => problem.Name == type && problem.Line == line && problem.Description.Contains("#51", StringComparison.Ordinal));
+        Assert.Contains("IAssemblyDoc", script.Error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Document_interfaces_and_coclass_subscriptions_are_allowed()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        using var script = cache.GetOrCompileScript("""
+            var doc = (ModelDoc2)ctx.Sw.ActiveDoc;
+            if (doc is IAssemblyDoc)
+            {
+                var assembly = (AssemblyDoc)doc;
+                AssemblyDoc again = assembly as AssemblyDoc;
+                DAssemblyDocEvents_ModifyNotifyEventHandler modified = () => 0;
+                assembly.ModifyNotify += modified;
+                assembly.ModifyNotify -= modified;
+            }
+            """, TestContext.Current.CancellationToken);
+        Assert.True(script.Succeeded, script.Error?.Message);
+    }
+
     [Fact]
     public void Cancellation_without_a_timer_can_run_synchronously()
     {
