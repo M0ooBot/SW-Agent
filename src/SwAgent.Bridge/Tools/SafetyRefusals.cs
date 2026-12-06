@@ -1,0 +1,146 @@
+using System.Text.Json.Nodes;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
+
+namespace SwAgent.Bridge.Tools;
+
+/// <summary>
+/// The structured refusal fields of SPEC/11 §2.2 item 4. A refusal names its rule in <c>error.ruleId</c> where it is made
+/// (<see cref="WithRule"/>); <see cref="Annotate"/> then adds the fields the mode policy decides, once, on the way to the caller.
+/// </summary>
+internal static class SafetyRefusals
+{
+    /// <summary>The codes whose results carry the refusal fields: preflight (and capability) refusals, verification refusals and unanswered confirmations.</summary>
+    internal static bool IsRefusal(ErrorCode? code) => code is ErrorCode.PreflightFailed or ErrorCode.VerifyFailed or ErrorCode.NotConfirmed;
+
+    /// <summary>
+    /// Names the refusal's rule in <c>error.ruleId</c>, and its <c>error.nextStep</c> when the site knows one. A rule already named
+    /// is kept unless <paramref name="replace"/>; a null rule changes nothing.
+    /// </summary>
+    /// <param name="result">The refusal.</param>
+    /// <param name="ruleId">The classified rule, or null.</param>
+    /// <param name="nextStep">What the agent can do instead, when the site knows it.</param>
+    /// <param name="replace">Whether this rule replaces one the result already names.</param>
+    /// <returns>The result.</returns>
+    internal static ToolResult WithRule(ToolResult result, string? ruleId, string? nextStep = null, bool replace = false)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (ruleId is null || result.Ok || result.ToJson()["error"] is not JsonObject error ||
+            error["ruleId"] is not null && !replace)
+            return result;
+        return result.Edit(body =>
+        {
+            var target = (JsonObject)body["error"]!;
+            target["ruleId"] = ruleId;
+            if (nextStep is not null)
+                target["nextStep"] = nextStep;
+        });
+    }
+
+    /// <summary>
+    /// Adds <c>error.ruleId</c>, <c>ruleClass</c>, <c>overridable</c>, <c>reason</c> (when not overridable) and <c>nextStep</c> (where one
+    /// exists) to a refusal, and sets <c>diagnostic.approvalCouldProceed</c> when the request would proceed in Ask mode. A refusal
+    /// without a registered rule reports <c>unclassified</c>. Idempotent: an annotated result is returned unchanged.
+    /// </summary>
+    /// <param name="result">Any tool result.</param>
+    /// <param name="mode">The mode now in effect; it changes only the wording of a mode-dependent next step.</param>
+    /// <returns>The result.</returns>
+    internal static ToolResult Annotate(ToolResult result, SafetyMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.Ok || !IsRefusal(result.Error))
+            return result;
+        var body = result.ToJson();
+        if (body["error"] is not JsonObject error || error["ruleClass"] is not null)
+            return result;
+        var rule = SafetyRules.Find(error["ruleId"] is JsonValue id && id.TryGetValue<string>(out var text) ? text : null);
+        return result.Edit(edited =>
+        {
+            var target = (JsonObject)edited["error"]!;
+            target["ruleId"] = rule?.Id ?? SafetyRules.Unclassified;
+            target["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified;
+            var overridable = SafetyPolicy.Overridable(rule);
+            target["overridable"] = overridable;
+            if (!overridable)
+                target["reason"] = SafetyPolicy.Reason(rule);
+            if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
+                target["nextStep"] = next;
+            if (edited["diagnostic"] is JsonObject diagnostic)
+            {
+                var already = diagnostic["approvalCouldProceed"] is JsonValue flag && flag.TryGetValue<bool>(out var could) && could;
+                diagnostic["approvalCouldProceed"] = already || SafetyPolicy.ProceedsInAsk(rule);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/> (a known limit reported in
+    /// the variant of <paramref name="route"/>, the export one for an export), or, when the policy allows it, a worker that
+    /// lacks the executor or protection.
+    /// </summary>
+    /// <param name="revision">The attached revision.</param>
+    /// <param name="route">The refused route.</param>
+    /// <param name="policy">The revision-policy row that decides it.</param>
+    /// <param name="serviceOpenStep">Whether the service STEP provenance applies.</param>
+    /// <returns>The rule id.</returns>
+    internal static string CapabilityRule(string? revision, string route, string policy, bool serviceOpenStep = false) =>
+        (StepRevisionQualification.Rows.ContainsKey(policy) ? StepRevisionQualification.RefusalRule(revision, policy, serviceOpenStep) : null) switch
+        {
+            null => SafetyRules.PlumbingWorkerCapability,
+            SafetyRules.ScopeRevisionKnownLimit or SafetyRules.ScopeRevisionKnownLimitExport =>
+                StepRevisionQualification.IsExport(route) || StepRevisionQualification.IsExport(policy)
+                    ? SafetyRules.ScopeRevisionKnownLimitExport : SafetyRules.ScopeRevisionKnownLimit,
+            var rule => rule,
+        };
+
+    /// <summary>
+    /// The next step a rule has wherever it is refused: a verified-only request can resubmit with agent-managed recovery, which
+    /// Ask and Auto authorize and Guarded leaves to the user; a revision refusal points to the agent-v1 route.
+    /// </summary>
+    internal static string? NextStep(SafetyRule? rule, SafetyMode mode) => rule?.Id switch
+    {
+        SafetyRules.ContractVerifiedOnly => mode == SafetyMode.Guarded ? VerifiedOnlyGuarded : VerifiedOnlyRelaxed,
+        SafetyRules.RevisionUnverified => AgentV1Generic,
+        _ => null,
+    };
+
+    internal const string VerifiedOnlyGuarded =
+        "No verified automatic reversal exists for this scope. If the user accepts recovery from a checked copy instead, resubmit " +
+        "with recoveryPolicy \"agent-managed\".";
+
+    internal const string VerifiedOnlyRelaxed =
+        "No verified automatic reversal exists for this scope. The user's safety mode allows recovery from a checked copy: " +
+        "resubmit with recoveryPolicy \"agent-managed\".";
+
+    internal const string AgentV1Generic =
+        "This route is verified-only. Check sw_status.writeCapabilities for the agent-v1 route that does the same job " +
+        "(writeContract \"agent-v1\"); agent-v1 routes run on any revision without a known limit.";
+
+    private const string AgentV1 = "Resubmit as an agent-v1 request, which runs on any revision without a known limit: writeContract \"agent-v1\", " +
+        "recoveryPolicy \"agent-managed\", ";
+
+    /// <summary>The agent-v1 request that does the job of a legacy route refused on this revision (SPEC/11 §1, issue #5).</summary>
+    /// <param name="capability">The refused route or capability.</param>
+    /// <returns>The next step.</returns>
+    internal static string AgentV1Equivalent(string capability) => capability switch
+    {
+        WriteCapabilities.NativeClosedPart or WriteCapabilities.NativeClosedPartBatch or WriteCapabilities.NativePartClosure or
+            WriteCapabilities.ScopedFileScripts or WriteCapabilities.PackagedNativeClosedPart or WriteCapabilities.PackagedNativeUpgrade or
+            WriteCapabilities.PackagedNativeFeature =>
+            AgentV1 + "effects \"modifies-models\" and the closed part as the target.",
+        WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or WriteCapabilities.PackagedStepExport or
+            WriteCapabilities.ClosedStepPreferences or WriteCapabilities.PackageStepDryRun or StepRevisionQualification.ServiceOpenStep =>
+            AgentV1 + "effects \"writes-new-files\", the saved part as the target, an existing outputFolder and params.fileName ending in .step.",
+        LivePartWriteScope.Capability or LivePartWriteScope.LoadedChildCapability or PairedStandaloneScope.Capability =>
+            AgentV1 + "effects \"edits-open-document\" and the open part as the target.",
+        LivePartWriteScope.SaveCapability or OpenPartVersionUpgrade.Capability =>
+            AgentV1 + "effects \"modifies-models\" and the open, active part as the target, for a checked save to its current path.",
+        FirstSaveWriteScope.Capability or FirstSaveWriteScope.OverwriteCapability or FirstSaveWriteScope.ResumeCapability =>
+            AgentV1 + "effects \"writes-new-files\", the untitled part as the target, an existing outputFolder and params.fileName ending in .sldprt.",
+        CreatedPartWriteScope.Capability or CreatedPartWriteScope.OtherTypesCapability or CreatedPartWriteScope.QualifiedAssemblyCapability or
+            CreatedPartWriteScope.QualifiedPartCapability or CreatedPartWriteScope.QualifiedDrawingCapability =>
+            WriteCapabilityStatus.AgentPartCreationNextStep,
+        _ => AgentV1Generic,
+    };
+}

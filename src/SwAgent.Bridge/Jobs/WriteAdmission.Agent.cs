@@ -10,6 +10,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -35,7 +36,7 @@ internal sealed partial class WriteAdmission
     private sealed record CleanupSubmission(JsonElement Original, string PriorChangeId, string[] Artifacts) : Submission(Original);
 
     /// <summary>A route the attached worker cannot run for a capability reason: a known limit, an unverified revision or a missing protection.</summary>
-    private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep);
+    private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep, string RuleId);
 
     /// <summary>Ends the preflight with a capability diagnostic instead of a request-level one.</summary>
     private sealed class AgentCapabilityException(AgentCapabilityRefusal refusal) : ArgumentException(refusal.Reason)
@@ -51,17 +52,18 @@ internal sealed partial class WriteAdmission
     private PreparedWrite PrepareAgentWrite(RunningWrite running, AgentWriteRequest request, JsonObject observed)
     {
         if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode)
-            throw new ArgumentException("Preflight did not provide the complete write plan.");
+            throw Refused("Preflight did not provide the complete write plan.", SafetyRules.PlumbingPlanBinding);
         var plan = AgentWritePlan.Parse(planNode);
         if (!JsonElement.DeepEquals(request.ForPlan().ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)
-            throw new ArgumentException("The observed write plan does not match the submitted request and SolidWorks revision.");
+            throw Refused("The observed write plan does not match the submitted request and SolidWorks revision.", SafetyRules.PlumbingPlanBinding);
         if (request.ExpectedState is { } token &&
             (plan.Evidence["observation"] is not JsonObject observation || ReceiptText(observation, "stateToken") != token))
-            throw new ArgumentException("Preflight did not prove the expected target state. Run sw_query with observeDocument to remeasure before writing.");
+            throw Refused("Preflight did not prove the expected target state. Run sw_query with observeDocument to remeasure before writing.",
+                SafetyRules.ContractExpectedState);
 
         if (request.ActiveConfiguration is { } expected && plan.Document is { } inspected &&
             ReceiptText(inspected, "configuration") != expected)
-            throw new ArgumentException("The live document preflight did not establish the required active configuration.");
+            throw Refused("The live document preflight did not establish the required active configuration.", SafetyRules.ContractActiveConfiguration);
 
         if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan.Route) is { } failedProtection)
             throw new AgentCapabilityException(failedProtection);
@@ -92,17 +94,18 @@ internal sealed partial class WriteAdmission
             _ => false,
         };
         if (!valid)
-            throw new ArgumentException("The worker did not establish the required verified scope and approval policy.");
+            throw Refused("The worker did not establish the required verified scope and approval policy.", SafetyRules.PlumbingPlanBinding);
         if (recovery is not null && plan.RecoveryGuarantee != "backup-restore")
-            throw new ArgumentException("The worker did not plan the verified backup restore this route requires.");
+            throw Refused("The worker did not plan the verified backup restore this route requires.", SafetyRules.PlumbingPlanBinding);
         if (recovery is not null && !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
                 WriteCapabilities.ClosedStepRestore))
             throw new AgentCapabilityException(new(plan.Route, WriteCapabilities.ClosedStepRestore,
                 StepRevisionQualification.DescribeRefusal(running.Revision, WriteCapabilities.ClosedStepRestore,
                     "The required verified backup restore route is unavailable on this attachment."),
-                ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep));
+                ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep,
+                SafetyRefusals.CapabilityRule(running.Revision, plan.Route, StepRevisionQualification.AgentFileRestore)));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
-            throw new ArgumentException("The declared scope has no verified backup restore route.");
+            throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
 
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
@@ -122,11 +125,12 @@ internal sealed partial class WriteAdmission
             ? outputTree?.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, Path.GetFileName(plan.Destination)))
             : null;
         if (plan.Route == AgentWritePlan.FirstSave && outputTree is null)
-            throw new ArgumentException("First save requires the observed output directory state.");
+            throw Refused("First save requires the observed output directory state.", SafetyRules.PlumbingPlanBinding);
         if (firstSaveExisting is not null && (firstSaveExisting.IsDirectory ||
             request.Params["overwrite"] is not JsonValue overwrite || !overwrite.TryGetValue<bool>(out var allowed) || !allowed ||
             firstSaveExisting.Sha256 is null))
-            throw new ArgumentException("Replacing the existing native destination requires an explicit overwrite and its original file hash.");
+            throw Refused("Replacing the existing native destination requires an explicit overwrite and its original file hash.",
+                SafetyRules.FloorOverwriteUndeclared);
         List<WriteApprovalPath> paths = [];
         if (plan.Document is { } document && ReceiptText(document, "title") is { } title)
         {
@@ -291,28 +295,30 @@ internal sealed partial class WriteAdmission
     {
         var revision = snapshot.Connection?.Revision;
         var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
+        const string worker = SafetyRules.PlumbingWorkerCapability;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            return new(route, route, refusal, next);
+            return new(route, route, refusal, next, SafetyRefusals.CapabilityRule(revision, route, route));
         if (route == AgentWritePlan.LiveAssemblyEdit && !WriteCapabilityStatus.Supports(snapshot, route))
             return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the guarded live assembly edit route."), next);
+                "The attached worker lacks the guarded live assembly edit route."), next, worker);
         if (route == AgentWritePlan.FirstSaveSet && !WriteCapabilityStatus.Supports(snapshot, route))
             return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the guarded owned document set first-save route."), next);
+                "The attached worker lacks the guarded owned document set first-save route."), next, worker);
         if (route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
         {
             var missing = new[] { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery }
                 .FirstOrDefault(required => !WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, required));
             if (missing is not null)
                 return new(route, missing, StepRevisionQualification.DescribeRefusal(revision, route,
-                    $"The attached worker lacks the required {missing} protection."), next);
+                    $"The attached worker lacks the required {missing} protection."), next,
+                    SafetyRefusals.CapabilityRule(revision, route, WriteCapabilityStatus.AgentFilePolicy(missing)));
         }
         else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
             return new(route, AgentDocumentTools.Capability, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the scoped document protection."), next);
+                "The attached worker lacks the scoped document protection."), next, worker);
         if (route == AgentWritePlan.CreateAssembly && !WriteCapabilityStatus.Supports(snapshot, AgentWritePlan.CreateAssemblyCapability))
             return new(route, AgentWritePlan.CreateAssemblyCapability, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks isolated assembly creation."), next);
+                "The attached worker lacks isolated assembly creation."), next, worker);
         return null;
     }
 
@@ -334,8 +340,14 @@ internal sealed partial class WriteAdmission
     }
 
     private static ToolResult CapabilityDiagnostic(RunningWrite running, ToolResult result, AgentCapabilityRefusal refusal) =>
-        AddWriteDiagnostic(result, running.Revision, refusal.Route, running.Agent?.Targets ?? [], "capability", refusal.Reason,
-            refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
+        AddWriteDiagnostic(SafetyRefusals.WithRule(result, refusal.RuleId, replace: true), running.Revision, refusal.Route,
+            running.Agent?.Targets ?? [], "capability", refusal.Reason, refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
+
+    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved).
+    private static bool DiscardsUnsaved(RunningWrite running) => Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+
+    // A bridge refusal that carries its classified safety rule (SPEC/11 §2.2): the catch that reports it keeps the type.
+    private static ArgumentException Refused(string message, string ruleId) => SafetyRules.Attach(new ArgumentException(message), ruleId);
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
         snapshot.Attached == instance && snapshot.WorkerGeneration == generation && WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, capability);
@@ -789,12 +801,17 @@ internal sealed partial class WriteAdmission
             _ => ($"Agent-v1 creation supports parts only. No legacy creation capability is available for {kind} documents.",
                 "Check sw_status.writeCapabilities for supported document creation routes."),
         };
-        return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep);
+        return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep,
+            ruleId: kind == "part" && blocker is null ? SafetyRules.RevisionUnverified :
+                SafetyRefusals.CapabilityRule(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, AgentWritePlan.CreatePart),
+            ruleNextStep: kind == "part" && blocker is null ? WriteCapabilityStatus.AgentPartCreationNextStep : null);
     }
 
     internal static ToolResult WriteDiagnostic(string? revision, string route, string[] scope, string kind,
-        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed, string? capability = null) =>
-        AddWriteDiagnostic(ToolResult.Failure(code, reason), revision, route, scope, kind, reason, next, outputFolder, capability);
+        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed, string? capability = null,
+        string? ruleId = null, string? ruleNextStep = null) =>
+        AddWriteDiagnostic(SafetyRefusals.WithRule(ToolResult.Failure(code, reason), ruleId, ruleNextStep), revision, route, scope, kind,
+            reason, next, outputFolder, capability);
 
     internal static ToolResult AddWriteDiagnostic(ToolResult result, string? revision, string route, string[] scope,
         string kind, string reason, string next, string? outputFolder = null, string? capability = null)
