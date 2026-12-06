@@ -176,7 +176,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private async Task StartAsync(CancellationToken cancellationToken)
     {
         await ReconcileAsync(cancellationToken).ConfigureAwait(false);
-        if (!StudyInstall.IsMeasuredExecutable(_executable))
+        if (!StudyInstall.IsSupportedExecutable(_executable))
             throw new StudyFailure(ErrorCode.SwNotRunning, "The installed SolidWorks executable differs from the qualified study build.");
         var desktop = PrivateDesktop.Create();
         var job = new WorkerJob();

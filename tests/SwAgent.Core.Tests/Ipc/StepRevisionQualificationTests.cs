@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using Xunit;
 
 namespace SwAgent.Core.Tests.Ipc;
@@ -28,9 +29,6 @@ public sealed partial class StepRevisionQualificationTests
         [
             WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
         ];
-        string[] withoutStandardRestore = [.. availableOnSp5, WriteCapabilities.ClosedStepPreferences,
-            AgentWritePlan.ClosedEdit, AgentWritePlan.Export, StepRevisionQualification.AgentFileRestore,
-            StepRevisionQualification.AgentFileRecovery];
 
         foreach (var capability in typeof(WriteCapabilities).GetFields())
             Assert.Contains((string)capability.GetRawConstantValue()!, StepRevisionQualification.Rows.Keys);
@@ -45,29 +43,84 @@ public sealed partial class StepRevisionQualificationTests
             Assert.Equal(expectedRevisions, StepRevisionQualification.Describe(null, capability).VerifiedOn);
             Assert.All(policy.Verified, evidence => Assert.StartsWith("https://", evidence.Evidence, StringComparison.Ordinal));
             Assert.Equal(policy.Open, StepRevisionQualification.AllowsCapability("future revision", capability));
-            if (!withoutStandardRestore.Contains(capability))
-            {
-                Assert.Empty(policy.KnownLimits);
-                continue;
-            }
-            var limit = Assert.Single(policy.KnownLimits);
-            Assert.Equal("34.1.1", limit.Revision);
-            Assert.Contains("provenance", limit.Reason, StringComparison.Ordinal);
-            var refusal = StepRevisionQualification.Refusal(limit.Revision, capability);
-            Assert.Contains("2026 SP1.1", refusal, StringComparison.Ordinal);
-            Assert.Contains("34.1.1", refusal, StringComparison.Ordinal);
-            Assert.Contains(capability, refusal, StringComparison.Ordinal);
-            Assert.Contains(limit.Reason, refusal, StringComparison.Ordinal);
-            Assert.Contains(limit.Evidence, refusal, StringComparison.Ordinal);
-            Assert.Contains("Approval cannot", refusal, StringComparison.Ordinal);
-            Assert.Contains("sw_status", refusal, StringComparison.Ordinal);
+            // No failure specific to one revision has been recorded, so no row carries a known limit.
+            Assert.Empty(policy.KnownLimits);
         }
     }
+
+    [Fact]
+    public void Known_limits_carry_a_reason_and_a_link_to_the_recorded_failure() =>
+        Assert.All(StepRevisionQualification.Rows.Values.SelectMany(policy => policy.KnownLimits), limit =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(limit.Reason));
+            Assert.StartsWith("https://github.com/M0ooBot/SW-Agent/blob/main/", limit.Evidence, StringComparison.Ordinal);
+            Assert.NotNull(StepRevisionQualification.Release(limit.Revision));
+        });
+
+    [Theory]
+    // Evidence on one service pack counts for every service pack of that major version.
+    [InlineData("34.0.0", true)]
+    [InlineData("34.1.1", true)]
+    [InlineData("34.4.0", true)]
+    [InlineData("32.0.0", false)]
+    [InlineData("33.3.0", false)]
+    [InlineData("35.0.0", false)]
+    [InlineData("future revision", false)]
+    public void Verified_only_rows_run_on_every_service_pack_of_a_verified_major(string revision, bool allowed)
+    {
+        // NativeClosedPart has 2026 SP0 evidence only.
+        Assert.Equal(allowed, StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.NativeClosedPart));
+        Assert.Equal(allowed ? "verified" : "unavailable",
+            StepRevisionQualification.Describe(revision, WriteCapabilities.NativeClosedPart).State);
+        Assert.Equal(["34.0.0"], StepRevisionQualification.Describe(revision, WriteCapabilities.NativeClosedPart).VerifiedOn);
+    }
+
+    [Theory]
+    [InlineData("32.0.0", "verified")]
+    [InlineData("32.5.0", "verified")]
+    [InlineData("34.2.0", "verified")]
+    [InlineData("33.3.0", "unverified-revision")]
+    [InlineData("future revision", "unverified-revision")]
+    public void Open_rows_disclose_unverified_use_only_for_a_major_without_evidence(string revision, string state) =>
+        Assert.Equal(state, StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStep).State);
+
+    [Fact]
+    public void A_demonstrated_limit_refuses_only_its_exact_revision_with_its_evidence()
+    {
+        const string evidence = "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/example.md#failure";
+        var policy = new RevisionPolicy(false, [new("34.0.0", "https://example.invalid/evidence", [])],
+            [new("34.3.0", "The STEP writer drops the solid on this revision.", evidence)]);
+
+        Assert.Null(policy.Refusal("34.0.0", "route"));
+        Assert.Null(policy.Refusal("34.1.1", "route"));
+        Assert.Equal("verified", policy.State("34.1.1", "route"));
+        var refusal = policy.Refusal("34.3.0", "route");
+        Assert.Contains("2026 SP3", refusal, StringComparison.Ordinal);
+        Assert.Contains("34.3.0", refusal, StringComparison.Ordinal);
+        Assert.Contains("route", refusal, StringComparison.Ordinal);
+        Assert.Contains("The STEP writer drops the solid on this revision.", refusal, StringComparison.Ordinal);
+        Assert.Contains(evidence, refusal, StringComparison.Ordinal);
+        Assert.Contains("Approval cannot", refusal, StringComparison.Ordinal);
+        Assert.Contains("sw_status", refusal, StringComparison.Ordinal);
+        Assert.Equal("unavailable", policy.State("34.3.0", "route"));
+        Assert.Equal("unavailable", (policy with { Open = true }).State("34.3.0", "route"));
+    }
+
+    [Theory]
+    [InlineData("32.5.0", 32)]
+    [InlineData("34.1.1", 34)]
+    [InlineData("34.0", null)]
+    [InlineData("34.0.0.11", null)]
+    [InlineData("29.0.0", null)]
+    [InlineData(null, null)]
+    public void Majors_are_read_from_complete_api_revisions(string? revision, int? major) =>
+        Assert.Equal(major, StepRevisionQualification.Major(revision));
 
     [Theory]
     [InlineData("32.5.0", "verified")]
     [InlineData("34.1.1", "verified")]
-    [InlineData("34.0.0", "unverified-revision")]
+    [InlineData("34.0.0", "verified")]
+    [InlineData("33.3.0", "unverified-revision")]
     [InlineData("future revision", "unverified-revision")]
     [InlineData(null, "unavailable")]
     public void Open_live_assembly_edit_discloses_verified_revisions_and_requires_an_attachment(string? revision, string state)
@@ -85,13 +138,13 @@ public sealed partial class StepRevisionQualificationTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("32.5.0")]
-    [InlineData("34.0.0")]
-    [InlineData("future revision")]
-    public void Study_capture_recovery_requires_only_durable_file_evidence(string? revision)
+    [InlineData(null, false)]
+    [InlineData("32.5.0", false)]
+    [InlineData("34.0.0", true)]
+    [InlineData("future revision", false)]
+    public void Study_capture_recovery_requires_only_durable_file_evidence(string? revision, bool capture)
     {
-        Assert.False(StepRevisionQualification.AllowsCapability(revision, StudyCaptureActRequest.Capability));
+        Assert.Equal(capture, StepRevisionQualification.AllowsCapability(revision, StudyCaptureActRequest.Capability));
         Assert.True(StepRevisionQualification.AllowsCapability(revision, StudyCaptureRecoveryRequest.Capability));
         Assert.Equal("revision-independent", StepRevisionQualification.Describe(revision, StudyCaptureRecoveryRequest.Capability).State);
     }
@@ -118,35 +171,38 @@ public sealed partial class StepRevisionQualificationTests
     }
 
     [Theory]
-    [InlineData("34.1.1", AgentWritePlan.Export, true)]
-    [InlineData("34.1.1", AgentWritePlan.ClosedEdit, true)]
-    [InlineData("34.1.1", WriteCapabilities.ClosedStep, true)]
-    [InlineData("34.1.1", StepRevisionQualification.AgentFileRestore, true)]
-    [InlineData("34.1.1", AgentWritePlan.LiveSave, false)]
-    [InlineData("34.1.1", WriteCapabilities.NativeClosedPart, false)]
-    [InlineData("34.0.0", AgentWritePlan.Export, false)]
-    [InlineData("32.5.0", WriteCapabilities.ClosedStep, false)]
-    [InlineData("33.3.0", AgentWritePlan.ClosedEdit, false)]
-    public void Known_limits_are_found_by_revision_and_route(string revision, string capability, bool limited)
+    [InlineData("34.1.1", AgentWritePlan.Export)]
+    [InlineData("34.1.1", AgentWritePlan.ClosedEdit)]
+    [InlineData("34.1.1", WriteCapabilities.ClosedStep)]
+    [InlineData("34.1.1", StepRevisionQualification.AgentFileRestore)]
+    [InlineData("34.0.0", AgentWritePlan.Export)]
+    [InlineData("32.5.0", WriteCapabilities.ClosedStep)]
+    [InlineData("33.3.0", AgentWritePlan.ClosedEdit)]
+    public void No_closed_route_has_a_known_limit(string revision, string capability)
     {
-        var limit = StepRevisionQualification.KnownLimit(revision, capability);
-        Assert.Equal(limited, limit is not null);
-        if (limit is null)
-            return;
-        Assert.Equal(revision, limit.Revision);
-        Assert.Contains("service STEP provenance", limit.Reason, StringComparison.Ordinal);
-        Assert.Contains(limit.Reason, StepRevisionQualification.Refusal(revision, capability), StringComparison.Ordinal);
+        Assert.Null(StepRevisionQualification.KnownLimit(revision, capability));
+        Assert.Null(StepRevisionQualification.Refusal(revision, capability));
     }
 
-    [Fact]
-    public void The_service_open_step_route_has_no_sp11_limit() =>
-        Assert.Null(StepRevisionQualification.KnownLimit("34.1.1", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+    [Theory]
+    [InlineData("34.0.0", true)]
+    [InlineData("34.1.1", true)]
+    [InlineData("32.5.0", false)]
+    public void The_service_open_step_route_and_its_restore_follow_the_2026_evidence(string revision, bool allowed)
+    {
+        var provenance = new ServiceOpenStepProvenance(JobId.New(), revision);
+        Assert.Equal(allowed, StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.Equal(allowed, StepRevisionQualification.RestoreRefusal(revision, WriteCapabilities.ClosedStepRestore, provenance) is null);
+        Assert.Contains("different revision",
+            StepRevisionQualification.RestoreRefusal("34.2.0", WriteCapabilities.ClosedStepRestore, provenance), StringComparison.Ordinal);
+        Assert.Null(StepRevisionQualification.RestoreRefusal(revision, WriteCapabilities.ClosedStepRestore, null));
+    }
 
     [Theory]
     [InlineData("32.5.0", true)]
     [InlineData("33.3.0", true)]
     [InlineData("34.0.0", true)]
-    [InlineData("34.1.1", false)]
+    [InlineData("34.1.1", true)]
     public void Closed_step_admission_and_act_agree(string revision, bool allowed)
     {
         var plan = new ClosedStepPlan(new(123, DateTimeOffset.UnixEpoch), ClosedStepPlan.SupportedCode,
@@ -173,15 +229,11 @@ public sealed partial class StepRevisionQualificationTests
             Assert.DoesNotContain(text, line => line.Contains("StudyInstall.QualifiedRevision", StringComparison.Ordinal));
             foreach (var line in text.Where(line => RevisionLiteral().IsMatch(line)))
             {
-                // These literals identify saved service provenance, or reconstruct a historically qualified probe.
+                // These literals reconstruct the provenance of historical untyped SP1.1 probe approvals.
                 var allowed = Path.GetFileName(path) switch
                 {
-                    "ServiceOpenStepProvenance.cs" => line.Contains("Revision is not", StringComparison.Ordinal),
-                    "WriteAdmission.cs" => line.Contains("ServiceOpenStep?.Revision", StringComparison.Ordinal) ||
-                        line.Contains("revision.GetString()", StringComparison.Ordinal) ||
-                        line.Contains("ServiceOpenStep = new(job,", StringComparison.Ordinal) ||
-                        line.Contains("new ServiceOpenStepProvenance(owner,", StringComparison.Ordinal) ||
-                        line.Contains("qualified.Revision ==", StringComparison.Ordinal),
+                    "WriteAdmission.cs" => line.Contains("ServiceOpenStep = new(job,", StringComparison.Ordinal) ||
+                        line.Contains("new ServiceOpenStepProvenance(owner,", StringComparison.Ordinal),
                     _ => false,
                 };
                 Assert.True(allowed, $"{Path.GetRelativePath(source, path)}: {line.Trim()}");

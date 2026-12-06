@@ -145,10 +145,12 @@ public sealed class ServiceClientPipeTests
     }
 
     [Theory]
+    [InlineData("32.5.0")]
+    [InlineData("33.3.0")]
     [InlineData("34.0.0")]
     [InlineData("34.1.2")]
     [InlineData("34.1.1")]
-    public async Task Capture_refuses_other_revisions_and_unqualified_native_shapes_before_approval(string revision)
+    public async Task Capture_refuses_other_majors_and_unqualified_native_shapes_before_approval(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -169,7 +171,8 @@ public sealed class ServiceClientPipeTests
         Assert.False(presenter.Shown.Task.IsCompleted);
         Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
             line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
-        if (revision != "34.1.1")
+        // The 2026 SP1.1 evidence covers every 2026 service pack; other majors are refused at admission.
+        if (StepRevisionQualification.Major(revision) != 34)
         {
             Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
             Assert.Contains("not yet verified", outcome.GetProperty("error").GetProperty("message").GetString());
