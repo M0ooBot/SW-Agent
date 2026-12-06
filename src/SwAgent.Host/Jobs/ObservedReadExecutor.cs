@@ -6,6 +6,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 

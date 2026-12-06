@@ -3,6 +3,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Verification;
