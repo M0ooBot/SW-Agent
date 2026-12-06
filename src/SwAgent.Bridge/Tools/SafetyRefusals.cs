@@ -136,8 +136,8 @@ internal static class SafetyRefusals
         "cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto.";
 
     internal const string ObservedReadAuto =
-        "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": it skips the dependency walk and reports " +
-        "what changed as findings.";
+        "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": instead of verifying the read it compares " +
+        "the open documents before and after, and reports what changed as findings.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

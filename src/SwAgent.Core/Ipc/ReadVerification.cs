@@ -7,8 +7,10 @@ public enum ReadVerification
     Verified,
 
     /// <summary>
-    /// An observed read: no dependency walk, no document events, no disk observation; before-and-after snapshots of the open
-    /// documents, with differences as findings. Only a mode that lets <c>mode.observed-read</c> through runs it.
+    /// An observed read: no verified read scope (<c>ReadScope</c>), no document events, no disk observation; before-and-after
+    /// snapshots of the open documents, with differences as findings. A closed target's hidden open still lists its dependencies
+    /// (to keep what is already loaded and refuse lightweight ones), and <c>auto</c> looks at visible assemblies' components to
+    /// decide. Only a mode that lets <c>mode.observed-read</c> through runs it.
     /// </summary>
     Observed,
 
