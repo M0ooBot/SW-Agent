@@ -10,6 +10,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -35,7 +36,7 @@ internal sealed partial class WriteAdmission
     private sealed record CleanupSubmission(JsonElement Original, string PriorChangeId, string[] Artifacts) : Submission(Original);
 
     /// <summary>A route the attached worker cannot run for a capability reason: a known limit, an unverified revision or a missing protection.</summary>
-    private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep);
+    private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep, string RuleId);
 
     /// <summary>Ends the preflight with a capability diagnostic instead of a request-level one.</summary>
     private sealed class AgentCapabilityException(AgentCapabilityRefusal refusal) : ArgumentException(refusal.Reason)
@@ -51,20 +52,27 @@ internal sealed partial class WriteAdmission
     private PreparedWrite PrepareAgentWrite(RunningWrite running, AgentWriteRequest request, JsonObject observed)
     {
         if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode)
-            throw new ArgumentException("Preflight did not provide the complete write plan.");
+            throw Refused("Preflight did not provide the complete write plan.", SafetyRules.PlumbingPlanBinding);
         var plan = AgentWritePlan.Parse(planNode);
         if (!JsonElement.DeepEquals(request.ForPlan().ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)
-            throw new ArgumentException("The observed write plan does not match the submitted request and SolidWorks revision.");
+            throw Refused("The observed write plan does not match the submitted request and SolidWorks revision.", SafetyRules.PlumbingPlanBinding);
         if (request.ExpectedState is { } token &&
             (plan.Evidence["observation"] is not JsonObject observation || ReceiptText(observation, "stateToken") != token))
-            throw new ArgumentException("Preflight did not prove the expected target state. Run sw_query with observeDocument to remeasure before writing.");
+            throw Refused("Preflight did not prove the expected target state. Run sw_query with observeDocument to remeasure before writing.",
+                SafetyRules.ContractExpectedState);
 
         if (request.ActiveConfiguration is { } expected && plan.Document is { } inspected &&
             ReceiptText(inspected, "configuration") != expected)
-            throw new ArgumentException("The live document preflight did not establish the required active configuration.");
+            throw Refused("The live document preflight did not establish the required active configuration.", SafetyRules.ContractActiveConfiguration);
 
         if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan.Route) is { } failedProtection)
             throw new AgentCapabilityException(failedProtection);
+        // SPEC/11 §2.3, §5.2: the plan's waivers must be ones the request's waivable set allows (none in Guarded). Ask cannot ask
+        // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
+        if (!plan.HasValidWaivers())
+            throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
+        var admitted = changes.Find(running.Id);
+        var mode = admitted?.FrozenMode ?? SafetyMode.Guarded;
         var recovery = plan.Recovery(running.Id);
         var discardRisk = Flag(plan.Document, "dirty") && Flag(request.Params, "discardUnsaved");
         var valid = plan.Route switch
@@ -88,25 +96,43 @@ internal sealed partial class WriteAdmission
             AgentWritePlan.FirstSaveSet => AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params) &&
                 plan.RequiresApproval && plan.Destination is null && plan.Source is null &&
                 plan.RecoveryGuarantee == "manual-checked-copy",
+            AgentWritePlan.Export when IsExportBatch(plan) => request.Effect == "writes-new-files" && plan.RequiresApproval &&
+                recovery is null && plan.Source is null && plan.Destination is null && plan.Document is null &&
+                plan.Waives(SafetyRules.ScopeExportBatch) && StepExportBatch.IsRequested(request.Effect, request.Params),
             AgentWritePlan.Export => request.Effect == "writes-new-files" && plan.RequiresApproval && recovery is not null,
             _ => false,
         };
         if (!valid)
-            throw new ArgumentException("The worker did not establish the required verified scope and approval policy.");
+            throw Refused("The worker did not establish the required verified scope and approval policy.", SafetyRules.PlumbingPlanBinding);
         if (recovery is not null && plan.RecoveryGuarantee != "backup-restore")
-            throw new ArgumentException("The worker did not plan the verified backup restore this route requires.");
+            throw Refused("The worker did not plan the verified backup restore this route requires.", SafetyRules.PlumbingPlanBinding);
         if (recovery is not null && !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
                 WriteCapabilities.ClosedStepRestore))
             throw new AgentCapabilityException(new(plan.Route, WriteCapabilities.ClosedStepRestore,
                 StepRevisionQualification.DescribeRefusal(running.Revision, WriteCapabilities.ClosedStepRestore,
                     "The required verified backup restore route is unavailable on this attachment."),
-                ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep));
+                WriteCapabilityStatus.CapabilityNextStep,
+                SafetyRefusals.CapabilityRule(running.Revision, StepRevisionQualification.AgentFileRestore)));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
-            throw new ArgumentException("The declared scope has no verified backup restore route.");
+            throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
+        // Contract and plan checks come first: a request Ask would refuse for its waivers must not hide a contract refusal.
+        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
+            throw new AskWaiverException(waived);
 
+        if (plan.Waivers is { Length: > 0 } granted)
+        {
+            // A waiver carried up front with priorChangeId was found by the earlier change's act (SPEC/11 §2.3 item 4).
+            var carriedFrom = admitted is null ? null : ChangeHistory.CarriedFrom(admitted);
+            changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. granted.Select(waiver =>
+                carriedFrom is not null && IsCarried(waiver, request.CarriedWaivers)
+                    ? ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto, carriedFrom)
+                    : ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+        }
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
-        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan, request.Extension);
+        // SPEC/11 §2.3 item 4: Auto lets the act waive a rule it meets that preflight could not probe; Ask stops before the first write.
+        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan, request.Extension,
+            ActWaivable: mode == SafetyMode.Auto ? request.Waivable : null);
         var payload = act.ToPayload();
         running.AgentPlan = plan;
         if (!plan.RequiresApproval)
@@ -114,6 +140,8 @@ internal sealed partial class WriteAdmission
 
         if (plan.Route == AgentWritePlan.FirstSaveSet)
             return PrepareFirstSaveSet(running, plan, payload, nonce, hash);
+        if (IsExportBatch(plan))
+            return PrepareExportBatch(running, request, plan, payload, nonce, hash);
 
         var files = plan.Evidence["files"] is { } fileEvidence ? ClosedStepInputs.Read(fileEvidence) : null;
         var outputTree = files?.OutputTree ?? plan.Evidence["outputTree"]?.Deserialize<WriteOutputEntry[]>(JsonSerializerOptions.Web);
@@ -122,11 +150,12 @@ internal sealed partial class WriteAdmission
             ? outputTree?.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, Path.GetFileName(plan.Destination)))
             : null;
         if (plan.Route == AgentWritePlan.FirstSave && outputTree is null)
-            throw new ArgumentException("First save requires the observed output directory state.");
+            throw Refused("First save requires the observed output directory state.", SafetyRules.PlumbingPlanBinding);
         if (firstSaveExisting is not null && (firstSaveExisting.IsDirectory ||
             request.Params["overwrite"] is not JsonValue overwrite || !overwrite.TryGetValue<bool>(out var allowed) || !allowed ||
             firstSaveExisting.Sha256 is null))
-            throw new ArgumentException("Replacing the existing native destination requires an explicit overwrite and its original file hash.");
+            throw Refused("Replacing the existing native destination requires an explicit overwrite and its original file hash.",
+                SafetyRules.FloorOverwriteUndeclared);
         List<WriteApprovalPath> paths = [];
         if (plan.Document is { } document && ReceiptText(document, "title") is { } title)
         {
@@ -162,7 +191,10 @@ internal sealed partial class WriteAdmission
             ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
         var configuration = request.ActiveConfiguration is { } name ? $" Active configuration must be {name}." : "";
         var precondition = request.ExpectedState is null ? "" : " The observed document state must still match at execution.";
-        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}", action,
+        var skipped = plan.Waivers is { Length: > 0 } recorded
+            ? " Checks skipped under Auto: " + string.Join(" ", recorded.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
+            : "";
+        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}{skipped}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
             request.Extension is null ? request.Code : null, paths, outputFolder, hash);
         if (request.Extension is { } extension)
@@ -182,19 +214,21 @@ internal sealed partial class WriteAdmission
         }
     }
 
-    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, int? ownedBudget)
+    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, long? ownedBudget)
     {
         var computeMs = ownedBudget ?? (pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs);
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
-    internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
-        int? timeoutMinutes, int? ownedBudget)
+    internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStep,
+        int? timeoutMinutes, long? ownedBudget)
     {
         // Study capture retains its 120 s. Live assembly edit cleanup has no Track capture
-        // and retains its 60 s deadline (measured 24 s before deletion was permitted).
+        // and retains its 60 s deadline (measured 24 s before deletion was permitted). The service open-part
+        // export copies the live part natively before its STEP SaveAs: a 28.5 s replacement once reached
+        // verification just before the generic 30 s deadline stopped the worker (docs/spikes/phaseE-service-step.md).
         var computeMs = ownedBudget ?? (capture ? 120_000
-            : cleanup is not null || serviceOpenStepSp11 ? 60_000
+            : cleanup is not null || serviceOpenStep ? 60_000
             : timeoutMinutes is { } timeout ? checked(timeout * 60_000)
             : ToolDispatcher.ReadToolDeadlines.ComputeMs);
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
@@ -230,6 +264,12 @@ internal sealed partial class WriteAdmission
 #if DEBUG
         if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
             review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
+        else if (plan is { AdditionalArtifacts.Length: 3, RetainedArtifacts: null } &&
+            plan.OrderedArtifacts().All(item => item.Document.Type == 1) &&
+            Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_R3_HEAVY") ?? "", out var fixture) &&
+            fixture.Pid == running.Instance.Pid && fixture.Start == running.Instance.Start)
+            review = review with { TestCreatedDocument = new("part", request.PriorChangeId,
+                string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
 #endif
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);
@@ -238,6 +278,30 @@ internal sealed partial class WriteAdmission
     private ToolResult FinishNegotiatedWrite(RunningWrite running, ChangeRecord durable, ToolResult result)
     {
         var receipt = result.ToJson();
+        // SPEC/11 §2.3 item 4: in Ask, the act met a waivable rule before its first write and stopped. Nothing changed; the change
+        // was not confirmed, and a resubmission with priorChangeId carries the waiver up front.
+        if (result.Error == ErrorCode.NotConfirmed && running.Agent is not null && receipt[SafetyRefusals.WaiversField] is JsonArray { Count: > 0 } &&
+            durable.FrozenMode == SafetyMode.Ask && durable.Stage is ChangeStage.Backup or ChangeStage.Preflight or ChangeStage.Confirming)
+            return FinishScopedAct(running, durable.Stage, result
+                .WithField("reason", JsonValue.Create(WaiverFoundAtAct)!)
+                .Edit(body => body["error"]!["nextStep"] = $"Nothing was changed. Resubmit the same request with priorChangeId \"{running.Id}\" " +
+                    "to carry the waiver into the preflight, where the user's mode reviews it up front."), outcome: "not_confirmed");
+        // Act waivers (SPEC/11 §2.3 item 4): only Auto's act waivable set lets the act record one, for a rule its request allows. They
+        // are recorded on every outcome: a success reports them as actWaivers, a failure after them in its waivers field.
+        if ((result.Ok ? receipt["actWaivers"] : running.Agent is not null ? receipt[SafetyRefusals.WaiversField] : null) is { } actWaivers)
+        {
+            var reported = actWaivers.Deserialize<SafetyWaiver[]>(JsonSerializerOptions.Web);
+            if (reported is not { Length: > 0 and <= SafetyWaiver.MaxCount } || durable.FrozenMode != SafetyMode.Auto ||
+                reported.Any(waiver => waiver is null || !waiver.IsValid() || !SafetyWaivers.Allows(running.Agent?.Waivable, waiver.RuleId)))
+            {
+                if (result.Ok)
+                    result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker reported act waivers the change's safety mode does not allow.")
+                        .WithField("observation", receipt);
+            }
+            else
+                durable = changes.RecordWaivers(running.Id, durable.Stage,
+                    [.. reported.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto))]);
+        }
         if (result.Ok && (durable.Stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
             ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
             running.AgentPlan is { } plan && ReceiptText(receipt, "recoveryGuarantee") != plan.RecoveryGuarantee ||
@@ -253,7 +317,22 @@ internal sealed partial class WriteAdmission
         if (running.AgentPlan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
             return FinishFirstSaveSet(running, durable.Stage, result, saveSet, receipt);
 
-        var filePlan = running.AgentPlan is { } planned && planned.Recovery(running.Id) is not null ? planned : null;
+        // SPEC/11 §6.3 item 5: a batch reports a result per target; a target that failed leaves the change partial, not failed.
+        if (result.Ok && running.AgentPlan is { } exportBatch && IsExportBatch(exportBatch))
+        {
+            var planned = exportBatch.Evidence["batch"]!["targets"]!.AsArray().OfType<JsonObject>().ToArray();
+            var folder = ReceiptText(exportBatch.Evidence["batch"]!.AsObject(), "outputFolder")!;
+            if (receipt["targets"] is not JsonArray reported || reported.Count != planned.Length ||
+                reported.Zip(planned).Any(pair => pair.First is not JsonObject item ||
+                    !PathIdentity.Comparer.Equals(ReceiptText(item, "destination"), Path.Combine(folder, ReceiptText(pair.Second, "fileName") ?? "")) ||
+                    ReceiptText(item, "outcome") is not ("exported" or "unverified" or "failed") ||
+                    ReceiptText(item, "outcome") == "exported" && !IsSha256(ReceiptText(item, "sha256"))))
+                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not report a verified result for each target of the batch.")
+                    .WithField("observation", receipt);
+            else if (reported.Any(item => ReceiptText((JsonObject)item!, "outcome") != "exported"))
+                return FinishScopedAct(running, durable.Stage, result.WithField("partial", JsonValue.Create(true)!), outcome: "partial");
+        }
+        var filePlan = running.AgentPlan is { } recoverable && recoverable.Recovery(running.Id) is not null ? recoverable : null;
         if (durable.Stage == ChangeStage.Acting && filePlan is not null)
             return changes.Advance(running.Id, durable.Stage, ChangeStage.NeedsRecovery, interruption: result).ToResult();
 
@@ -290,35 +369,33 @@ internal sealed partial class WriteAdmission
     private static AgentCapabilityRefusal? AgentProtectionFailure(SupervisorSnapshot snapshot, string route)
     {
         var revision = snapshot.Connection?.Revision;
-        var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
+        var next = WriteCapabilityStatus.CapabilityNextStep;
+        const string worker = SafetyRules.PlumbingWorkerCapability;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            return new(route, route, refusal, next);
+            return new(route, route, refusal, next, SafetyRefusals.CapabilityRule(revision, route));
         if (route == AgentWritePlan.LiveAssemblyEdit && !WriteCapabilityStatus.Supports(snapshot, route))
             return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the guarded live assembly edit route."), next);
+                "The attached worker lacks the guarded live assembly edit route."), next, worker);
         if (route == AgentWritePlan.FirstSaveSet && !WriteCapabilityStatus.Supports(snapshot, route))
             return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the guarded owned document set first-save route."), next);
+                "The attached worker lacks the guarded owned document set first-save route."), next, worker);
         if (route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
         {
             var missing = new[] { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery }
                 .FirstOrDefault(required => !WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, required));
             if (missing is not null)
                 return new(route, missing, StepRevisionQualification.DescribeRefusal(revision, route,
-                    $"The attached worker lacks the required {missing} protection."), next);
+                    $"The attached worker lacks the required {missing} protection."), next,
+                    SafetyRefusals.CapabilityRule(revision, WriteCapabilityStatus.AgentFilePolicy(missing)));
         }
         else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
             return new(route, AgentDocumentTools.Capability, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks the scoped document protection."), next);
+                "The attached worker lacks the scoped document protection."), next, worker);
         if (route == AgentWritePlan.CreateAssembly && !WriteCapabilityStatus.Supports(snapshot, AgentWritePlan.CreateAssemblyCapability))
             return new(route, AgentWritePlan.CreateAssemblyCapability, StepRevisionQualification.DescribeRefusal(revision, route,
-                "The attached worker lacks isolated assembly creation."), next);
+                "The attached worker lacks isolated assembly creation."), next, worker);
         return null;
     }
-
-    // The supported alternative when a known limit refuses a closed-file route on this attachment.
-    private static string? ClosedRouteNextStep(SupervisorSnapshot snapshot, string route) =>
-        route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export ? WriteCapabilityStatus.ClosedLimit(snapshot, route)?.NextStep : null;
 
     // The worker refuses a route its revision policy or protections exclude before it inspects any file (AgentWritePreflight
     // RequireRevision). Classify that answer from the same table, so it reads as a capability refusal, not a request error.
@@ -334,8 +411,146 @@ internal sealed partial class WriteAdmission
     }
 
     private static ToolResult CapabilityDiagnostic(RunningWrite running, ToolResult result, AgentCapabilityRefusal refusal) =>
-        AddWriteDiagnostic(result, running.Revision, refusal.Route, running.Agent?.Targets ?? [], "capability", refusal.Reason,
-            refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
+        AddWriteDiagnostic(SafetyRefusals.WithRule(result, refusal.RuleId, replace: true), running.Revision, refusal.Route,
+            running.Agent?.Targets ?? [], "capability", refusal.Reason, refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
+
+    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved): an agent edit with
+    // params.discardUnsaved, or a restore that reverts a document with unsaved changes (§6.2 item 4).
+    private static bool DiscardsUnsaved(RunningWrite running) => running.RevertsUnsaved || Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+
+    // SPEC/11 §6.2: Auto skips a tray confirmation; floor-ask confirmations are shown in every mode. A service or extension change was
+    // frozen Guarded at admission (SafetyModePolicy.Effective), so it keeps its approvals.
+    private static bool SkipsApproval(RunningWrite running) => !DiscardsUnsaved(running) &&
+        SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ApprovalWriteConfirmation), running.Mode) == SafetyDecision.Skip;
+
+    private static ChangeRequestBinding? RequestBinding(Submission request) => request switch
+    {
+        AgentSubmission agent => agent.Binding,
+        UnrestrictedSubmission unrestricted => unrestricted.Binding,
+        _ => null,
+    };
+
+    // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
+    private static bool IsExportBatch(AgentWritePlan plan) =>
+        plan.Route == AgentWritePlan.Export && plan.Evidence["batch"] is JsonObject && plan.RecoveryGuarantee == "none";
+
+    // One review for the whole batch: every source and the new STEP file it writes, and the waivers Auto records.
+    private PreparedWrite PrepareExportBatch(RunningWrite running, AgentWriteRequest request, AgentWritePlan plan, JsonElement payload,
+        Guid nonce, string hash)
+    {
+        var batch = plan.Evidence["batch"]!.AsObject();
+        var folder = ReceiptText(batch, "outputFolder") ?? throw Refused("The batch plan has no output folder.", SafetyRules.PlumbingPlanBinding);
+        if (batch["targets"] is not JsonArray targets || targets.Count != request.Targets.Length)
+            throw Refused("The batch plan does not cover every target.", SafetyRules.PlumbingPlanBinding);
+        List<WriteApprovalPath> paths = [];
+        foreach (var item in targets.OfType<JsonObject>())
+        {
+            var files = item["files"] is { } evidence ? ClosedStepInputs.Read(evidence) : null;
+            if (files is null || ReceiptText(item, "fileName") is not { } leaf || !PathIdentity.Comparer.Equals(files.OutputFolder, folder) ||
+                files.ExistingOutput is not null)
+                throw Refused("The batch plan's target evidence is incomplete.", SafetyRules.PlumbingPlanBinding);
+            paths.Add(new("Source", files.Source, files.SourceState.Sha256));
+            paths.Add(new("Write destination", Path.Combine(folder, leaf), null));
+        }
+        var skipped = " Checks skipped under Auto: " + string.Join(" ", plan.Waivers!.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
+        var display = Approval(running, request.Effect,
+            $"{request.Purpose} Export {targets.Count} parts to new STEP files. Nothing is undone automatically; the result lists each new file to remove by hand.{skipped}", "Export",
+            folder, request.Code, paths, folder, hash);
+        return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
+    }
+
+    // A bridge refusal that carries its classified safety rule (SPEC/11 §2.2): the catch that reports it keeps the type.
+    private static ArgumentException Refused(string message, string ruleId) => SafetyRules.Attach(new ArgumentException(message), ruleId);
+
+    /// <summary>The reason of a change whose act stopped before its first write on a waivable rule (SPEC/11 §2.3 item 4).</summary>
+    internal const string WaiverFoundAtAct = "waiver-found-at-act";
+
+    /// <summary>
+    /// The next step of a waivable refusal in Ask until the tray's override review exists (SPEC/11 S5): Ask cannot ask yet, so the
+    /// change is refused, and the result lists every waiver it would need.
+    /// </summary>
+    internal const string AskReviewLater =
+        "The user's safety mode is Ask. Approving these waivers in the SW-Agent tray comes in a later update; until then, report the " +
+        "ruleId and the listed waivers to the user and ask whether they want to switch to Auto, which records the waivers and runs the change.";
+
+    // A preflight that found waivers in Ask, which cannot ask yet: refused with the first waiver's rule (overridable) and every waiver.
+    private sealed class AskWaiverException(SafetyWaiver[] waivers) : ArgumentException(
+        $"This change needs {waivers.Length} safety waiver{(waivers.Length == 1 ? "" : "s")} that the user's mode asks about: " +
+        string.Join(", ", waivers.Select(waiver => waiver.RuleId)) + ". The waivers field lists each one.")
+    {
+        public SafetyWaiver[] Waivers { get; } = waivers;
+
+        public ToolResult ToResult() =>
+            SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, Message), Waivers[0].RuleId, AskReviewLater)
+                .WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(Waivers));
+    }
+
+    /// <summary>How long after it stopped an earlier change's act waivers can be carried with priorChangeId (SPEC/11 §2.3 item 4).</summary>
+    internal static readonly TimeSpan CarryWindow = TimeSpan.FromMinutes(30);
+
+    private readonly HashSet<string> _carriedPriors = new(StringComparer.Ordinal);
+
+    // SPEC/11 §2.3 item 4: the act waivers of an earlier change of this session that stopped before its first write, which a
+    // resubmission with priorChangeId carries into its preflight. The resubmission must bind the same arguments (code, targets,
+    // effect, params, output folder, new document and configuration), within CarryWindow, and each stop is carried once. Returns
+    // null with the reason otherwise.
+    private SafetyWaiver[]? CarriedActWaivers(string priorChangeId, AgentSession session, AgentWriteRequest current, out string refusal)
+    {
+        refusal = $"priorChangeId must name a change of this session that stopped before its first write with reason {WaiverFoundAtAct}.";
+        if (changes.Find(priorChangeId) is not { Stage: ChangeStage.Done, Outcome: "not_confirmed", Report: { } report } prior ||
+            prior.Owner.SessionId != session.SessionId || ReceiptText(report, "reason") != WaiverFoundAtAct ||
+            report[SafetyRefusals.WaiversField] is not JsonArray { Count: > 0 } listed)
+            return null;
+        if (time.GetUtcNow() - prior.Stages[^1].At > CarryWindow)
+        {
+            refusal = $"Change {priorChangeId} stopped more than {CarryWindow.TotalMinutes:0} minutes ago. Submit the request again without priorChangeId.";
+            return null;
+        }
+        if (!prior.Request.TryGetProperty("scope", out var scope) || !SameBoundArguments(scope, current))
+        {
+            refusal = $"A resubmission with priorChangeId must repeat change {priorChangeId}'s code, targets, effects, params and output folder exactly.";
+            return null;
+        }
+        lock (_carriedPriors)
+        {
+            if (_carriedPriors.Contains(priorChangeId) || changes.WasCarried(priorChangeId))
+            {
+                refusal = $"Change {priorChangeId}'s waivers were already carried by another request; each stop is carried once.";
+                return null;
+            }
+            _carriedPriors.Add(priorChangeId);
+        }
+        var waivers = new List<SafetyWaiver>();
+        foreach (var item in listed)
+        {
+            if (item is not JsonObject waiver || ReceiptText(waiver, "ruleId") is not { } rule || ReceiptText(waiver, "message") is not { } message ||
+                waiver["targets"] is not JsonArray targets)
+                return null;
+            var candidate = new SafetyWaiver(rule, [.. targets.Select(target => target?.GetValue<string>() ?? "")], message);
+            if (!candidate.IsValid())
+                return null;
+            waivers.Add(candidate);
+        }
+        return [.. waivers];
+    }
+
+    // The arguments a carried waiver was found for: those that decide what the act touches.
+    private static bool SameBoundArguments(JsonElement priorScope, AgentWriteRequest current)
+    {
+        AgentWriteRequest prior;
+        try { prior = AgentWriteRequest.Parse(priorScope); }
+        catch (ArgumentException) { return false; }
+        return string.Equals(prior.Code, current.Code, StringComparison.Ordinal) && prior.Effect == current.Effect &&
+            prior.Targets.SequenceEqual(current.Targets, PathIdentity.Comparer) &&
+            PathIdentity.Comparer.Equals(prior.OutputFolder ?? "", current.OutputFolder ?? "") &&
+            JsonNode.DeepEquals(prior.Params, current.Params) && prior.NewDocument == current.NewDocument &&
+            prior.ActiveConfiguration == current.ActiveConfiguration;
+    }
+
+    // Whether a plan waiver is one the request carried up front (same rule and targets), rather than one its preflight found.
+    private static bool IsCarried(SafetyWaiver waiver, SafetyWaiver[]? carried) =>
+        carried?.Any(item => item.RuleId == waiver.RuleId && item.Targets.Count == waiver.Targets.Count &&
+            item.Targets.All(target => waiver.Targets.Contains(target, StringComparer.OrdinalIgnoreCase))) == true;
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
         snapshot.Attached == instance && snapshot.WorkerGeneration == generation && WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, capability);
@@ -400,6 +615,7 @@ internal sealed partial class WriteAdmission
         if (approval?.Plan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
         {
             body["files"] = FirstSaveSetProgress(record.Id, saveSet, approval.PlanHash, dispatched);
+            AddSaveSetStop(body, record.Id, saveSet, approval.PlanHash, completed: false);
             if (dispatched)
                 body["outputObservation"] = AgentFirstSaveSetScope.OutputObservation;
         }
@@ -717,7 +933,7 @@ internal sealed partial class WriteAdmission
         error == ErrorCode.Cancelled
             ? "The change was cancelled while it waited for confirmation, by its owner or because its session ended. Submit it again only if it is still wanted."
             : message.EndsWith(DeclinedEnding, StringComparison.Ordinal)
-            ? "The user declined this change at confirmation, which ends the attempt. Ask the user before submitting it again."
+            ? SafetyRefusals.DeclinedNextStep
             : message.EndsWith(ExpiredEnding, StringComparison.Ordinal)
             ? "The confirmation expired before the user answered. Tell the user, and submit again when they can answer the SW-Agent tray confirmation."
             : message.EndsWith(NotShownEnding, StringComparison.Ordinal)
@@ -789,12 +1005,16 @@ internal sealed partial class WriteAdmission
             _ => ($"Agent-v1 creation supports parts only. No legacy creation capability is available for {kind} documents.",
                 "Check sw_status.writeCapabilities for supported document creation routes."),
         };
-        return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep);
+        // The legacy creation route is gone from this worker; the agent-v1 route is the replacement (diagnostic.nextStep).
+        return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep,
+            ruleId: SafetyRules.PlumbingWorkerCapability);
     }
 
     internal static ToolResult WriteDiagnostic(string? revision, string route, string[] scope, string kind,
-        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed, string? capability = null) =>
-        AddWriteDiagnostic(ToolResult.Failure(code, reason), revision, route, scope, kind, reason, next, outputFolder, capability);
+        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed, string? capability = null,
+        string? ruleId = null, string? ruleNextStep = null) =>
+        AddWriteDiagnostic(SafetyRefusals.WithRule(ToolResult.Failure(code, reason), ruleId, ruleNextStep), revision, route, scope, kind,
+            reason, next, outputFolder, capability);
 
     internal static ToolResult AddWriteDiagnostic(ToolResult result, string? revision, string route, string[] scope,
         string kind, string reason, string next, string? outputFolder = null, string? capability = null)

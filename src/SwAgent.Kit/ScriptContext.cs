@@ -8,7 +8,19 @@ namespace SwAgent;
 /// connection, its parameters, dry-run and cancellation, and the calls that report progress and
 /// per-file results. Use <see cref="Sw"/> for the attached instance and <see cref="Document"/>
 /// for a document supplied by the write route. <see cref="SetResult"/> returns plain data
-/// to the caller after verification.
+/// to the caller after verification. Classify documents with <c>IPartDoc</c>, <c>IAssemblyDoc</c> or
+/// <c>IDrawingDoc</c>: a script that tests or casts against a COM event interface
+/// (<c>DPartDocEvents_Event</c> and the other <c>*Events_Event</c>), or names one in <c>typeof</c>, is refused at
+/// compile, because .NET answers that cast with <c>FindConnectionPoint</c>, which crashes SolidWorks when the
+/// document does not raise those events (#51). Subscribe through the document's own type (<c>PartDoc</c>, ...).
+/// In an unrestricted snippet (<c>sw_run_snippet</c> with <c>effects: "unrestricted"</c>, Auto mode only), <see cref="Sw"/> is the
+/// full <c>ISldWorks</c> with no allowlist, <see cref="Document"/> is the first declared target (or the active document when none
+/// is declared), <see cref="Params"/> holds <c>targets</c> and <c>output</c> as resolved Windows paths, and <c>Kit.Read</c> works.
+/// The Kit write boundaries work on the declared scope: <c>Kit.Docs.SaveNativePart</c> and <c>Kit.Docs.SaveOpenPart</c> save a
+/// declared open target to its own path and check it, <c>Kit.Docs.Export</c> and <c>Kit.Docs.FirstSaveOpenPart</c> write a new file in
+/// the declared output folder, and <c>Kit.Batch</c> rebuilds a declared target once. SW-Agent copies every unsaved document before
+/// the snippet runs, refuses saves of unsaved documents that are not declared targets and save-as onto existing files that are not,
+/// and reports what the snippet saved, closed, opened or dirtied. Nothing is restored automatically.
 /// </summary>
 public sealed class ScriptContext
 {
@@ -41,7 +53,10 @@ public sealed class ScriptContext
         _captureResult = captureResult ?? throw new ArgumentNullException(nameof(captureResult));
     }
 
-    /// <summary>The worker's SolidWorks connection. Raw API calls need Windows paths.</summary>
+    /// <summary>
+    /// The worker's SolidWorks connection. Raw API calls need Windows paths. In an unrestricted snippet it is the whole API: open,
+    /// edit and save as needed, and declare every document the snippet saves in <c>targets</c>.
+    /// </summary>
     public ISldWorks Sw { get; }
 
     /// <summary>Parameters from the snippet's <c>params</c> object or the packaged script's declared inputs. Paths arrive as Windows paths.</summary>
@@ -52,7 +67,8 @@ public sealed class ScriptContext
 
     /// <summary>
     /// The worker-created document or the negotiated route's exact live or private part.
-    /// For isolated agent-v1 creation, this is the new part to edit. It is <see langword="null"/>
+    /// For isolated agent-v1 creation, this is the new part to edit. In an unrestricted snippet it is the first declared target
+    /// when that is open, or the active document when no target is declared. It is <see langword="null"/>
     /// when the route supplies no document.
     /// </summary>
     public ModelDoc2? Document { get; }

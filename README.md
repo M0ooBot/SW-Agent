@@ -99,6 +99,16 @@ Point these at empty directories or scratch homes the installer previously marke
 Codex CLI with `codex plugin marketplace add` and `codex plugin add`.
 Use `-KnowledgeZip <path>` to install a schema-2 knowledge package into a test instance.
 
+For a test instance's disposable SolidWorks, start it with Smoke rather than by hand: it starts it
+without taking the foreground, answers only the known informational startup messages (the toolbar
+message, the second-session journal box; DESIGN.md §7.3), names any other dialog that holds the start,
+and prints `pid=<id> startTicks=<UTC ticks> revision=<revision>` for `--sw-pid`. A running bridge
+answers the same messages itself, and reports any other startup dialog as `waiting_on_dialog`.
+
+```
+src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64\SwAgent.Smoke.exe start-solidworks --sw-year 2026
+```
+
 ## CAD terminal and monitor
 
 The packaged release puts the standalone monitor in `%LOCALAPPDATA%\SwAgentData\bin` and its

@@ -137,6 +137,29 @@ public sealed class ClientJobLedgerTests : IDisposable
     }
 
     [Fact]
+    public void Completion_is_persisted_while_a_reader_keeps_the_pending_snapshot_open()
+    {
+        var ledger = new ClientJobLedger(LedgerDirectory, _log);
+        var request = Request();
+        Job? job = null;
+        var receipt = ledger.Submit(request, (id, onCompleted) =>
+            job = new Job(id, ToJobRequest(request), DateTimeOffset.UtcNow, onCompleted));
+        var path = Path.Combine(LedgerDirectory, receipt.Id.Value + ".json");
+        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+        job!.Complete(ToolResult.Success("Open documents captured."), null, DateTimeOffset.UtcNow);
+
+        using var original = JsonDocument.Parse(reader);
+        Assert.Equal(JsonValueKind.Null, original.RootElement.GetProperty("outcome").ValueKind);
+        var durable = ReadJson(File.ReadAllText(path));
+        Assert.True(durable.GetProperty("outcome").GetProperty("ok").GetBoolean());
+        var completed = ledger.Find(request.ClientId, receipt.Id);
+        Assert.Equal(JobStage.Done, completed?.Stage);
+        Assert.True(completed?.Outcome?.Ok);
+        Assert.DoesNotContain(_log.Lines, line => line.StartsWith("service.job.outcome_write_failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Outcome_storage_failure_is_retried_without_dispatching_the_job_again()
     {
         var ledger = new ClientJobLedger(LedgerDirectory, _log);

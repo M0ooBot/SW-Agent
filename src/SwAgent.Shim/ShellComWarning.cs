@@ -20,12 +20,14 @@ internal sealed record HookShellCall(string Tool, string Command, string? Sessio
 /// <param name="Client">The client: <c>claude-code</c> or <c>codex</c>.</param>
 /// <param name="SessionsDirectory">The installed data root's <see cref="DataRoot.HookSessionsDir"/>, or null (an uninstalled build).</param>
 /// <param name="WslRoot">The calling WSL distro's Windows path of <c>/</c>, or null.</param>
-internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null);
+/// <param name="SafetyMode">The user's safety mode as the installed data root's settings.json records it (<c>auto</c>, …), or null.</param>
+internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null, string? SafetyMode = null);
 
 /// <summary>What the shell hook found in a command and the scripts it runs.</summary>
 /// <param name="ComAutomation">Whether the command (or a script it runs) binds to SolidWorks COM.</param>
 /// <param name="WriteCalls">SolidWorks write calls found, each with where it was found.</param>
-internal sealed record ShellFindings(bool ComAutomation, IReadOnlyList<(string Member, string Source)> WriteCalls);
+/// <param name="SettingsWrite">Whether the command may change a data root's settings.json, which holds the user's safety mode.</param>
+internal sealed record ShellFindings(bool ComAutomation, IReadOnlyList<(string Member, string Source)> WriteCalls, bool SettingsWrite = false);
 
 /// <summary>
 /// The shell tools' PreToolUse advisory on direct SolidWorks COM (DESIGN.md §2). It never makes a
@@ -40,6 +42,8 @@ internal sealed record ShellFindings(bool ComAutomation, IReadOnlyList<(string M
 /// </list>
 /// Commands that only search or print text (<c>grep</c>, <c>sed -n</c>, <c>cat</c>, <c>git show</c>,
 /// <c>Select-String</c>, …) are never automation, whatever COM names they mention.
+/// A command that may change a data root's <c>settings.json</c>, which holds the user's safety mode (SPEC/11 §5.1 item 4),
+/// gets a third advisory every time: only the user sets the mode, from the tray.
 /// </summary>
 /// <remarks>
 /// The write warning is a warning, not a denial: a hook cannot know whether the document is one an
@@ -57,6 +61,15 @@ internal static partial class ShellComWarning
 
     /// <summary>The most script files read for one command.</summary>
     internal const int MaxScripts = 4;
+
+    internal const string SettingsText =
+        "SW-Agent: this command may change SW-Agent's settings.json, which holds the user's safety mode. Only the user sets the " +
+        "safety mode, from the SW-Agent tray: an edit while SW-Agent runs has no effect, and the tray announces the mode SW-Agent " +
+        "starts in. Read the mode in sw_status.safetyMode; if the task needs a different mode, ask the user.";
+
+    internal const string AutoText =
+        "The user's SW-Agent safety mode is Auto: sw_run_snippet with effects \"unrestricted\" does the same job with full SolidWorks " +
+        "access inside SW-Agent, with its queue, crash detection, copies of unsaved documents and a change record. Use it instead of raw COM.";
 
     internal const string ReminderText =
         "This command looks like direct SolidWorks COM automation. Use the SW-Agent tools for the user's SolidWorks session " +
@@ -143,26 +156,26 @@ internal static partial class ShellComWarning
     internal static void Warn(HookShellCall call, TextWriter output, ShellHookContext context, Action<string>? record)
     {
         var findings = Inspect(call, context);
-        string text;
+        string? com = null;
         if (findings.WriteCalls.Count > 0)
-        {
-            text = WriteWarning(findings.WriteCalls);
-        }
-        else if (!findings.ComAutomation || OptedOut(call, context) || !FirstInSession(context, call.SessionId))
-        {
+            com = WriteWarning(findings.WriteCalls);
+        else if (findings.ComAutomation && !OptedOut(call, context) && FirstInSession(context, call.SessionId))
+            com = ReminderText;
+        // SPEC/11 §10 item 3: the raw-COM warning stays in every mode; in Auto it names the SW-Agent route that replaces raw COM.
+        if (com is not null && context.SafetyMode == "auto")
+            com += " " + AutoText;
+        // The settings advisory (SPEC/11 §5.1 item 4) is shown every time, beside any COM text; only COM text is a direct-COM flag.
+        var text = string.Join(" ", new[] { com, findings.SettingsWrite ? SettingsText : null }.OfType<string>());
+        if (text.Length == 0)
             return;
-        }
-        else
-        {
-            text = ReminderText;
-        }
 
         var advisory = new JsonObject
         {
             ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "PreToolUse", ["additionalContext"] = text },
         };
         output.WriteLine(advisory.ToJsonString());
-        record?.Invoke(call.Tool);
+        if (com is not null)
+            record?.Invoke(call.Tool);
     }
 
     /// <summary>Reads the command, and the local scripts it runs, for direct COM and SolidWorks write calls.</summary>
@@ -172,8 +185,9 @@ internal static partial class ShellComWarning
         var cwd = call.Cwd is { } folder ? paths.ToWindows(folder, null) : null;
         var code = new StringBuilder();
         List<string> scripts = [];
+        var settings = false;
         foreach (var dialect in Dialects(context, call.Tool))
-            Collect(call.Command, dialect, cwd, paths, code, scripts);
+            settings |= Collect(call.Command, dialect, cwd, paths, code, scripts);
 
         var codeText = code.ToString();
         var com = ComBinding().IsMatch(codeText) || (ScriptHost().IsMatch(codeText) && SolidWorksScript().IsMatch(codeText));
@@ -186,18 +200,20 @@ internal static partial class ShellComWarning
             com |= ComBinding().IsMatch(content);
             AddWriteCalls(content, Path.GetFileName(script), writes);
         }
-        return new ShellFindings(com || writes.Count > 0, writes);
+        return new ShellFindings(com || writes.Count > 0, writes, settings);
     }
 
-    // Appends the text of each pipeline that does more than read text, and the scripts it runs.
-    private static void Collect(string command, ShellDialect dialect, string? cwd, HookPaths paths, StringBuilder code, List<string> scripts)
+    // Appends the text of each pipeline that does more than read text, and the scripts it runs. Returns whether the command
+    // may change a data root's settings.json.
+    private static bool Collect(string command, ShellDialect dialect, string? cwd, HookPaths paths, StringBuilder code, List<string> scripts)
     {
         var segments = ShellCommand.Parse(command, dialect);
         if (segments is null)
         {
             code.AppendLine(command);
-            return;
+            return SettingsPath().IsMatch(command);
         }
+        var settings = segments.Any(WritesSettings);
         var automation = segments.Where(segment => !ShellPrograms.IsTextReader(segment)).Select(segment => segment.Pipeline).ToHashSet();
         var folder = cwd;
         foreach (var segment in segments)
@@ -214,6 +230,20 @@ internal static partial class ShellComWarning
                 paths.ToWindows(script, folder) is { } full && !scripts.Contains(full, StringComparer.OrdinalIgnoreCase))
                 scripts.Add(full);
         }
+        return settings;
+    }
+
+    // A segment that may change settings.json: one that redirects output into it, an in-place edit (sed -i, perl -i) naming
+    // it, or any program other than a text reader that names it (python -c, Set-Content, Copy-Item, a script).
+    private static bool WritesSettings(ShellSegment segment)
+    {
+        if (segment.OutputTargets.Exists(target => SettingsPath().IsMatch(target)))
+            return true;
+        if (!segment.Words.Exists(word => SettingsPath().IsMatch(word)))
+            return false;
+        return !ShellPrograms.IsTextReader(segment) ||
+            (segment.Words.Count > 0 && segment.Words[0] is "sed" or "perl" &&
+                segment.Words.Exists(word => word.StartsWith("-i", StringComparison.Ordinal) || word.StartsWith("--in-place", StringComparison.Ordinal)));
     }
 
     private static void AddWriteCalls(string text, string source, List<(string Member, string Source)> writes)
@@ -344,6 +374,26 @@ internal static partial class ShellComWarning
         }
     }
 
+    /// <summary>
+    /// The safety mode a data root's settings.json records, for the advisory's wording only: the bridge holds the mode in effect, and
+    /// a hand edit changes nothing but this text. Null when there is no data root or the file has no readable mode.
+    /// </summary>
+    internal static string? ReadSafetyMode(DataRoot? dataRoot)
+    {
+        if (dataRoot is null)
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(dataRoot.SettingsJsonPath);
+            using var document = JsonDocument.Parse(stream);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? OptionalString(document.RootElement, "safetyMode") : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>The data root of an installed shim (its folder is the data root's <c>bin</c>), or null for any other build.</summary>
     internal static DataRoot? InstalledDataRoot(string applicationDirectory)
     {
@@ -382,6 +432,10 @@ internal static partial class ShellComWarning
 
     private static string? OptionalString(JsonElement root, string property) =>
         root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    // A data root's settings.json (SwAgentData or SwAgentData-<instance>), as a command names it.
+    [GeneratedRegex(@"SwAgentData(?:-[a-z0-9-]+)?[\\/]+settings\.json", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex SettingsPath();
 
     [GeneratedRegex(@"\b(?:SldWorks\.Application|win32com|GetActiveObject)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]

@@ -1,6 +1,7 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Internal;
 
@@ -25,8 +26,15 @@ internal static partial class KitReader
     public static IReadOnlyList<DocInfo> OpenDocuments()
     {
         var runtime = KitRuntime.Required;
-        if (runtime is IScopedKitRuntime scoped)
-            return scoped.OpenDocuments();
+        return runtime is IScopedKitRuntime scoped ? scoped.OpenDocuments() : SessionOpenDocuments(runtime);
+    }
+
+    /// <summary>Every open document of the session, the active one marked: a plain query's and an observed read's view.</summary>
+    /// <param name="runtime">The job's runtime.</param>
+    /// <returns>The rows.</returns>
+    internal static IReadOnlyList<DocInfo> SessionOpenDocuments(IKitRuntime runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
         var cancel = runtime.Cancel;
         var app = runtime.App;
 
@@ -76,8 +84,19 @@ internal static partial class KitReader
     {
         ArgumentNullException.ThrowIfNull(path);
         var runtime = KitRuntime.Required;
-        if (runtime is IScopedKitRuntime scoped)
-            return scoped.References(path, traverse, search);
+        return runtime is IScopedKitRuntime scoped ? scoped.References(path, traverse, search) : DiskReferences(runtime, path, traverse, search);
+    }
+
+    /// <summary>A saved document's references as its file records them, read without opening it.</summary>
+    /// <param name="runtime">The job's runtime.</param>
+    /// <param name="path">The document.</param>
+    /// <param name="traverse">Direct or all levels.</param>
+    /// <param name="search">Whether SolidWorks resolves each reference with its search rules.</param>
+    /// <returns>The rows.</returns>
+    internal static IReadOnlyList<RefInfo> DiskReferences(IKitRuntime runtime, SwPath path, Traverse traverse, bool search)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(path);
         var file = RequireDocumentPath(path, runtime);
         if (!File.Exists(file))
             throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
@@ -264,9 +283,9 @@ internal static partial class KitReader
         if (conflict is not null)
         {
             ComObjects.Release(match);
-            throw new KitArgumentException(
+            throw SafetyRules.Attach(new KitArgumentException(
                 $"'{path.ToString(runtime.Caller)}' cannot be read now: SolidWorks has another document named '{name}' open ('{conflict}'), " +
-                "and it holds only one document per file name. Read that one, or ask the user to close it.", nameof(path));
+                "and it holds only one document per file name. Read that one, or ask the user to close it.", nameof(path)), SafetyRules.FloorSameNameDocument);
         }
         return match;
     }
@@ -471,16 +490,16 @@ internal static class KitPaths
         {
             case WslCheckOutcome.OnWsl:
                 var leadsThere = string.Equals(check.Location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{check.Location}')";
-                throw new KitArgumentException(
+                throw SafetyRules.Attach(new KitArgumentException(
                     $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks does not resolve references reliably on the WSL file system " +
                     @"(through \\wsl.localhost not at all: an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
                     $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}) and use that path.",
-                    nameof(path));
+                    nameof(path)), SafetyRules.FloorWslFileSystem);
             case WslCheckOutcome.Unverified:
-                throw new KitArgumentException(
+                throw SafetyRules.Attach(new KitArgumentException(
                     $"'{path.ToString(caller)}' is refused: SW-Agent could not verify the path is not on the WSL file system ({check.Problem}). " +
                     $"SolidWorks documents on the WSL file system are refused; use a path on a Windows drive that answers (for example under {windowsDrive}).",
-                    nameof(path));
+                    nameof(path)), SafetyRules.FloorWslFileSystem);
         }
     }
 

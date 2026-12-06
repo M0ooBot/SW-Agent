@@ -7,7 +7,7 @@ namespace SwAgent.Bridge.Jobs;
 /// (<c>sw_busy</c>, <c>sw_modal_dialog</c>, <c>write_busy</c>) names what it waited behind in <see cref="BlockedBy"/>.
 /// </summary>
 internal sealed record QueueJobReceipt(string JobId, string Slot, string? ChangeStage, long QueueWaitMs,
-    long? ExecutionMs, long? WorkerRunMs, bool? WorkerDispatched, string Outcome, QueueHolder? BlockedBy = null)
+    long? ExecutionMs, long? WorkerRunMs, bool? WorkerDispatched, string Outcome, QueueHolder? BlockedBy = null, ActiveOwnedStage? HangGuard = null)
 {
     internal const string Field = "queueReceipt";
     private const string Resource = "solidworks";
@@ -22,6 +22,8 @@ internal sealed record QueueJobReceipt(string JobId, string Slot, string? Change
         result["workerRunMs"] = WorkerRunMs;
         if (ChangeStage is not null)
             result["changeStage"] = ChangeStage;
+        if (HangGuard is { } guard)
+            result["hangGuard"] = guard.ToJson();
         if (BlockedBy is not null)
             result[QueueHolder.Field] = BlockedBy.ToJson();
         return result;

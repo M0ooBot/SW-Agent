@@ -15,10 +15,30 @@ internal static class FakeExtension
 
     private static readonly string[] RevisionSummary = ["Read the SolidWorks revision."];
 
+    // The test reads this marker while another front end may append to it: append with read, write and delete sharing, retried
+    // while a reader without them (or a scanner) holds the file.
+    private static void AppendMarker(string path, string line)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                using var writer = new StreamWriter(stream);
+                writer.WriteLine(line);
+                return;
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
     internal static int Run(string mode)
     {
         var data = Environment.GetEnvironmentVariable("SW_AGENT_EXTENSION_DATA")!;
-        File.AppendAllLines(Path.Combine(data, "starts"), [Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        AppendMarker(Path.Combine(data, "starts"), Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (mode == "startup-gated")
         {
             File.WriteAllText(Path.Combine(data, "waiting-for-startup"), "");

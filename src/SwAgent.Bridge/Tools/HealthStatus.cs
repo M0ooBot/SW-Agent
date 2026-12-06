@@ -73,7 +73,7 @@ internal static class HealthStatus
 
     /// <summary>The wire name of a kind.</summary>
     /// <param name="kind">The kind.</param>
-    /// <returns><c>dialog</c>, <c>hang</c>, <c>fault</c>, <c>crash</c>, <c>hang_report</c> or <c>caught_fault</c>.</returns>
+    /// <returns><c>dialog</c>, <c>hang</c>, <c>fault</c>, <c>crash</c>, <c>hang_report</c>, <c>caught_fault</c> or <c>acknowledged</c>.</returns>
     public static string ToWire(HealthKind kind) => kind switch
     {
         HealthKind.Dialog => "dialog",
@@ -82,6 +82,7 @@ internal static class HealthStatus
         HealthKind.Crash => "crash",
         HealthKind.HangReport => "hang_report",
         HealthKind.IgnoredFault => "caught_fault",
+        HealthKind.Acknowledged => "acknowledged",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown health warning kind."),
     };
 
@@ -99,7 +100,7 @@ internal static class HealthStatus
             json["seconds"] = HealthHistory.Seconds((warning.Until ?? asOf) - warning.At);
             json["ongoing"] = warning.Ongoing;
         }
-        if (warning.Kind == HealthKind.Dialog)
+        if (warning.Kind is HealthKind.Dialog or HealthKind.Acknowledged)
         {
             json["title"] = warning.Title;
             json["text"] = warning.Text;

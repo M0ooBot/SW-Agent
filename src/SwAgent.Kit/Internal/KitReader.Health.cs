@@ -10,7 +10,7 @@ internal static partial class KitReader
     public static IReadOnlyList<DocHealthInfo> Health()
     {
         var runtime = KitRuntime.Required;
-        if (runtime is IScopedKitRuntime)
+        if (runtime is IScopedKitRuntime and not ISessionKitRuntime)
             throw new InvalidOperationException("Kit.Read.Health reads every open document, so it is not available in a call scoped to verified targets (observeDocument or a full-API job). Run it in a plain sw_query.");
         var cancel = runtime.Cancel;
         var app = runtime.App;
@@ -34,6 +34,9 @@ internal static partial class KitReader
             return rows;
         });
     }
+
+    /// <summary>One document's health, for a worker job that compares it before and after its own work (SPEC/11 §6.4 item 4, §7.3).</summary>
+    internal static DocHealthInfo HealthOf(ModelDoc2 doc, CancellationToken cancel) => DocumentHealth(doc, cancel);
 
     private static DocHealthInfo DocumentHealth(ModelDoc2 doc, CancellationToken cancel)
     {

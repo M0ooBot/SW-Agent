@@ -1,0 +1,248 @@
+using System.Text.Json.Nodes;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
+using SwAgent.Host.Jobs;
+using Xunit;
+using static SwAgent.Host.Jobs.UnrestrictedSnippetAct;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>
+/// SPEC/11 §7.3 and §7.4 without SolidWorks: how the unrestricted snippet's receipt classifies what changed (from the inventories
+/// and the notifications, or the notifications alone), the output-folder comparison, the retention of copy folders, the
+/// overwrite check of the save-as veto, the space check of the copies and the scope of the Kit write grants.
+/// </summary>
+public sealed class UnrestrictedSnippetActTests
+{
+    private static readonly InstanceRef Instance = new(4242, new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+    private static readonly DateTimeOffset At = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+    private static readonly AgentDocumentState Target = Doc("target", dirty: false);
+    private static readonly AgentDocumentState Bystander = Doc("bystander", dirty: true);
+    private static readonly AgentDocumentState Other = Doc("other", dirty: false);
+
+    private static AgentDocumentState Doc(string name, bool dirty, bool visible = true, int stamp = 1) =>
+        new("document:" + name.PadRight(32, 'x'), $@"C:\Work\{name}.SLDPRT", name + ".SLDPRT", "Default", dirty, stamp, 1, visible);
+
+    private static Session SessionOf(params AgentDocumentState[] documents) =>
+        new([.. documents.Select(document => new SessionDocument(document, null))], null, 0, [true, true, true], @"C:\Work");
+
+    private static UnrestrictedSnippetActRequest Act()
+    {
+        var request = new UnrestrictedSnippetRequest(Instance, "worker-1", "ctx.SetResult(1);", "Fix a dimension.", [Target.Path], null, [], 10, "session-1");
+        var plan = new UnrestrictedSnippetPlan(request, "34.1.1", [Target], [], [Target, Bystander, Other]);
+        return new("c_01M94WR4QPB5WRQMK53ZA9QY14", "session-1", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+    }
+
+    private static readonly UnrestrictedCopies Copies = new("c_01M94WR4QPB5WRQMK53ZA9QY14",
+        [new(Bystander.DocumentRef, Bystander.Title, Bystander.Path, @"C:\b\live\bystander.SLDPRT", Type: 1)],
+        [new(Bystander.Path, @"C:\b\disk\bystander.SLDPRT", 10, new string('d', 64), false)], false, []);
+
+    private static UnrestrictedEvents.Notice Notice(AgentDocumentState state, string kind, string? file = null) =>
+        new(state.DocumentRef, state.Title, kind, file, At);
+
+    private static JsonObject Receipt(Session before, Session? after, UnrestrictedEvents.Notice[] notices, OutputListing.Changes? output = null,
+        List<JobFinding>? findings = null) =>
+        UnrestrictedSnippetAct.Receipt(Act(), @"C:\b", before, after, Copies, notices, false,
+            new HashSet<string>([Bystander.DocumentRef], StringComparer.Ordinal), new HashSet<string>([Target.DocumentRef], StringComparer.Ordinal),
+            null, null, false, (false, false), [], output ?? OutputListing.Changes.None, finding => findings?.Add(finding));
+
+    private static string[] Titles(JsonObject receipt, string list) =>
+        [.. receipt["documents"]![list]!.AsArray().Select(row => row!["title"]!.GetValue<string>())];
+
+    private static string[] Rules(JsonObject receipt, string list) =>
+        [.. receipt[list]!.AsArray().Select(row => row!["ruleId"]!.GetValue<string>())];
+
+    [Fact]
+    public void A_closed_dirty_bystander_is_a_breach_named_with_its_live_copy_and_its_vetoed_save_is_listed()
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), SessionOf(Target with { Dirty = true, Stamp = 2 }),
+            [Notice(Bystander, UnrestrictedEvents.SaveVetoed, Bystander.Path), Notice(Bystander, UnrestrictedEvents.Closed)]);
+
+        Assert.Equal("verified", receipt["stage"]!.GetValue<string>());
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "closed"));
+        Assert.Equal(["target.SLDPRT"], Titles(receipt, "dirtied"));
+        var breach = Assert.Single(receipt["floorBreached"]!.AsArray())!;
+        Assert.Equal(SafetyRules.FloorAskDiscardUnsaved, breach["ruleId"]!.GetValue<string>());
+        Assert.Equal(@"C:\b\live\bystander.SLDPRT", breach["earlierState"]!["liveCopy"]!.GetValue<string>());
+        var vetoed = Assert.Single(receipt["vetoedSaves"]!.AsArray())!;
+        Assert.Equal((SafetyRules.FloorSaveWritesBystanders, "save"), (vetoed["ruleId"]!.GetValue<string>(), vetoed["call"]!.GetValue<string>()));
+        Assert.Null(vetoed["stillUnsaved"]); // closed: no document to read
+    }
+
+    [Fact]
+    public void A_save_past_the_veto_is_a_breach_and_a_copy_or_export_is_not_a_save()
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander, Other), SessionOf(Target, Bystander with { Dirty = false, Stamp = 2 }, Other),
+            [Notice(Bystander, UnrestrictedEvents.Saved, Bystander.Path), Notice(Other, UnrestrictedEvents.WroteCopy, @"C:\Out\other.STEP"),
+                Notice(Target, UnrestrictedEvents.OverwriteVetoed, @"C:\Work\existing.SLDPRT")]);
+
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Empty(receipt["documents"]!["savedOrDiscarded"]!.AsArray());
+        var copy = Assert.Single(receipt["documents"]!["wroteCopies"]!.AsArray())!;
+        Assert.Equal(("other.SLDPRT", @"C:\Out\other.STEP"), (copy["title"]!.GetValue<string>(), copy["fileName"]!.GetValue<string>()));
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+        var overwrite = Assert.Single(receipt["vetoedSaves"]!.AsArray())!;
+        Assert.Equal((SafetyRules.FloorOverwriteUndeclared, "save-as"), (overwrite["ruleId"]!.GetValue<string>(), overwrite["call"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void A_cleared_flag_with_no_save_notice_is_saved_or_discarded()
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), SessionOf(Target, Bystander with { Dirty = false, Stamp = 3 }), []);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "savedOrDiscarded"));
+        Assert.Equal([SafetyRules.FloorAskDiscardUnsaved], Rules(receipt, "floorBreached"));
+    }
+
+    [Fact]
+    public void A_document_opened_hidden_and_left_open_is_listed_with_its_visibility_and_warned_about()
+    {
+        var hidden = Doc("hidden", dirty: false, visible: false);
+        var findings = new List<JobFinding>();
+        var receipt = Receipt(SessionOf(Target), SessionOf(Target, hidden), [], findings: findings);
+
+        var opened = Assert.Single(receipt["documents"]!["opened"]!.AsArray())!;
+        Assert.False(opened["visible"]!.GetValue<bool>());
+        Assert.Contains("opened hidden", Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains(findings, finding => finding.Kind == "hiddenDocumentLeftOpen");
+    }
+
+    [Fact]
+    public void Without_an_after_check_the_notices_still_report_saves_closes_and_breaches()
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), null,
+            [Notice(Target, UnrestrictedEvents.Saved, Target.Path), Notice(Bystander, UnrestrictedEvents.Closed)]);
+
+        Assert.Equal(("after-check-failed", "notices-only"), (receipt["stage"]!.GetValue<string>(), receipt["verificationLevel"]!.GetValue<string>()));
+        Assert.Equal(["target.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "closed"));
+        Assert.Empty(receipt["documents"]!["dirtied"]!.AsArray());
+        Assert.Equal([SafetyRules.FloorAskDiscardUnsaved], Rules(receipt, "floorBreached"));
+        Assert.Contains("dirty and changed documents", receipt["skippedComparisons"]!.AsArray().Select(item => item!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void A_replaced_output_file_is_a_breach_named_with_its_disk_copy()
+    {
+        var output = new OutputListing.Changes(@"C:\Out", [new(@"C:\Out\a.step", @"C:\b\disk\a.step")], [], [@"C:\Out\b.step"], false);
+        var receipt = Receipt(SessionOf(Target), SessionOf(Target), [], output);
+
+        var breach = Assert.Single(receipt["floorBreached"]!.AsArray())!;
+        Assert.Equal((SafetyRules.FloorOverwriteUndeclared, "replaced", @"C:\b\disk\a.step"),
+            (breach["ruleId"]!.GetValue<string>(), breach["change"]!.GetValue<string>(), breach["earlierState"]!["diskCopy"]!.GetValue<string>()));
+        Assert.Equal(@"C:\Out\b.step", Assert.Single(receipt["outputFolder"]!["added"]!.AsArray())!.GetValue<string>());
+    }
+
+    [Fact]
+    public void The_output_listing_finds_replaced_removed_and_added_files()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentOutputListing");
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "a.step"), "one");
+            File.WriteAllText(Path.Combine(folder.FullName, "b.step"), "two");
+            var before = OutputListing.Read(folder.FullName, CancellationToken.None)!;
+            var copies = new UnrestrictedCopies("c", [], [new(Path.Combine(folder.FullName, "a.step"), @"C:\b\disk\a.step", 3, new string('a', 64), false, Output: true)],
+                false, [], Output: before.Files);
+            File.WriteAllText(Path.Combine(folder.FullName, "a.step"), "changed");
+            File.Delete(Path.Combine(folder.FullName, "b.step"));
+            File.WriteAllText(Path.Combine(folder.FullName, "c.step"), "new");
+
+            var changes = OutputListing.Compare(copies, OutputListing.Read(folder.FullName, CancellationToken.None));
+
+            Assert.Equal((Path.Combine(folder.FullName, "a.step"), @"C:\b\disk\a.step"), (Assert.Single(changes.Replaced).Path, changes.Replaced[0].DiskCopy));
+            Assert.Equal(Path.Combine(folder.FullName, "b.step"), Assert.Single(changes.Removed).Path);
+            Assert.Equal(Path.Combine(folder.FullName, "c.step"), Assert.Single(changes.Added));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Retention_keeps_the_newest_copy_folders_and_leaves_other_backups_alone()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentCopyRetention");
+        try
+        {
+            var data = new DataRoot(folder.FullName);
+            for (var index = 0; index < UnrestrictedCopyRetention.KeepNewest + 5; index++)
+            {
+                var copies = Directory.CreateDirectory(Path.Combine(data.BackupsDir, $"c_{index:D2}"));
+                var manifest = Path.Combine(copies.FullName, UnrestrictedCopies.FileName);
+                File.WriteAllText(manifest, "{}");
+                File.SetLastWriteTimeUtc(manifest, At.UtcDateTime.AddMinutes(index));
+            }
+            Directory.CreateDirectory(Path.Combine(data.BackupsDir, "c_other"));
+            var findings = new List<JobFinding>();
+
+            UnrestrictedCopyRetention.Prune(data, "c_24", findings.Add);
+
+            var left = Directory.GetDirectories(data.BackupsDir).Select(path => Path.GetFileName(path)).ToHashSet();
+            Assert.Contains("c_other", left);
+            Assert.Contains("c_24", left); // the current change is never pruned
+            Assert.Equal(Enumerable.Range(4, 20).Select(index => $"c_{index:D2}").Append("c_24").ToHashSet(),
+                left.Where(name => name != "c_other").ToHashSet());
+            Assert.Equal(4, findings.Count(finding => finding.Kind == "copiesPruned"));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void The_save_as_veto_refuses_only_existing_files_that_are_not_declared()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentOverwrite");
+        try
+        {
+            var existing = Path.Combine(folder.FullName, "existing.STEP");
+            var declared = Path.Combine(folder.FullName, "declared.SLDPRT");
+            File.WriteAllText(existing, "x");
+            File.WriteAllText(declared, "x");
+            var targets = new HashSet<string>([declared], StringComparer.OrdinalIgnoreCase);
+
+            Assert.True(RefusesOverwrite(existing, targets));
+            Assert.False(RefusesOverwrite(declared, targets));
+            Assert.False(RefusesOverwrite(Path.Combine(folder.FullName, "new.STEP"), targets));
+            Assert.False(RefusesOverwrite("<not a path>", targets));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Copies_need_twice_their_size_free_and_a_missing_file_counts_as_empty()
+    {
+        var root = Path.GetTempPath();
+        Assert.Null(NoRoom(root, 0, "disk copies"));
+        Assert.Contains("no disk copies were taken", NoRoom(root, long.MaxValue / 2, "disk copies"), StringComparison.Ordinal);
+        Assert.Equal(0, SizeOf(Path.Combine(root, Guid.NewGuid().ToString("N") + ".SLDPRT")));
+        Assert.Equal(0, SizeOf(""));
+    }
+
+    [Fact]
+    public void The_Kit_write_grants_refuse_anything_outside_the_declared_scope_before_asking_SolidWorks()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentUnrestrictedKit");
+        try
+        {
+            var output = Directory.CreateDirectory(Path.Combine(folder.FullName, "out")).FullName;
+            var closed = Path.Combine(folder.FullName, "closed.SLDPRT");
+            File.WriteAllText(Path.Combine(output, "taken.STEP"), "x");
+            var request = new UnrestrictedSnippetRequest(Instance, "worker-1", "ctx.SetResult(1);", "Export.", [Target.Path, closed], output, [], 10, "session-1");
+            var plan = new UnrestrictedSnippetPlan(request, "34.1.1", [Target], [closed], [Target]);
+            var read = new JobKitRuntime(() => throw new InvalidOperationException("no SolidWorks is asked for"), CallerContext.Windows,
+                _ => throw new InvalidOperationException("no hidden open is made"), CancellationToken.None);
+            var kit = new UnrestrictedKitRuntime(read, null!, plan, null!, () => true, _ => { }, CancellationToken.None);
+
+            Assert.Equal(SafetyRules.FloorSaveWritesBystanders, Rule(() => kit.SaveOpenPart(Sw(@"C:\Work\undeclared.SLDPRT"))));
+            Assert.Equal(SafetyRules.ContractOutputFolder, Rule(() => kit.Export(Sw(closed), Sw(System.IO.Path.Combine(folder.FullName, "outside.STEP")))));
+            Assert.Equal(SafetyRules.FloorOverwriteUndeclared, Rule(() => kit.Export(Sw(closed), Sw(System.IO.Path.Combine(output, "taken.STEP")))));
+            Assert.Equal(SafetyRules.FloorReadSaved, Rule(() => kit.Export(Sw(@"C:\Work\undeclared.SLDPRT"), Sw(System.IO.Path.Combine(output, "new.STEP")))));
+            Assert.Equal(SafetyRules.FloorSaveWritesBystanders, Rule(() => kit.FirstSaveOpenPart("Part9", Sw(System.IO.Path.Combine(output, "new.SLDPRT")))));
+        }
+        finally { folder.Delete(recursive: true); }
+
+        static SwPath Sw(string path) => SwPath.From(path, CallerContext.Windows);
+
+        static string? Rule(Action call) => Assert.ThrowsAny<IOException>(call).Data[SafetyRules.DataKey] as string;
+    }
+}

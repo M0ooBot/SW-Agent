@@ -7,9 +7,6 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken cancel, CancellationToken releaseInput = default)
 {
-    // The active watchdog samples every 500 ms and the scheduler adjudicates every 250 ms.
-    // Leave another scheduler interval for the pipe. This wait does not suspend the hard deadline.
-    private static readonly TimeSpan RefreshWindow = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan UnwindAllowance = TimeSpan.FromSeconds(3);
 #if DEBUG && HOLD_OFF_PROBE
     private static int _fixtureStopConsumed;
@@ -26,9 +23,9 @@ internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken
         if (sample.Paused || sample.Remaining < estimate)
         {
             // A dialog can return on the STA before the pipe reader receives its adjusted deadline.
-            var refresh = sample.Paused ? RefreshWindow : sample.Remaining - UnwindAllowance;
+            var refresh = sample.Paused ? BridgeJobClock.RefreshWindow : sample.Remaining - UnwindAllowance;
             if (refresh > TimeSpan.Zero)
-                clock.WaitForBudget(estimate, refresh < RefreshWindow ? refresh : RefreshWindow,
+                clock.WaitForBudget(estimate, refresh < BridgeJobClock.RefreshWindow ? refresh : BridgeJobClock.RefreshWindow,
                     UnwindAllowance, isHolding, cancel, isHolding is null ? default : releaseInput);
         }
         RequireAvailable(isHolding, wasInputReleased);

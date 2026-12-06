@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -13,15 +14,19 @@ namespace SwAgent.Host.Jobs;
 
 internal static class AgentFirstSaveSet
 {
+    // Bound transient evidence before admitting it for later deserialization.
+    internal const int MaxPreflightContentBytes = 128 * 1024 * 1024;
+
     internal sealed record Component(string Name, string SourcePath, string Destination, string? SetDocumentRef,
         WriteFileState? Disk);
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
-        string revision, CancellationToken cancel)
+        string revision, string? changeId, AgentFirstSaveSetScope? recheck,
+        Action<AgentFirstSaveSetTarget?>? observingMember, StageTiming? timing, CancellationToken cancel, OwnedStageGuard? stages = null)
     {
         const string route = AgentWritePlan.FirstSaveSet;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            throw AgentWritePreflight.Block(route, refusal);
+            throw AgentWritePreflight.Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
         var app = (ISldWorks)instance.App;
         var names = AgentFirstSaveSetScope.FileNames(request);
         if (request.OutputFolder is not { } declared || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
@@ -30,7 +35,7 @@ internal static class AgentFirstSaveSet
         var folder = WritePreflight.ResolveDeclaredPath(declared, "Output folder");
         var dataRoot = WritePreflight.Resolve(data.Root);
         if (WritePreflight.Contains(folder, dataRoot) || WritePreflight.Contains(dataRoot, folder))
-            throw AgentWritePreflight.Block(route, "The output folder intersects private backup data.");
+            throw AgentWritePreflight.Block(route, "The output folder intersects private backup data.", SafetyRules.FloorPrivateDataRoot);
         using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
         var identity = StepOutputInventory.Wire(output.Identity);
         var inventory = WritePreflight.Inventory(folder, new HashSet<FileObjectIdentity>(), cancel);
@@ -48,21 +53,59 @@ internal static class AgentFirstSaveSet
         var liveInventory = AgentDocuments.Inventory(app);
         var targets = new AgentFirstSaveSetTarget[names.Length];
         var evidence = new JsonObject();
+        var content = new Dictionary<string, string>(StringComparer.Ordinal);
 
         for (var index = 0; index < names.Length; index++)
         {
+            stages?.Start("inspectMember", OwnedStagePlan.TargetRef(index));
             var target = request.Targets[index];
             var name = names[index];
+            var approved = recheck?.Targets[index];
+            observingMember?.Invoke(approved);
             using var live = AgentDocuments.Resolve(app, target);
             var state = live.State;
-            if (state is not { Visible: true, Path.Length: 0, Configuration.Length: > 0 } ||
+            if (approved is not null && state.DocumentRef != approved.Document.DocumentRef)
+                throw AgentWritePreflight.Block(route,
+                    $"Save-set member {approved.Document.DocumentRef} ('{approved.Document.Title}') no longer resolves to its exact live document.");
+            if (state is not { Visible: true, Path.Length: 0, Configuration: { Length: > 0 } configuration } ||
                 live.Model.IsOpenedReadOnly() || request.ActiveConfiguration is { } expected && state.Configuration != expected)
                 throw AgentWritePreflight.Block(route, $"'{target}' must be a visible, writable, untitled document in the approved configuration.");
             var owned = AgentDocuments.RequireFirstSaveOwner(app, state.DocumentRef, request.OwnerSessionId);
             AgentDocuments.RequireUniqueCloseAlias(liveInventory, state);
+            if (approved is not null)
+                state = RecheckState(state, approved.Document);
 
-            if (live.Model is PartDoc && ClosedStepPlan.IsPartLeaf(name))
-                AgentDocuments.RequireCheckpointPart(live.Model, state);
+            AgentFirstSaveSetPartEvidence? partEvidence = null;
+            if (live.Model is PartDoc part && ClosedStepPlan.IsPartLeaf(name))
+            {
+                if (recheck is null)
+                {
+                    try
+                    {
+                        var member = timing?.At(state.DocumentRef);
+                        using var inspected = member?.Measure("inspectPart");
+                        AgentDocuments.RequireCheckpointPart(live.Model, state);
+                        var baseline = member.Time("readContent",
+                            () => AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel, ownedArtifact: true));
+                        var count = member.Time("bodyCount", () => AgentDocuments.BodyCount(part));
+                        using var geometry = count == 0 ? null : member.Time("captureGeometry", () => LiveStepGeometry.Capture(part));
+                        partEvidence = new(AgentDocuments.ContentHash(baseline), count);
+                        content.Add(state.DocumentRef, baseline);
+                    }
+                    catch (IOException failure)
+                    {
+                        throw new IOException($"{route}: Save-set member {state.DocumentRef} ('{state.Title}'): {failure.Message}", failure);
+                    }
+                }
+                else if (approved is not null)
+                {
+                    // Compare the actual stamp and dirty flag in the pre-pass alongside the Exact content.
+                    partEvidence = approved.PartEvidence;
+                    if (state != approved.Document)
+                        throw AgentWritePreflight.Block(route,
+                            $"Save-set member {state.DocumentRef} ('{approved.Document.Title}') changed identity or configuration.");
+                }
+            }
             else if (live.Model is not AssemblyDoc || !ClosedStepPlan.IsAssemblyLeaf(name) ||
                 ComObjects.AsStrings(live.Model.GetConfigurationNames()) is not [var config] || config != state.Configuration)
                 throw AgentWritePreflight.Block(route, $"'{target}' needs a matching native leaf and a supported document configuration.");
@@ -71,26 +114,32 @@ internal static class AgentFirstSaveSet
             if (liveInventory.Any(item => item.DocumentRef != state.DocumentRef &&
                 (PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Title), alias) ||
                  PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Path), alias))))
-                throw AgentWritePreflight.Block(route, $"'{name}' aliases another open SolidWorks document.");
+                throw AgentWritePreflight.Block(route, $"'{name}' aliases another open SolidWorks document.", SafetyRules.FloorSameNameDocument);
 
             var destination = Path.Combine(folder, name);
             var prior = outputTree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, name));
             if (outputTree.Any(entry => PathIdentity.Comparer.Equals(entry.RelativePath, "~$" + name)) ||
                 prior is not null && (prior.IsDirectory || request.Params["overwrite"]?.GetValue<bool>() != true))
-                throw AgentWritePreflight.Block(route, $"'{destination}' must have no lock entry, and replacement requires explicit overwrite.");
+                throw AgentWritePreflight.Block(route, $"'{destination}' must have no lock entry, and replacement requires explicit overwrite.",
+                    prior is { IsDirectory: false } && request.Params["overwrite"]?.GetValue<bool>() != true ? SafetyRules.FloorOverwriteUndeclared : null);
             if (prior is not null)
                 WritePreflight.RequireFileAvailable(destination);
-            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId);
+            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId, partEvidence);
             if (request.ExpectedState is not null)
                 evidence["observation"] = AgentDocuments.RequireMeasurement(app, live, request).ToJson();
         }
 
+        // Keep the recorded approval evidence stable during act recheck. Each phase's
+        // stage allowance is independently priced by the bridge from its capture index.
+        var captureCosts = targets.Select(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef)).ToArray();
         var scope = new AgentFirstSaveSetScope(folder, identity, outputTree, targets,
-            targets.Sum(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef) ?? 0));
+            captureCosts.Any(cost => cost is null) ? null : captureCosts.Sum());
         evidence["saveSet"] = scope.ToJson();
         var assembly = targets.SingleOrDefault(target => target.Document.Type == 2);
+        observingMember?.Invoke(assembly);
         if (assembly is not null)
         {
+            stages?.Start("inspectAssembly", OwnedStagePlan.TargetRef(Array.IndexOf(targets, assembly)));
             using var live = AgentDocuments.Resolve(app, assembly.Document.DocumentRef);
             var components = ReadComponents(app, (AssemblyDoc)live.Model, scope, dataRoot, cancel);
             evidence["assemblyComponents"] = JsonSerializer.SerializeToNode(components, AgentWritePreflight.Wire);
@@ -98,8 +147,15 @@ internal static class AgentFirstSaveSet
                 AgentAssemblySnapshot.Read(live.Model, cancel), AgentWritePreflight.Wire);
         }
 
-        foreach (var target in targets)
+        for (var index = 0; index < targets.Length; index++)
+        {
+            stages?.Start("inspectDestination", OwnedStagePlan.TargetRef(index));
+            var target = targets[index];
+            observingMember?.Invoke(target);
             RequireDestinationClosed(target.Destination, instance, assembly?.Document, cancel);
+        }
+        observingMember?.Invoke(null);
+        stages?.Start("writeManifest");
 
         WritePreflight.RequireBackupCapability(data, output.Identity, checked(outputTree.Sum(item => item.Length ?? 0) +
             targets.Sum(target => scope.Existing(target)?.Length ?? 0)));
@@ -108,7 +164,19 @@ internal static class AgentFirstSaveSet
         RequireNoOutputWrites();
         var plan = new AgentWritePlan(request, route, revision, true, "manual-checked-copy", null, null,
             request.ExpectedState is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(targets[0].Document, AgentWritePreflight.Wire), evidence);
-        _ = AgentFirstSaveSetScope.Read(plan);
+        _ = AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true);
+        if (recheck is null && content.Count != 0)
+        {
+            var directory = AgentFirstSaveSetScope.PreflightDirectory(dataRoot, changeId ?? "");
+            using var root = OutputDirectory.Pin(dataRoot, FileObjectIdentity.ReadDirectory(dataRoot));
+            using var preflight = root.CreateChild(AgentFirstSaveSetScope.PreflightFolderName, allowExisting: true);
+            using var approved = preflight.CreateChild(Path.GetFileName(directory));
+            using var stored = timing?.Measure("storePrivateContent");
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(content, AgentWritePreflight.Wire);
+            if (bytes.Length > MaxPreflightContentBytes)
+                throw AgentWritePreflight.Block(route, "The set exceeds the private part-content limit.");
+            AtomicFile.Write(Path.Combine(approved.Path, AgentFirstSaveSetScope.PreflightContentName), bytes);
+        }
         return plan;
 
         void RequireNoOutputWrites()
@@ -127,6 +195,9 @@ internal static class AgentFirstSaveSet
             throw AgentWritePreflight.Block(AgentWritePlan.FirstSaveSet,
                 "The file and directory coverage changed before the output tree could be hashed.");
     }
+
+    internal static AgentDocumentState RecheckState(AgentDocumentState observed, AgentDocumentState approved) =>
+        observed.Type == 1 ? observed with { Dirty = approved.Dirty, Stamp = approved.Stamp } : observed;
 
     internal static void RequireDestinationClosed(string path, AttachedInstance instance,
         AgentDocumentState? inspectedAssembly, CancellationToken cancel)

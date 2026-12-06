@@ -181,7 +181,7 @@ internal static class ReleasedBevelFixture
         return matches is [var index] ? index : throw new IOException($"The bevel does not have exactly one equation for {lhs}.");
     }
 
-    private static double ReadPatternCount(ModelDoc2 model)
+    internal static double ReadPatternCount(ModelDoc2 model)
     {
         var parameter = model.Parameter("Count@Teeth");
         try

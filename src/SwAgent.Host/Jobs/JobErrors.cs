@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -42,8 +43,8 @@ internal static class JobErrors
             return known;
         var ex = Unwrap(exception);
         return ex is COMException c
-            ? new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}")
-            : new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}");
+            ? new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}") { RuleId = SafetyRules.RuleOf(exception) }
+            : new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}") { RuleId = SafetyRules.RuleOf(exception) };
     }
 
     /// <summary>
@@ -60,6 +61,17 @@ internal static class JobErrors
     public static JobError? ClassifyKnown(Exception exception, bool cancelRequested, bool connectionLost)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        // Only a code the refusal itself decides carries its rule: a lost, faulted, rejecting or cancelled call is about the call,
+        // whatever the exception was carrying.
+        return ClassifyKnownCore(exception, cancelRequested, connectionLost) is { } known
+            ? known.Code is ErrorCode.InvalidArgument or ErrorCode.UserBusy or ErrorCode.VerifyFailed or ErrorCode.SwBusy
+                ? known with { RuleId = known.RuleId ?? SafetyRules.RuleOf(exception) }
+                : known
+            : null;
+    }
+
+    private static JobError? ClassifyKnownCore(Exception exception, bool cancelRequested, bool connectionLost)
+    {
         var ex = Unwrap(exception);
         if (connectionLost || ComErrors.IsDisconnect(ex))
             return new(ErrorCode.SwLost, "SolidWorks exited or its connection broke during the call. Check sw_status before going on.");
@@ -67,15 +79,18 @@ internal static class JobErrors
             return new(ErrorCode.SwFaulted, ServerFaultMessage);
         if (ex is OperationCanceledException && cancelRequested)
             return new(ErrorCode.Cancelled, "The job was cancelled.");
-        if (ex is COMException com && ComErrors.IsRejected(com.HResult))
-            return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(com.HResult)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
+        if (ComErrors.RejectedHResult(ex) is { } rejected)
+            return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(rejected)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
         return ex switch
         {
             ExtensionExecutionException extension => new(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
+            CleanupStageInterrupted interrupted => interrupted.Error,
             UserBusyException or WritePreflight.BusyException => new(ErrorCode.UserBusy, ex.Message),
             HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),
             ReadCleanupVerificationException => new(ErrorCode.VerifyFailed, ex.Message),
+            // SPEC/11 S0d: reading a lightweight component's file would resolve it; refused before any open, in every mode.
+            LightweightComponentException => new(ErrorCode.PreflightFailed, ex.Message) { RuleId = SafetyRules.ScopeReadLightweight },
 
             // Only arguments Kit or the worker refused itself, and files SolidWorks says are not for
             // it: an ArgumentException or FileNotFoundException the interop raises for a SolidWorks

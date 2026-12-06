@@ -53,27 +53,6 @@ internal static class Queries
         return result.Error;
     }
 
-    /// <summary>
-    /// Asserts that <paramref name="code"/> fails with <paramref name="expected"/>, and that the
-    /// compile server spent less than <paramref name="within"/> on it. The server's own time, not
-    /// the wall clock: tests share one server, so a test can queue behind another's compile.
-    /// </summary>
-    internal static QueryError AssertFailsWithin(string code, ErrorCode expected, TimeSpan within)
-    {
-        using var result = Compile(code);
-        Assert.False(result.Succeeded, "The query compiled, but should have failed with " + expected.ToWire() + ".");
-        Assert.True(expected == result.Error.Code, $"Expected {expected.ToWire()}, got {result.Error.Code.ToWire()}: {result.Error.Message}");
-        Assert.True(result.ServerElapsed < within, $"the compile server took {result.ServerElapsed}");
-        return result.Error;
-    }
-
-    /// <summary>Asserts that <paramref name="code"/> compiles, with the compile server spending less than <paramref name="within"/> on it.</summary>
-    internal static void AssertCompilesWithin(string code, TimeSpan within)
-    {
-        using var result = Compile(code);
-        Assert.True(result.Succeeded, result.Error?.Message);
-        Assert.True(result.ServerElapsed < within, $"the compile server took {result.ServerElapsed}");
-    }
 
     /// <summary>The names <paramref name="code"/> is rejected for (it must be <c>rejected_symbol</c>).</summary>
     internal static IReadOnlyList<string> RejectedNames(string code) =>

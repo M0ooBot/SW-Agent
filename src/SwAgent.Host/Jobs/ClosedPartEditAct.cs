@@ -6,6 +6,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -150,7 +151,7 @@ internal static class ClosedPartEditAct
         var revision = app.RevisionNumber();
         foreach (var capability in StepRevisionQualification.ExportCapabilities(plan))
             if (StepRevisionQualification.Refusal(revision, capability) is { } refusal)
-                throw new IOException(refusal);
+                throw SafetyRules.Attach(new IOException(refusal), StepRevisionQualification.RefusalRule(revision, capability)!);
         var approved = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder, plan.FileName, edit);
         var current = ClosedStepInputs.Read(WritePreflight.Inspect(approved, instance, data.Root, verifyClosedDependencies: true,
             cancel, allowNativeClosure: allowNativeClosure)["closedStepInputs"]!)!;

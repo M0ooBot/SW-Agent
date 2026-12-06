@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text.Json;
@@ -6,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Jobs;
 
 namespace SwAgent.FakeWorker;
@@ -75,7 +77,7 @@ internal static class Program
     private static readonly string[] ReferenceColumns = ["path", "type", "exists"];
     private static readonly string[] FeatureColumns = ["name", "type", "suppressed", "error"];
     private static readonly int[] QueryValue = [1, 2, 3];
-    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+    private static DateTimeOffset _started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static Task? _jobTask;
@@ -84,14 +86,20 @@ internal static class Program
     private static bool _ignoreCancel;
     private static int? _attached;
     private static List<int> _seen = [];
-    private static int? _unusable;
+    private static HashSet<int> _unusable = [];
+    private static int? _refused;
     private static bool _refuseSwitch;
     private static bool _directSwitch;
     private static string? _workerGeneration;
     private static bool _closedStep;
     private static string? _openStepSource;
     private static string _revision = "34.0.0";
+    private static readonly List<(string Capability, RevisionLimit Limit)> _knownLimits = [];
+    private static IDisposable? _knownLimitTable;
     private static bool _duplicateBoundary;
+    private static int _boundaryDeadlineMs = WriteBoundaryRequest.DefaultDeadlineMs;
+    private static int? _exitInBoundaryMs;
+    private static readonly WriteBoundaryBroker Boundaries = new();
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
@@ -115,6 +123,7 @@ internal static class Program
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
     private static bool _packageDryRunVerifiedCancelled;
+    private static bool _observedRead;
     private static bool _verifyFailure;
     private static bool _verifyCrash;
     private static bool _stepRestore;
@@ -126,10 +135,11 @@ internal static class Program
     private static readonly string[] AliasedPartLeaves = ["captured-first.sldprt", "CAPTURED-FIRST.SLDPRT"];
     private static string? _stepRecovery;
     private static int _stepRecoveryAttempts;
-    private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
+    private static string? _unrestrictedMode;
+    private static int _ruleRefusals;
     private static string? _agentBackups;
-    private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double Milliseconds)> BudgetArtifacts =
+    private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double? Milliseconds)> BudgetArtifacts =
         new(StringComparer.Ordinal);
     private static bool _qualifiedPartWrite;
     private static long _privateBytes;
@@ -137,6 +147,7 @@ internal static class Program
     private static bool _ignoreShutdown;
     private static bool _supportsJobClock;
     private static BridgeJobClock? _bridgeJobClock;
+    private static JobClockMessage? _latestClock;
     private static bool _straySelectionResults;
     private static int _skipSelectionResult;
     private static int _selectionsSeen;
@@ -187,8 +198,13 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-attached-started": _started = DateTimeOffset.ParseExact(args[++i], "O", CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
-                case "--fake-agent-write": _agentWriteMode = args[++i]; break;
+                case "--fake-agent-write":
+                    _agentWriteMode = args[++i];
+                    _supportsJobClock = true;
+                    break;
+                case "--fake-unrestricted": _unrestrictedMode = args[++i]; break;
                 case "--fake-agent-backups": _agentBackups = args[++i]; break;
                 case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
@@ -209,7 +225,18 @@ internal static class Program
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-open-step-source": _openStepSource = args[++i]; break;
                 case "--fake-revision": _revision = args[++i]; break;
+                case "--fake-known-limit":
+                    // capability@revision: decide this worker from the shipped table plus that recorded failure, as the bridge
+                    // under test does with StepRevisionQualification.UseTableForTests.
+                    var known = args[++i].Split('@', 2);
+                    _knownLimits.Add((known[0], new RevisionLimit(known[1], "Test limit: the fixture's recorded failure.",
+                        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md")));
+                    _knownLimitTable?.Dispose();
+                    _knownLimitTable = StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(_knownLimits));
+                    break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
+                case "--fake-boundary-deadline-ms": _boundaryDeadlineMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-exit-in-boundary": _exitInBoundaryMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
@@ -223,6 +250,7 @@ internal static class Program
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
                 case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
                 case "--fake-verify-failed": _verifyFailure = true; break;
+                case "--fake-observed-read": _observedRead = true; break;
                 case "--fake-verify-crash": _verifyCrash = true; break;
                 case "--fake-step-restore": _stepRestore = true; break;
                 case "--fake-step-recover": _stepRecovery = args[++i]; break;
@@ -237,7 +265,8 @@ internal static class Program
                 case "--slot": slot = args[++i]; break;
                 case "--selection": selectionArg = args[++i]; break;
                 case "--fake-instances": _seen = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
-                case "--fake-unusable": _unusable = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-unusable": _unusable = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
+                case "--fake-refused": _refused = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-refuse-switch": _refuseSwitch = true; break;
                 case "--fake-direct-switch": _directSwitch = true; break;
                 case "--fake-private-bytes": _privateBytes = long.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -278,7 +307,7 @@ internal static class Program
         if (attached is { } given && !_seen.Contains(given))
             _seen.Insert(0, given);
         if (_selection.Pinned is { } pinnedAtStart)
-            _attached = _seen.Contains(pinnedAtStart.Pid) && pinnedAtStart.Pid != _unusable ? pinnedAtStart.Pid : null;
+            _attached = _seen.Contains(pinnedAtStart.Pid) && !_unusable.Contains(pinnedAtStart.Pid) && pinnedAtStart.Pid != _refused ? pinnedAtStart.Pid : null;
         else if (_attached is { } current && !Admits(current))
             _attached = Rank();
         if (exit is { } code)
@@ -306,7 +335,7 @@ internal static class Program
                 // As the real worker: the state that names the instance, then ready (SPEC/02 §4.1 as built).
                 if (_attached is { } pid)
                 {
-                    Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
+                    Send(new StateMessage(ConnectionState.Attached, pid, _started, _revision));
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
@@ -344,7 +373,13 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedNativeFeature);
                 if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.ScopedFileScripts);
-                if (_agentWriteMode is not null)
+                if (_unrestrictedMode is not null)
+            {
+                capabilities.Add(AgentWriteRequest.Capability);
+                if (_unrestrictedMode != "no-capability")
+                    capabilities.Add(UnrestrictedSnippetRequest.Capability);
+            }
+            if (_agentWriteMode is not null)
                 {
                     capabilities.Add(AgentWriteRequest.Capability);
                     if (_agentWriteMode != "without-document-tools")
@@ -360,8 +395,13 @@ internal static class Program
                         capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
                     if (_agentWriteMode == "owned-budget")
                         capabilities.Add(AgentWritePlan.FirstSaveSet);
+                    if (_agentWriteMode == "equation-curves")
+                        capabilities.AddRange([AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,
+                            AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves]);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
+                if (_observedRead)
+                    capabilities.Add(ReadVerifications.ObservedReadCapability);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
                 if (_loadedChildEdit)
@@ -392,7 +432,7 @@ internal static class Program
                     lock (Gate)
                     {
                         _attached = later.Pid;
-                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, _revision));
+                        Send(new StateMessage(ConnectionState.Attached, later.Pid, _started, _revision));
                         SendInstances();
                     }
                 });
@@ -484,8 +524,10 @@ internal static class Program
                     lock (Gate)
                     {
                         _job = (run.JobId, cancel);
+                        _latestClock = null;
                         _bridgeJobClock = run.Deadlines.FollowBridgeClock
-                            ? new BridgeJobClock(run.JobId, run.Deadlines.ComputeMs, TimeProvider.System)
+                            ? new BridgeJobClock(run.JobId, run.OwnedStagePlan?.InitialAllowanceMs ?? checked((int)run.Deadlines.ComputeMs),
+                                TimeProvider.System)
                             : null;
                         _jobTask = Task.Run(() => RunJob(run, cancel.Token));
                     }
@@ -505,6 +547,7 @@ internal static class Program
                         if (_job is not { } job || job.Id != clock.JobId || _bridgeJobClock is not { } bridgeClock)
                             break;
                         bridgeClock.Apply(clock);
+                        _latestClock = clock;
                     }
                     var remaining = clock.EffectiveDeadline - clock.SampledAt;
                     Send(new ProgressMessage(clock.JobId, string.Create(CultureInfo.InvariantCulture,
@@ -518,7 +561,7 @@ internal static class Program
                     }
                     break;
                 case WriteBoundaryAck ack:
-                    Volatile.Read(ref _boundaryReply)?.TrySetResult(ack);
+                    Boundaries.Receive(ack);
                     break;
             }
         }
@@ -568,7 +611,7 @@ internal static class Program
             return;
         }
         var next = selection.Pinned is { } pin
-            ? (_seen.Contains(pin.Pid) && pin.Pid != _unusable ? pin.Pid : null)
+            ? (_seen.Contains(pin.Pid) && !_unusable.Contains(pin.Pid) && pin.Pid != _refused ? pin.Pid : null)
             : _attached is { } current && Admits(current, selection) ? current : Rank(selection);
         var answer = ++_selectionsSeen != _skipSelectionResult;
         if (answer && _straySelectionResults)
@@ -586,7 +629,7 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.NoSolidWorks));
             _attached = next;
             if (next is { } pid)
-                Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
+                Send(new StateMessage(ConnectionState.Attached, pid, _started, _revision));
         }
         SendInstances();
         if (answer)
@@ -612,7 +655,7 @@ internal static class Program
     private static bool Admits(int pid, SelectionMessage? selection = null)
     {
         selection ??= _selection;
-        var instance = new InstanceRef(pid, Started);
+        var instance = new InstanceRef(pid, _started);
         return !selection.Excluded.Contains(instance) && (selection.AllowedOnly is null || selection.AllowedOnly.Contains(instance));
     }
 
@@ -620,21 +663,23 @@ internal static class Program
     {
         foreach (var pid in _seen)
         {
-            if (pid != _unusable && pid != _elevated && Admits(pid, selection))
+            if (!_unusable.Contains(pid) && pid != _refused && pid != _elevated && Admits(pid, selection))
                 return pid;
         }
         return null;
     }
 
-    private static InstanceRef? Ref(int? pid) => pid is { } p ? new InstanceRef(p, Started) : null;
+    private static InstanceRef? Ref(int? pid) => pid is { } p ? new InstanceRef(p, _started) : null;
 
     // Under Gate: what it sees, the allow list applied (SPEC/02 §9.1).
     private static void SendInstances() => Send(new InstancesMessage(
-        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _elevated
-            ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
-            : p == _unusable
-            ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
-            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
+        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, _started))).Select(p => p == _elevated
+            ? new InstanceInfo(p, InRot: false, Usable: false, _started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
+            : _unusable.Contains(p)
+            ? new InstanceInfo(p, InRot: true, Usable: false, _started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
+            : p == _refused
+            ? new InstanceInfo(p, InRot: true, Usable: false, _started, "34.1.0.53", Reason: "did not answer: RPC_E_CALL_REJECTED", Title: "SOLIDWORKS Premium 2026")
+            : new InstanceInfo(p, InRot: true, Usable: true, _started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
 
     private static bool StartsBefore(string path)
@@ -694,7 +739,7 @@ internal static class Program
         {
             result = _notRunning
                 ? ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "No SolidWorks (2024 or newer) is running."), new JobTiming(0, 0, 0, 0))
-                : run.Kind == JobKind.Query ? Query(run, cancel) : Tool(run, cancel);
+                : run.Kind == JobKind.Query ? Query(run, cancel) : run.Kind == JobKind.Snippet && Snippet(run, cancel) is { } snippet ? snippet : Tool(run, cancel);
         }
         catch (OperationCanceledException)
         {
@@ -787,7 +832,7 @@ internal static class Program
                 var captureBoundary = new WriteBoundaryIdentity(run.JobId, captureAct.ChangeId, captureAct.OwnerSessionId,
                     captureAct.Plan.Instance, Guid.ParseExact(captureAct.Nonce, "N"), captureAct.PlanHash);
                 var captureTransition = new WriteBoundaryRequest(captureBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(captureTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Capture act boundary refused."), JobTiming.Zero);
                 if (!SendBoundary(captureTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
@@ -818,10 +863,24 @@ internal static class Program
                 return WithWorkerLog(FakeVariantReceipt(run, variant));
             case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
+            case UnrestrictedSnippetRequest.Tool when _unrestrictedMode is not null:
+            {
+                var unrestricted = UnrestrictedSnippetRequest.Parse(run.Payload);
+                if (_unrestrictedMode == "refuse-floor")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        @"'C:\SwAgentData\fixture.SLDPRT' is inside SW-Agent's private data.") { RuleId = SafetyRules.FloorPrivateDataRoot }, JobTiming.Zero);
+                return Value(run, new { unrestrictedPlan = new UnrestrictedSnippetPlan(unrestricted, _revision, [], unrestricted.Targets, []).ToJson() });
+            }
+            case UnrestrictedSnippetActRequest.Tool when _unrestrictedMode is not null:
+                return FakeUnrestrictedAct(run, UnrestrictedSnippetActRequest.Parse(run.Payload), cancel);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
                 var agent = AgentWriteRequest.Parse(run.Payload);
+                // "refuse:<rule>" refuses every agent preflight with that classified rule (SPEC/11 §2.2); "refuse-once:<rule>"
+                // refuses only the first, as when the user removes the refusing condition before the agent retries (issue #43).
+                if (FakeRuleRefusal(run) is { } ruleRefusal)
+                    return ruleRefusal;
                 if (_agentWriteMode == "owned-budget" && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
-                    return FakeBudgetSavePreflight(run, agent);
+                    return FakeBudgetSavePreflight(run, agent, cancel);
                 if (agent.ExpectedState is { } token && token != FakeStateToken)
                     return FakeStaleState(run, agent);
                 if (agent.ActiveConfiguration is { } expected && expected != "Default")
@@ -834,7 +893,10 @@ internal static class Program
                     !_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         _agentWriteMode == "missing-baseline" ? "live-edit: Required live baseline is unavailable." :
-                            "live-edit: Verified automatic reversal is unavailable."), JobTiming.Zero);
+                            "live-edit: Verified automatic reversal is unavailable.")
+                    {
+                        RuleId = _agentWriteMode == "missing-baseline" ? null : SafetyRules.ContractVerifiedOnly,
+                    }, JobTiming.Zero);
                 // A worker that cut its own preflight result (as ResultShaper does to a long list) sends only part of the plan.
                 if (_agentWriteMode == "cut-preflight")
                     return ResultMessage.Success(run.JobId, JsonSerializer.SerializeToElement(new { summary = "Inspected the scope." }),
@@ -887,11 +949,14 @@ internal static class Program
                     };
                 }
                 // As AgentWritePreflight.RequireRevision: the worker refuses a closed edit its revision policy excludes before
-                // it inspects any file. "closed-unchecked" skips this to exercise the bridge's own check of the returned plan.
-                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) && _agentWriteMode != "closed-unchecked" &&
+                // it inspects any file.
+                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) &&
                     StepRevisionQualification.Refusal(_revision, AgentWritePlan.ClosedEdit) is { } closedRefusal)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
-                        $"{AgentWritePlan.ClosedEdit}: {closedRefusal}"), JobTiming.Zero);
+                        $"{AgentWritePlan.ClosedEdit}: {closedRefusal}")
+                    {
+                        RuleId = StepRevisionQualification.RefusalRule(_revision, AgentWritePlan.ClosedEdit),
+                    }, JobTiming.Zero);
                 if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
                 {
                     var nativePath = agent.Targets.Single();
@@ -901,9 +966,15 @@ internal static class Program
                     agentPlan = new(agent, AgentWritePlan.ClosedEdit, _revision, true, "backup-restore",
                         nativePath, nativePath, null, new JsonObject { ["files"] = nativeInputs.ToJson() });
                 }
-                return Value(run, new { agentWritePlan = agentPlan.ToJson() });
+                var (waivedPlan, waiverRefusal) = FakeWaivers(run, agent, agentPlan);
+                if (waiverRefusal is not null)
+                    return waiverRefusal;
+                return Value(run, new { agentWritePlan = waivedPlan!.ToJson() });
             case AgentWriteActRequest.Tool when _agentWriteMode is not null:
                 var agentAct = AgentWriteActRequest.Parse(run.Payload);
+                var (actWaivers, actStop) = FakeActRule(run, agentAct);
+                if (actStop is not null)
+                    return actStop;
                 if (_agentWriteMode == "observed-drift" && agentAct.Plan.Request.ExpectedState is not null)
                     return FakeStaleState(run, agentAct.Plan.Request);
                 if (_agentWriteMode == "config-drift" && agentAct.Plan.Request.ActiveConfiguration == "Default")
@@ -911,13 +982,33 @@ internal static class Program
                         "The active configuration changed after approval."), JobTiming.Zero);
                 if (_agentWriteMode == "scope-drift")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
-                        "live-edit: The live scope changed after approval."), JobTiming.Zero);
+                        "live-edit: The live scope changed after approval.") { RuleId = SafetyRules.PlumbingScopeDrift }, JobTiming.Zero);
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulateBackupStop"]?.GetValue<string>() is { } reason)
+                {
+                    using var receipt = BudgetJournal(run);
+                    GuardStage(run, receipt, null, "setup", 1, cancel);
+                    GuardStage(run, receipt, null, "workspaceSetup", 2, cancel);
+                    return ResultMessage.Failure(run.JobId,
+                        new JobError(ErrorCode.UserBusy, "SolidWorks cannot continue the first save."), JobTiming.Zero) with
+                    {
+                        Findings = reason == "input-released"
+                            ? [new JobFinding("ownedInputReleased", "", "The user released SolidWorks input.")]
+                            : null,
+                    };
+                }
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulatePrepassRefusal"]?.GetValue<bool>() == true)
+                    return RefuseBudgetSaveSet(run, agentAct, cancel);
                 var agentBoundary = new WriteBoundaryIdentity(run.JobId, agentAct.ChangeId, agentAct.OwnerSessionId,
                     agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
                 var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(agentTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulateWorkerExit"]?.GetValue<bool>() == true)
+                    ExitDuringBudgetSaveSet(run, agentAct, cancel);
                 if (_agentWriteMode == "closed-crash")
                     Environment.Exit(3);
                 if (_agentWriteMode == "closed-fail")
@@ -936,17 +1027,26 @@ internal static class Program
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet)
                 {
                     using var receipt = BudgetJournal(run);
+                    GuardStage(run, receipt, null, "setup", 1, cancel);
+                    var sequence = 1L;
+                    foreach (var target in agentAct.Plan.Request.Targets)
+                    {
+                        GuardStage(run, receipt, target, "save", ++sequence, cancel);
+                        receipt.Record(target + ".saveAs", 1);
+                    }
+                    if (agentAct.Plan.Request.Params["simulatePrivateContent"]?.GetValue<bool>() == true)
+                        return CompleteBudgetSaveSet(run, agentAct);
                     return Value(run, new { stage = "verified", changeId = agentAct.ChangeId, planHash = agentAct.PlanHash,
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
-                return FakeAgentLiveReceipt(run, agentAct);
+                return WithActWaivers(FakeAgentLiveReceipt(run, agentAct), actWaivers);
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "owned-budget":
-                return FakeBudgetCleanupPreflight(run);
+                return FakeBudgetCleanupPreflight(run, cancel);
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupScope = AgentCleanupRequest.Parse(run.Payload);
                 var assemblyCleanup = _agentWriteMode == "assembly-cleanup-wrong";
@@ -960,17 +1060,30 @@ internal static class Program
             {
                 using var cleanupBudgetJournal = _agentWriteMode == "owned-budget" ? BudgetJournal(run) : null;
                 var cleanupAct = AgentCleanupActRequest.Parse(run.Payload);
+                if (cleanupBudgetJournal is not null)
+                {
+                    GuardStage(run, cleanupBudgetJournal, null, "setup", 1, cancel);
+                    GuardStage(run, cleanupBudgetJournal, cleanupAct.Plan.Artifact.ArtifactRef, "backup", 2, cancel);
+                    if (cleanupAct.Plan.Artifact.Document.Title == "Cleanup backup budget")
+                        return ResultMessage.Failure(run.JobId,
+                            new JobError(ErrorCode.VerifyIncomplete, "The cleanup budget stopped before capturing a backup."), JobTiming.Zero) with
+                        {
+                            Findings = [new JobFinding("cleanupBudgetStop", cleanupAct.Plan.Artifact.ArtifactRef,
+                                JsonSerializer.Serialize(new { stage = "readReopenedContent",
+                                    documentRef = cleanupAct.Plan.Artifact.Document.DocumentRef }))],
+                        };
+                }
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
                 var cleanupTransition = new WriteBoundaryRequest(cleanupBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(cleanupTransition, cancel).Committed ||
                     !SendBoundary(cleanupTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                         Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
                 return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
                     route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee,
-                    computeMs = run.Deadlines.ComputeMs, artifacts = Array.Empty<object>() });
+                    computeMs = run.OwnedStagePlan?.InitialAllowanceMs ?? run.Deadlines.ComputeMs, artifacts = Array.Empty<object>() });
             }
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
@@ -1007,7 +1120,7 @@ internal static class Program
                 var boundary = new WriteBoundaryIdentity(run.JobId, packageAct.ChangeId, packageAct.OwnerSessionId,
                     packageAct.Plan.Instance, Guid.ParseExact(packageAct.Nonce, "N"), packageAct.PlanHash);
                 var next = new WriteBoundaryRequest(boundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(next, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Dry-run boundary refused."), JobTiming.Zero);
                 if (_stopAfterActing)
@@ -1042,6 +1155,8 @@ internal static class Program
                 return WithWorkerLog(Value(run, new { stage, changeId = interrupted.ChangeId,
                     destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
                     detail = stage == "conflict" ? "The destination is open in SolidWorks." : null }));
+            case "test_owned_stop_hold":
+                return HoldOff(run, cancel);
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -1084,14 +1199,27 @@ internal static class Program
     // ("large-result" returns a value far over the 20,000-character result cap; "large-result-wrong" also names another plan).
     private static ResultMessage FakeAgentCreatedReceipt(RunMessage run, AgentWriteActRequest act)
     {
-        var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", "Part1", "Default", true, 1, 1, true);
+        var title = act.Plan.Request.Params["fixtureTitle"]?.GetValue<string>() ?? "Part1";
+        var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", title, "Default", true, 1, 1, true);
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), act.ChangeId, document);
         if (_agentWriteMode == "owned-budget")
         {
-            var milliseconds = 4_000d + 1_000 * BudgetArtifacts.Count;
+            var refresh = act.Plan.Request.Params["simulateCaptureRefresh"]?.GetValue<string>();
+            double? milliseconds = refresh switch
+            {
+                "unmeasured" or "truncated" => null,
+                "zero" => 0,
+                _ => 4_000d + 1_000 * BudgetArtifacts.Count,
+            };
             BudgetArtifacts.Add(document.DocumentRef, (artifact, milliseconds));
+            CleanupTimingJournal.RecordGenerationOwnershipInventory(
+                new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir,
+                new(_workerGeneration!, [.. BudgetArtifacts.Values.Select(value => value.Artifact)], act.Plan.Request.Instance));
             using var capture = BudgetJournal(run);
             capture.RecordOwnedCapture(artifact, 125);
+            capture.Record("track", 12);
+            if (refresh == "truncated")
+                capture.Record(new string('x', 8 * 1024 * 1024), 1);
             capture.RecordOwnedCapture(artifact, milliseconds);
         }
         return Value(run, new JsonObject
@@ -1115,14 +1243,53 @@ internal static class Program
     }
 
     private static CleanupTimingJournal BudgetJournal(RunMessage run) =>
-        new(new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir, run.JobId, run.Deadlines.ComputeMs);
+        new(new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir, run.JobId, run.Deadlines.ComputeMs,
+            staged: run.OwnedStagePlan is not null, maxGuardStages: run.OwnedStagePlan?.StageStarts);
 
-    private static ResultMessage FakeBudgetCleanupPreflight(RunMessage run)
+    private static void GuardStage(RunMessage run, CleanupTimingJournal journal, string? member, string stage, long sequence,
+        CancellationToken cancel, bool complete = true)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (!journal.RecordGuardStageStart(sequence, member, stage))
+            throw new IOException("Cannot record the fixture stage.");
+        Send(new StageMessage(run.JobId, member, stage, sequence));
+        while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5))
+        {
+            lock (Gate)
+            {
+                if (_latestClock is { } accepted && accepted.JobId == run.JobId && accepted.StageSeq == sequence)
+                {
+                    journal.RecordGuardStageAllowance(sequence, accepted.StageAllowanceMs);
+                    if (complete)
+                        journal.RecordGuardStageEnd(sequence, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    return;
+                }
+            }
+            Sleep(5, cancel);
+        }
+        throw new IOException($"No bridge acknowledgement for fixture stage {stage} #{sequence}.");
+    }
+
+    private static void RecordBudgetOwnership(RunMessage run, InstanceRef instance)
+    {
+        var data = new DataRoot(Path.GetDirectoryName(_agentBackups!)!);
+        CleanupTimingJournal.RecordOwnershipInventory(data.ResultsDir, run.JobId,
+            new(_workerGeneration!, [.. BudgetArtifacts.Values.Select(value => value.Artifact)], instance));
+    }
+
+    private static ResultMessage FakeBudgetCleanupPreflight(RunMessage run, CancellationToken cancel)
     {
         using var receipt = BudgetJournal(run);
         var request = AgentCleanupRequest.Parse(run.Payload);
         var match = BudgetArtifacts.Values.SingleOrDefault(value =>
             value.Artifact.ArtifactRef == request.ArtifactRefs.Single() && value.Artifact.ChangeId == request.PriorChangeId);
+        if (match.Artifact?.Document.Title == "Pause setup")
+            Sleep(60_000, cancel);
+        GuardStage(run, receipt, null, "setup", 1, cancel);
+        RecordBudgetOwnership(run, request.Instance);
+        GuardStage(run, receipt, request.ArtifactRefs.Single(), "inspectMember", 2, cancel);
+        if (match.Artifact?.Document.Title == "Pause inspect")
+            Sleep(60_000, cancel);
         if (match.Artifact is null)
             return ResultMessage.Failure(run.JobId,
                 new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
@@ -1130,24 +1297,164 @@ internal static class Program
         return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(plan, JsonSerializerOptions.Web) });
     }
 
-    private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request)
+    private static void ExitDuringBudgetSaveSet(RunMessage run, AgentWriteActRequest act, CancellationToken cancel)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        var targets = scope.Targets;
+        var root = Path.Combine(_agentBackups!, act.ChangeId);
+        var data = new DataRoot(Path.GetDirectoryName(_agentBackups!)!);
+        using var journal = BudgetJournal(run);
+        GuardStage(run, journal, null, "setup", 1, cancel);
+        GuardStage(run, journal, targets[0].Document.DocumentRef, "save", 2, cancel);
+        GuardStage(run, journal, targets[1].Document.DocumentRef, "save", 3, cancel, complete: false);
+        CleanupTimingJournal.RecordOwnershipInventory(data.ResultsDir, run.JobId, new(_workerGeneration!,
+            [.. BudgetArtifacts.Values.Select(value => value.Artifact)]));
+        var files = targets.Select(target => new JsonObject
+        {
+            ["destination"] = target.Destination,
+            ["previousDocumentRef"] = target.Document.DocumentRef,
+            ["status"] = "not-saved",
+        }).ToArray();
+        var saved = targets[0];
+        var hash = new string('b', 64);
+        files[0]["status"] = "saved";
+        files[0]["verified"] = true;
+        files[0]["document"] = JsonSerializer.SerializeToNode(saved.Document with { Path = saved.Destination, Dirty = false }, JsonSerializerOptions.Web);
+        files[0]["nativeSha256"] = hash;
+        files[0]["nativeFile"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 10, hash), JsonSerializerOptions.Web);
+        files[0]["checkpointCopy"] = Path.Combine(root, "1", "checkpoint", "copy.sldprt");
+        files[0]["savedVerificationCopy"] = Path.Combine(root, "1", "reopened.sldprt");
+        files[1]["status"] = "unverified";
+        journal.Record(new string('x', 8 * 1024 * 1024), 1);
+        journal.RecordOwnershipMutation(saved.Document.DocumentRef);
+        journal.RecordOwnedSave(saved.Document.DocumentRef);
+        journal.RecordOwnershipMutation(targets[1].Document.DocumentRef);
+        if (act.Plan.Request.Params["simulateClosedArtifactRef"]?.GetValue<string>() is { } closedRef)
+        {
+            var closedArtifact = BudgetArtifacts.Values.Single(value => value.Artifact.ArtifactRef == closedRef).Artifact;
+            journal.RecordOwnershipMutation(closedArtifact.Document.DocumentRef);
+            journal.RecordVerifiedClose(closedRef);
+        }
+        journal.RecordCleanupInterruption(new JsonObject
+        {
+            ["artifactRef"] = targets[1].ArtifactRef,
+            ["stage"] = "save",
+        });
+        var progress = new JsonObject
+        {
+            ["changeId"] = act.ChangeId,
+            ["planHash"] = act.PlanHash,
+            ["stoppedAt"] = new JsonObject { ["documentRef"] = targets[1].Document.DocumentRef, ["stage"] = "saveAs" },
+            ["files"] = new JsonArray(files),
+        };
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(progress),
+            flushToDisk: true);
+        var unexpectedMember = targets[2].Document.DocumentRef;
+        if (journal.RecordGuardStageStart(4, unexpectedMember, "unexpected"))
+            Send(new StageMessage(run.JobId, unexpectedMember, "unexpected", 4));
+        Environment.Exit(9);
+    }
+
+    private static ResultMessage RefuseBudgetSaveSet(RunMessage run, AgentWriteActRequest act, CancellationToken cancel)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        using var journal = BudgetJournal(run);
+        GuardStage(run, journal, null, "setup", 1, cancel);
+        GuardStage(run, journal, null, "prepass", 2, cancel);
+        var member = scope.Targets[1];
+        var difference = $"Save-set member {member.Document.DocumentRef} ('{member.Document.Title}'): equation text differs.";
+        var root = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var files = scope.Targets.Select(target => new
+        {
+            destination = target.Destination, previousDocumentRef = target.Document.DocumentRef, status = "not-saved",
+        });
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            changeId = act.ChangeId, planHash = act.PlanHash, files, difference,
+            stoppedAt = new { stage = "prepass", documentRef = member.Document.DocumentRef }, stopReason = "set-refused",
+        }));
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SetRefused, difference), JobTiming.Zero);
+    }
+
+    private static ResultMessage CompleteBudgetSaveSet(RunMessage run, AgentWriteActRequest act)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        var root = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var hash = new string('b', 64);
+        var files = new JsonArray([.. scope.Targets.Select((target, index) =>
+        {
+            var member = Path.Combine(root, (index + 1).ToString(CultureInfo.InvariantCulture));
+            return new JsonObject
+            {
+                ["destination"] = target.Destination,
+                ["previousDocumentRef"] = target.Document.DocumentRef,
+                ["status"] = "saved",
+                ["verified"] = true,
+                ["document"] = JsonSerializer.SerializeToNode(target.Document with
+                    { Path = target.Destination, Dirty = false }, JsonSerializerOptions.Web),
+                ["nativeSha256"] = hash,
+                ["nativeFile"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 10, hash), JsonSerializerOptions.Web),
+                ["checkpointCopy"] = Path.Combine(member, "checkpoint", "copy.sldprt"),
+                ["savedVerificationCopy"] = Path.Combine(member, "reopened.sldprt"),
+            };
+        })]);
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(
+            new { changeId = act.ChangeId, planHash = act.PlanHash, files }));
+        return Value(run, new
+        {
+            stage = "verified", changeId = act.ChangeId, planHash = act.PlanHash, route = act.Plan.Route,
+            recoveryGuarantee = act.Plan.RecoveryGuarantee, files,
+            verification = new { bystandersPreserved = true, savedPathsAndLiveRemapsVerified = true },
+        });
+    }
+
+    private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request, CancellationToken cancel)
     {
         using var receipt = BudgetJournal(run);
+        var pause = request.Params["simulatePreflightPause"]?.GetValue<string>();
+        var hasOwnedTarget = request.Targets.Any(BudgetArtifacts.ContainsKey);
+        if (pause == "setup" && hasOwnedTarget)
+            Sleep(60_000, cancel);
         var leaves = AgentFirstSaveSetScope.FileNames(request);
         var folder = request.OutputFolder!;
         var targets = new List<AgentFirstSaveSetTarget>();
-        var milliseconds = 0d;
+        double? milliseconds = 0d;
+        GuardStage(run, receipt, null, "setup", 1, cancel);
+        RecordBudgetOwnership(run, request.Instance);
+        var index = 0;
         foreach (var (target, leaf) in request.Targets.Zip(leaves))
         {
+            GuardStage(run, receipt, OwnedStagePlan.TargetRef(index), "inspectMember", index + 2, cancel);
+            if (pause == "inspect" && hasOwnedTarget)
+                Sleep(60_000, cancel);
+            index++;
             if (!BudgetArtifacts.TryGetValue(target, out var capture))
                 return ResultMessage.Failure(run.JobId,
                     new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
             targets.Add(new(target, Path.Combine(folder, leaf), capture.Artifact.Document,
-                capture.Artifact.ArtifactRef, capture.Artifact.ChangeId));
+                capture.Artifact.ArtifactRef, capture.Artifact.ChangeId, new(new string('a', 64), 1)));
+            receipt.Record(target + ".readContent", 1);
             milliseconds += capture.Milliseconds;
         }
 
-        var scope = new AgentFirstSaveSetScope(folder, new(1, 2, 3), [], [.. targets], milliseconds);
+        if (request.Params["simulatePrivateContent"]?.GetValue<bool>() == true)
+        {
+            var changeId = run.Payload.GetProperty(AgentFirstSaveSetScope.PreflightChangeField).GetString()!;
+            var directory = Directory.CreateDirectory(AgentFirstSaveSetScope.PreflightDirectory(
+                Path.GetDirectoryName(_agentBackups!)!, changeId)).FullName;
+            File.WriteAllText(Path.Combine(directory, AgentFirstSaveSetScope.PreflightContentName),
+                JsonSerializer.Serialize(targets.ToDictionary(target => target.Document.DocumentRef, _ => "private Exact content",
+                    StringComparer.Ordinal)));
+        }
+
+        WriteOutputEntry[] output = [];
+        if (request.Params["simulatePrepassRefusal"]?.GetValue<bool>() == true)
+        {
+            output = [.. targets.Where(target => File.Exists(target.Destination)).Select((target, item) =>
+                new WriteOutputEntry(Path.GetFileName(target.Destination), new(1, 2, (ulong)item + 10), false,
+                    new FileInfo(target.Destination).Length, File.GetLastWriteTimeUtc(target.Destination), new string('a', 64)))];
+        }
+        var scope = new AgentFirstSaveSetScope(folder, new(1, 2, 3), output, [.. targets], milliseconds);
         var plan = new AgentWritePlan(request, AgentWritePlan.FirstSaveSet, _revision, true,
             "manual-checked-copy", null, null, null, new JsonObject { ["saveSet"] = scope.ToJson() });
         return Value(run, new { agentWritePlan = plan.ToJson() });
@@ -1336,15 +1643,26 @@ internal static class Program
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
-        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
-        if (!SendBoundary(request, cancel).Committed)
-            return Refused("Bridge refused the act boundary.");
+        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+        if (_exitInBoundaryMs is { } exitAfter)
+        {
+            // A worker that stops while the bridge decides: the request is out, no reply is awaited.
+            Send(request);
+            Thread.Sleep(exitAfter);
+            Environment.Exit(3);
+        }
+        if (SendBoundary(request, cancel) is { Committed: false } refusedAct)
+            return Refused(refusedAct.Reason!);
         if (_duplicateBoundary && SendBoundary(request, cancel).Committed)
             return Refused("Bridge accepted a duplicate act boundary.");
         if (_stopAfterActing)
             return Refused("Worker stopped after the act began.");
-        if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
-            return Refused("Bridge refused the verification boundary.");
+        // As the worker classifies a refusal after act (JobRunner.ClassifyControlledWriteFailure, which falls through to
+        // JobErrors.Classify for this exception; keep the text in step with it): the act ran, verification never started.
+        if (SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel)
+            is { Committed: false } refusedVerify)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed,
+                $"WriteBoundaryRefusedException: The bridge refused the write boundary: {refusedVerify.Reason}"), JobTiming.Zero);
         if (_verifyFailure)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
@@ -1400,17 +1718,11 @@ internal static class Program
             ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
     }
 
-    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel)
-    {
-        var waiting = new TaskCompletionSource<WriteBoundaryAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Volatile.Write(ref _boundaryReply, waiting);
-        try
-        {
-            Send(request);
-            return waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel).GetAwaiter().GetResult();
-        }
-        finally { Volatile.Write(ref _boundaryReply, null); }
-    }
+    // The worker's own broker (linked from SwAgent.Host): it waits for the bridge's decision, however late. The process ends
+    // with its pipe, so a closed pipe needs no token here.
+    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel) =>
+        Boundaries.RequestAsync(request, message => { Send(message); return true; }, cancel, CancellationToken.None)
+            .GetAwaiter().GetResult();
 
     private static ResultMessage Query(RunMessage run, CancellationToken cancel)
     {
@@ -1448,6 +1760,44 @@ internal static class Program
         }
     }
 
+    // A read-only snippet (SPEC/11 §6.1): "refuse:<rule>" refuses a verified read with that rule; "sleep:<ms>" holds the job; a payload
+    // with verification "observed" (or "auto" on an assembly target) answers as an observed read, and "save" there withholds the
+    // value as a save during the read would. Anything else falls through to the generic tool answer.
+    private static ResultMessage? Snippet(RunMessage run, CancellationToken cancel)
+    {
+        if (run.Payload.TryGetProperty("verifiedSnippet", out _))
+            return null;
+        var code = run.Payload.TryGetProperty("code", out var text) ? text.GetString() ?? "" : "";
+        var verification = run.Payload.TryGetProperty(ReadVerifications.Field, out var field) ? field.GetString() : null;
+        var targets = run.Payload.TryGetProperty("targets", out var given) ? given.EnumerateArray().Select(target => target.GetString()!).ToArray() : [];
+        var observed = verification == "observed" ||
+            verification == "auto" && targets.Any(target => target.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase));
+        if (observed) // as the worker does once it decides (SPEC/11 §6.1)
+            Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
+        if (code.StartsWith("sleep:", StringComparison.Ordinal))
+            Sleep(int.Parse(code[6..].Split(';')[0], CultureInfo.InvariantCulture), cancel);
+        if (!observed)
+        {
+            if (code.StartsWith("refuse:", StringComparison.Ordinal))
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The fake verified read refused this read.")
+                {
+                    RuleId = code[7..],
+                }, JobTiming.Zero);
+            return verification is null && !code.StartsWith("sleep:", StringComparison.Ordinal) ? null : Value(run, new { components = 6 });
+        }
+        var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, targets, "The fake worker read without verification.");
+        if (code == "save")
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "SolidWorks saved a document during the observed read.")
+            {
+                RuleId = SafetyRules.FloorReadSaved, Waivers = [waiver],
+            }, JobTiming.Zero) with { Findings = [new("solidWorksSave", targets.FirstOrDefault() ?? "", "Saved during the read.")] };
+        return Value(run, new { components = 6 }) with
+        {
+            Waivers = [waiver],
+            Findings = [new("changedDuringJob", @"C:\Work\other.SLDPRT", "The update stamp changed during the read.")],
+        };
+    }
+
     private static readonly string FakeStateToken = "state:" + new string('a', 64);
     private const string FakeObservedDocumentRef = "document:11111111111111111111111111111111";
 
@@ -1459,6 +1809,68 @@ internal static class Program
         ["dirty"] = true,
         ["stateToken"] = token,
     };
+
+    private static ResultMessage? FakeRuleRefusal(RunMessage run)
+    {
+        if (_agentWriteMode?.Split(':', 2) is not [var kind and ("refuse" or "refuse-once" or "refuse-fixed"), var rule] ||
+            kind == "refuse-once" && Interlocked.Increment(ref _ruleRefusals) > 1)
+            return null;
+        // "refuse-fixed:<rule>": a refusal whose rule has no relaxed path at the refusing site (SPEC/11 §2.2 item 4).
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "live-edit: The fake worker refused this request.")
+        {
+            RuleId = rule == SafetyRules.Unclassified ? null : rule,
+            NoRelaxedPath = kind == "refuse-fixed" ? true : null,
+        }, JobTiming.Zero);
+    }
+
+    // SPEC/11 §2.3, as AgentWritePreflight's WaiverCollector: "waive:<rule>" continues past the rule where the request's waivable
+    // set allows it and records a preflight waiver; otherwise it refuses with the rule, as a Guarded worker does. A resubmission
+    // carries an earlier change's act waivers into the plan.
+    private static (AgentWritePlan? Plan, ResultMessage? Refusal) FakeWaivers(RunMessage run, AgentWriteRequest agent, AgentWritePlan plan)
+    {
+        List<SafetyWaiver> waivers = [.. agent.CarriedWaivers ?? []];
+        if (_agentWriteMode?.Split(':', 2) is ["waive", var rule])
+        {
+            if (!SafetyWaivers.Allows(agent.Waivable, rule))
+                return (null, ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    $"live-edit: The fake worker met {rule}.") { RuleId = rule }, JobTiming.Zero));
+            waivers.Add(new SafetyWaiver(rule, ["doc:Fixture"], $"The fixture meets {rule}; the fake worker continues down its relaxed path."));
+        }
+        return (plan with { Waivers = SafetyWaivers.Merge(waivers) }, null);
+    }
+
+    // SPEC/11 §2.3 item 4, as AgentWriteAct.WaiveAtAct: params.actRule names a waivable rule the act meets before its first
+    // write. Waived in the plan, it passes; Auto's act waivable set records an act waiver; Ask stops with not_confirmed; Guarded
+    // refuses.
+    private static (SafetyWaiver[]? ActWaivers, ResultMessage? Stop) FakeActRule(RunMessage run, AgentWriteActRequest act)
+    {
+        if (act.Plan.Request.Params["actRule"]?.GetValue<string>() is not { } rule)
+            return (null, null);
+        string target = act.Plan.Request.Params["actTarget"]?.GetValue<string>() ?? "doc:Fixture";
+        if (act.Plan.Waives(rule, [target]))
+            return (null, null);
+        var waiver = new SafetyWaiver(rule, [target], $"The act met {rule}.");
+        // params.actFail: the act fails after it recorded the waiver, which goes with the failure (AgentWriteAct.Run).
+        if (SafetyWaivers.Allows(act.ActWaivable, rule) && act.Plan.Request.Params["actFail"]?.GetValue<bool>() == true)
+            return (null, ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "The act failed after its waiver.")
+            {
+                Waivers = [waiver],
+            }, JobTiming.Zero));
+        if (SafetyWaivers.Allows(act.ActWaivable, rule))
+            return ([waiver], null);
+        return (null, ResultMessage.Failure(run.JobId, SafetyWaivers.Allows(act.Plan.Request.Waivable, rule)
+            ? new JobError(ErrorCode.NotConfirmed, "The act stopped before its first write.") { RuleId = rule, Waivers = [waiver] }
+            : new JobError(ErrorCode.PreflightFailed, $"The act met {rule}.") { RuleId = rule }, JobTiming.Zero));
+    }
+
+    private static ResultMessage WithActWaivers(ResultMessage receipt, SafetyWaiver[]? waivers)
+    {
+        if (waivers is null || !receipt.Ok)
+            return receipt;
+        var body = JsonNode.Parse(receipt.Value!.Value.GetRawText())!.AsObject();
+        body["actWaivers"] = JsonSerializer.SerializeToNode(waivers, JsonSerializerOptions.Web);
+        return receipt with { Value = JsonSerializer.SerializeToElement(body) };
+    }
 
     private static ResultMessage FakeStaleState(RunMessage run, AgentWriteRequest request)
     {
@@ -1475,6 +1887,11 @@ internal static class Program
             _releaseInput = release;
         try
         {
+            if (run.OwnedStagePlan is not null)
+            {
+                Send(new StageMessage(run.JobId, null, "setup", 1));
+                Send(new StageMessage(run.JobId, null, "saveMember", 2));
+            }
             Send(new HoldOffStateMessage(run.JobId, "on", 20) { ObservedAt = DateTimeOffset.UtcNow });
             BridgeJobClock? clock;
             lock (Gate)
@@ -1513,6 +1930,64 @@ internal static class Program
         }
         cancel.WaitHandle.WaitOne(ms);
         cancel.ThrowIfCancellationRequested();
+    }
+
+    // SPEC/11 §7: an unrestricted act as the worker reports it: both boundaries, then a receipt. "crash" exits while acting;
+    // "breach" closes a dirty bystander; "script-failed" reports the snippet's exception; "failed-changed" does both;
+    // "notices-only" reports a receipt without an after-check; "crash-verifying" exits after the verification boundary;
+    // "wrong-receipt" names another plan.
+    private static ResultMessage FakeUnrestrictedAct(RunMessage run, UnrestrictedSnippetActRequest act, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Request.Instance,
+            Guid.ParseExact(act.Nonce, "N"), act.PlanHash);
+        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+        if (!SendBoundary(transition, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+        if (_unrestrictedMode == "crash")
+            Environment.Exit(3);
+        if (!SendBoundary(transition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+        if (_unrestrictedMode == "crash-verifying")
+            Environment.Exit(3);
+        const string bystander = @"C:\Work\bystander.SLDPRT";
+        var live = @"C:\SwAgentData\backups\" + act.ChangeId + @"\live\bystander.SLDPRT";
+        var reference = "document:" + new string('b', 32);
+        var copies = new UnrestrictedCopies(act.ChangeId, [new(reference, "bystander.SLDPRT", bystander, live)],
+            [new(bystander, @"C:\SwAgentData\backups\" + act.ChangeId + @"\disk\bystander.SLDPRT", 10, new string('d', 64), false)], false, []);
+        var breach = _unrestrictedMode is "breach" or "failed-changed" or "notices-only";
+        var failed = _unrestrictedMode is "script-failed" or "failed-changed";
+        JsonObject Bystander() => new()
+        {
+            ["documentRef"] = reference, ["title"] = "bystander.SLDPRT", ["path"] = bystander,
+            ["earlierState"] = new JsonObject { ["liveCopy"] = live },
+        };
+        var floor = Bystander();
+        floor["ruleId"] = SafetyRules.FloorAskDiscardUnsaved;
+        floor["message"] = "The snippet closed this document with unsaved changes.";
+        var receipt = new JsonObject
+        {
+            ["changeId"] = act.ChangeId,
+            ["planHash"] = _unrestrictedMode == "wrong-receipt" ? new string('0', 64) : act.PlanHash,
+            ["route"] = UnrestrictedSnippetRequest.Route,
+            ["revision"] = act.Plan.Revision,
+            ["stage"] = _unrestrictedMode == "notices-only" ? "after-check-failed" : failed ? "script-failed" : "verified",
+            ["result"] = 42,
+            ["recoveryLevel"] = copies.RecoveryLevel,
+            ["verificationLevel"] = _unrestrictedMode == "notices-only" ? "notices-only" : "reduced",
+            ["copies"] = copies.ToJson(),
+            ["documents"] = new JsonObject
+            {
+                ["saved"] = new JsonArray(), ["closed"] = breach ? new JsonArray(Bystander()) : new JsonArray(),
+                ["opened"] = new JsonArray(), ["dirtied"] = new JsonArray(), ["changed"] = new JsonArray(),
+            },
+            ["vetoedSaves"] = breach
+                ? new JsonArray(new JsonObject { ["title"] = "bystander.SLDPRT", ["call"] = "save", ["ruleId"] = SafetyRules.FloorSaveWritesBystanders })
+                : new JsonArray(),
+            ["floorBreached"] = breach ? new JsonArray(floor) : new JsonArray(),
+        };
+        if (failed)
+            receipt["scriptError"] = new JsonObject { ["message"] = "InvalidOperationException: boom", ["cancelled"] = false };
+        return Value(run, receipt);
     }
 
     private static ResultMessage Value(RunMessage run, object value) =>

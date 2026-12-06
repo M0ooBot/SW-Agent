@@ -7,6 +7,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -16,29 +17,88 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct(AgentWriteActRequest request, AttachedInstance instance, DataRoot data,
-    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
+    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, IWriteInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    CleanupTimingJournal? captureJournal = null)
+    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
     private readonly JsonObject _result = new();
+    private readonly List<SafetyWaiver> _actWaivers = [];
+    private readonly List<string> _warnings = [];
+
+    /// <summary>
+    /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
+    /// of a live save, which the route saves itself.
+    /// </summary>
+    /// <param name="inventory">The open documents.</param>
+    /// <param name="liveSaveTarget">The live save's target, or null for every other route.</param>
+    /// <returns>The distinct canonical paths.</returns>
+    internal static string[] ProtectedPaths(IReadOnlyList<UiDocument> inventory, Guid? liveSaveTarget) =>
+        [.. inventory.Where(document => document.Path.Length != 0 && document.Identity != liveSaveTarget)
+            .Select(document => document.Path).Distinct(PathIdentity.Comparer)];
+
+    // SPEC/11 §2.3 item 4: a waivable rule the act meets. Waived in preflight (or carried up front by priorChangeId) for the same
+    // targets, it passes. Otherwise Auto's act waivable set records an act waiver and the act continues down the relaxed path; Ask's
+    // empty set stops the act before its first write; Guarded refuses as before (false).
+    private bool WaiveAtAct(string ruleId, IEnumerable<string> targets, string message)
+    {
+        string[] met = [.. targets.Where(target => target.Length is > 0 and <= SnippetWireLimits.PathLength)
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+        if (_plan.Waives(ruleId, met))
+            return true;
+        if (!SafetyWaivers.Allows(_plan.Request.Waivable, ruleId))
+            return false;
+        var waiver = new SafetyWaiver(ruleId, [.. met.Take(SafetyWaiver.MaxTargets)], message.Length <= SnippetWireLimits.DetailLength
+            ? message : string.Concat(message.AsSpan(0, SnippetWireLimits.DetailLength - 1), "…"));
+        if (!SafetyWaivers.Allows(request.ActWaivable, ruleId))
+            throw new WaiverFoundAtActException(waiver);
+        _actWaivers.Add(waiver);
+        report(new("actWaiver", string.Join(", ", waiver.Targets), waiver.Message));
+        return true;
+    }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
     private void RecordOwnership(AgentDocumentArtifact artifact) => captureJournal?.RecordNewOwnership(artifact);
 
     internal JsonObject Run()
     {
-        RequireHolding();
+        try
+        {
+            return RunRoute();
+        }
+        catch (Exception error) when (AttachActWaivers(error))
+        {
+            throw; // AttachActWaivers never catches: it annotates the failure on its way out.
+        }
+    }
+
+    // SPEC/11 §2.3 item 4: the act waivers recorded before a failure are part of the change's record on every outcome, so the
+    // failure carries them (JobError.Waivers) and the bridge records them. A stop that already names its waiver keeps it.
+    private bool AttachActWaivers(Exception error)
+    {
+        if (SafetyWaivers.Merge(_actWaivers) is { } recorded && error.Data[SafetyRules.WaiversKey] is null)
+            error.Data[SafetyRules.WaiversKey] = recorded;
+        return false;
+    }
+
+    private JsonObject RunRoute()
+    {
         if (_plan.Route == AgentWritePlan.FirstSaveSet)
-            captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
+        {
+            using var setWork = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+            return Complete(setWork, FirstSaveSet(setWork));
+        }
+        RequireHolding();
         Recheck();
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
-        if (_plan.Route == AgentWritePlan.FirstSaveSet)
-            return Complete(work, FirstSaveSet(work));
+#if DEBUG
+        if (_plan.Route == AgentWritePlan.CreatePart && AgentAcceptanceFixture.R3HeavyLease(_plan.Request) is { } heavyLease)
+            return Complete(work, CreateR3HeavyCleanupFixture(work, heavyLease));
+#endif
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
@@ -52,11 +112,19 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var openedInputs = new List<UiDocument>();
         ClosedStepAct.SessionState? inputSession = null;
         var presentedInputs = false;
-        var protectedPaths = inventory.Where(document => document.Path.Length != 0 &&
-            (_plan.Route != AgentWritePlan.LiveSave || document.Identity != targetIdentity))
-            .Select(document => document.Path).Distinct(PathIdentity.Comparer).ToArray();
-        using var disk = protectedPaths.Length == 0 ? null : FileWriteObservation.Arm(protectedPaths, cancel);
+        var protectedPaths = ProtectedPaths(inventory, _plan.Route == AgentWritePlan.LiveSave ? targetIdentity : null);
+        // SPEC/11 §6.7 item 1: documents an oplock cannot observe are fingerprinted instead once the rule is waived. A document
+        // opened after preflight that cannot be observed is an act-time rule (WaiveAtAct), met here before anything is written.
+        var unobservable = ProtectedFileObservation.Unobservable(protectedPaths);
+        var hashUnobservable = unobservable.Count != 0 && WaiveAtAct(SafetyRules.ProofWriteDiskObservation, unobservable.Select(item => item.Path),
+            "These open documents cannot be observed by an oplock, so they are compared by size, modified time and hash instead: " +
+            string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
+        if (unobservable.Count != 0 && !hashUnobservable)
+            throw SafetyRules.Attach(new IOException(unobservable[0].Reason), SafetyRules.ProofWriteDiskObservation);
+        using var disk = protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
         disk?.CaptureBaseline(cancel);
+        if (disk is { HashedPaths.Count: > 0 })
+            _result["observedByHashOnly"] = new JsonArray([.. disk.HashedPaths.Select(path => (JsonNode?)JsonValue.Create(path))]);
         using var liveDiskBackup = _plan.Route != AgentWritePlan.LiveEdit || _plan.Source is not { Length: > 0 } path
             ? null
             : ClosedPartSnapshot.Capture(path, ClosedStepAct.Identity(
@@ -67,14 +135,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             report(new("backupRetained", liveDiskBackup.Backup, "The live part's separate saved-file baseline was verified."));
             _result["diskBackup"] = liveDiskBackup.Backup;
         }
-        var checkpoint = live is null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            () => hold.IsHolding, saveCopy: null, cancel);
+        // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself.
+        var checkpoint = live is null || IsLoadedExport ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
+            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final);
         if (checkpoint is not null)
         {
             _result["checkpointId"] = checkpoint.CheckpointId;
             _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
             report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
-            AgentDocuments.ValidateCheckpoint(_app, checkpoint);
+            AgentDocuments.ValidateCheckpoint(_app, checkpoint, Reparse?.Final);
         }
         Recheck();
         ClosedStepAct.RequireSession(_app, ui, session, cancel);
@@ -87,6 +156,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentWritePlan.LiveEdit => Edit(),
             AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
             AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
+            AgentWritePlan.Export when _plan.Evidence[AgentWritePreflight.BatchEvidence] is not null =>
+                FilesBatch(work, runtime, parameters, VerifyUnchangedSession),
             AgentWritePlan.ClosedEdit or AgentWritePlan.Export =>
                 Files(work, live, checkpoint, runtime, parameters, VerifyUnchangedSession),
             _ => throw new IOException("The negotiated write route is unavailable."),
@@ -168,7 +239,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 if (createAssembly && approvedInputs!.Count != assemblyInputs.Length)
                     throw new IOException("The exact approved component inputs are unavailable.");
                 RequireHolding();
+#if DEBUG
+                TraceFixtureCreation("NewDocument enter");
+#endif
                 var candidate = _app.NewDocument(template, 0, 0, 0);
+#if DEBUG
+                TraceFixtureCreation("NewDocument return");
+#endif
                 try
                 {
                     if (candidate is not ModelDoc2 model || model.GetType() != type || !model.Visible ||
@@ -177,6 +254,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     targetIdentity = created.Identity;
                     if (createAssembly)
                         retainedAssembly = created;
+#if DEBUG
+                    TraceFixtureCreation("allocated visible assembly identified");
+#endif
                     var initial = AgentDocuments.Observe(_app, model);
                     if (createAssembly && !AgentAssemblyCreate.HasSingleConfiguration(model, initial.Configuration))
                     {
@@ -213,7 +293,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         report(new("unsupportedTemplateClosed", initial.Title, "Closed the untouched allocation before executing a snippet."));
                         throw new IOException("The default assembly template has an unsupported configuration inventory. The untouched assembly was closed before the snippet ran.");
                     }
+#if DEBUG
+                    TraceFixtureCreation("capture ownership enter");
+#endif
                     var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
+#if DEBUG
+                    TraceFixtureCreation("capture ownership return");
+#endif
                     retainedArtifact = artifact;
                     ReportRetained(artifact, initial);
                     try
@@ -227,6 +313,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                             FileWriteObservation.Arm(openedInputs.Select(input => input.Path), cancel))
                         {
                             monitoredInputs?.CaptureBaseline(cancel);
+#if DEBUG
+                            TraceFixtureCreation("snippet enter");
+#endif
                             try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created, requireCreatedPart: !createAssembly); }
                             finally
                             {
@@ -234,7 +323,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                     LiveEditDiskVerification.RequireUnchanged([], monitoredInputs.Verify(CancellationToken.None), report);
                             }
                         }
+#if DEBUG
+                        TraceFixtureCreation("snippet return, verify enter");
+#endif
                         Verify();
+#if DEBUG
+                        TraceFixtureCreation("verify return");
+#endif
                         if (runtime.Denied)
                             throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
                         RequireBystanders();
@@ -325,9 +420,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
                     captureJournal.Record(callSite, entry.Milliseconds);
                 }
-                if (AgentDocuments.CapturedArtifact(reference) is { } artifact &&
-                    AgentDocuments.ArtifactCaptureMilliseconds(reference) is { } milliseconds)
-                    captureJournal.RecordOwnedCapture(artifact, milliseconds);
+                if (AgentDocuments.CapturedArtifact(reference) is { } artifact)
+                    captureJournal.RecordOwnedCapture(artifact, AgentDocuments.ArtifactCaptureMilliseconds(reference));
             }
         }
 
@@ -407,6 +501,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     {
         foreach (var property in reportBody)
             _result[property.Key] = property.Value?.DeepClone();
+        if (SafetyWaivers.Merge(_actWaivers) is { } actWaivers)
+            _result["actWaivers"] = JsonSerializer.SerializeToNode(actWaivers, Wire);
+        if (_warnings.Count != 0)
+            _result["warnings"] = new JsonArray([.. _warnings.Distinct(StringComparer.Ordinal).Select(warning => (JsonNode?)JsonValue.Create(warning))]);
         _result["changeId"] = request.ChangeId;
         _result["planHash"] = request.PlanHash;
         _result["stage"] = "verified";
@@ -418,7 +516,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         return _result;
     }
 
-    private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
+    internal JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
         UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
@@ -532,29 +630,42 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         RequireHolding();
     }
 
-    private void Recheck()
+    // Whether the approved plan exports a part from its loaded model (SPEC/11 §6.3 item 4).
+    // SPEC/11 §6.7 item 2: the waived reparse identity preflight recorded for a live save, read at its final path.
+    private ReparseIdentity? Reparse => _plan.Evidence["reparse"]?.Deserialize<ReparseIdentity>(Wire);
+
+    private bool IsLoadedExport => _plan.Route == AgentWritePlan.Export && _plan.Evidence["loadedExport"] is JsonObject;
+
+    // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
+    // preflight waivers; a new one is scope drift.
+    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
-        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel);
+        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
+            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
-            throw new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again.");
+            throw SafetyRules.Attach(new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
+                SafetyRules.PlumbingScopeDrift);
     }
 
-    private void RequireHolding()
-    {
-        cancel.ThrowIfCancellationRequested();
-        if (!hold.IsHolding)
-            throw new IOException("SolidWorks input was released. The worker retained the observed artifacts for inspection.");
-    }
+    private void RequireHolding() =>
+        CleanupStageBudget.RequireAvailable(null, () => hold.IsHolding, () => hold.WasReleasedByUser, cancel);
 
     private static ScriptParams Parameters(AgentWritePlan plan)
     {
         using var json = JsonDocument.Parse(plan.Request.Params.ToJsonString());
+        // A STEP export batch (SPEC/11 §6.3 item 5) names each target by its canonical saved path, which its export grant matches.
+        var batch = plan.Evidence[AgentWritePreflight.BatchEvidence] as JsonObject;
+        string[] targets = batch is not null
+            ? [.. batch["targets"]!.AsArray().Select(item => ClosedStepInputs.Read(item!["files"]!)!.Source)]
+            : plan.Route == AgentWritePlan.LiveAssemblyEdit || plan.Source is null ? plan.Request.Targets : [plan.Source];
         var parameters = new Dictionary<string, object?>(SnippetRequest.ParseParameters(json.RootElement), StringComparer.Ordinal)
         {
-            ["targets"] = Array.AsReadOnly(plan.Route == AgentWritePlan.LiveAssemblyEdit || plan.Source is null ? plan.Request.Targets : [plan.Source]),
+            ["targets"] = Array.AsReadOnly(targets),
         };
         if (plan.Destination is not null && plan.Request.OutputFolder is not null)
             parameters["output"] = Path.GetDirectoryName(plan.Destination)!;
+        else if (batch?["outputFolder"]?.GetValue<string>() is { } folder)
+            parameters["output"] = folder;
         return new ScriptParams(parameters);
     }
 

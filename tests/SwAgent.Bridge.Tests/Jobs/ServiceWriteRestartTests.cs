@@ -7,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Jobs;
@@ -119,7 +120,7 @@ public sealed class ServiceWriteRestartTests
         var changes = new ChangeHistory(data.ChangesDir, TimeProvider.System);
         var instance = new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
         Assert.True(changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), SnippetRequest.Tool,
-            "Interrupted export", JsonElement.Parse("{}"), out _, reservedId: changeId));
+            "Interrupted export", JsonElement.Parse("{}"), out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: changeId));
         var plan = new ClosedStepPlan(instance, ClosedStepPlan.SupportedCode, Source,
             new WriteFileState(new WriteFileIdentity(1, 2, 3), 1, new string('a', 64)),
             Output, new WriteFileIdentity(1, 4, 5), Leaf, null, "Default",

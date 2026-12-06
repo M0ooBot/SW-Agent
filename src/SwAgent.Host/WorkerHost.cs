@@ -179,7 +179,7 @@ internal sealed class WorkerHost
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
-        _writeBoundaries = new(services.Time);
+        _writeBoundaries = new();
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
             services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
@@ -518,7 +518,7 @@ internal sealed class WorkerHost
                 _services.Log.Event("job.waitsForSelection", $"{run.JobId}: a selection is being applied first");
             var cancel = new CancellationTokenSource();
             var clock = run.Deadlines.FollowBridgeClock
-                ? new BridgeJobClock(run.JobId, run.Deadlines.ComputeMs, _services.Time)
+                ? new BridgeJobClock(run.JobId, run.OwnedStagePlan?.InitialAllowanceMs ?? run.Deadlines.ComputeMs, _services.Time)
                 : null;
             var job = new ActiveJob(run.JobId, cancel) { Clock = clock };
             _active = job;

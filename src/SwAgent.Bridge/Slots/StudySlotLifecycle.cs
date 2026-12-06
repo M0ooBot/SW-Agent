@@ -24,6 +24,11 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private static readonly TimeSpan StartupDeadline = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+    // SPEC/11 §14: how long a dialog may stay up while the slot's acknowledger takes it (the watchdog's next look) and
+    // while it answers a known informational one and the dialog closes.
+    private static readonly TimeSpan AcknowledgeTake = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan AcknowledgeGrace = TimeSpan.FromSeconds(15);
+    private (nint Hwnd, long Since)? _seenDialog;
     private readonly string _executable;
     private readonly string _ownershipPath;
     private readonly string _scopePath;
@@ -176,8 +181,11 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private async Task StartAsync(CancellationToken cancellationToken)
     {
         await ReconcileAsync(cancellationToken).ConfigureAwait(false);
-        if (!StudyInstall.IsMeasuredExecutable(_executable))
-            throw new StudyFailure(ErrorCode.SwNotRunning, "The installed SolidWorks executable differs from the qualified study build.");
+        var fileVersion = StudyInstall.FileVersion(_executable);
+        if (!StudyInstall.IsSupportedExecutable(_executable))
+            throw new StudyFailure(ErrorCode.SwNotRunning,
+                $"The installed SolidWorks executable (file version {fileVersion ?? "unreadable"}) is not a released SolidWorks 2026 build.");
+        _log.Event("study.executable", $"{_executable} file version {fileVersion}");
         var desktop = PrivateDesktop.Create();
         var job = new WorkerJob();
         try
@@ -262,7 +270,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             throw new StudyFailure(ErrorCode.VerifyIncomplete, "The study worker could not prove its exact native document inventory was empty.");
     }
 
-    private static void Check(Generation generation)
+    private void Check(Generation generation)
     {
         if (generation.HasExited)
             throw new StudyFailure(ErrorCode.SwLost, "The owned SolidWorks study process exited.");
@@ -270,13 +278,21 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             WindowSnapshot.TopLevel().Any(window => window.Pid == generation.Instance.Pid && window.Visible))
             throw new StudyFailure(ErrorCode.SwNotRunning, "The owned SolidWorks appeared on the Windows input desktop.");
         var windows = generation.Desktop.Windows();
-        var dialog = DialogRule.FindHold(windows, generation.Instance.Pid);
-        // Startup can briefly show an untitled #32770 shell. A standalone dialog needs its own
-        // caption unless the standard ownership rule already identified a disabled frame.
-        if (dialog is null && windows.FirstOrDefault(window => window.Pid == generation.Instance.Pid &&
-            window.Visible && window.ClassName == "#32770" && WindowSnapshot.Caption(window.Hwnd).Length != 0) is { Hwnd: not 0 } standalone)
-            dialog = standalone;
+        // Startup can briefly show an untitled #32770 shell: a standalone dialog needs its own caption unless the standard
+        // ownership rule already identified a disabled frame (DialogRule.FindStartupDialog).
+        var dialog = DialogRule.FindStartupDialog(windows, generation.Instance.Pid, WindowSnapshot.Caption);
         if (dialog is null)
+        {
+            _seenDialog = null;
+            return;
+        }
+        // SPEC/11 §14: a known informational dialog (the toolbar message) is answered by the slot's acknowledger; it is
+        // given the time to take it and to close it. Any other dialog ends the study, as nobody can answer it.
+        var hwnd = dialog.Value.Hwnd;
+        if (_seenDialog?.Hwnd != hwnd)
+            _seenDialog = (hwnd, _time.GetTimestamp());
+        var up = _time.GetElapsedTime(_seenDialog!.Value.Since);
+        if (up < AcknowledgeTake || (up < AcknowledgeGrace && generation.Slot.AcknowledgingDialog(hwnd)))
             return;
         var title = WindowSnapshot.Caption(dialog.Value.Hwnd);
         if (title.Length == 0)

@@ -44,6 +44,9 @@ internal sealed class CompileServerClient : IDisposable
         _extraArguments = extraArguments ?? [];
     }
 
+    /// <summary>Whether a compilation holds the server now (another waits behind it).</summary>
+    internal bool Busy => _gate.CurrentCount == 0;
+
     /// <summary>How many servers this client has started (the first, and one after each kill).</summary>
     internal int Starts => Volatile.Read(ref _starts);
 

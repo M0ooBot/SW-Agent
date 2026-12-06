@@ -20,15 +20,18 @@ internal static class JobResults
     /// </summary>
     /// <param name="dialog">The dialog.</param>
     /// <param name="recovery">It holds recovery after a stopped call (row 4), not a running call (row 10).</param>
+    /// <param name="starting">It holds a starting SolidWorks while nothing is attached (row 8a, SPEC/11 §14).</param>
     /// <returns>The result.</returns>
-    public static ToolResult ModalDialog(SeenDialog dialog, bool recovery)
+    public static ToolResult ModalDialog(SeenDialog dialog, bool recovery, bool starting = false)
     {
         ArgumentNullException.ThrowIfNull(dialog);
-        var why = recovery
+        var why = starting
+            ? "SolidWorks cannot finish starting, so SW-Agent cannot attach to it, until someone answers"
+            : recovery
             ? "SW-Agent restores SolidWorks after a stopped call once it closes"
             : "SW-Agent's running call waits for the user's answer";
         return ToolResult.Failure(ErrorCode.SwModalDialog,
-            $"SolidWorks is showing a dialog, “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}, and {why}. Tell the user to answer it in SolidWorks (SW-Agent never answers a SolidWorks dialog), then retry.",
+            $"SolidWorks is showing a dialog, “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}, and {why}. Tell the user to answer it in SolidWorks (SW-Agent answers only known informational messages, never a question), then retry.",
             [("title", dialog.Title), ("text", dialog.Text)]);
     }
 
@@ -43,12 +46,18 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
+        if (IsPlainSnippet(job))
+            result = ObservedReads.WithVerification(result, message.Ok ? message.Waivers : message.Error?.Waivers);
         result = WithExtension(job, result);
         result = WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
         return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
     }
 
     internal static JsonElement? Extension(Job job) => Extension(job.Request.Payload);
+
+    // A read-only sw_run_snippet of an agent's own: not a packaged script, not an extension entry (SPEC/11 §6.1 item 5).
+    private static bool IsPlainSnippet(Job job) =>
+        job.Request.Kind == JobKind.Snippet && job.Request.Tool == SnippetRequest.Tool && Extension(job) is null;
 
     internal static JsonElement? Extension(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object &&
@@ -107,7 +116,11 @@ internal static class JobResults
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
                     Worker.ElevationNotes.NotRunning, [("reason", ElevationClassifier.ElevationMismatch)]);
             }
-            var failed = ToolResult.Failure(error.Code, error.Message);
+            var failed = SafetyRefusals.WithRule(ToolResult.Failure(error.Code, error.Message), error.RuleId,
+                noRelaxedPath: error.NoRelaxedPath == true);
+            // A plain snippet's waivers are its observed read's, which FromWorker reports (ObservedReads.WithVerification).
+            if (error.Waivers is { Count: > 0 } waivers && !IsPlainSnippet(job))
+                failed = failed.WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(waivers));
             return error.ExtensionResult is { } structured
                 ? failed.Edit(body => body["extensionResult"] = JsonNode.Parse(structured.GetRawText()))
                 : failed;
@@ -146,7 +159,7 @@ internal static class JobResults
             summary = Extension(job) is not null ? "The extension job finished and the read passed verification." :
                 job.Request.Tool == VerifiedScriptRequest.PackageTool ? "The packaged script finished and the read passed verification."
                 : job.Request.Kind == JobKind.Snippet
-                    ? "The snippet finished and the read passed verification."
+                    ? ObservedReads.RanObserved(message.Waivers) ? ObservedReads.ObservedSummary : "The snippet finished and the read passed verification."
                     : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
             if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool && Extension(job) is null)
@@ -171,6 +184,8 @@ internal static class JobResults
         {
             AgentWriteRequest.Tool => "Inspected the negotiated write scope.",
             AgentWriteActRequest.Tool => "The negotiated write worker reported an outcome.",
+            UnrestrictedSnippetRequest.Tool => "Inspected the unrestricted snippet scope.",
+            UnrestrictedSnippetActRequest.Tool => "The unrestricted snippet worker reported an outcome.",
             AgentDocumentTools.Describe => "Observed the live document.",
             AgentDocumentTools.Checkpoint => "Captured a checked live document copy.",
             AgentDocumentTools.CleanupPreflight => "Inspected the owned artifact.",
@@ -222,7 +237,8 @@ internal static class JobResults
         {
             return ToolResult.Failure(ErrorCode.Timeout,
                 $"{Capitalised(expiredPriorPhase ?? job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
-                "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
+                "which restores SolidWorks first. Check sw_status before retrying." +
+                (job.Request.OwnedStagePlan is null ? " A query that loops needs fixing." : ""));
         }
         if (end.Kind == WorkerEndKind.StoppedFromTray)
         {

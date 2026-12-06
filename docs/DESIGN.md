@@ -126,10 +126,34 @@ Mitigations, none of them a hard block on a determined agent:
   word and a bare name (no wrapper, assignment, folder or `.exe`), no word may hold an
   expansion, and nothing may be redirected but to the null device; anything else is denied as
   before, and patches and unreadable hook input get Codex-specific reasons.
+- The same file hook denies `Edit`, `MultiEdit`, `Write` and `NotebookEdit` on a data root's
+  `settings.json` (`%LOCALAPPDATA%\SwAgentData*\settings.json`; from WSL any
+  `/mnt/c/Users/*/AppData/Local/SwAgentData*/settings.json`), which holds the user's safety mode; reading it is
+  allowed. The Windows check also catches other spellings of the same file: `\\?\` and `\\.\` prefixes, `\\?\UNC\`,
+  administrative shares (`\\host\C$\…`), and junctions, links and 8.3 short names, by comparing the target's file
+  identity (volume serial and file index; its folder's identity for a file that does not exist yet) with each data
+  root's. Codex's guard denies patches to it, resolving each patch path against the call's working directory, and
+  the shell hook adds an advisory, every time, to a command that may write it (a redirect into it, `sed -i` or
+  `perl -i` on it, or any other program than a text reader that names it).
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).
 - The pipe accepts the current Windows user only.
+
+**Safety mode (SPEC/11).** The user chooses Guarded, Ask or Auto in the tray; a new install is Guarded. The bridge reads
+`safetyMode` from `settings.json` once at start and holds it; only the tray changes it while the bridge runs, and a
+change that cannot be saved is refused and reported there. Every other write to `settings.json` puts the held mode back.
+No request field, tool, environment variable, CLI flag or agent-written file raises it while the bridge runs; agents
+read it in `sw_status.safetyMode`. Each change freezes the mode at admission, and
+extensions and service clients always run Guarded. The tamper path is the file itself: an agent with a shell can edit
+`settings.json` and restart the bridge. The hooks above stop a cooperative agent from doing that by accident, nothing
+more, so the mode is made visible instead: the tray icon carries a badge in Ask (a blue disc) and a different one in
+Auto (a yellow warning triangle), the tooltip names the mode, a bridge that starts in Ask or Auto shows a notification
+with **Switch to Guarded**, and `safetyMode.since` says when the mode was set. The bridge keeps its own record of the
+last mode the tray saved (`safety-mode.json`); when `settings.json` disagrees with it, `since` is the file's last
+write and the notice says the mode was changed outside the tray. Auto counts only after the user confirmed the current
+version of the Auto window (`safetyModeAutoConfirmedVersion`); a hand-edited `auto` without it starts Guarded, logged
+and with a tray warning, and so does an unreadable `settings.json`.
 
 ## 3. Decisions
 
@@ -196,6 +220,8 @@ Mitigations, none of them a hard block on a determined agent:
   | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
   | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message every second to a message-only window owned by the STA thread (decided 2026-11-18: a window message survives the STA thread entering a modal loop, a thread message would not; Phase B implements it), so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
   | worker → bridge | `phase {jobId, phase}` | `compiling`, `opening-document`, `running`, `serialising`, and for changes `preflight`, `backup`, `acting`, `verifying` (deadline accounting, §10.2) |
+  | worker → bridge | `writeBoundary {jobId, changeId, workerGeneration, nonce, expected, next, deadlineMs}` | ask the bridge to make the change's next stage (`acting`, `verifying`) durable before the STA goes on (§12.3, write boundaries) |
+  | bridge → worker | `writeBoundaryAck {jobId, changeId, nonce, next, committed, reason?}` | the final decision for that request: committed (durable) or refused (not crossed) |
   | worker → bridge | `result {jobId, ok, value \| error, timing, stamp}` | job finished |
   | bridge → worker | `shutdown` | close what it opened, restore journaled state, exit |
 
@@ -262,7 +288,9 @@ uninstall replaces or removes whole.
 |---|---|---|
 | `bin\SwAgent.Shim.exe`, `bin\SwAgent.Monitor.exe` | the shim and the monitor, fixed file names (§6.3) | replaced by rename-swap |
 | `backups\<changeId>\` | file copies + `manifest.json` of original paths | never auto-deleted; tray cleanup lists by age |
+| `backups\<changeId>\` with `copies.json` | an unrestricted snippet's best-effort copies: `live\` (unsaved documents, assembly copies repointed to their components' copies) and `disk\` (saved files and the output folder's files) (SPEC/11 §7.3) | pruned when the next unrestricted snippet starts: at most the newest 20 kept, fewer while they exceed 10 GB together, never fewer than the newest 3 |
 | `changes\<changeId>.json` | change record and report (§12.7) | never auto-deleted; same cleanup |
+| `save-set-preflight\<changeId>\part-content.json` | private Exact part content collected before first-save set approval | deleted when the change ends, including decline and expiry. Bridge startup clears remnants of an interruption. |
 | `journal\<slot>.json` | write-ahead journal of SolidWorks-side state, one file per instance slot (§4.1, §7.5); Phase A's `journal.json` becomes `journal\user.json` at the first Phase B start | entries cleared when restored |
 | `results\` | full results of truncated calls (§10.1) | pruned after 7 days |
 | `logs\timing-<date>.jsonl` | timing log and flags (§13) | kept |
@@ -279,7 +307,8 @@ uninstall replaces or removes whole.
 | `extensions\sessions.json` | opened extension identities keyed by the SHA-256 of each session id | pruned 24 hours after disconnect |
 | `extensions\faults.json` | persistent fault and quarantine state | updated as faults occur and users clear quarantine |
 | `status.json` | live status for status bars (§13.2) | rewritten on events |
-| `monitor.json`, `settings.json` | flag thresholds; pinned instance and deadline settings | user-edited / tray |
+| `monitor.json`, `settings.json` | flag thresholds; pinned instance, deadline settings and the safety mode (`safetyMode`, `safetyModeSince`, `safetyModeAutoConfirmedVersion`; SPEC/11) | user-edited / tray (the safety mode: tray only) |
+| `safety-mode.json` | the bridge's record of the last safety mode the tray saved and when (SPEC/11; §2) | rewritten by each tray change |
 
 ## 6. Transport and sessions
 
@@ -470,6 +499,7 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 | `Attached` | connected and answering | results |
 | `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` (while recovery waits: "waiting for SolidWorks to respond", SPEC/02 §5.1) |
+| `WaitingOnDialog` (bridge, SPEC/11 §14) | nothing is attached, and a SolidWorks the slot could attach to shows a dialog while it starts that SW-Agent does not answer (§7.3): it cannot finish starting until someone answers | `sw_modal_dialog` with the dialog's title and text, saying SolidWorks cannot finish starting |
 | `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
@@ -511,9 +541,97 @@ task-dialog-style dialogs); it detects a main window that has
 stopped responding. Findings drive `ModalDialog` and `Unresponsive`, go to the tray as a
 notification and to the agent as the error above or as the `stage` detail of a pending job.
 
-The bridge **never answers a SolidWorks dialog** (on a file saved by an older version, "Yes"
+**Startup watch (SPEC/11 §14).** SolidWorks shows some dialogs while it starts, before it registers
+in the Running Object Table, and does not finish starting until they are answered, so nothing can
+attach to it. From the moment the slot sees a SolidWorks process it could attach to that is still
+starting (the worker's `instances` report, which holds only what the slot's choice allows: one not
+registered yet, or registered with its start-up not completed; the study slot's and a test slot's
+own process from its launch) until it attaches, the watchdog also looks at that process's startup
+dialog every 500 ms. A process that has started but refused the attach is not watched so. A startup
+dialog exists only while the process shows no frame (a shown, unowned window with a title bar that is
+not a dialog; the splash has no title bar): a box owned by the splash (shown and disabled while the
+box is up), or a shown top-level `#32770` with a caption whose owner, the frame being made, is not
+shown yet (`DialogRule.FindStartupDialog`). Once the frame is shown, a box over it (Save As, Options)
+is the user's. While nothing is attached, the startup dialog first goes to the dialog acknowledger
+(below); while it reads it or answers a known message, a call waits (`sw_status` row 8b: the
+connection as last known). Once it has left the dialog alone, the slot's connection is
+`waiting_on_dialog` (§7.1, SPEC/02 §5.1 row 8a) with its title and text in `sw_status.dialog`, the
+tray tells the user once, and a SolidWorks call gets `sw_modal_dialog` at once instead of waiting for
+an attach that cannot come. While a pin is set, only the pinned process is the slot's state; any other
+starting SolidWorks, like one starting beside an attached one, is watched for the known messages below
+only: its dialog is handed over once the dialog reader has its text and it matches an entry, it
+changes no state, and no "waiting on you" notice is sent for it.
+
+The bridge **answers no SolidWorks question** (on a file saved by an older version, "Yes"
 rewrites it: GOTCHAS §22, §100), and does not kill a worker whose call a dialog is holding; the
 user is told which dialog is waiting and the call continues when they answer it.
+
+**The one exception: known informational messages (SPEC/11 §14).** A message whose only button is
+OK has no choice to get wrong. A dialog of a watched SolidWorks process (its own window, not a box
+another process shows over it) whose whole text and caption match an entry of the maintained list
+`KnownDialogs`, which shows no input (edit box, check box, list, link, owner-drawn button…), and whose
+enabled buttons are exactly the entry's, read through UI Automation (off-screen elements count; a
+tree larger than a message box's is not read, so never answered), is acknowledged by the bridge's
+dialog acknowledger thread (its own MTA thread; a study slot's runs on that slot's desktop). Right
+before it presses, it checks again that the window is that process's and reads the dialog again;
+a dialog that changed (a task dialog can show another page under the same window) is decided afresh.
+It presses only when the dialog's shown, enabled Win32 push buttons are exactly the one decided on,
+of the dialog's own process, and only OK, the common button IDOK (1): the press sends the dialog
+the click that very button would send it, and only for that id. For a task dialog (SolidWorks 2026's
+toolbar message) that is `TDM_CLICK_BUTTON`, the message a task dialog documents for
+clicking one of its buttons, with the button's id; a task dialog's Win32 buttons all have control id
+0, so the id is read from the button's own UI Automation element (its native window is the button),
+whose AutomationId is `CommandButton_<id>`: observed comctl32 6 behaviour (SolidWorks 2026's OK is
+`CommandButton_1`), so a button whose element carries another or no id is never pressed. For a
+classic dialog or message box it is `WM_COMMAND`/`BN_CLICKED` from the button's control id, which
+must be IDOK, with the one exception Windows makes itself: a message box with OK alone (`MB_OK`)
+gives that button IDCANCEL (so Esc closes it) and returns IDOK for it, so an OK with id IDCANCEL is
+pressed only when it is the dialog's only Win32 button of any kind, shown or hidden. SolidWorks'
+second-session journal box is such a message box (34.1.1, 2026-12-06: pressed with `WM_COMMAND`
+from control 2, closed on the first press). A button anywhere else (not the dialog's child, not in a task dialog's
+`CtrlNotifySink`) is never pressed. Right before the send it checks that the button is still shown
+and enabled. The click is sent with `SendMessageTimeout` (blocking, aborted if the dialog's thread
+is hung, 1 s), so the dialog has handled it before the press returns; a click that is not confirmed
+in time is not pressed again, and the dialog is left alone (logged `dialog.leftAlone` with the Win32
+error). None of this needs activation, focus or the foreground, and it never uses SendInput, SetFocus
+or SetForegroundWindow. (UI Automation's Invoke on a Win32 button does not qualify: its proxy first
+tries SetForegroundWindow, then registers a window-station hotkey and sends it with SendInput, waits
+up to 2 s, then sends `BM_CLICK`, which can fail on an inactive dialog. Two such presses at once, in
+any processes, collide on the hotkey: before this, about one press in three failed with "Hot key is
+already registered" while other processes pressed.) This applies in every mode, to the user's SolidWorks and to the
+ones SW-Agent starts, before and after attach. Each acknowledgement is written to the health history
+(`acknowledged`, a record that changes no state), the bridge log (`dialog.acknowledged`, with how
+long the look took) and shown as one tray notification per window ("SW-Agent clicked OK on …", with
+what the user should still know, such as "Auto recover is off in this SolidWorks session."). A press
+that does not close the dialog is tried again a second later, three times at most. A read that is
+incomplete (no text yet, no enabled button yet, a failed read: a box being built) is tried again for
+5 s; only a complete read that does not qualify leaves the dialog alone. A dialog with more than one
+enabled button, an input, or text not on the list is never answered on the user's SolidWorks, in any
+mode. Only in a SolidWorks SW-Agent started itself may an entry name one button of several, each with
+its own evidence that the choice changes no file; there is no such entry yet (the SOLIDWORKS
+Simulation add-in prompt of PR #42 was not captured with its buttons, so it is reported as
+`waiting_on_dialog` and left to the user). "Started itself" is the study slot's process and a Debug
+test slot's `--test-slot-sw-pid` process: that switch must name a disposable SolidWorks the test
+started, never the user's. The list (add an entry only with the dialog as SolidWorks showed it, its
+buttons and structure, and where it was seen):
+
+| Entry | Text | Buttons | Evidence |
+|---|---|---|---|
+| `toolbar-inconsistent` | "Toolbar information is inconsistent, default toolbar setting will be used." (caption starts "SOLIDWORKS") | OK | SolidWorks 34.1.1 startup, 2026-12-06: a task dialog owned by the splash; `docs/spikes/s0e-toolbar-dialog-34.1.1.png`. Cause: the 2026 profile's toolbar layout (`HKCU\Software\SolidWorks\SOLIDWORKS 2026\User Interface`) lists 128 bars but holds 112, the last empty, as left by a SolidWorks ended while it saved its layout at exit |
+| `second-session-journal` | "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." (caption starts "SOLIDWORKS") | OK | SolidWorks 34.0.0, a second session's startup, Smoke runs from 2026-11-18: a message box whose owner is not shown yet; 34.1.1 (task dialog, "SOLIDWORKS Design") and 32.5.0 ("SOLIDWORKS") through the bridge, 2026-12-06. The tray notice adds "Auto recover is off in this SolidWorks session." |
+
+**Ending a disposable SolidWorks (SPEC/11 §14, S0e).** A SolidWorks that exits saves its toolbar
+layout into the user's profile (`HKCU\Software\SolidWorks\SOLIDWORKS <year>\User Interface`), shared
+with the user's own SolidWorks of that year. One ended while it saves leaves the layout
+inconsistent, and every later start of that year shows the toolbar message; one that exits cleanly
+after the message replaces the user's layout with the default one. So a SolidWorks that SW-Agent,
+its tooling or a test harness started is ended by killing it while it is idle (its own documents
+closed without saving first, when it has any), never with `ExitApp` first and never by
+`ExitApp` followed by a kill after a delay. The study slot already ends its process by closing its
+job object; Smoke (`OwnSolidWorks.StopAsync`) and the spike harness (`SwSession.Stop`) kill their
+idle process. Only the spike harness's graceful-only qualification runs, whose evidence is a clean
+exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
+are never changed by SW-Agent.
 
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
@@ -549,7 +667,8 @@ user is told which dialog is waiting and the call continues when they answer it.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 - **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
   dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
-  ends the job with `sw_modal_dialog` and a recovery, never left waiting. The rules above are the
+  ends the job with `sw_modal_dialog` and a recovery, never left waiting. A known informational
+  message is acknowledged there as anywhere; the study waits up to 15 s for it to close. The rules above are the
   `user` slot's.
 - **A modal the user opened is not a held call** (spike 4, P4-6, adopted 2026-11-19). Tools >
   Options is a modal owned by the frame, with the frame disabled, which is everything the watchdog
@@ -1155,6 +1274,9 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   The log and monitor retain detailed timing (§13). When an efficiency flag fires, one `hint`
   line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
+- **Safety policy.** A change's result and `sw_change` carry its `policy` (§12.7), and `waived: true` when a
+  rule was waived (SPEC/11 §9; from S2, since S1 waives nothing). A refusal names the safety rule that refused it
+  (SPEC/11 part A, §2.2 item 4).
 
 - `extension_open` keeps the package identity, tool names and fallback instruction when
   it cuts a long skill at a Markdown boundary. The result links to the package's skill file
@@ -1204,7 +1326,7 @@ part, and carrying its optional state precondition into a subsequent write.
 
 | Tool | Returns |
 |---|---|
-| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it; `safetyMode` (SPEC/11 §5.1): `mode`, `since`, the classes it `relaxes` in this build and the `relaxedPaths` it runs (`observed-read` in Auto from S3), the `floor` and `floorAsk` rule ids, `unrestrictedSnippets`, `observedReads` and `allowances`; `writeCapabilities.safetyMode` names the mode its `approvalPolicy` values apply in. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
 | `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
 | `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
@@ -1233,11 +1355,17 @@ added only when a snippet pattern keeps recurring (§17).
 
 The agent-v1 assembly creation route accepts declared, saved native parts. First save can name multiple owned untitled parts in one request. The tray lists every destination, and the worker remaps each document to its verified saved path. The supported assembly workflow saves the parts first, inserts them by path, then saves the assembly in a second approval. The `isolatedAssemblyCreation` and `firstSaveSet` entries in `sw_status.writeCapabilities` report the attached worker's boundaries. [Assembly experiments and installed acceptance](spikes/09-assembly-edits.md)
 
-The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
+For a first-save set, preflight captures each owned part's Exact content and checks that the native solid can be copied. The approval hash binds each part's content digest and body count. The full content stays in the private preflight directory while approval and execution are pending. After approval, the worker checks the planned state and Exact content, then captures and validates an owned checkpoint for every part before the snippet can save any destination. An act-time scope or proof refusal before the snippet reports `set_refused`. Each native part save compares its live source and reopened file against the verified pre-pass baseline. The live comparisons use the canonical Exact rows described below. Only reopened copies contribute to the receipt's curve rebase count. Per-member dispositions, curve rebase counts and stage timings are retained with the change. The receipt also records the worker's dispatched compute deadlines and timing journal entries under `artifactCaptureTimings.preflight` and `artifactCaptureTimings.act` when each phase ran. If that worker exits during the act, the receipt keeps the confirmed saved and verified dispositions and identifies the surviving ownership uncertainty. An external worker exit does not establish that input was held or that an untitled model remains open.
+
+The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. The protected-part reads cover equation-driven curves in every protected component part, including user-owned parts. The worker reads those parts in place and verifies their Exact content after the edit. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
 
 The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. Suppressing a loaded dirty virtual part can unload it, fail verification, and leave a retained checkpoint for recovery. The tray confirms cleanup of created objects whose dependencies can be verified. It may retain objects when unresolved or virtual occurrences prevent that check. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
 
-`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes verified revisions (32.5.0 and 34.1.1) from other attached revisions.
+A verified preserving edit may report `changed.equations: true` with an ordered `addedEquations` list of native equation text and global flags. The Gear client matches those rows to the submitted local globals and dimension links, and binds each link to a uniquely named mate created in the same receipt.
+
+`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes revisions of a verified major (evidence on 32.5.0, 34.0.0 and 34.1.1 covers every 2024 and 2026 service pack) from other attached revisions. The `equationCurves` fields under `liveAssemblyEdit` and `firstSaveSet` each require the corresponding worker capability and native evidence on the attached SolidWorks major version (§12, revision qualification).
+
+Each Exact read evaluates both reported endpoints of an equation-driven curve. In an identity sketch plane, the shared clamped-knot and endpoint checks establish when either reported range, `[0, kN − k0]` or `[k0, kN]`, spans the entire knot support. The Exact row then stores the knot endpoints `(k0, kN)`, so the serialized rows and content hashes compare exactly. Live Exact rows keep reported ranges for nonidentity model-to-sketch transforms, including tilted bevel sections. Trimmed and otherwise unproven ranges also stay raw. The reopened owned-copy check retains its zero-origin rebase with endpoint checks, native length and the 33-sample proof. Equation text, knots, control points and the other content fields retain exact comparison. [Native rebuild evidence](spikes/10-equation-curve-qualification.md)
 
 ### 10.5 Error codes
 
@@ -1249,10 +1377,11 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
-| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
+| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3), or holds the start of a SolidWorks while nothing is attached (`waiting_on_dialog`, §7.3 startup watch); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
 | `preflight_failed` | a preflight check failed; lists the checks | fix the cause |
+| `set_refused` | an approved first-save set failed its act-time scope or part proof before the snippet ran | inspect the named prerequisite and submit a fresh request if the scope changes |
 | `not_confirmed` | the user cancelled or did not answer within 10 min | do not retry unasked |
 | `cancelled` | cancelled by its owner or from the tray | — |
 | `timeout` | hard deadline passed; the worker was restarted | read the report: it says what was restored |
@@ -1271,6 +1400,9 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `extension_unavailable` | The front end could not start, exited, or returned a reply the bridge could not use. |
 | `extension_invalid` | The installed extension or its advertised tools disagree with the accepted package. |
 | `extension_timeout` | A routed tool exceeded the deadline in its declaration. |
+
+SPEC/11 adds no error code. A refusal (`preflight_failed`, `verify_failed`, `not_confirmed`, a capability refusal)
+carries the refusing rule's fields in `error` (SPEC/11 part A, §2.2 item 4).
 
 
 ### 10.6 Extension catalogue
@@ -1376,6 +1508,24 @@ targets (§12.1, §15).
   close what the script did not open, restore preferences in `finally`, report every file, honour
   `DryRun` and `Cancel`.
 
+- **Observed reads (SPEC/11 §6.1, stage S3; amended 2026-12-06).** A read-only snippet may ask for
+  `verification: "observed"` or `"auto"` (default `auto` where the mode allows observed reads, `verified` elsewhere).
+  Only Auto runs observed reads (`mode.observed-read`); Guarded and Ask refuse them, and a worker without the
+  `observed-read-v1` capability gets verified reads only. `auto` is decided on the worker before anything runs: observed
+  for an assembly or drawing target, a closed or invisible target, or a part a visible assembly holds; verified otherwise.
+  An observed read skips the verified read scope (`ReadScope`), document events (#51) and disk observation. It snapshots
+  the open documents (path, title, visibility, dirty flag, update stamp, configuration, file stamp and, for an assembly, its
+  lightweight count), the active document, selections, the `DocumentVisible` defaults and the working directory before
+  and after the script, and reports every difference as a finding. A closed target is opened hidden with what is already
+  loaded retained (it still lists its dependencies); an invisible one is read under the hidden-open claim; a target or
+  dependency held lightweight by any open assembly is refused before any open (`scope.read-lightweight`,
+  `preflight_failed`, every mode: opening it resolves the component, S0d). The after snapshot, the comparison and the
+  restore of the visibility defaults and working directory run whatever ended the script, cancellation and the deadline
+  included. A save during the read withholds the value (`floor.read-saved`, `verify_failed`). An observed read takes no
+  write slot and writes no change record; the bridge keeps the last 200 in `observed-reads.json`, listed by
+  `sw_changes_list includeReads`. A call queued behind a read the worker reported as observed waits for it, at most to
+  the read's own deadline plus 30 s, instead of answering `sw_busy`.
+
 ### 11.3 `Kit`
 
 Fresh code should only be the part that is new. `Kit` holds the scaffold every macro repeats and
@@ -1412,6 +1562,20 @@ Every write: **preflight → confirm if risky → backup → act → verify → 
 rolls back on its own judgement after a completed act: a failed verification is reported and the
 agent decides, with `sw_undo_change` at hand. The one automatic restore is after a change
 interrupted inside its act (§12.10).
+
+This section describes Guarded, the default safety mode. In Ask and Auto (SPEC/11) proof, scope and backup checks and
+the confirmation dialog can be relaxed, each relaxation recorded as a waiver, while the plumbing and the hard floor
+never change. Only the user's safety mode in the tray has that effect; agent-side permission modes do not.
+
+**Revision qualification.** Status, admission and the act-time recheck consult one table in
+`SwAgent.Core` (`StepRevisionQualification`, SPEC/08 H1). Evidence on one service pack counts for
+every service pack of the same SolidWorks major version (32 for 2024, 34 for 2026), as packaged
+scripts already count their verified majors (§12.4). An `open` route runs on any attached revision
+and discloses `unverified-revision` only for a major without evidence. A `verified-only` route runs
+on any revision of a verified major. A known limit refuses one exact revision, and only with a link to
+a recorded failure on that revision; an untested service pack is never refused by default.
+A revision refusal names its safety rule (SPEC/11 §4.2): a known limit is `scope.revision-known-limit`, a revision
+the worker has not reported is `plumbing.revision-unreported`, and any other refusal is `revision.unverified`.
 
 ### 12.1 Profiles, chosen from declared effects and live state
 
@@ -1513,6 +1677,42 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; verify each open source's path, disk file and dirty flag. For first save, verify the approved identity transition, destination, resulting saved state and preserved live content (SPEC/05 §6). |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
+**Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
+before the first effectful operation, and acting → verifying, once the act has ended. Only the
+bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
+nonce and a decision deadline (`deadlineMs`, 20 s) and blocks its STA until the reply.
+
+- **The bridge decides once.** The decision runs on its own thread, not the thread pool. It
+  rechecks the approval, the worker generation, the attachment, that the job is still running and
+  the durable stage, then writes the record synchronously. Once the stage is durable the reply is
+  committed: a failure after the write (a status listener, a lease note) is logged and never turns
+  the answer into a refusal. A request that fails a check is refused, and the record stays at the
+  expected stage.
+- **The deadline binds acting only.** It starts when the bridge's pipe reader receives the
+  request, on the bridge's monotonic clock. For acting, each lock is waited for only for the time
+  left, and the deadline is the last check before the durable write: decided at or before it, the
+  request is committed however long the write takes; past it, refused, and nothing was touched.
+  The verifying request follows an act that has already happened, so refusing it for lateness
+  would roll back a correct, approved write under exactly the load that made it late. It waits for
+  its locks without a cap and is never refused for time; the job deadline still bounds it.
+- **The worker never decides for the bridge.** It has no timer of its own. A job cancellation
+  after the request was sent does not end the wait, and the worker goes on only after a committed
+  reply. Under load a boundary can be late, but the two sides never disagree. Issue #57 showed the
+  old failure: a worker gave up after a fixed 20 s while the bridge committed later, so the record
+  said `acting` or `verifying` while the job had failed before that stage.
+- **A refusal is a stage not entered.** Before `acting`, nothing was touched. A `verifying`
+  refused by a failed check (another worker generation, a store failure) is an uncertain act. The
+  record, still at `acting`, recovers it as one (§12.10).
+- **Without a reply, the durable record decides.** Only the end of the worker or the bridge ends
+  a wait without a reply. If the bridge never answers, its job deadline (§10.2) stops the worker.
+  The bridge reads a finished job's stage only after any decision already in progress has been
+  written. It refuses every request that arrives after the job has ended. So the record never
+  moves past what the worker could have done.
+- **Stopping during a boundary.** A worker waiting for a decision reaches no cancellation
+  checkpoint, so a cooperative **Stop now** (§12.9) falls back to stopping the worker when the
+  cooperative wait ends, and recovery reads the durable record. With worker kills disabled (a development test
+  mode), a bridge that never answers leaves the worker waiting until its pipe closes.
+
 The **explicit save path**: a change that declares `modifies-models` on an open document edits
 and saves it in the document profile. It always shows the dialog, which says when the save will
 also write the user's own unsaved edits to that document, and it always has the disk-file backup.
@@ -1548,7 +1748,8 @@ The dialog is a WPF window from the tray app:
 - **Topmost but never takes focus** (`ShowActivated = false`). **No default button**; Enter and
   Space do not confirm; the verb button arms about 1.5 s after the window appears.
 - Waits up to 10 minutes, then `not_confirmed`. Cancelled when its session ends (after the grace
-  period, §6.3) or by `sw_cancel`. Agent permission modes and "don't ask again" have no effect.
+  period, §6.3) or by `sw_cancel`. Agent-side permission modes and "don't ask again" have no effect; only the user's
+  safety mode in the tray (SPEC/11) does.
 - The agent's call does not block on it: it returns `{pending, changeId, stage: "confirming"}`
   after the inline window (§10.2).
 
@@ -1620,6 +1821,16 @@ or failed part-way, §12.8; or an open document holds a partial edit), `sw_lost`
 
 The tool result is the record's summary: `changeId`, per-item results, `backupDir`,
 `verification`, `undo: "backup" | "none"` (`"undo"` reserved, §12.8), and `contributable`.
+
+Since SPEC/11 the record, its pending and final results and `sw_change` carry `policy: {mode, consent, waivers,
+recoveryLevel, verificationLevel}`. `mode` is the safety mode frozen at admission (also `safetyMode` in the frozen
+request; Guarded for extension and service changes). `consent` is null until the exact plan is bound for backup, then
+`user` (confirmed in the tray) or `not-required` (no confirmation needed), and from SPEC/11 S2 `mode-skipped` or
+`allowance`; it stays null for a change refused, declined or expired before that. `waivers` lists each relaxed rule
+(`ruleId`, `class`, `targets`, `message`, `foundAt`, `decision`). `recoveryLevel` is the route's own
+`recoveryGuarantee` once the plan is bound (from S2 a weaker level when a backup rule is waived), and
+`verificationLevel` is `full` once the plan is bound. A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
+columns; both are null for a record written before SPEC/11 and for an extension read.
 
 ### 12.8 Undo
 
@@ -1729,7 +1940,7 @@ stage:
 | Other guarded write acts, including single first save, live edits, STEP export and assembly-edit cleanup | Stop the worker and recover (§12.10). | Confirm, then stop the worker and recover. |
 | Other running worker jobs, including queries and preflight | Stop the worker using the existing recovery rules. | Unavailable. |
 
-The [96 and 144 DPI render evidence](reviews/assets/spec10-owned-stop/) shows the input-held notification, stopping notification, and Force stop confirmation on their WPF client backgrounds. The WinForms menu images show the off-screen job-command group. The 144 DPI menu image is a scaled rendering from the test machine's native DPI.
+The desktop acceptance driver opens the registered Explorer tray menu, invokes the stop controls through Windows UI Automation, and records the window DPI and screen bounds for each native capture. The companion evidence PR records the hold notification, tray menu, stopping state, and Force stop confirmation. [Native capture evidence](https://github.com/M0ooBot/SW-Agent/pull/44)
 
 While cooperative stop is pending, the input notification says **Stopping…** and offers
 **Force stop**. The tray menu offers **Force stop** during guarded write acts. The confirmation
@@ -1753,7 +1964,25 @@ reports `open-state-unconfirmed` so the user can check the live document. The gu
 thread reports its hold every two seconds. A pending release or cancellation, expired hold, or stale clock
 invalidates the bridge's evidence.
 
-A script's `timeoutMinutes` and a snippet's deadline are hard deadlines on the act stage; time
+Owned cleanup and first-save sets use a hang guard for each planned stage of preflight and act.
+A member stage uses that member's originating capture cost, and a job-wide stage uses the sum for
+its members. Job-wide stages include Recheck, workspace integrity, pre-pass work, the snippet,
+manifest writes and the acting and verifying boundaries. The allowance is the rounded-up cost in
+milliseconds at 20× for save sets or 16× for cleanup, plus 30 seconds, capped at 600 seconds per
+stage. A missing capture measurement or the development measurement mode assigns the full
+600 seconds to the affected stage. `JobDeadlines.ComputeMs` accounts for every permitted start,
+including repeats, as the sum of each stage's allowance multiplied by its start count. The active
+stage controls enforcement and the job has no fixed total ceiling.
+
+After writing a stage's start to the timing journal, the worker sends the job ID, member reference
+where applicable, stage and sequence. The bridge validates the stage and its remaining starts
+against its own plan and starts the allowance from its capture records. The worker waits for the
+refreshed clock acknowledgement before the stage's budget check. The input hold and tray countdown
+follow that clock. If a stage hangs, the bridge stops the worker and reconciles owned artifacts
+from the available inventory, including when the stop happened during preflight.
+[Calibration and measured stage accounting](spikes/10-gear-cleanup-timing.md)
+
+A script's `timeoutMinutes` and a snippet's deadline on the other routes are hard deadlines on the act stage; time
 waiting for the dialog does not count. Every other gate step has its own deadline (§10.2).
 
 ### 12.10 Interrupted changes
@@ -1778,8 +2007,14 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
     through a new confirmed restore.
 - **Interrupted after `acting`** (during `verifying` or later): the act completed, so nothing is
   restored; outcome `verify_incomplete`.
+- **A write boundary in flight** (§12.3) when the worker or the bridge stops is decided by what
+  is durable. A record still at `backup` was interrupted before `acting`. A committed `acting`
+  is treated as possibly acted, even if its reply never reached the worker.
 - If journal replay could not finish, the outcome is `left_open`. A record with a file restore
   still to do stays `restore_pending`, and the restore resumes after SolidWorks has been restarted.
+- **An unrestricted snippet** (SPEC/11 §7.5, Ask and Auto only, from S2) interrupted inside `acting` ends `partial` and is never
+  restored automatically: SW-Agent cannot know what it changed. The record lists its live copies and disk backup, and
+  the write slot is released once SolidWorks is attached again instead of waiting in `needs_recovery`.
 
 ## 13. Speed and live monitor
 
@@ -1834,7 +2069,8 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
   are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
-  pending confirmation, current write, last-call time and flag count. Like tool results, it names
+  pending confirmation, current write, last-call time, flag count and the safety mode
+  (`safetyMode: {mode, since}`, SPEC/11). Like tool results, it names
   sessions by their `s-` label (`session`, `service.initiatingSession`), never by session id. The WezTerm
   profile and the Claude Code status line (`~/.claude/statusline.py`) read the file directly; no
   process is started per refresh.

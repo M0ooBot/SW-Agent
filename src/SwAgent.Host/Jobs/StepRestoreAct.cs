@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
@@ -18,7 +19,7 @@ internal static class StepRestoreAct
         Action<ChangeBoundary> acknowledge, Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
-        RequireServiceRevision(instance, plan.ServiceOpenStep);
+        RequireRevision(instance, plan.ServiceOpenStep);
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         if (plan.OutputTree is null && !plan.NativePart)
             ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
@@ -93,18 +94,18 @@ internal static class StepRestoreAct
         }
     }
 
-    internal static void RequireServiceRevision(AttachedInstance instance, ServiceOpenStepProvenance? service,
+    internal static void RequireRevision(AttachedInstance instance, ServiceOpenStepProvenance? service,
         string capability = WriteCapabilities.ClosedStepRestore)
     {
         var revision = ((SolidWorks.Interop.sldworks.ISldWorks)instance.App).RevisionNumber();
-        if (StepRevisionQualification.ServiceRestoreRefusal(revision, capability, service) is { } refusal)
-            throw new IOException(refusal);
+        if (StepRevisionQualification.RestoreRefusal(revision, capability, service) is { } refusal)
+            throw SafetyRules.Attach(new IOException(refusal), StepRevisionQualification.RestoreRule(revision, capability, service)!);
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
-        RequireServiceRevision(instance, request.ServiceOpenStep, WriteCapabilities.ClosedStepRecovery);
+        RequireRevision(instance, request.ServiceOpenStep, WriteCapabilities.ClosedStepRecovery);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         OutputDirectory? output = null;
         OutputDirectory? work = null;

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
@@ -9,13 +10,15 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
+using SwAgent.Win32.Files;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
 
 public sealed class WriteAdmissionTests
 {
-    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1", "34.0.0"];
 
     private static BridgeSetup Setup() => new()
     {
@@ -214,6 +217,10 @@ public sealed class WriteAdmissionTests
         Assert.Equal("success", write["outcome"]!.GetValue<string>());
         var record = bridge.Host.Changes.Find(write["changeId"]!.GetValue<string>())!;
         Assert.Equal(token, record.Request.GetProperty("original").GetProperty("expectedState").GetString());
+        // An edit that needed no tray confirmation (SPEC/11 §9).
+        Assert.Equal("guarded", record.Request.GetProperty("safetyMode").GetString());
+        Assert.Equal(ChangePolicy.ConsentNotRequired, record.Policy!.Consent);
+        Assert.Equal(ChangePolicy.ConsentNotRequired, write["policy"]!["consent"]!.GetValue<string>());
         Assert.Equal(token, AgentWriteActRequest.Parse(record.Approval!.Value).Plan.Request.ExpectedState);
 
         var (replayed, replayError) = await client.CallAsync("sw_run_snippet", AgentEdit("state-key", expectedState: token));
@@ -277,6 +284,25 @@ public sealed class WriteAdmissionTests
         Assert.Equal("capability", guard["diagnostic"]!["kind"]!.GetValue<string>());
         Assert.False(guard["actDispatched"]!.GetValue<bool>());
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
+    public async Task Bridge_start_clears_interrupted_save_set_content_without_removing_other_data()
+    {
+        using var folder = new TempFolder();
+        const string id = "c_00000000000000000000000001";
+        var data = new DataRoot(folder.Path);
+        var preflight = AgentFirstSaveSetScope.PreflightDirectory(data.Root, id);
+        var content = Path.Combine(preflight, AgentFirstSaveSetScope.PreflightContentName);
+        var retainedCheckpoint = Path.Combine(data.BackupsDir, id, "checkpoint.json");
+        AtomicFile.Write(content, "{}"u8);
+        AtomicFile.Write(content + ".dead-worker.tmp", "{}"u8);
+        AtomicFile.Write(retainedCheckpoint, "{}"u8);
+
+        await using var bridge = await Ready(Setup() with { ExistingDataRoot = data });
+
+        Assert.False(Directory.Exists(preflight));
+        Assert.True(File.Exists(retainedCheckpoint));
     }
 
     [Fact]
@@ -406,90 +432,45 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData("closed-ok")]
-    [InlineData("closed-unchecked")]
-    public async Task An_agent_closed_edit_on_sp11_is_a_capability_refusal_naming_the_known_limit(string mode)
+    [InlineData("closed-ok", "34.1.1", "verified")]
+    [InlineData("closed-ok", "33.3.0", "unverified-revision")]
+    public async Task An_agent_closed_edit_runs_on_a_2026_service_pack_and_on_an_unverified_major(string mode, string revision, string state)
     {
-        // "closed-ok" refuses in the worker preflight as AgentWritePreflight does; "closed-unchecked" returns a closed plan
-        // and the bridge's own check of the plan refuses it. Both answer the same capability refusal before any approval.
+        // SolidWorks 2026 evidence covers every 2026 service pack, and no failure is recorded for 2026 SP1.1. The closed
+        // edit row is open, so a major without evidence runs too and discloses it.
         var presenter = new FixedApproval(true);
         var setup = AgentSetup(mode);
         await using var bridge = await Ready(setup with
         {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored"],
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision, "--fake-step-restore", "--fake-step-recover", "restored"],
             WriteApprovalPresenter = presenter,
         });
         await using var client = await bridge.ConnectAsync();
         var (result, _) = await client.CallAsync("sw_run_snippet", new
         {
             code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
-            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed", activeConfiguration = "Default",
         });
         if (result["pending"] is not null)
             result = await PollFinal(client, result["id"]!.GetValue<string>());
 
-        Assert.Equal("preflight_failed", Code(result));
-        Assert.False(result["actDispatched"]!.GetValue<bool>());
-        Assert.Null(presenter.Review);
-        var diagnostic = result["diagnostic"]!;
-        Assert.Equal("capability", diagnostic["kind"]!.GetValue<string>());
-        Assert.Equal(AgentWritePlan.ClosedEdit, diagnostic["attemptedRoute"]!.GetValue<string>());
-        Assert.Equal(AgentWritePlan.ClosedEdit, diagnostic["capability"]!.GetValue<string>());
-        Assert.Equal(("34.1.1", "2026 SP1.1"), (diagnostic["revision"]!.GetValue<string>(), diagnostic["release"]!.GetValue<string>()));
-        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
-        var reason = diagnostic["failingPrerequisite"]!.GetValue<string>();
-        Assert.Contains("SolidWorks 2026 SP1.1 (revision 34.1.1)", reason, StringComparison.Ordinal);
-        Assert.Contains("requires service STEP provenance", reason, StringComparison.Ordinal);
-        Assert.Contains("Approval cannot make this route available", reason, StringComparison.Ordinal);
-        var next = diagnostic["nextStep"]!.GetValue<string>();
-        Assert.Contains("Ask the user to open the part", next, StringComparison.Ordinal);
-        Assert.Contains("recoveryPolicy \"agent-managed\"", next, StringComparison.Ordinal);
-        Assert.Contains("SolidWorks 2026 SP0", next, StringComparison.Ordinal);
-        Assert.Equal(SavedTargets, diagnostic["affectedScope"]!.AsArray().Select(item => item!.GetValue<string>()));
-        Assert.Equal("failed", Assert.Single(bridge.Host.Changes.Recent(10)).Outcome);
-        Assert.Null(bridge.Host.Changes.Active());
-    }
-
-    [Fact]
-    public async Task An_agent_export_on_sp11_is_refused_before_dispatch_with_the_known_limit()
-    {
-        var presenter = new FixedApproval(true);
-        var setup = AgentSetup("closed-ok");
-        await using var bridge = await Ready(setup with
-        {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored"],
-            WriteApprovalPresenter = presenter,
-        });
-        await using var client = await bridge.ConnectAsync();
-        var (result, isError) = await client.CallAsync("sw_run_snippet", new
-        {
-            code = "ctx.SetResult(42);", purpose = "Export an independent closed part.", effects = "writes-new-files",
-            targets = SavedTargets, outputFolder = @"C:\Work\output", @params = new { fileName = "fixture.step" },
-            writeContract = "agent-v1", recoveryPolicy = "agent-managed",
-        });
-
-        Assert.True(isError);
-        Assert.Equal("preflight_failed", Code(result));
-        Assert.Null(result["pending"]);
-        Assert.Empty(bridge.Host.Changes.Recent(10)); // refused at admission: no change, no worker job
-        Assert.Null(presenter.Review);
-        var diagnostic = result["diagnostic"]!;
-        Assert.Equal(("capability", AgentWritePlan.Export, AgentWritePlan.Export),
-            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["capability"]!.GetValue<string>()));
-        Assert.Equal("2026 SP1.1", diagnostic["release"]!.GetValue<string>());
-        Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
-        var next = diagnostic["nextStep"]!.GetValue<string>();
-        Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", next, StringComparison.Ordinal);
-        Assert.Contains("Ask the user to save the STEP from SolidWorks", next, StringComparison.Ordinal);
-        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        Assert.NotNull(presenter.Review);
+        Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        Assert.True(result["actDispatched"]!.GetValue<bool>());
+        // Only use outside the verified majors is disclosed.
+        if (state == "verified")
+            Assert.Null(result["qualification"]);
+        else
+            Assert.Equal(state, result["qualification"]!["state"]!.GetValue<string>());
     }
 
     [Theory]
-    [InlineData("34.1.1", "unavailable", "verified")]
-    [InlineData("32.5.0", "conditional", "unverified-revision")]
-    [InlineData("34.0.0", "conditional", "verified")]
-    public async Task Status_names_the_closed_route_limit_by_release_and_the_supported_next_step(
-        string revision, string state, string exportQualification)
+    [InlineData("34.1.1", "verified")]
+    [InlineData("32.5.0", "verified")]
+    [InlineData("34.0.0", "verified")]
+    [InlineData("33.3.0", "unverified-revision")]
+    public async Task Status_offers_the_closed_routes_on_every_attached_revision_and_discloses_the_evidence(
+        string revision, string exportQualification)
     {
         var setup = AgentSetup("closed-ok");
         await using var bridge = await Ready(setup with
@@ -499,42 +480,116 @@ public sealed class WriteAdmissionTests
         await using var client = await bridge.ConnectAsync();
         var (status, _) = await client.CallAsync("sw_status");
         var capabilities = status["writeCapabilities"]!;
-        var export = capabilities["export"]!;
-        var closedEdit = capabilities["closedNativeEdit"]!;
-        var closedSave = capabilities["nativeSave"]!["saveClosedToCurrentPath"]!;
+        foreach (var boundary in new[] { capabilities["export"]!, capabilities["closedNativeEdit"]!,
+            capabilities["nativeSave"]!["saveClosedToCurrentPath"]! })
+        {
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Null(boundary["knownLimit"]);
+            Assert.Null(boundary["unmetPrerequisite"]);
+        }
+        Assert.Equal(exportQualification, capabilities["export"]!["qualification"]!["state"]!.GetValue<string>());
+    }
 
-        Assert.Equal(state, export["state"]!.GetValue<string>());
-        Assert.Equal(state, closedEdit["state"]!.GetValue<string>());
-        Assert.Equal(state, closedSave["state"]!.GetValue<string>());
-        if (state == "conditional")
+    private static readonly string[] LimitedClosedRows =
+    [
+        WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+        AgentWritePlan.Export, AgentWritePlan.ClosedEdit, StepRevisionQualification.AgentFileRestore,
+        StepRevisionQualification.AgentFileRecovery,
+    ];
+
+    private static readonly RevisionLimit TestRestoreLimit = new("34.1.1", "Test limit: the backup restore fails on this revision.",
+        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+
+    // A recorded failure on 34.1.1 for the closed routes and their restore, in this test's bridge and in its fake worker.
+    private static IDisposable UseClosedRestoreLimit() => StepRevisionQualification.UseTableForTests(
+        StepRevisionQualification.WithKnownLimitsForTests(LimitedClosedRows.Select(row => (row, TestRestoreLimit))));
+
+    private static string[] ClosedRestoreLimitArgs() =>
+        [.. LimitedClosedRows.SelectMany(row => new[] { "--fake-known-limit", row + "@" + TestRestoreLimit.Revision })];
+
+    [Theory]
+    [InlineData("34.1.1", true)]
+    [InlineData("34.01.1", true)] // the same revision, written differently
+    [InlineData("34.1.2", false)] // a limit refuses only its exact revision
+    public async Task Status_names_a_recorded_closed_route_limit_only_on_its_exact_revision(string revision, bool limited)
+    {
+        using var table = UseClosedRestoreLimit();
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
         {
-            Assert.Null(export["knownLimit"]);
-            Assert.Null(export["unmetPrerequisite"]);
-            Assert.Equal(exportQualification, export["qualification"]!["state"]!.GetValue<string>());
-            return;
-        }
-        Assert.Equal("unavailable", export["qualification"]!["state"]!.GetValue<string>());
-        foreach (var boundary in new[] { export, closedEdit, closedSave })
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision, "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var capabilities = status["writeCapabilities"]!;
+        foreach (var boundary in new[] { capabilities["export"]!, capabilities["closedNativeEdit"]!,
+            capabilities["nativeSave"]!["saveClosedToCurrentPath"]! })
         {
-            Assert.Equal("2026 SP1.1", boundary["knownLimit"]!["release"]!.GetValue<string>());
-            Assert.Equal("34.1.1", boundary["knownLimit"]!["revision"]!.GetValue<string>());
-            Assert.StartsWith("https://github.com/M0ooBot/SW-Agent/", boundary["knownLimit"]!["evidence"]!.GetValue<string>(), StringComparison.Ordinal);
+            if (!limited)
+            {
+                Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+                Assert.Null(boundary["knownLimit"]);
+                continue;
+            }
+            Assert.Equal("unavailable", boundary["state"]!.GetValue<string>());
+            var limit = boundary["knownLimit"]!;
+            Assert.Equal((revision, "2026 SP1.1", TestRestoreLimit.Reason, TestRestoreLimit.Evidence),
+                (limit["revision"]!.GetValue<string>(), limit["release"]!.GetValue<string>(), limit["reason"]!.GetValue<string>(),
+                    limit["evidence"]!.GetValue<string>()));
             var prerequisite = boundary["unmetPrerequisite"]!.GetValue<string>();
-            Assert.Contains("SolidWorks 2026 SP1.1 (revision 34.1.1): Standard backup restore requires service STEP provenance", prerequisite, StringComparison.Ordinal);
-            Assert.Contains("unavailable on this attachment", prerequisite, StringComparison.Ordinal);
+            Assert.Contains($"SolidWorks 2026 SP1.1 (revision {revision})", prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Reason, prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Evidence, prerequisite, StringComparison.Ordinal);
+            Assert.Equal(WriteCapabilityStatus.CapabilityNextStep, boundary["nextStep"]!.GetValue<string>());
         }
-        Assert.Contains("STEP export through SW-Agent's MCP tools is unavailable on this attachment, from closed and open parts alike",
-            export["unmetPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains("Ask the user to save the STEP from SolidWorks", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        var editNext = closedEdit["nextStep"]!.GetValue<string>();
-        Assert.Contains("Ask the user to open the part in SolidWorks and make it the active document", editNext, StringComparison.Ordinal);
-        Assert.Contains("recoveryPolicy \"agent-managed\"", editNext, StringComparison.Ordinal);
-        Assert.Contains("These live routes are not yet verified on SolidWorks 2026 SP1.1 (verified on SolidWorks 2026 SP0).", editNext, StringComparison.Ordinal);
-        Assert.Equal(closedEdit["nextStep"]!.GetValue<string>(), closedSave["nextStep"]!.GetValue<string>());
-        // The live routes that are the next step stay available on this release.
+        // The live routes have no recorded failure and stay available.
         Assert.Equal("conditional", capabilities["liveEdit"]!["state"]!.GetValue<string>());
-        Assert.Equal("conditional", capabilities["nativeSave"]!["saveOpenToCurrentPath"]!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_recorded_limit_refuses_an_agent_export_at_admission_and_a_closed_edit_in_the_worker()
+    {
+        using var table = UseClosedRestoreLimit();
+        var presenter = new FixedApproval(true);
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var (export, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Export an independent closed part.", effects = "writes-new-files",
+            targets = SavedTargets, outputFolder = @"C:\Work\output", @params = new { fileName = "fixture.step" },
+            writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(export));
+        Assert.Empty(bridge.Host.Changes.Recent(10)); // refused at admission: no change, no worker job
+        var diagnostic = export["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.Export, "2026 SP1.1"),
+            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["release"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+
+        var (edit, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        if (edit["pending"] is not null)
+            edit = await PollFinal(client, edit["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(edit));
+        Assert.False(edit["actDispatched"]!.GetValue<bool>());
+        var editDiagnostic = edit["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.ClosedEdit), (editDiagnostic["kind"]!.GetValue<string>(),
+            editDiagnostic["attemptedRoute"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, editDiagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(presenter.Review);
     }
 
     [Theory]
@@ -758,10 +813,30 @@ public sealed class WriteAdmissionTests
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
+    [Fact]
+    public void First_save_set_status_discloses_verified_sp0_and_keeps_tray_review()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var connection = new StateMessage(ConnectionState.Attached, 4242, now, "34.0.0");
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            connection.State, connection, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: [AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWritePlan.FirstSaveSet],
+            WorkerGeneration: "worker");
+        var boundary = WriteCapabilityStatus.Answer(snapshot)["firstSaveSet"]!;
+        Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+        Assert.Equal("tray-confirmation", boundary["approvalPolicy"]!.GetValue<string>());
+        Assert.Equal("verified", boundary["qualification"]!["state"]!.GetValue<string>());
+        Assert.Equal("34.0.0", boundary["qualification"]!["revision"]!.GetValue<string>());
+        Assert.Contains("agent-managed",
+            boundary["agentV1RecoveryPolicies"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.False(boundary["equationCurves"]!.GetValue<bool>());
+    }
+
     [Theory]
     [InlineData("32.5.0", true, "conditional", "verified")]
     [InlineData("34.1.1", true, "conditional", "verified")]
-    [InlineData("34.0.0", true, "conditional", "unverified-revision")]
+    [InlineData("34.0.0", true, "conditional", "verified")]
+    [InlineData("33.3.0", true, "conditional", "unverified-revision")]
     [InlineData("future revision", true, "conditional", "unverified-revision")]
     [InlineData("34.1.1", false, "unavailable", "verified")]
     [InlineData(null, true, "unavailable", "unavailable")]
@@ -787,6 +862,94 @@ public sealed class WriteAdmissionTests
             boundary["acceptedContracts"]!.AsArray().Select(value => value!.GetValue<string>()));
         Assert.Equal(boundaryState == "unavailable", boundary["unmetPrerequisite"] is not null);
     }
+
+    [Theory]
+    [InlineData(AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves)]
+    [InlineData(AgentWritePlan.LiveAssemblyEditEquationCurves, AgentWritePlan.FirstSaveSetEquationCurves)]
+    public void Equation_curves_require_independent_worker_support_and_evidence_on_the_attached_major(string qualified, string other)
+    {
+        const string revision = "32.5.0";
+        var now = DateTimeOffset.UnixEpoch;
+        var attached = new StateMessage(ConnectionState.Attached, 4242, now, revision);
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            attached.State, attached, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: [AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWritePlan.FirstSaveSet,
+                AgentWritePlan.LiveAssemblyEdit, qualified, other], WorkerGeneration: "worker");
+        // Evidence for the qualified route on another 2024 service pack counts; the other route has only 2026 evidence.
+        var policies = new Dictionary<string, RevisionPolicy>(StepRevisionQualification.Rows, StringComparer.Ordinal)
+        {
+            [qualified] = new(false, [new("32.4.0", "Test acceptance report", ["test-change"])], []),
+            [other] = new(false, [new("34.0.0", "Test acceptance report", ["test-change"])], []),
+        };
+        using (StepRevisionQualification.UseTableForTests(policies))
+        {
+            Assert.True(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, other));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, false, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WriteCapabilities = [other] }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { SelectionPending = true }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WorkerGeneration = null }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { Connection = new(ConnectionState.NoSolidWorks) },
+                true, qualified));
+        }
+        using (StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(
+            [(qualified, new RevisionLimit(revision, "Test limit.", "https://example.invalid/limit"))])))
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified)); // a recorded limit on this exact revision
+
+        var status = WriteCapabilityStatus.Answer(snapshot);
+        foreach (var name in new[] { "firstSaveSet", "liveAssemblyEdit" })
+        {
+            Assert.Equal("conditional", status[name]!["state"]!.GetValue<string>());
+            Assert.True(status[name]!["equationCurves"]!.GetValue<bool>());
+        }
+    }
+
+    [Theory]
+    [InlineData("32.5.0", "verified", true)]
+    [InlineData("34.0.0", "verified", true)]
+    [InlineData("34.1.1", "verified", true)] // 2026 evidence on 34.0.0 counts for every 2026 service pack (PR #50)
+    [InlineData("34.2.0", "verified", true)]
+    [InlineData("33.3.0", "unverified-revision", false)]
+    public async Task Public_status_qualifies_session_a_routes_and_equation_curves_independently(
+        string revision, string qualification, bool curves)
+    {
+        var setup = AgentSetup("equation-curves");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, isError) = await client.CallAsync("sw_status");
+        Assert.False(isError);
+
+        var capabilities = status["writeCapabilities"]!;
+        foreach (var name in new[] { "isolatedPartCreation", "isolatedAssemblyCreation", "liveAssemblyEdit", "firstSaveSet" })
+        {
+            var boundary = capabilities[name]!;
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Equal(qualification, boundary["qualification"]!["state"]!.GetValue<string>());
+        }
+        Assert.Equal(curves, capabilities["firstSaveSet"]!["equationCurves"]!.GetValue<bool>());
+        Assert.Equal(curves, capabilities["liveAssemblyEdit"]!["equationCurves"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData("owned-budget", "firstSaveSet")]
+    [InlineData("live-assembly-features", "liveAssemblyEdit")]
+    public async Task Equation_curve_fields_are_additive_booleans_for_workers_with_only_the_parent_route(string mode, string parent)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (status, isError) = await client.CallAsync("sw_status");
+
+        Assert.False(isError);
+        var capabilities = status["writeCapabilities"]!;
+        Assert.Equal("conditional", capabilities[parent]!["state"]!.GetValue<string>());
+        Assert.Equal(["agent-v1"], capabilities[parent]!["acceptedContracts"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.False(capabilities["firstSaveSet"]!["equationCurves"]!.GetValue<bool>());
+        Assert.False(capabilities["liveAssemblyEdit"]!["equationCurves"]!.GetValue<bool>());
+    }
+
 
     [Theory]
     [InlineData(true)]
@@ -1065,7 +1228,7 @@ public sealed class WriteAdmissionTests
                     writeContract = "agent-v1", recoveryPolicy = edit.RecoveryPolicy, effects = edit.Effect, targets = edit.Targets,
                 } });
                 Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(instance.Pid, instance.Start),
-                    "sw_run_snippet", "Edit fixture", original, out var change));
+                    "sw_run_snippet", "Edit fixture", original, out var change, ChangePolicy.Admitted(SafetyMode.Guarded)));
                 changeId = change.Id;
                 var approval = new AgentWriteActRequest(change.Id, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
                 history.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight);
@@ -1093,7 +1256,7 @@ public sealed class WriteAdmissionTests
         var artifact = "artifact:" + Guid.NewGuid().ToString("N");
         var old = new ChangeInstance(attached.Pid, attached.Start.AddHours(-1));
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), old, "sw_run_snippet",
-            "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+            "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
         history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
@@ -1161,7 +1324,7 @@ public sealed class WriteAdmissionTests
             new(refs[0], prior, new("document", "", "Fixture", null, true, 1, 1, true)));
         var assemblyEdit = owned with { AssemblyEditEvidence = new JsonObject() };
 
-        var ownedBudget = WriteAdmission.OwnedDocumentBudget([4_000d, 6_000d], measure);
+        var ownedBudget = OwnedStagePlan.Price([4_000d, 6_000d], measure, saveSet: false);
         Assert.Equal(expectedOwnedBudget, ownedBudget);
         Assert.Equal(new JobDeadlines(ownedBudget, 600_000) { FollowBridgeClock = true },
             WriteAdmission.WritePreflightDeadlines(false, ownedBudget));
@@ -1184,39 +1347,248 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
-    public void Owned_budget_rounds_up_saturates_and_tolerates_legacy_capture_gaps()
+    public void Owned_stage_allowances_round_up_saturate_and_use_the_ceiling_for_unmeasured_members()
     {
-        Assert.Equal(30_000, WriteAdmission.OwnedDocumentBudget([0d], false));
-        Assert.Equal(30_017, WriteAdmission.OwnedDocumentBudget([1.05], false));
-        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([double.MaxValue, double.MaxValue], false));
-        Assert.Equal(120_000, WriteAdmission.OwnedDocumentBudget([null], false));
-        Assert.Equal(190_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false));
-        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false, firstSaveSet: true));
+        Assert.Equal(30_000, OwnedStagePlan.Price([0d], false, false));
+        Assert.Equal(30_017, OwnedStagePlan.Price([1.05], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([double.MaxValue, double.MaxValue], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([null], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([10_000d, null], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([10_000d, null], false, true));
     }
 
     [Fact]
-    public void First_save_set_preflight_prices_exact_refs_and_tolerates_stale_title_aliases()
+    public void Save_set_stage_pricing_uses_its_normal_multiplier_and_retains_the_stage_ceiling()
     {
-        var costs = new Dictionary<string, double>
+        Assert.Equal(30_022, OwnedStagePlan.Price([1.051], measure: false, saveSet: true));
+        Assert.Equal(30_000, OwnedStagePlan.Price([0d], measure: false, saveSet: true));
+        Assert.Equal(183_826, OwnedStagePlan.Price([7_691.295], measure: false, saveSet: true));
+        Assert.Equal(600_000, OwnedStagePlan.Price([50_000d], measure: false, saveSet: true));
+        Assert.Equal(600_000, OwnedStagePlan.Price([1.05], measure: true, saveSet: true));
+    }
+
+    [Fact]
+    public void First_save_set_preflight_prices_exact_refs_and_uses_the_ceiling_for_title_aliases()
+    {
+        var costs = new Dictionary<string, double?>
         {
             ["document:first"] = 3_000,
             ["document:second"] = 4_000,
             ["doc:Former Title"] = 100,
+            ["document:unmeasured"] = null,
+            ["document:zero"] = 0,
         };
-        Assert.Equal(142_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "document:second"], costs, false));
-        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "doc:Former Title"], costs, false));
-        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["doc:New Title"], costs, false));
+        var exact = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "document:second"], costs, false);
+        var alias = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "doc:Former Title"], costs, false);
+
+        Assert.Equal(OwnedStagePlan.Price([3_000d, 4_000d], false, true), exact.InitialAllowanceMs);
+        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightStages(["document:unmeasured"], costs, false).InitialAllowanceMs);
+        Assert.Equal(30_000, WriteAdmission.FirstSaveSetPreflightStages(["document:zero"], costs, false).InitialAllowanceMs);
+        Assert.Equal(600_000, alias.InitialAllowanceMs);
+        Assert.Contains(alias.Stages, stage => stage is { MemberRef: "target:2", Stage: "inspectMember", AllowanceMs: 600_000 });
+        Assert.Contains(alias.Stages, stage => stage.MemberRef == "target:1" && stage.Stage == "inspectMember" &&
+            stage.AllowanceMs == OwnedStagePlan.Price([3_000d], false, true));
+    }
+
+    [Fact]
+    public void Stage_plans_cover_full_cleanup_and_large_save_sets_without_overflow()
+    {
+        var artifacts = Enumerable.Range(0, 32).Select(_ => "artifact:" + Guid.NewGuid().ToString("N")).ToArray();
+        var cleanup = WriteAdmission.CleanupStagePlan(artifacts.Select(reference => new WriteAdmission.OwnedStageMember(reference, null)).ToArray(),
+            measure: false, approved: artifacts);
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "backup"));
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "close"));
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "recheckMember"));
+        Assert.All(cleanup.Stages, stage => Assert.Equal(600_000, stage.AllowanceMs));
+
+        var documents = Enumerable.Range(0, 400)
+            .Select(_ => new WriteAdmission.OwnedStageMember("document:" + Guid.NewGuid().ToString("N"), null)).ToArray();
+        var save = WriteAdmission.SaveSetStagePlan(documents, measure: false, act: true);
+        Assert.Equal(documents.Length, save.Stages.Count(stage => stage.Stage == "save"));
+        Assert.Equal(documents.Length, save.Stages.Single(stage => stage.Stage == "snippetAfterMember").Starts);
+        Assert.True(save.ComputeMs > int.MaxValue);
+
+        var payload = JsonSerializer.SerializeToElement(new { });
+        foreach (var plan in new[] { cleanup, save })
+        {
+            var frame = new RunMessage(JobId.New(), JobKind.Tool, payload, SwAgent.Core.Paths.CallerInfo.Windows,
+                new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }, AgentWriteActRequest.Tool)
+            { OwnedStagePlan = plan };
+            frame.Validate();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "cooperative")]
+    [InlineData(true, "cooperative")]
+    [InlineData(false, "force")]
+    [InlineData(true, "force")]
+    [InlineData(false, "stop-timeout")]
+    [InlineData(true, "stage-deadline")]
+    public async Task Owned_preflight_stop_preserves_the_worker_or_reconciles_the_whole_generation(bool saveSet, string stop)
+    {
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var afterSnapshot = stop is "stop-timeout" or "stage-deadline";
+        var args = new List<string> { "--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0" };
+        if (afterSnapshot)
+            args.Add("--fake-ignore-cancel");
+        await using var bridge = await Ready(Setup() with
+        {
+            WorkerArgs = args,
+            Time = time,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
+            WriteApprovalPresenter = new FixedApproval(true),
+            KillEnabled = true,
+        }, attached.Id);
+        await using var owner = await bridge.ConnectAsync();
+        await using var other = await bridge.ConnectAsync();
+        var first = await Create(owner, afterSnapshot ? "Pause inspect" : "Pause setup");
+        var bystander = await Create(other, "Another owner's part");
+        var cleanup = new { changeId = first.ChangeId, artifactRefs = new[] { first.ArtifactRef } };
+        var save = new
+        {
+            code = "ctx.SetResult(1);", purpose = "Stop the first-save preflight.", effects = "writes-new-files",
+            targets = new[] { first.Document.DocumentRef }, outputFolder = Path.Combine(bridge.DataRoot.Root, "preflight"),
+            timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = new[] { "First.sldprt" }, simulatePreflightPause = afterSnapshot ? "inspect" : "setup" },
+        };
+
+        var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration!;
+        var submitted = saveSet ? owner.CallAsync("sw_run_snippet", save) : owner.CallAsync("sw_cleanup_change", cleanup);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
+            TimeSpan.FromSeconds(5), "the owned preflight");
+        var job = bridge.Host.Supervisor.Snapshot().RunningJob!.Value;
+        for (var step = 0; step < 8 && !submitted.IsCompleted; step++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.WhenAny(submitted, Task.Delay(100, TestContext.Current.CancellationToken));
+        }
+        var (pending, _) = await submitted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var id = pending["id"]!.GetValue<string>();
+        var supervisor = bridge.Host.Supervisor;
+        if (afterSnapshot)
+            await FakeWorkers.Until(() => CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, job, out _)?
+                ["guardStages"]?.AsArray().Any(row => row?["stage"]?.GetValue<string>() == "inspectMember" &&
+                    row["allowanceMs"] is not null) == true, TimeSpan.FromSeconds(5), "the acknowledged inspection stage");
+        if (stop == "stage-deadline")
+            time.Advance(TimeSpan.FromMinutes(11));
+        else
+        {
+            var stopping = stop == "force" ? supervisor.ForceStopAsync(job, generation) : supervisor.StopNowAsync(job, generation);
+            if (stop == "stop-timeout")
+            {
+                await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
+                    TimeSpan.FromSeconds(5), "the cooperative stop wait");
+                for (var step = 0; step < 8 && !stopping.IsCompleted; step++)
+                {
+                    time.Advance(TimeSpan.FromSeconds(1));
+                    await Task.WhenAny(stopping, Task.Delay(200, TestContext.Current.CancellationToken));
+                }
+            }
+            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        }
+        var receipt = await PollFinal(owner, id);
+        Assert.Equal(stop == "stage-deadline" ? "timeout" : "cancelled", Code(receipt));
+        Assert.Equal("preflight", receipt["stage"]!.GetValue<string>());
+        Assert.False(receipt["actDispatched"]!.GetValue<bool>());
+        if (stop != "cooperative")
+        {
+            Assert.True(receipt["workerTerminated"]!.GetValue<bool>());
+            var reconciliation = receipt["ownedArtifactReconciliation"]!;
+            Assert.Equal(afterSnapshot ? "preflight" : "generation", reconciliation["inventorySource"]!.GetValue<string>());
+            var lost = reconciliation["ownershipProofLost"]!.AsArray();
+            Assert.Equal(new[] { first.ArtifactRef, bystander.ArtifactRef }.Order(),
+                lost.Select(row => row!["artifactRef"]!.GetValue<string>()).Order());
+            Assert.All(lost, row => Assert.Equal("open-state-unconfirmed", row!["disposition"]!.GetValue<string>()));
+            await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state &&
+                state.Attached?.Pid == attached.Id && state.WorkerGeneration != generation,
+                TimeSpan.FromSeconds(10), "the replacement worker");
+            var (retry, _) = await owner.CallAsync("sw_cleanup_change", cleanup);
+            if (retry["pending"] is not null)
+                retry = await PollFinal(owner, retry["id"]!.GetValue<string>());
+            Assert.Equal("preflight_failed", Code(retry));
+        }
+        else
+        {
+            Assert.Null(receipt["workerTerminated"]);
+            Assert.Null(receipt["ownedArtifactReconciliation"]);
+            Assert.Equal(generation, bridge.Host.Supervisor.Snapshot().WorkerGeneration);
+        }
+
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string title)
+        {
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            request["params"] = new JsonObject { ["fixtureTitle"] = title };
+            var (created, _) = await client.CallAsync("sw_run_snippet", request);
+            if (created["pending"] is not null)
+                created = await PollFinal(client, created["id"]!.GetValue<string>());
+            Assert.Equal("success", created["outcome"]!.GetValue<string>());
+            return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        }
+    }
+
+    [Theory]
+    [InlineData("budget", "verify_incomplete", "readReopenedContent")]
+    [InlineData("input-released", "user_busy", "workspaceSetup")]
+    [InlineData("user-busy", "user_busy", "workspaceSetup")]
+    public async Task Approved_owned_stop_preserves_its_backup_stage_before_acting(string reason, string error, string stoppedAt)
+    {
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
+        await using var bridge = await Ready(Setup() with
+        {
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0"],
+            WriteApprovalPresenter = new FixedApproval(true),
+        }, attached.Id);
+        await using var client = await bridge.ConnectAsync();
+        var create = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+        create["params"] = new JsonObject { ["fixtureTitle"] = "Cleanup backup budget" };
+        var created = await Submit("sw_run_snippet", create);
+        var artifact = Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        var fileNames = new[] { "First.sldprt" };
+        var receipt = reason == "budget"
+            ? await Submit("sw_cleanup_change", new { changeId = artifact.ChangeId, artifactRefs = new[] { artifact.ArtifactRef } })
+            : await Submit("sw_run_snippet", new
+            {
+                code = "ctx.SetResult(1);", purpose = "Approve an owned set and stop at setup.", effects = "writes-new-files",
+                targets = new[] { artifact.Document.DocumentRef },
+                outputFolder = Path.Combine(bridge.DataRoot.Root, "save-set-backup"),
+                timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+                @params = new { fileNames, simulateBackupStop = reason },
+            });
+        Assert.Equal(error, Code(receipt));
+        Assert.Equal("backup", receipt["stage"]!.GetValue<string>());
+        Assert.Equal(stoppedAt, receipt["stoppedAt"]!["stage"]!.GetValue<string>());
+        Assert.Equal(reason, receipt["stopReason"]!.GetValue<string>());
+        Assert.False(receipt["actDispatched"]!.GetValue<bool>());
+        Assert.False(receipt["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.NotNull(bridge.Host.Changes.Find(receipt["changeId"]!.GetValue<string>())!.Approval);
+        Assert.Contains(receipt["queueReceipt"]!["jobs"]!.AsArray(),
+            row => row!["changeStage"]!.GetValue<string>() == "act" && row["workerDispatched"]!.GetValue<bool>());
+
+        async Task<JsonObject> Submit(string tool, object request)
+        {
+            var (result, _) = await client.CallAsync(tool, request);
+            return result["pending"] is null ? result : await PollFinal(client, result["id"]!.GetValue<string>());
+        }
     }
 
     [Fact]
     public async Task Owned_routes_dispatch_generation_bound_capture_budgets()
     {
-        var setup = AgentSetup("owned-budget");
-        await using var bridge = await Ready(setup with
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero)
+            .ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        await using var bridge = await Ready(Setup() with
         {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0"],
             WriteApprovalPresenter = new FixedApproval(true),
-        });
+        }, attached.Id);
         await using var owner = await bridge.ConnectAsync();
         await using var other = await bridge.ConnectAsync();
 
@@ -1239,51 +1611,138 @@ public sealed class WriteAdmissionTests
 
         var saved = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("verify_incomplete", Code(saved));
-        Assert.Equal(174_000, ComputeMs(saved, "preflight"));
-        Assert.Equal(174_000, ComputeMs(saved, "act"));
+        var timing = saved["artifactCaptureTimings"]!;
+        const double firstCaptureMs = 4_000d;
+        const double secondCaptureMs = 5_000d;
+        var setupAllowance = OwnedStagePlan.Price([firstCaptureMs, secondCaptureMs], measure: false, saveSet: true);
+        var firstAllowance = OwnedStagePlan.Price([firstCaptureMs], measure: false, saveSet: true);
+        var secondAllowance = OwnedStagePlan.Price([secondCaptureMs], measure: false, saveSet: true);
+        Assert.Equal(setupAllowance, Allowance(saved, "preflight", "setup"));
+        Assert.Equal(setupAllowance, Allowance(saved, "act", "setup"));
+        Assert.Equal(firstAllowance, Allowance(saved, "preflight", "inspectMember", "target:1"));
+        Assert.Equal(secondAllowance, Allowance(saved, "act", "save", second.Document.DocumentRef));
+        Assert.Null(timing["preflight"]!["computeDeadlineMs"]);
+        Assert.Null(timing["act"]!["computeDeadlineMs"]);
+        Assert.True(timing["act"]!["computeAllowanceTotalMs"]!.GetValue<long>() > 600_000);
+        Assert.Contains(timing["preflight"]!["entries"]!.AsArray(),
+            item => item!["callSite"]!.GetValue<string>() == first.Document.DocumentRef + ".readContent");
+        Assert.Contains(timing["act"]!["entries"]!.AsArray(),
+            item => item!["callSite"]!.GetValue<string>() == second.Document.DocumentRef + ".saveAs");
         var approval = bridge.Host.Changes.Find(saved["changeId"]!.GetValue<string>())!.Approval!.Value;
         Assert.Equal(9_000d, AgentFirstSaveSetScope.Read(AgentWriteActRequest.Parse(approval).Plan).CaptureMilliseconds);
 
         // Cleanup permits another session to ask for approval and still uses the exact originating cost.
         var closed = await Submit(other, "sw_cleanup_change", cleanup);
         Assert.Equal("verify_incomplete", Code(closed));
-        Assert.Equal(94_000, ComputeMs(closed, "preflight"));
-        Assert.Equal(94_000, ComputeMs(closed, "act"));
+        Assert.Equal(94_000, Allowance(closed, "preflight", "inspectMember", first.ArtifactRef));
+        Assert.Equal(94_000, Allowance(closed, "act", "backup", first.ArtifactRef));
 
         // This caller cannot borrow the original session's first-save budget or approval.
         var foreign = await Submit(other, "sw_run_snippet", save);
-        Assert.Equal(600_000, ComputeMs(foreign, "preflight"));
+        Assert.Equal(600_000, Allowance(foreign, "preflight", "setup"));
         Assert.False(foreign["actDispatched"]!.GetValue<bool>());
 
+        var unmeasured = await Create(owner, captureRefresh: "unmeasured");
+        var unknownCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = unmeasured.ChangeId, artifactRefs = new[] { unmeasured.ArtifactRef } });
+        Assert.True(unknownCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(unknownCleanup, "preflight", "inspectMember", unmeasured.ArtifactRef));
+        Assert.Equal(600_000, Allowance(unknownCleanup, "act", "backup", unmeasured.ArtifactRef));
+
+        var truncated = await Create(owner, captureRefresh: "truncated");
+        var truncatedCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = truncated.ChangeId, artifactRefs = new[] { truncated.ArtifactRef } });
+        Assert.True(truncatedCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "preflight", "inspectMember", truncated.ArtifactRef));
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "act", "backup", truncated.ArtifactRef));
+
+        var zero = await Create(owner, captureRefresh: "zero");
+        var zeroCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = zero.ChangeId, artifactRefs = new[] { zero.ArtifactRef } });
+        Assert.True(zeroCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(30_000, Allowance(zeroCleanup, "preflight", "inspectMember", zero.ArtifactRef));
+        Assert.Equal(30_000, Allowance(zeroCleanup, "act", "backup", zero.ArtifactRef));
+
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
-        Assert.Null(await bridge.Host.Supervisor.RecycleAsync("Test old ownership evidence")
-            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready } state
-            && state.WorkerGeneration != generation, TimeSpan.FromSeconds(10), "a new worker on the same SolidWorks instance");
+        var third = await Create(owner);
+        var closedBeforeWorkerLoss = await Create(owner);
+        var interrupted = await Submit(owner, "sw_run_snippet", new
+        {
+            save.code, save.purpose, save.effects, save.outputFolder, save.timeoutMinutes, save.writeContract, save.recoveryPolicy,
+            targets = new[] { first.Document.DocumentRef, second.Document.DocumentRef, third.Document.DocumentRef },
+            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true,
+                simulateClosedArtifactRef = closedBeforeWorkerLoss.ArtifactRef },
+        });
+        Assert.Equal("query_failed", Code(interrupted));
+        Assert.Equal("partial", interrupted["outcome"]!.GetValue<string>());
+        Assert.True(interrupted["workerTerminated"]!.GetValue<bool>());
+        Assert.Null(interrupted["inputHeldAtKill"]);
+        Assert.Equal("saveAs", interrupted["stoppedAt"]!["stage"]!.GetValue<string>());
+        var actTiming = interrupted["artifactCaptureTimings"]!["act"]!;
+        Assert.Empty(actTiming["entries"]!.AsArray());
+        Assert.True(actTiming["ownershipProofReadable"]!.GetValue<bool>());
+        Assert.Contains(actTiming["savedOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == first.Document.DocumentRef);
+        Assert.Contains(actTiming["mutatingOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == second.Document.DocumentRef);
+        var killedStage = actTiming["activeGuardStage"]!;
+        Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
+        Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
+        Assert.Equal(secondAllowance, killedStage["allowanceMs"]!.GetValue<int>());
+        Assert.Equal(3L, killedStage["sequence"]!.GetValue<long>());
+        var attemptedStage = actTiming["guardStages"]!.AsArray().Last()!;
+        Assert.Equal("unexpected", attemptedStage["stage"]!.GetValue<string>());
+        Assert.Null(attemptedStage["allowanceMs"]);
+        var queueJob = Assert.Single(interrupted["queueReceipt"]!["jobs"]!.AsArray(),
+            item => item!["changeStage"]!.GetValue<string>() == "act")!;
+        Assert.True(JsonNode.DeepEquals(killedStage, queueJob["hangGuard"]));
+        Assert.True(JobId.TryParse(queueJob["jobId"]!.GetValue<string>(), out var interruptedJobId));
+        var rawProof = CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, interruptedJobId, out var verifiedClosed)!;
+        Assert.Equal(closedBeforeWorkerLoss.ArtifactRef, Assert.Single(verifiedClosed));
+        Assert.Equal(second.ArtifactRef, Assert.Single(rawProof["cleanupInterruptedArtifacts"]!.AsArray())!["artifactRef"]!.GetValue<string>());
+        var fileRows = interrupted["files"]!.AsArray();
+        Assert.Equal(["saved", "unverified", "not-saved"], fileRows.Select(row => row!["status"]!.GetValue<string>()));
+        Assert.True(fileRows[0]!["verified"]!.GetValue<bool>());
+        var lost = interrupted["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray();
+        Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == first.ArtifactRef);
+        Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == closedBeforeWorkerLoss.ArtifactRef);
+        var attempted = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == second.ArtifactRef)!;
+        Assert.Equal("mutation-unconfirmed", attempted["agentDisposition"]!.GetValue<string>());
+        var untouched = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == third.ArtifactRef)!;
+        Assert.Equal("left-to-user", untouched["agentDisposition"]!.GetValue<string>());
+        Assert.All(lost, row => Assert.Equal("open-state-unconfirmed", row!["disposition"]!.GetValue<string>()));
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state
+            && state.Attached?.Pid == attached.Id && state.WorkerGeneration != generation,
+            TimeSpan.FromSeconds(10), "a new worker on the same SolidWorks instance");
 
         var staleCleanup = await Submit(owner, "sw_cleanup_change", cleanup);
         Assert.Equal("preflight_failed", Code(staleCleanup));
-        Assert.Equal(120_000, ComputeMs(staleCleanup, "preflight"));
+        Assert.Equal(600_000, Allowance(staleCleanup, "preflight", "inspectMember", first.ArtifactRef));
         Assert.False(staleCleanup["actDispatched"]!.GetValue<bool>());
         var staleSave = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("preflight_failed", Code(staleSave));
-        Assert.Equal(600_000, ComputeMs(staleSave, "preflight"));
+        Assert.Equal(600_000, Allowance(staleSave, "preflight", "setup"));
         Assert.False(staleSave["actDispatched"]!.GetValue<bool>());
 
-        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client)
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string? captureRefresh = null)
         {
-            var created = await Submit(client, "sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            if (captureRefresh is not null)
+                request["params"] = new JsonObject { ["simulateCaptureRefresh"] = captureRefresh };
+            var created = await Submit(client, "sw_run_snippet", request);
             Assert.Equal("success", created["outcome"]!.GetValue<string>());
             return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
         }
 
-        int ComputeMs(JsonObject report, string stage)
+        int Allowance(JsonObject report, string changeStage, string stage, string? member = null)
         {
             var job = Assert.Single(report["queueReceipt"]!["jobs"]!.AsArray(),
-                job => job!["changeStage"]!.GetValue<string>() == stage);
+                job => job!["changeStage"]!.GetValue<string>() == changeStage);
             Assert.True(JobId.TryParse(job!["jobId"]!.GetValue<string>(), out var id));
-            return CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, id, out _)!
-                ["computeDeadlineMs"]!.GetValue<int>();
+            var timing = CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, id, out _)!;
+            return Assert.Single(timing["guardStages"]!.AsArray(), row =>
+                row!["stage"]!.GetValue<string>() == stage && row["memberRef"]?.GetValue<string>() == member)!
+                ["allowanceMs"]!.GetValue<int>();
         }
 
         static async Task<JsonObject> Submit(BridgeUnderTest.Client client, string tool, object request)
@@ -1294,7 +1753,7 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData("cleanup-wrong", "owned-untitled-part-close", 120_000)]
+    [InlineData("cleanup-wrong", "owned-untitled-part-close", 600_000)]
     [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
     public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(
         string mode, string route, int computeMs)
@@ -1304,7 +1763,7 @@ public sealed class WriteAdmissionTests
         var history = cleanupBridge.Host.Changes;
         var artifactRef = "artifact:" + Guid.NewGuid().ToString("N");
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(attached.Pid, attached.Start),
-            "sw_run_snippet", "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+            "sw_run_snippet", "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
         history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
@@ -1348,11 +1807,23 @@ public sealed class WriteAdmissionTests
         if (mode == "config-drift")
             Assert.Equal("scope-drift", result["diagnostic"]!["kind"]!.GetValue<string>());
 
-        var (changed, rejected) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
+        var (changed, _) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
             activeConfiguration: "Other"));
-        Assert.True(rejected);
-        Assert.Equal("invalid_argument", Code(changed));
-        Assert.Single(bridge.Host.Changes.Recent(10));
+        if (changed["pending"] is not null)
+            changed = await PollFinal(client, changed["id"]!.GetValue<string>());
+        Assert.False(changed["ok"]!.GetValue<bool>());
+        if (dispatched)
+        {
+            // A change that dispatched its act keeps its request key: a different request with it is refused.
+            Assert.Equal("invalid_argument", Code(changed));
+            Assert.Single(bridge.Host.Changes.Recent(10));
+        }
+        else
+        {
+            // One that never dispatched released its key (SPEC/11 §5.3): the new request is a fresh change, refused on its own scope.
+            Assert.Equal("preflight_failed", Code(changed));
+            Assert.Equal(2, bridge.Host.Changes.Recent(10).Count);
+        }
     }
 
     [Fact]
@@ -1368,6 +1839,127 @@ public sealed class WriteAdmissionTests
         Assert.True(error);
         Assert.Equal("invalid_argument", Code(result));
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData("decline")]
+    [InlineData("expire")]
+    [InlineData("complete")]
+    public async Task Save_set_removes_private_part_content_on_every_terminal_path(string ending)
+    {
+        var presenter = new SaveSetContentApproval(ending);
+        var setup = AgentSetup("owned-budget");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.0.0"],
+            WriteApprovalPresenter = presenter,
+            WriteApprovalTimeout = TimeSpan.FromMilliseconds(600),
+        });
+        presenter.Root = bridge.DataRoot.Root;
+        await using var client = await bridge.ConnectAsync();
+        var (origin, _) = await client.CallAsync("sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+        if (origin["pending"] is not null)
+            origin = await PollFinal(client, origin["id"]!.GetValue<string>());
+        var artifact = Assert.Single(origin["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Exercise the save-set preflight lifecycle.", effects = "writes-new-files",
+            targets = new[] { artifact.Document.DocumentRef }, outputFolder = Path.Combine(bridge.DataRoot.Root, "output"),
+            timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = PrivateContentDestinations, simulatePrivateContent = true },
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+
+        Assert.NotNull(presenter.PrivateContent);
+        Assert.Contains("private Exact content", presenter.PrivateContent, StringComparison.Ordinal);
+        if (ending == "complete")
+            Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        else
+        {
+            Assert.Equal("not_confirmed", Code(result));
+            Assert.Contains(ending == "expire" ? "expired" : "declined",
+                result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+        var privateDirectory = AgentFirstSaveSetScope.PreflightDirectory(bridge.DataRoot.Root, result["changeId"]!.GetValue<string>());
+        Assert.False(Directory.Exists(privateDirectory));
+        Assert.DoesNotContain("private Exact content", result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Save_set_prepass_refusal_keeps_occupied_and_new_destinations_untouched()
+    {
+        var presenter = new FixedApproval(true);
+        var setup = AgentSetup("owned-budget");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.0.0"],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var targets = new string[3];
+        for (var index = 0; index < targets.Length; index++)
+        {
+            var created = await Submit(AgentCreate("ctx.SetResult(1);"));
+            targets[index] = Assert.Single(created["artifacts"]!.AsArray())!["document"]!["documentRef"]!.GetValue<string>();
+        }
+
+        var output = Directory.CreateDirectory(Path.Combine(bridge.DataRoot.Root, "prepass-destinations")).FullName;
+        string[] names = ["First.sldprt", "Second.sldprt", "Third.sldprt"];
+        var firstPath = Path.Combine(output, names[0]);
+        var thirdPath = Path.Combine(output, names[2]);
+        File.WriteAllText(firstPath, "Existing first fixture");
+        File.WriteAllText(thirdPath, "Existing third fixture");
+        using var observation = FileWriteObservation.ArmTree([firstPath, thirdPath], [output], TestContext.Current.CancellationToken);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+        var result = await Submit(new
+        {
+            code = "ctx.SetResult(1);", purpose = "Report a refusal before any approved save.", effects = "writes-new-files",
+            targets, outputFolder = output, timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = names, overwrite = true, simulatePrepassRefusal = true },
+        });
+
+        Assert.True(Code(result) == "set_refused", result.ToJsonString());
+        Assert.NotNull(presenter.Review);
+        Assert.Equal("backup", result["stage"]!.GetValue<string>());
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.False(result["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.Equal("prepass", result["stoppedAt"]!["stage"]!.GetValue<string>());
+        Assert.Equal(targets[1], result["stoppedAt"]!["documentRef"]!.GetValue<string>());
+        Assert.Equal(names.Select(name => Path.Combine(output, name)), result["files"]!.AsArray()
+            .Select(row => row!["destination"]!.GetValue<string>()));
+        Assert.All(result["files"]!.AsArray(), row =>
+        {
+            Assert.Equal("not-saved", row!["status"]!.GetValue<string>());
+            Assert.Null(row["previousDestinationBackup"]);
+        });
+        Assert.Empty(observation.Verify(TestContext.Current.CancellationToken));
+        Assert.Equal("Existing first fixture", File.ReadAllText(firstPath));
+        Assert.Equal("Existing third fixture", File.ReadAllText(thirdPath));
+        Assert.False(File.Exists(Path.Combine(output, names[1])));
+
+        async Task<JsonObject> Submit(object request)
+        {
+            var (result, _) = await client.CallAsync("sw_run_snippet", request);
+            return result["pending"] is null ? result : await PollFinal(client, result["id"]!.GetValue<string>());
+        }
+    }
+
+    private static readonly string[] PrivateContentDestinations = ["First.sldprt"];
+
+    private sealed class SaveSetContentApproval(string ending) : IWriteApprovalPresenter
+    {
+        public string Root { get; set; } = null!;
+        public string? PrivateContent { get; private set; }
+
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            var directory = AgentFirstSaveSetScope.PreflightDirectory(Root, approval.ChangeId);
+            PrivateContent = File.ReadAllText(Path.Combine(directory, AgentFirstSaveSetScope.PreflightContentName));
+            if (ending == "expire")
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            return ending == "complete";
+        }
     }
 
     private sealed class UnansweredApproval(bool fails) : IWriteApprovalPresenter
@@ -1434,10 +2026,11 @@ public sealed class WriteAdmissionTests
         return code.ToString(0, length);
     }
 
-    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
+    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup, int pid = 4242)
     {
         var bridge = await BridgeUnderTest.StartAsync(setup);
-        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state &&
+            state.Attached?.Pid == pid,
             TimeSpan.FromSeconds(10), "the bound fake instance");
         return bridge;
     }

@@ -78,18 +78,18 @@ The legacy closed-STEP route also accepts only the standard export text (`Closed
    - Each row gives:
      - its **policy**: `open` or `verified-only`;
      - its **verified revisions**, each with an evidence link and change IDs;
-     - its **known limits**: a revision or range, the reason, and an evidence link.
+     - its **known limits**: an exact revision, the reason, and a link to the recorded failure on that revision (amended 2026-12-05, see "Per-major qualification" below).
    - Replace every kind-1, kind-2 and kind-3 check above with a table lookup. This includes `StudyInstall.QualifiedRevision`, which becomes the study rows' verified list.
    - Kind-4 provenance comparisons stay where they are. They go on an explicit allow-list with a comment saying why each is an exception.
 2. **Initial policies, chosen to change only what #5 needs:**
 
    | Rows | Policy | Verified on | Known limits |
    |---|---|---|---|
-   | Legacy `ClosedStep`, `ClosedStepRestore`, `ClosedStepRecovery`, `ClosedStepPreferences` | `open` | `34.0.0`, `32.5.0` (not `ClosedStepPreferences`) | `34.1.1` without service STEP provenance (the restore actor) |
+   | Legacy `ClosedStep`, `ClosedStepRestore`, `ClosedStepRecovery`, `ClosedStepPreferences` | `open` | `34.0.0`, `32.5.0` (not `ClosedStepPreferences`). Since 2026-12-05 also `34.1.1` for `ClosedStep`, `ClosedStepRestore` and `ClosedStepPreferences`, and `32.5.0` for `ClosedStepPreferences` | — (the original `34.1.1` entry was removed on 2026-12-05: it had no recorded failure) |
    | Legacy service open-part STEP | `verified-only` | `34.1.1` | — |
    | Every other legacy row (native closed edit, packaged and scoped-script routes, `OpenStepSource`, live edit and save, created part, first save, study, split, paired) | `verified-only` | exactly the revisions it accepts today | — |
    | Agent-v1 live edit, isolated creation, first save, live save | `open` (today's behavior) | `34.0.0` | — |
-   | Agent-v1 closed edit and export | `open` (today's behavior) | `34.0.0` | `34.1.1`, same reason as above |
+   | Agent-v1 closed edit and export | `open` (today's behavior) | `34.0.0`; since 2026-12-05 also `34.1.1` and `32.5.0` | — (the original `34.1.1` entry was removed, as above) |
 
    - The agent-v1 rows stay `open` because their safety comes from per-run checkpoints and observation (SPEC/06), not from the revision. Making them `verified-only` would newly refuse `32.5.0`.
    - Moving any `verified-only` row to `open` is a separate change that needs its own evidence.
@@ -113,6 +113,14 @@ The legacy closed-STEP route also accepts only the standard export text (`Closed
 
    Move every capability-driven `bridge_unavailable` answer in `WriteAdmission` to `preflight_failed`. These are the `HasCapability` answers at lines 733, 743, 753, 828, 866, 874, 889, 893, 902, 911 and 922, and the missing-capability and missing-restore answers at lines 949-978. `bridge_unavailable` stays for transport and compatible-bridge failures only (SPEC/06 §2). Keep the existing error envelope.
 5. **A verify failure on an unverified revision.** Report it as for any revision, retaining or restoring through the route's existing policy. Name the revision, so the result can become a known-limit entry.
+6. **Per-major qualification (amended 2026-12-05 by the repo owner).** Evidence on one service pack counts for every service pack of the same SolidWorks major version (2024 is `32.x`, 2026 is `34.x`):
+   - A `verified-only` row runs on any revision whose major has evidence in the row. A major with no evidence, such as 2025 (`33.x`), stays unverified.
+   - Disclosure follows the same rule: `state` is `verified` for any revision of a verified major. `verifiedOn` still lists the exact revisions that carry the evidence. The approval sentence names the verified years, for example "This export route has been verified on SolidWorks 2026 and 2024. You are on 2025 SP3."
+   - A known limit refuses only its exact revision, and only with a link to a recorded failure on that revision. A revision without recorded evidence is never a known limit by default. A limit without such a record is removed.
+   - Revision literals in routes exist only where they reconstruct historical records. Typed service STEP provenance selects the service restore profile on any revision; the literal `34.1.1` remains only where the bridge reconstructs untyped Debug probe approvals from 2026-11-21, and only while attached to `34.1.1`.
+   - A restore whose own approval carries no service provenance recovers through the standard restore route.
+   - Consequence for older 2026 SP0 service changes: before this rule, a change with SP0 service provenance was undone and recovered by the ordinary backup actor on any SolidWorks process. It now follows the typed service profile like every service change. Its undo and interrupted-restore recovery need the original SolidWorks process generation, and a recovery whose original process has exited ends as a terminal `sw_lost` conflict instead of being replayed elsewhere. No service client ran on SP0 between the service route's introduction and this change, so no such record is expected.
+   - The `34.1.1` limit on the standard backup restore had no recorded failure: its evidence link recorded successful service exports and restores on SP1.1. It was removed, and the standard closed routes were qualified on `34.1.1` through the installed `sp11` Native AOT shim against a Debug Smoke bridge and worker (`EnableHoldOffProbe` for `HOLD_OFF_PROBE`, `EnableLivePartWriteCandidate`), with the real tray confirmation. [SP1.1 standard route qualification](../docs/spikes/sp11-standard-routes.md)
 
 ### Acceptance
 
@@ -132,7 +140,7 @@ The legacy closed-STEP route also accepts only the standard export text (`Closed
     - The closed export runs.
     - The approval dialog shows the unverified-revision sentence. Take a screenshot at 100% and 150% scaling, and check wrapping, alignment and contrast against the existing dialog.
     - A legacy native closed edit there is refused as `verified-only` with the required fields. The agent-v1 closed edit is `open` and runs.
-  - On `34.1.1`, a closed export without service provenance is refused with the known-limit reason, on both the legacy and agent-v1 routes.
+  - ~~On `34.1.1`, a closed export without service provenance is refused with the known-limit reason, on both the legacy and agent-v1 routes.~~ Superseded by contract item 6: on `34.1.1` the legacy and agent-v1 closed exports, the AP214 variant and the agent-v1 closed edit run, and backup undo restores each. [Evidence](../docs/spikes/sp11-standard-routes.md)
 - Record the revisions and change IDs as evidence in the table and in SPEC/06's qualification results. The new 33.x export result replaces SPEC/06's "2025 SP3 (`33.3.0`), unsupported closed STEP boundary" row.
 
 ## H2. Close out #6 on the agent-v1 creation route

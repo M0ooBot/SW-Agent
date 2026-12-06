@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Safety;
+using SwHiddenOpen;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -73,8 +75,48 @@ internal sealed class JobKitRuntime : IKitRuntime
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(read);
         KitPaths.RequireNotOnWslFileSystem(path, Caller);
-        return _hiddenDoc(App).With(path.WindowsPath, read, Cancel);
+        try { return _hiddenDoc(App).With(path.WindowsPath, read, Cancel); }
+        catch (HiddenOpenBusyException loaded) when (loaded.LoadedInvisibly)
+        {
+            // Kit.Read's hidden open is the read path (SPEC/11 §4.1).
+            SafetyRules.Attach(loaded, SafetyRules.ScopeReadLoadedInvisibly);
+            throw;
+        }
     }
+
+    /// <summary>
+    /// An observed read's hidden open (SPEC/11 §6.1 item 3): as <see cref="WithHidden{T}"/>, except that dependencies already loaded,
+    /// visible or not, stay as their owners left them instead of refusing the open, and a target or dependency an open assembly holds
+    /// lightweight refuses the open before it happens.
+    /// </summary>
+    /// <typeparam name="T">Plain result data.</typeparam>
+    /// <param name="path">The closed document.</param>
+    /// <param name="read">The work on the open document.</param>
+    /// <returns>What <paramref name="read"/> returned.</returns>
+    internal T WithHiddenRetainingLoaded<T>(SwPath path, Func<ModelDoc2, T> read)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(read);
+        KitPaths.RequireNotOnWslFileSystem(path, Caller);
+        try { return _hiddenDoc(App).With(path.WindowsPath, read, Cancel, retainLoadedDependencies: true, refuseLightweightDependencies: true); }
+        catch (LightweightComponentException lightweight)
+        {
+            SafetyRules.Attach(lightweight, SafetyRules.ScopeReadLightweight);
+            throw;
+        }
+        catch (HiddenOpenBusyException loaded) when (loaded.LoadedInvisibly)
+        {
+            SafetyRules.Attach(loaded, SafetyRules.ScopeReadLoadedInvisibly);
+            throw;
+        }
+    }
+
+    /// <summary>Holds the shared hidden-open claim on a loaded document while <paramref name="work"/> reads it in place.</summary>
+    /// <typeparam name="T">Plain result data.</typeparam>
+    /// <param name="path">The loaded document's Windows path.</param>
+    /// <param name="work">The in-place read.</param>
+    /// <returns>What <paramref name="work"/> returned.</returns>
+    internal T WithClaim<T>(string path, Func<T> work) => _hiddenDoc(App).WithClaim(path, work, Cancel);
 
     /// <inheritdoc/>
     public bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> read, [MaybeNullWhen(false)] out T result)

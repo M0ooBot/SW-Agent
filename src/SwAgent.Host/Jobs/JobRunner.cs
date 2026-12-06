@@ -9,6 +9,7 @@ using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -131,6 +132,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool is AgentWriteRequest.Tool or AgentWriteActRequest.Tool =>
                 await RunAgentWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool =>
+                await RunUnrestrictedAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool is AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint or
                 AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct =>
                 await RunOnStaAsync(run, total, () => ExecuteAgentDocumentTool(run, total, findings, cancel)).ConfigureAwait(false),
@@ -218,11 +221,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         catch (WritePreflight.BusyException error)
         {
-            return Outcome.Failed(new JobError(ErrorCode.UserBusy, error.Message), clock.ElapsedMilliseconds);
+            return Outcome.Failed(JobError.From(ErrorCode.UserBusy, error), clock.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, error.Message), clock.ElapsedMilliseconds);
+            return Outcome.Failed(JobError.From(ErrorCode.PreflightFailed, error), clock.ElapsedMilliseconds);
         }
 #pragma warning disable CA1031 // Route cancellation and COM failure through the worker's classifier.
         catch (Exception error)
@@ -240,7 +243,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = PackageDryRunActRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
         if (services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The packaged dry-run executor is unavailable."),
@@ -270,7 +273,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = ConfigurationSplitWriteRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
         if (!services.ClosedRecipePorts || request.Plan.OpenMaster is not null && !services.OpenConfigurationSplits ||
             services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
@@ -332,7 +335,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = ConfigurationSplitRestoreRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+            return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, error), 0);
         }
         if (!services.ClosedRecipePorts || services.AcknowledgeWriteBoundary is null)
             return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed configuration restore executor is unavailable."), 0);
@@ -422,7 +425,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = WriteActRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
         if ((request.Plan.NativeEdit?.UpgradeVersion == true && !services.ClosedPartUpgrades) ||
             services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
@@ -533,7 +536,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = LivePartWriteRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), JobTiming.Zero);
         }
         if (!services.LivePartWrites || request.Plan.Scope.Edit.SaveToCurrentPath && !services.LivePartSaves ||
             request.Plan.LoadedParent is not null && !services.LoadedChildWrites ||
@@ -619,7 +622,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = PairedStandaloneWriteRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), JobTiming.Zero);
         }
         if (!services.PairedStandaloneWrites || services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), JobTiming.Zero);
@@ -722,7 +725,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = CreatedPartWriteRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), JobTiming.Zero);
         }
         if (!CanCreate(request.Plan.Scope) || services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, $"The untitled {request.Plan.Scope.DocumentKind} executor is unavailable."), JobTiming.Zero);
@@ -781,7 +784,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = FirstSaveWriteRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), JobTiming.Zero);
         }
         if (!CanFirstSave(request.Plan.Scope) || services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), JobTiming.Zero);
@@ -847,7 +850,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { request = WriteRestoreRequest.Parse(run.Payload); }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+            return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, error), 0);
         }
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
@@ -954,7 +957,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             var lost = Lost(instance, error);
             var diagnosis = preview && !lost && !cancel.IsCancellationRequested
-                ? new JobError(ErrorCode.PreflightFailed, error.Message)
+                ? JobError.From(ErrorCode.PreflightFailed, error)
                 : JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
             return Outcome.Failed(diagnosis,
                 clock.ElapsedMilliseconds, lost ? instance : null);
@@ -963,7 +966,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
         Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
-        bool reportBackupDirectory = true)
+        bool reportBackupDirectory = true, bool classifySaveSetFailure = false)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -992,33 +995,57 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {
                 findings.Add(stop.Finding());
-                return Outcome.Failed(new JobError(entered is null ? ErrorCode.PreflightFailed : ErrorCode.VerifyIncomplete,
-                    stop.Message), clock.ElapsedMilliseconds);
+                return Outcome.Failed(new JobError(ErrorCode.VerifyIncomplete, stop.Message), clock.ElapsedMilliseconds);
             }
+            if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
+                findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
             if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+#if DEBUG
+            // Development builds keep where the failure came from; the message alone often names a Win32 status only.
+            services.Log.Event("write.failed.at", error.ToString());
+#endif
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
-            var diagnosis = error switch
-            {
-                CleanupStageInterrupted interrupted when !lost => interrupted.Error,
-                ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
-                WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.UserBusy, error.Message),
-                LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
-                    new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
-                    error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>
-                    JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
-                _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
-            };
+            var diagnosis = ClassifyControlledWriteFailure(error, cancel.IsCancellationRequested, lost,
+                entered, run.Tool, classifySaveSetFailure);
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }
+
+    internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
+    {
+        var diagnosis = ClassifyFailure(error, cancelled, lost, entered, tool, classifySaveSetFailure);
+        // SPEC/11 §2.3 item 4: the act waivers recorded before the failure (AgentWriteAct.Run) go with it on every classification.
+        return diagnosis.Waivers is null && error.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers
+            ? diagnosis with { Waivers = waivers } : diagnosis;
+    }
+
+    private static JobError ClassifyFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure) =>
+        error switch
+        {
+            CleanupStageInterrupted interrupted when !lost => interrupted.Error,
+            // SPEC/11 §2.3 item 4: stopped before the first write, so the change was not confirmed rather than failed.
+            WaiverFoundAtActException stop when !lost && !cancelled && entered is null => JobError.From(ErrorCode.NotConfirmed, stop),
+            ExtensionExecutionException extension when !lost && !cancelled =>
+                new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
+            WritePreflight.BusyException when !lost && !cancelled =>
+                JobError.From(ErrorCode.UserBusy, error),
+            SaveSetRefusedException refusal when !lost && !cancelled =>
+                JobError.From(ErrorCode.SetRefused, refusal),
+            _ when classifySaveSetFailure && JobErrors.ClassifyKnown(error, cancelled, lost) is { } known => known,
+            LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
+                JobError.From(ErrorCode.VerifyFailed, error),
+            _ when !lost && entered == ChangeBoundary.Verifying && tool == PackageDryRunActRequest.Tool &&
+                error is not OperationCanceledException => JobError.From(ErrorCode.VerifyFailed, error),
+            _ when lost || cancelled || entered == ChangeBoundary.Acting =>
+                JobErrors.Classify(error, cancelled, lost),
+            _ => JobError.From(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error),
+        };
 
     private bool CanFirstSave(FirstSaveWriteScope scope) =>
         services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites) &&
@@ -1104,8 +1131,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
                 var refusal = DocumentWritePreflight.Inspect(inspection, instance, cancel);
                 return Outcome.Failed(new JobError(refusal is null ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed,
-                    refusal ?? inspection.ClosedProfileError ?? "The request is outside the supported document write profile."),
-                    clock.ElapsedMilliseconds);
+                    refusal?.Message ?? inspection.ClosedProfileError ?? "The request is outside the supported document write profile.")
+                    { RuleId = refusal?.RuleId }, clock.ElapsedMilliseconds);
             }
             if (run.Tool == OpenPartVersionUpgrade.RouteTool)
             {
@@ -1147,7 +1174,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, error.Message), clock.ElapsedMilliseconds);
+            return Outcome.Failed(JobError.From(ErrorCode.PreflightFailed, error), clock.ElapsedMilliseconds);
         }
 #pragma warning disable CA1031 // The preflight reports COM failure and cancellation using the job's normal classifier.
         catch (Exception error)
@@ -1295,6 +1322,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                var action = fixtureAction.GetString()!;
+                if (action == OwnedStopNativeReadback.Action)
+                {
+                    var native = OwnedStopNativeReadback.Run(services.DataRoot, new(instance.Pid, instance.Started), fixtureArgs);
+                    return new Outcome(native, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
                 {
                     var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,
@@ -1725,7 +1758,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         catch (ArgumentException ex)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, ex.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, ex), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
         if (request is { Extension: { } extension })
             return await RunVerifiedExtensionAsync(run, request, extension, total, findings, cancel).ConfigureAwait(false);
@@ -1766,7 +1799,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
             outcome = await OnStaAsync(run, () => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
-                ExecuteVerifiedScript(run, request, query.ExecuteScript, findings, cancel)).ConfigureAwait(false);
+                request.Verification == ReadVerification.Verified ? ExecuteVerifiedScript(run, request, query.ExecuteScript, findings, cancel) :
+                ExecuteObservedScript(run, request, query.ExecuteScript, findings, cancel)).ConfigureAwait(false);
         }
         if (isScript)
             return CompleteVerifiedRead(run, outcome, subject, compileMs, total);
@@ -1824,8 +1858,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return FailedOnSta(run, outcome, error, preparationMs, total.ElapsedMilliseconds);
         // The bounded JSON travels to the bridge so it can cap the final envelope and findings together.
         var timing = outcome.Timing(preparationMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
-        services.Log.Event("job.done", $"{run.JobId} {subject} prepare={preparationMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
-        return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
+        services.Log.Event("job.done", $"{run.JobId} {subject} prepare={preparationMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms" +
+            (outcome.Waivers is null ? "" : " observed"));
+        return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing) with { Waivers = outcome.Waivers };
     }
 
     // The script and its verification run synchronously on the worker STA.
@@ -1875,7 +1910,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false),
                     _ => null,
                 };
-                return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings)), clock.ElapsedMilliseconds);
+                return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings))
+                {
+                    RuleId = error switch
+                    {
+                        ErrorCode.PreflightFailed => SafetyRules.RuleOf(outcome.Cause),
+                        ErrorCode.VerifyFailed => VerifiedReadFindings.RuleOf(outcome.Findings),
+                        _ => null,
+                    },
+                }, clock.ElapsedMilliseconds);
             }
 
             services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
@@ -1901,6 +1944,90 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             var row = new JobFinding(finding.Kind, finding.Identity, finding.Evidence);
             if (findings.Contains(row))
+                return;
+            findings.Add(row);
+            services.Send(new FindingMessage(run.JobId, row));
+        }
+    }
+
+    // SPEC/11 §6.1: the observed read, on the worker STA. verification "auto" (sent only in Auto mode) runs the verified read when no
+    // target needs observing. Never throws: every failure becomes the job's error, carrying the observed-read waiver.
+    private Outcome ExecuteObservedScript(RunMessage run, VerifiedScriptRequest request, Action<IKitRuntime, ScriptContext> execute,
+        List<JobFinding> findings, CancellationToken jobCancel)
+    {
+        var clock = Stopwatch.StartNew();
+        // SPEC/11 §6.1 item 4: the script is stopped before the bridge's deadline kill, so the after snapshot and the restore of the
+        // session's preferences still run when a read reaches its deadline.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(jobCancel);
+        stop.CancelAfter(ObservedReadExecutor.StopAfter(TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs)));
+        var cancel = stop.Token;
+        var instance = services.Connection.Instance;
+        if (instance is null)
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        CallerContext caller;
+        try { caller = CallerContext.FromCallerInfo(run.Caller); }
+        catch (ArgumentException ex) { return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0); }
+        var runtime = Runtime(run, instance, caller, findings, cancel);
+        try
+        {
+            var app = (ISldWorks)instance.App;
+            var executor = new ObservedReadExecutor(runtime,
+                () => new SldWorksHiddenDocHost(app, instance.Pid, instance.Started).ReferencedByVisibleDocuments(null, assemblyComponentsOnly: true),
+                RecordFinding);
+            if (request.Verification == ReadVerification.Auto && !executor.ShouldObserve(request.Targets))
+            {
+                services.Log.Event("script.verification", $"{run.JobId} auto: verified");
+                stop.CancelAfter(Timeout.InfiniteTimeSpan);
+                return ExecuteVerifiedScript(run, request, execute, findings, jobCancel);
+            }
+            services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
+            services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            var outcome = executor.Execute(request.Targets, scoped =>
+            {
+                var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)
+                {
+                    [request.TargetParameter] = request.SingleTarget ? request.Targets.Single() : Array.AsReadOnly(request.Targets.ToArray()),
+                };
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                execute(scoped, context);
+                context.TryGetResult(out var value);
+                return value;
+            }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)),
+                error => services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying,
+                    error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
+                        new JobError(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error)))));
+            services.Log.Event("observed.stages", $"{run.JobId} before={outcome.Stages.Before}ms run={outcome.Stages.Run}ms after={outcome.Stages.After}ms");
+            if (outcome.Error is { Code: ErrorCode.Cancelled } && stop.IsCancellationRequested && !jobCancel.IsCancellationRequested)
+            {
+                return Outcome.Failed(new JobError(ErrorCode.Timeout, "The observed read reached its deadline. SW-Agent stopped the script, " +
+                    "compared the open documents and restored the session's preferences; see the findings.") { Waivers = [outcome.Waiver] }, clock.ElapsedMilliseconds);
+            }
+            if (outcome.Error is { } failure)
+                return Outcome.Failed(failure, clock.ElapsedMilliseconds);
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+            return new(outcome.Value, null, clock.ElapsedMilliseconds, 0, null) { Waivers = [outcome.Waiver] };
+        }
+#pragma warning disable CA1031 // Errors from the job's COM connection and execution become its result.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error) || runtime.ReadVerificationLostConnection;
+            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+
+        void RecordFinding(JobFinding finding)
+        {
+            var row = finding with
+            {
+                Path = SnippetWireLimits.Clip(finding.Path, SnippetWireLimits.PathLength),
+                Detail = SnippetWireLimits.Clip(finding.Detail, SnippetWireLimits.DetailLength),
+            };
+            if (findings.Contains(row) || findings.Count >= SnippetWireLimits.MaxFindings)
                 return;
             findings.Add(row);
             services.Send(new FindingMessage(run.JobId, row));
@@ -1940,7 +2067,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         catch (ArgumentException ex)
         {
-            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
+            return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0);
         }
 
         var runtime = Runtime(run, instance, caller, findings, cancel);
@@ -1979,7 +2106,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         catch (ArgumentException ex)
         {
-            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
+            return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0);
         }
 
         long runMs = -1;
@@ -2097,30 +2224,51 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
-                if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
-                    services.Connection.Instance is { App: ISldWorks app } instance)
+                var attached = services.Connection.Instance;
+                if (services.WorkerGeneration is { } generation && attached is not null)
                 {
-                    try
-                    {
-                        CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
-                            new(generation, AgentDocuments.OwnershipInventory(app)));
-                    }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
-                    {
-                        var lost = Lost(instance, error);
-                        return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
-                            new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
-                            0, lost ? instance : null);
-                    }
+                    var identity = new InstanceRef(attached.Pid, attached.Started);
+                    AgentDocuments.SetOwnershipPublisher(artifacts =>
+                        CleanupTimingJournal.RecordGenerationOwnershipInventory(services.DataRoot.ResultsDir, new(generation, artifacts, identity)));
                 }
-                var outcome = execute();
-                return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                try
+                {
+                    if (run.OwnedStagePlan is null && run.CaptureOwnershipInventory &&
+                        services.Connection.Instance is { } instance)
+                    {
+                        try
+                        {
+                            CaptureOwnershipInventory(run);
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                        {
+                            var lost = Lost(instance, error);
+                            return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
+                                new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
+                                0, lost ? instance : null);
+                        }
+                    }
+                    var outcome = execute();
+                    return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                }
+                finally
+                {
+                    AgentDocuments.SetOwnershipPublisher(null);
+                }
             }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    private void CaptureOwnershipInventory(RunMessage run)
+    {
+        if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
+            services.Connection.Instance is { App: ISldWorks app })
+            CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
+                new(generation, AgentDocuments.OwnershipInventory(app)));
     }
 
     private void ReportLost(Outcome outcome)
@@ -2166,6 +2314,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         MeasurementState? Measurement = null)
     {
         public bool ExecutionSkipped { get; init; }
+
+        /// <summary>The relaxable rules a successful job continued past (SPEC/11 §2.3): an observed read's waiver.</summary>
+        public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }
+
         public string? SlowMember { get; init; }
         public long? SlowMemberMs { get; init; }
 
