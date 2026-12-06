@@ -15,6 +15,7 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window, low-level hooks, or both as the product will: `product`, the re-run's part D) |
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
+| `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); runs beside other SolidWorks sessions and touches only its own. Findings: `docs/spikes/11-*.md` |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
