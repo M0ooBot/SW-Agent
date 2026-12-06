@@ -4,7 +4,7 @@
 part, a 48-link chain), issue #26's read-only snippet through a Debug test-instance bridge refused every assembly
 with virtual components or the STEP source exactly as #26 reported, and the first assembly that passed preflight
 crashed SolidWorks (Application Error 1000, `c0000005` in module "unknown", fault offset 0, then a 12-18 s hang),
-**twice out of two fresh sessions** on 2026 SP1.1. The Debug stage trace placed the crash inside
+in **every fresh session tried: two on 2026 SP1.1 and one on 2024 SP5**. The Debug stage trace placed the crash inside
 `ReadSessionNotices.Track` on the **first assembly document it subscribed** (`top.SLDASM`), not in the
 dependency walk: `ReadScope.Resolve` had finished, twice, without incident.
 
@@ -110,6 +110,23 @@ the first `m7` read includes the 22 s and 17 s fault hangs under notices):
 resolve). Assemblies with virtual components or the STEP part refuse inside the first resolve, 0.7-1.9 s after
 dispatch, so the walk never completes on `top`.
 
+### 2024 SP5 (32.5.0)
+
+The same fixture built by SolidWorks 2024 (run `20261205-220239-spike11-s0a-2024`; 73 documents, 16 assemblies, 10 virtual components)
+and the same replay gave the same refusals on the same 14 assemblies, and `m7` crashed SolidWorks 2024 the same way:
+event 1000 at 03:16:25 UTC, `c0000005` in "unknown", the session's PID
+(0x4300), a 6 s hang, health `restart_recommended`. Last trace mark before the fault:
+`03:16:24.989 notices.track top.SLDASM`; next `03:16:35.896 notices.track m1.SLDASM`. Later reads: no further fault.
+
+| Target | Round | Total (s) | Resolve 1 / 2 / 3 / final (ms) | Notices (ms) |
+|---|---|---|---|---|
+| m7.SLDASM | 1 | 27.05 | 1541 / 1411 / 1641 / 1639 | 12143 |
+| m7-chain.SLDASM | 1 | 10.615 | 1060 / 735 / 727 / 822 | 1141 |
+| m7.SLDASM | 2 | 14.235 | 1660 / 1513 / 1415 / 1354 | 1172 |
+| m7-chain.SLDASM | 2 | 9.342 | 696 / 698 / 851 / 689 | 796 |
+| m7.SLDASM | 3 | 19.117 | 1458 / 1664 / 1669 / 2452 | 1417 |
+| m7-chain.SLDASM | 3 | 18.549 | 1614 / 1752 / 1260 / 1256 | 1988 |
+
 ## What this means for SPEC/11
 
 - **The observed read (§6.1) must not subscribe assembly document events the way `ReadSessionNotices` does,** or it
@@ -138,6 +155,7 @@ dispatch, so the walk never completes on `top`.
 
 ## Evidence
 
+- 2024 SP5: `C:\SwAgentSpikes\spec11\runs\20261205-220239-spike11-s0a-2024\` (same files; fixture built in the same run's `fixtures` folder).
 - 2026 SP1.1 session A: `C:\SwAgentSpikes\spec11\runs\20261205-203125-spike11-s0a-2026\` (`read-crash-probe.json`, `read-stages.jsonl`,
   `driver.log`, `spike11.jsonl`); session B: `…\20261205-204300-spike11-s0a-2026\`. Fixture built in `…\fixtures\20261205-201331-spike11-s0a-2026\s0a\`.
 - Isolation runs: `…\runs\20261205-2048*` to `…\20261205-2105*-spike11-s0a-*` (one per table row, in order).
