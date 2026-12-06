@@ -172,6 +172,7 @@ internal static class SolidWorksEvents
 
         public void Dispose()
         {
+            RequireSta(); // before the subscription counts as disposed, so a refused dispose can be repeated on the STA
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
                 Unsubscribe(key, bindings);
         }

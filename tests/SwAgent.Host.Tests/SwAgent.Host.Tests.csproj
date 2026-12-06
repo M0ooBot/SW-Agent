@@ -27,7 +27,7 @@
     <!-- The banned-symbol analyzer the product builds with (src/BannedSymbols.txt), not applied here: SolidWorksEventGuardTests
          loads it to prove what it catches. -->
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
-    <None Include="$(PkgMicrosoft_CodeAnalysis_BannedApiAnalyzers)analyzersdotnetcs*.dll" Link="BannedApiAnalyzers%(Filename)%(Extension)"
+    <None Include="$(PkgMicrosoft_CodeAnalysis_BannedApiAnalyzers)\analyzers\dotnet\cs\*.dll" Link="BannedApiAnalyzers\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
