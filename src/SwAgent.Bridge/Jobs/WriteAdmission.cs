@@ -968,7 +968,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     if (DiskRestoreScope(prior, instance) is { } disk)
                     {
                         // SPEC/11 §6.5: undo of a live edit kept at recovery level disk-backup, while the part is closed.
-                        if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, AgentDiskRestoreRequest.Capability))
+                        if (!WriteCapabilityStatus.Supports(supervisor, AgentDiskRestoreRequest.Capability))
                             return (null, RestoreBlock(AgentDiskRestoreRequest.Capability, "The attached worker cannot restore a live edit's disk backup."));
                         diskRestore = disk;
                         preflight = disk.ToPayload();
