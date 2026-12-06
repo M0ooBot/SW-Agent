@@ -2900,8 +2900,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         if (UsesAgentFileRestore(record))
             return HasAgentFileCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery);
-        if (HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery))
-            return !HasServiceStepProvenance(record);
+        // A typed service change recovers only through its authenticated original change chain.
+        if (!HasServiceStepProvenance(record))
+            return HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery);
         if (!HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery, serviceOpenStep: true))
             return false;
         try
@@ -2954,7 +2955,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var qualified = act.Plan.ServiceOpenStep;
             if (qualified is null && StepRevisionQualification.AllowsLegacyProbe && openStepProbeTarget == instance)
                 qualified = new ServiceOpenStepProvenance(owner, "34.1.1");
-            return qualified is not null && qualified.JobId == owner && qualified.Matches(act.ChangeId, act.OwnerSessionId)
+            // The approval bound the exact process generation, so its recorded revision must be the attached one.
+            return qualified is not null && qualified.JobId == owner && qualified.Revision == supervisor.Connection?.Revision &&
+                qualified.Matches(act.ChangeId, act.OwnerSessionId)
                 ? qualified : null;
         }
     }

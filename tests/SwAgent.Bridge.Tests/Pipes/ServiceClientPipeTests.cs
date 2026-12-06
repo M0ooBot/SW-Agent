@@ -1090,6 +1090,7 @@ public sealed class ServiceClientPipeTests
     [Theory]
     [InlineData(false, "34.1.1")]
     [InlineData(true, "34.1.1")]
+    [InlineData(true, "34.0.0")] // The 2026 SP1.1 service evidence covers every 2026 service pack.
     public async Task An_open_part_export_uses_one_durable_guarded_change_across_reconnects(bool approve, string revision)
     {
         using var temp = new TempFolder();
@@ -1212,10 +1213,10 @@ public sealed class ServiceClientPipeTests
             TimeSpan.FromSeconds(10), "the write-capable fake worker");
 
     [Theory]
-    [InlineData("34.0.0")]
-    [InlineData("34.1.0")]
-    [InlineData("34.1.2")]
-    public async Task A_service_export_does_not_qualify_an_ordinary_bridge_on_an_unapproved_revision(string revision)
+    [InlineData("32.5.0")]
+    [InlineData("33.3.0")]
+    [InlineData("35.0.0")]
+    public async Task A_service_export_is_refused_on_a_major_without_service_evidence(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup

@@ -41,7 +41,16 @@ public sealed class ServiceRestoreRestartTests
             TimeSpan.FromSeconds(10), "the exact worker to attach");
         await using var observer = await bridge.ConnectAsync();
 
-        if (scenario == "matching")
+        if (scenario == "legacy restore")
+        {
+            // A restore whose own approval carries no service provenance recovers through the standard restore route,
+            // which 2026 SP1.1 now runs like every 2026 service pack.
+            await FakeWorkers.Until(() => bridge.Host.Changes.Find(RestoreId)?.Stage == ChangeStage.Done,
+                TimeSpan.FromSeconds(10), "the standard recovery to finish the restore");
+            Assert.Equal("restored", bridge.Host.Changes.Find(RestoreId)!.Outcome);
+            Assert.Single(bridge.Log.Lines, IsRecoveryDispatch);
+        }
+        else if (scenario == "matching")
         {
             await FakeWorkers.Until(() => bridge.Host.Changes.Find(RestoreId)?.Stage == ChangeStage.Done,
                 TimeSpan.FromSeconds(10), "the recovery worker to finish the derived restore");

@@ -125,6 +125,27 @@ def exercise(args, evidence):
             effects="edits-open-document" if live else "modifies-models", targets=[target],
             params=dict(feature=FEATURE), writeContract="agent-v1", recoveryPolicy="agent-managed", requestKey=instance))
 
+        def approve_change(name, action, destination, label=None, **arguments):
+            """Submit one confirmed write, drive its real tray confirmation and return the change, approval and result."""
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                operation = executor.submit(tool, name, deadline=monotonic() + 120, **arguments)
+                try:
+                    change = pending(changes, operation, name, args.pid)
+                    approval_args = [*powershell, "-File", driver, "-Instance", instance,
+                                     "-SolidWorksProcessId", str(args.pid),
+                                     "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
+                                     "-Action", action, "-Destination", destination, "-AsJson"]
+                    if args.allow_unavailable_input_desktop:
+                        approval_args.append("-AllowUnavailableInputDesktop")
+                    approval = record(label or (name + "Approval"), json.loads(command(approval_args, timeout=45)))
+                    return change, approval, operation.result(timeout=125)
+                except BaseException as error:
+                    try:
+                        stack.close()
+                    except Exception as shutdown_error:
+                        error.add_note(f"Stopping the disposable bridge also failed: {shutdown_error}")
+                    raise
+
         def new_changes(history):
             require(history.get("ok"), history)
             rows = [dict(zip(history["columns"], row, strict=True)) for row in history["rows"]]
@@ -154,24 +175,8 @@ def exercise(args, evidence):
                 result = record("write", tool("sw_run_snippet", **request))
                 _, retry = launch["open_shim"](args, stack, instance, monotonic() + 30)
         else:
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                operation = executor.submit(tool, "sw_run_snippet", deadline=monotonic() + 120, **request)
-                try:
-                    change = pending(changes, operation, "sw_run_snippet", args.pid)
-                    approval_args = [*powershell, "-File", driver, "-Instance", instance,
-                                     "-SolidWorksProcessId", str(args.pid),
-                                     "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
-                                     "-Action", "Edit", "-Destination", path, "-AsJson"]
-                    if args.allow_unavailable_input_desktop:
-                        approval_args.append("-AllowUnavailableInputDesktop")
-                    approval = record("approval", json.loads(command(approval_args, timeout=45)))
-                    result = record("write", operation.result(timeout=125))
-                except BaseException as error:
-                    try:
-                        stack.close()
-                    except Exception as shutdown_error:
-                        error.add_note(f"Stopping the disposable bridge also failed: {shutdown_error}")
-                    raise
+            change, approval, result = approve_change("sw_run_snippet", "Edit", path, label="approval", **request)
+            record("write", result)
         require(result.get("ok") and result.get("outcome") == "success" and result.get("actDispatched") is True
                 and result.get("writeContract") == request["writeContract"]
                 and result.get("recoveryPolicy") == request["recoveryPolicy"]
@@ -241,6 +246,14 @@ def exercise(args, evidence):
                     and archive["diskSha256"] == baseline["diskSha256"]
                     and isclose(archive["depthMetres"], expected_depth, abs_tol=1e-10),
                     "The independent reopen did not verify the original native backup.")
+            _, _, restored = approve_change("sw_undo_change", "Restore", path, label="undoApproval", changeId=result["changeId"])
+            record("undo", restored)
+            require(restored.get("ok") and restored.get("outcome") == "restored", f"The confirmed undo failed: {restored}")
+            reverted = inspect("afterUndo", path)
+            require("document" not in reverted and "feature" not in reverted
+                    and reverted["diskSha256"] == baseline["diskSha256"]
+                    and isclose(reverted["depthMetres"], expected_depth, abs_tol=1e-10),
+                    "The undo did not restore the original native part bytes and geometry.")
         inventory = record("finalInventory", tool("sw_query", code="OpenDocuments()"))
         require(inventory.get("ok") and len(inventory["value"]) == int(live),
                 "The final document inventory changed unexpectedly.")
