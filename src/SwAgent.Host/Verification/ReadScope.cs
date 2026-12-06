@@ -87,13 +87,16 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 if (inputs.Count > 100_000)
                     throw new InvalidOperationException("The input reference inventory exceeded 100,000 files.");
                 VisitLive(file);
+                ReadStageTrace.Mark("scope.dependencies", file);
                 var recorded = ReadPairs(app.GetDocumentDependencies2(file, false, false, false), file);
+                ReadStageTrace.Mark("scope.search", file);
                 var found = ReadPairs(Search(file), file);
                 if (recorded.Length == 0 && found.Length == 0 &&
-                    ReadStrings(app.VersionHistory(file), file).Length == 0)
+                    Traced("scope.versionHistory", file, () => ReadStrings(app.VersionHistory(file), file)).Length == 0)
                     throw SafetyRules.Attach(new InvalidOperationException($"SolidWorks could not validate the dependency inventory of '{file}'."), SafetyRules.ProofReadDependencyInventory);
                 ResolvePairs(file, recorded, found);
             }
+            ReadStageTrace.Mark("scope.comparable");
             LiveReferenceInventory.RequireComparable(occurrences, inventory.Select(doc => doc.Identity).ToHashSet());
             RequireLoadedEdges(references, occurrences,
                 openByPath.ToDictionary(group => group.Key,
@@ -108,9 +111,11 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                     return;
                 var model = matches[0].Model;
                 RequireLoadedSource(DocTypes.FromSolidWorks(model.GetType()), file);
+                ReadStageTrace.Mark("scope.liveDependencies", file);
                 ResolvePairs(file, ReadLivePairs(model, file), [], live: true);
                 if (model is not AssemblyDoc)
                     return;
+                ReadStageTrace.Mark("scope.componentTree", file);
                 var tree = LiveReferenceInventory.Read(model, file, identities, cancel);
                 occurrences.AddRange(tree);
                 foreach (var occurrence in tree)
@@ -172,6 +177,12 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 }
             }
         }
+    }
+
+    private static T Traced<T>(string stage, string detail, Func<T> read)
+    {
+        ReadStageTrace.Mark(stage, detail);
+        return read();
     }
 
     internal static void RequireLoadedSource(DocType type, string source)

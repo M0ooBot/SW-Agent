@@ -81,7 +81,9 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
         {
             try
             {
+                ReadStageTrace.Mark("inventory", string.Join(", ", names));
                 var initial = identities.Inventory(app);
+                ReadStageTrace.Mark("resolve.1", initial.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 plan = ReadScope.Resolve(app, names, initial, identities, caller, cancel, allowOpenTargets);
                 foreach (var target in plan.Targets)
                 {
@@ -91,6 +93,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 }
                 var watched = plan.Inputs.Concat(initial.Select(doc => doc.Path).Where(path => !string.IsNullOrEmpty(path))
                     .Select(ReadScope.Canonical)).Distinct(PathIdentity.Comparer);
+                ReadStageTrace.Mark("disk.arm");
                 try { disk = FileWriteObservation.Arm(watched, cancel); }
                 catch (IOException unobservable) when (SafetyRules.RuleOf(unobservable) == SafetyRules.ProofWriteDiskObservation)
                 {
@@ -98,29 +101,36 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     SafetyRules.Attach(unobservable, SafetyRules.ProofReadDiskObservation);
                     throw;
                 }
+                ReadStageTrace.Mark("inventory.2");
                 var afterArm = identities.Inventory(app);
                 if (!initial.ToHashSet().SetEquals(afterArm))
                     throw BaselineChanged("The open document inventory changed while arming disk observation.");
+                ReadStageTrace.Mark("resolve.2");
                 var reconciled = ReadScope.Resolve(app, names, afterArm, identities, caller, cancel);
                 if (!plan.SameTopology(reconciled))
                     throw BaselineChanged("The dependency inventory changed while arming disk observation.");
 
+                ReadStageTrace.Mark("notices.subscribe");
                 notices = new ReadSessionNotices(app);
                 VisitModels((model, identity) =>
                 {
+                    ReadStageTrace.Mark("notices.track", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
                     retainedForNotices.Add(model);
                     notices.Track(app, model, identity);
                 }, retain: () => retainedForNotices);
 
                 var baselineEpoch = notices.Epoch;
+                ReadStageTrace.Mark("ui.capture");
                 ui = UiSessionSnapshot.Capture(app, identities);
                 workingDirectory = app.GetCurrentWorkingDirectory();
                 visibilityDefaults = ReadVisibilityDefaults();
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
                     throw BaselineChanged("The UI baseline does not match the armed open document inventory.");
+                ReadStageTrace.Mark("disk.baseline");
                 disk.CaptureBaseline(cancel);
                 VisitModels((model, identity) =>
                 {
+                    ReadStageTrace.Mark("baseline.capture", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
                     var key = Key(identity);
                     var isInput = IsInput(identity, key);
                     liveBaseline.Add(identity.Identity, new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel)));
@@ -156,11 +166,13 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                         throw new InvalidOperationException($"'{Display(target.Identity)}' no longer identifies one loaded target.");
                     borrowed.Add(target.Identity, matches[0]);
                 }
+                ReadStageTrace.Mark("resolve.3");
                 var dispatchInventory = identities.Inventory(app);
                 var dispatchScope = ReadScope.Resolve(app, names, dispatchInventory, identities, caller, cancel);
                 if (!initial.ToHashSet().SetEquals(dispatchInventory) || !plan.SameTopology(dispatchScope))
                     throw BaselineChanged("The dependency or open document inventory changed before dispatch.");
 
+                ReadStageTrace.Mark("disk.verify");
                 var earlyChanges = disk.Verify(cancel);
                 if (earlyChanges.Count != 0)
                 {
@@ -172,6 +184,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     "SolidWorks changed before the callback could run.");
 
                 cancel.ThrowIfCancellationRequested();
+                ReadStageTrace.Mark("callback");
                 onExecuting?.Invoke();
                 dispatched = true;
                 staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
@@ -184,12 +197,14 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (error is OperationCanceledException && !dispatched)
                     throw;
                 var diagnosis = dispatched ? "callbackFailed" : "preflight";
+                ReadStageTrace.Mark("failed." + diagnosis, error.Message);
                 AddFinding(new(diagnosis, string.Empty, VerifiedReadFindings.Diagnosis(error)));
                 if (!dispatched)
                     return new(null, ErrorCode.PreflightFailed, findings, error);
                 callbackError = error;
             }
 
+            ReadStageTrace.Mark("verify");
             onVerifying?.Invoke(callbackError);
             try
             {
@@ -209,6 +224,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 AddFinding(new("comparisonUnavailable", "(session)", VerifiedReadFindings.Diagnosis(error)));
             }
 
+            ReadStageTrace.Mark("done", reports.Failed ? "verifyFailed" : completed ? "ok" : "queryFailed");
             if (reports.Failed)
                 return new(null, ErrorCode.VerifyFailed, findings);
             return completed ? new(staged, null, findings) : new(null, ErrorCode.QueryFailed, findings, callbackError);
@@ -235,6 +251,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
             VisitModels((model, identity) =>
             {
+                ReadStageTrace.Mark("verify.compare", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
                 seen.Add(identity.Identity);
                 if (liveBaseline.TryGetValue(identity.Identity, out var original))
                 {
@@ -263,6 +280,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             if (!final.Documents.Select(state => state.Selection.Document.Identity).ToHashSet().SetEquals(seen))
                 report(new("inventoryChanged", "(session)", "The open document inventory changed during final verification."));
 
+            ReadStageTrace.Mark("resolve.final");
             var finalScope = ReadScope.Resolve(app, names, identities.Inventory(app), identities, caller, cancel);
             if (!plan!.SameTopology(finalScope))
                 report(new("dependencyInventoryChanged", string.Join(", ", names), "The recorded or resolved dependency inventory changed."));

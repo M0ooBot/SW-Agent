@@ -1,4 +1,5 @@
 using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Interop;
 
 namespace SwAgent.Host.Documents;
 
@@ -8,8 +9,8 @@ namespace SwAgent.Host.Documents;
 /// </summary>
 internal sealed class PartUiObservation : IDisposable
 {
-    private readonly DSldWorksEvents_Event _app;
-    private readonly DPartDocEvents_Event _part;
+    private readonly IDisposable _app;
+    private readonly IDisposable _part;
     private readonly object _gate = new();
     private long _sequence;
     private long _activation;
@@ -21,22 +22,16 @@ internal sealed class PartUiObservation : IDisposable
 
     internal PartUiObservation(ISldWorks app, PartDoc part)
     {
-        _app = (DSldWorksEvents_Event)app;
-        _part = (DPartDocEvents_Event)part;
-        _app.ActiveDocChangeNotify += OnActivation;
+        // Through the worker's shared sinks (#51), with the part's other subscribers.
+        _app = SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActivation)]);
         try
         {
-            _part.NewSelectionNotify += OnSelection;
-            try { _part.UserSelectionPostNotify += OnUserSelection; }
-            catch
-            {
-                _part.NewSelectionNotify -= OnSelection;
-                throw;
-            }
+            _part = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+                [("NewSelectionNotify", (Func<int>)OnSelection), ("UserSelectionPostNotify", (Func<int>)OnUserSelection)]);
         }
         catch
         {
-            _app.ActiveDocChangeNotify -= OnActivation;
+            _app.Dispose();
             throw;
         }
     }
@@ -75,11 +70,7 @@ internal sealed class PartUiObservation : IDisposable
 
     public void Dispose()
     {
-        try { _part.UserSelectionPostNotify -= OnUserSelection; }
-        finally
-        {
-            try { _part.NewSelectionNotify -= OnSelection; }
-            finally { _app.ActiveDocChangeNotify -= OnActivation; }
-        }
+        try { _part.Dispose(); }
+        finally { _app.Dispose(); }
     }
 }
