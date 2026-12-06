@@ -742,7 +742,7 @@ internal sealed partial class WriteAdmission
         error == ErrorCode.Cancelled
             ? "The change was cancelled while it waited for confirmation, by its owner or because its session ended. Submit it again only if it is still wanted."
             : message.EndsWith(DeclinedEnding, StringComparison.Ordinal)
-            ? "The user declined this change at confirmation, which ends the attempt. Ask the user before submitting it again."
+            ? SafetyRefusals.DeclinedNextStep
             : message.EndsWith(ExpiredEnding, StringComparison.Ordinal)
             ? "The confirmation expired before the user answered. Tell the user, and submit again when they can answer the SW-Agent tray confirmation."
             : message.EndsWith(NotShownEnding, StringComparison.Ordinal)

@@ -47,6 +47,25 @@ internal sealed partial class WriteAdmission
             ruleId: SafetyRules.ModeUnrestricted, ruleNextStep: next);
     }
 
+    /// <summary>
+    /// The refusal of an unrestricted snippet from an extension or a service client (SPEC/11 §5.2 item 6), in every mode: no mode
+    /// change lets it through, so it is not overridable.
+    /// </summary>
+    internal static ToolResult UnrestrictedCallerRefusal(string? revision, string[] targets, string? outputFolder)
+    {
+        const string next = "Only an interactive agent session can run an unrestricted snippet. Use a scoped route from sw_status.writeCapabilities.";
+        var refusal = WriteDiagnostic(revision, UnrestrictedSnippetRequest.Route, targets, "mode",
+            "Extensions and service clients never run unrestricted snippets, in any safety mode.", next, outputFolder,
+            ruleId: SafetyRules.ModeUnrestricted, ruleNextStep: next);
+        return refusal.Edit(body =>
+        {
+            var error = (JsonObject)body["error"]!;
+            error["ruleClass"] = SafetyRuleClass.Mode.ToWire();
+            error["overridable"] = false;
+            error["reason"] = SafetyRefusalReasons.Caller;
+        });
+    }
+
     private static ChangePolicy UnrestrictedPolicy(SafetyMode mode, string[] targets) => ChangePolicy.Admitted(mode) with
     {
         Waivers = [ChangeWaiver.From(new SafetyWaiver(SafetyRules.ModeUnrestricted, [.. targets.Take(SafetyWaiver.MaxTargets)],
@@ -81,7 +100,7 @@ internal sealed partial class WriteAdmission
             var receipt = result.ToJson();
             if (ReceiptText(receipt, "changeId") == running.Id && ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
                 ReceiptText(receipt, "route") == UnrestrictedSnippetRequest.Route &&
-                ReceiptText(receipt, "stage") is ("verified" or "script-failed") &&
+                ReceiptText(receipt, "stage") is ("verified" or "script-failed" or "after-check-failed") &&
                 ReceiptText(receipt, "recoveryLevel") is UnrestrictedCopies.UnverifiedCopy or UnrestrictedCopies.DiskBackup or UnrestrictedCopies.NoRecovery &&
                 receipt["copies"] is JsonObject && receipt["documents"] is JsonObject)
                 return FinishUnrestrictedReceipt(running, stage, receipt);
@@ -94,28 +113,57 @@ internal sealed partial class WriteAdmission
     private ToolResult FinishUnrestrictedReceipt(RunningWrite running, ChangeStage stage, JsonObject receipt)
     {
         var failed = ReceiptText(receipt, "stage") == "script-failed";
+        var noAfterCheck = ReceiptText(receipt, "stage") == "after-check-failed";
         var documents = (JsonObject)receipt["documents"]!;
         var breached = receipt["floorBreached"] as JsonArray ?? [];
         var vetoed = receipt["vetoedSaves"] as JsonArray ?? [];
+        var lost = Count("savedOrDiscarded") == 0 ? "" : string.Create(CultureInfo.InvariantCulture,
+            $", and {Count("savedOrDiscarded")} lost their unsaved state with no save notice (saved or discarded)");
         var summary = string.Create(CultureInfo.InvariantCulture,
             $"{(failed ? "The unrestricted snippet failed" : "Ran the unrestricted snippet")}. It saved {Count("saved")}, closed {Count("closed")}, " +
-            $"opened {Count("opened")} and dirtied {Count("dirtied")} documents; {vetoed.Count} save(s) were refused and {breached.Count} floor breach(es) " +
-            $"were detected. Recovery: {ReceiptText(receipt, "recoveryLevel")}. Nothing is restored automatically.");
-        var report = failed
+            $"opened {Count("opened")} and dirtied {Count("dirtied")} documents{lost}; {vetoed.Count} save(s) were refused and " +
+            $"{breached.Count} floor breach(es) were detected. Recovery: {ReceiptText(receipt, "recoveryLevel")}. Nothing is restored automatically.");
+        // A failed snippet that already wrote, closed or dirtied documents changed the session: partial, not failed.
+        var changed = Count("saved") + Count("savedOrDiscarded") + Count("closed") + Count("dirtied") + Count("wroteCopies") != 0 || breached.Count != 0;
+        var report = noAfterCheck
+            ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The unrestricted snippet ran, but SW-Agent could not read the session afterwards. " +
+                "The saves, vetoed saves and closes listed come from SolidWorks notifications; dirtied and changed documents were not checked.")
+            : failed
             ? ToolResult.Failure(ErrorCode.QueryFailed, $"The unrestricted snippet failed: {receipt["scriptError"]?["message"]?.GetValue<string>()} " +
                 "What it changed before failing and the copies SW-Agent kept are listed.")
             : ToolResult.Success(summary);
         foreach (var field in receipt.Where(field => field.Value is not null && field.Key is not ("ok" or "summary" or "stage")))
             report = report.WithField(field.Key, field.Value!.DeepClone());
-        if (failed)
+        if (failed || noAfterCheck)
             report = report.WithField("outcomeSummary", JsonValue.Create(summary)!);
         if (breached.Count != 0)
-            FloorBreaches.Record(running.Session.SessionId, running.Id, breached);
+            FloorBreaches.Record(running.Session.SessionId, running.Id, breached, time.GetUtcNow());
         var level = ReceiptText(receipt, "recoveryLevel");
-        return changes.Finish(running.Id, stage, failed ? "failed" : "ok", undoAvailable: false, report,
-            policy => policy with { RecoveryLevel = level, VerificationLevel = "reduced" }).ToResult();
+        var outcome = noAfterCheck ? "verify_incomplete" : !failed ? "ok" : changed ? "partial" : "failed";
+        return changes.Finish(running.Id, stage, outcome, undoAvailable: false, report,
+            policy => policy with { RecoveryLevel = level, VerificationLevel = noAfterCheck ? "notices-only" : "reduced" }).ToResult();
 
         int Count(string name) => documents[name] is JsonArray list ? list.Count : 0;
+    }
+
+    /// <summary>
+    /// The session's floor-breach warnings for <c>sw_status</c>, each shown once (SPEC/11 §7.4); each change they name records when
+    /// its breaches were shown.
+    /// </summary>
+    internal JsonArray? TakeFloorBreaches(string sessionId)
+    {
+        var breaches = FloorBreaches.Take(sessionId, time.GetUtcNow());
+        if (breaches is null)
+            return null;
+        foreach (var id in breaches.OfType<JsonObject>().Select(item => item["changeId"]?.GetValue<string>()).OfType<string>().Distinct())
+        {
+            try { changes.RecordFloorBreachesShown(id, time.GetUtcNow()); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+            {
+                log.Event("unrestricted.breachShownUnrecorded", $"{id}: {error.Message}");
+            }
+        }
+        return breaches;
     }
 
     // SPEC/11 §7.5: an unrestricted change interrupted after its copies were taken ends partial, with the copies listed and nothing
@@ -126,9 +174,9 @@ internal sealed partial class WriteAdmission
         var ran = stage is ChangeStage.Acting or ChangeStage.Verifying;
         var report = ToolResult.Failure(cause.Error ?? (ran ? ErrorCode.VerifyIncomplete : ErrorCode.Cancelled),
             stage == ChangeStage.Acting
-                ? "The unrestricted snippet was interrupted while it ran. SW-Agent restored nothing: inspect the open documents, and recover unsaved work from the copies listed."
+                ? "The unrestricted snippet was interrupted while it ran, so SW-Agent could not detect what it saved or closed. SW-Agent restored nothing: inspect the open documents, and recover unsaved work from the copies listed."
                 : stage == ChangeStage.Verifying
-                    ? "The unrestricted snippet ran, but its after-check did not finish. SW-Agent restored nothing: inspect the open documents and the copies listed."
+                    ? "The unrestricted snippet ran, but its after-check did not finish, so SW-Agent could not detect what it saved or closed. SW-Agent restored nothing: inspect the open documents and the copies listed."
                     : "The unrestricted snippet did not run. " + (cause.ToJson()["error"]?["message"]?.GetValue<string>() ?? ""))
             .WithField("route", JsonValue.Create(UnrestrictedSnippetRequest.Route)!)
             .WithField("actDispatched", JsonValue.Create(ran)!)
@@ -173,38 +221,55 @@ internal sealed partial class WriteAdmission
 
 /// <summary>
 /// Floor breaches of finished unrestricted changes, held per owning session until that session's next <c>sw_status</c> (SPEC/11 §7.4).
-/// In memory: a bridge restart drops them, and the change records keep every breach.
+/// In memory: a bridge restart drops them, and the change records keep every breach and when it was shown. A warning a session
+/// never collects (it ended) is dropped after <see cref="Lifetime"/>.
 /// </summary>
 internal sealed class FloorBreachNotices
 {
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromHours(24);
     private const int MaxPerSession = 16;
+    private const int MaxSessions = 256;
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, List<JsonObject>> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(DateTimeOffset At, JsonObject Notice)>> _pending = new(StringComparer.Ordinal);
 
-    internal void Record(string sessionId, string changeId, JsonArray breaches)
+    internal int Sessions { get { lock (_gate) return _pending.Count; } }
+
+    internal void Record(string sessionId, string changeId, JsonArray breaches, DateTimeOffset now)
     {
         lock (_gate)
         {
+            Prune(now);
             if (!_pending.TryGetValue(sessionId, out var list))
+            {
+                if (_pending.Count >= MaxSessions)
+                    _pending.Remove(_pending.MinBy(item => item.Value[0].At).Key);
                 _pending[sessionId] = list = [];
+            }
             if (list.Count < MaxPerSession)
-                list.Add(new JsonObject
+                list.Add((now, new JsonObject
                 {
                     ["changeId"] = changeId,
                     ["message"] = "An unrestricted snippet broke the hard floor. Read the change with sw_change and tell the user which documents are affected and which copies hold their earlier state.",
                     ["floorBreached"] = breaches.DeepClone(),
-                });
+                }));
         }
     }
 
     /// <summary>The session's pending warnings, removed: each is shown once.</summary>
-    internal JsonArray? Take(string sessionId)
+    internal JsonArray? Take(string sessionId, DateTimeOffset now)
     {
         lock (_gate)
         {
+            Prune(now);
             if (!_pending.Remove(sessionId, out var list))
                 return null;
-            return new JsonArray([.. list.Select(item => (JsonNode?)item)]);
+            return new JsonArray([.. list.Select(item => (JsonNode?)item.Notice)]);
         }
+    }
+
+    private void Prune(DateTimeOffset now)
+    {
+        foreach (var session in _pending.Where(item => item.Value.All(entry => now - entry.At > Lifetime)).Select(item => item.Key).ToArray())
+            _pending.Remove(session);
     }
 }

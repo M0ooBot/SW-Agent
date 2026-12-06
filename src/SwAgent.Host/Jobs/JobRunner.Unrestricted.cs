@@ -102,11 +102,17 @@ internal sealed partial class JobRunner
             var remaining = TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed;
             services.Log.Event("script.purpose", $"{run.JobId} {request.Plan.Request.Purpose}");
             return LiveStepInputHold.Run(app, instance.Pid, UnrestrictedSnippetRequest.Route, run, remaining, services.Send, findings.Add,
-                hold => new UnrestrictedSnippetAct(request, instance, services.DataRoot, hold, boundary, Execute,
-                    error => Lost(instance, error), findings.Add, cancel).Run(),
+                hold =>
+                {
+                    // Kit.Read as in other snippets, plus Kit write grants scoped to the declared targets and output folder (§7.2 item 3).
+                    var kit = new UnrestrictedKitRuntime(runtime, app, request.Plan, services.StateFor(instance).Journal, () => hold.IsHolding,
+                        findings.Add, cancel);
+                    return new UnrestrictedSnippetAct(request, instance, services.DataRoot, hold, boundary, (model, parameters) => Execute(kit, model, parameters),
+                        error => Lost(instance, error), findings.Add, cancel).Run();
+                },
                 services.ReleaseInput, cancel, services.BridgeClock);
 
-            JsonNode? Execute(ModelDoc2? model, ScriptParams parameters)
+            JsonNode? Execute(IKitRuntime kit, ModelDoc2? model, ScriptParams parameters)
             {
                 WaitForTestDelay(cancel);
                 var reporter = new ScriptJobReporter(run.JobId, services.Log, services.Send, finding =>
@@ -116,7 +122,7 @@ internal sealed partial class JobRunner
                 }, _ => { }, distinguishFileClaims: true);
                 var context = new ScriptContext(app, parameters, dryRun: false, model, reporter,
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                script.ExecuteScript(runtime, context);
+                script.ExecuteScript(kit, context);
                 return context.TryGetResult(out var result) ? result : null;
             }
         }, findings, cancel);

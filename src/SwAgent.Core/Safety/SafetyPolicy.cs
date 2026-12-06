@@ -33,6 +33,10 @@ public static class SafetyRefusalReasons
     public const string NoRelaxedPath = "no-relaxed-path";
     /// <summary>The refusal carries no classified rule.</summary>
     public const string Unclassified = SafetyRules.Unclassified;
+    /// <summary>The user declined the change at its confirmation: a decision, which no mode overrides.</summary>
+    public const string Declined = "declined";
+    /// <summary>The caller (an extension or a service client) may never use the route, in any mode.</summary>
+    public const string Caller = "caller";
 }
 
 /// <summary>The bridge's mode policy (SPEC/11 §1, §2.2): one mechanism for all three modes.</summary>

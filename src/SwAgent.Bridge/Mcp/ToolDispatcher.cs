@@ -228,7 +228,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (services.StudyStatus?.Invoke() is { } studyWrite)
                     status = status.WithField("studyWriteChange", studyWrite.ToJson());
                 // SPEC/11 §7.4: a floor breach of an unrestricted snippet is shown to its session once, at its next status read.
-                if (services.Writes?.FloorBreaches.Take(session.SessionId) is { } breaches)
+                if (services.Writes?.TakeFloorBreaches(session.SessionId) is { } breaches)
                     status = status.WithField("floorBreaches", breaches);
                 if (args.String("detail") == "full" && services.ExtensionDataRoot is { } extensionRoot)
                 {
@@ -551,7 +551,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 error.Message, "Correct the request and resubmit.", code: ErrorCode.InvalidArgument));
         }
         if (extension is not null || session.ServiceDispatch is not null)
-            return new(WriteAdmission.UnrestrictedModeRefusal(SafetyMode.Guarded, revision, arguments.Targets, arguments.OutputFolder)!);
+            return new(WriteAdmission.UnrestrictedCallerRefusal(revision, arguments.Targets, arguments.OutputFolder));
         if (services.Writes is not { } writes)
             return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
         return WriteAnswer(await writes.RunUnrestrictedAsync(session, arguments, binding, args.ToPayload(), inline, cancellationToken)
@@ -624,7 +624,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             .Select(change => new ChangeListRow(change.Started,
                 [change.Id, change.Owner.ToJson(), change.Tool, change.Summary, change.Started,
                     ChangeHistory.StageName(change.Stage), change.Outcome, change.UndoAvailable, ChangeInterruption(change),
-                    change.Policy?.Mode, change.Policy?.Waivers.Length],
+                    change.Policy?.Mode, change.Policy?.Waivers.Length, change.FloorBreachCount],
                 change.Extension is { } extension ? JobResults.DescribeExtension(extension) : null));
         ClientJobReceipt[] reads;
         try { reads = services.ServiceJobs?.RecentExtensionReads(session.SessionId, limit) ?? []; }
@@ -635,8 +635,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
         var changes = writes.Concat(reads.Select(ExtensionReadRow)).OrderByDescending(row => row.Started).Take(limit).ToArray();
         var extensions = changes.Any(row => row.Extension is not null);
-        // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read.
-        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers"];
+        // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read;
+        // floorBreaches counts an unrestricted snippet's breaches (§7.4): 0 for every other change, null for an extension read.
+        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers", "floorBreaches"];
         return ToolResult.List($"Found {changes.Length} recent changes.",
             extensions ? [.. columns, "extension"] : columns,
             changes.Select(row => extensions ? [.. row.Fields, row.Extension] : row.Fields));
@@ -651,7 +652,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var outcome = receipt.Outcome?.Error?.ToWire() ?? (receipt.Outcome is null ? null : "ok");
         return new(read.Started,
             [receipt.Id.Value, owner.ToJson(), request.Operation, read.Summary, read.Started,
-                receipt.Stage.ToWire(), outcome, false, null, null, null], read.Describe());
+                receipt.Stage.ToWire(), outcome, false, null, null, null, null], read.Describe());
     }
 
     private sealed record ChangeListRow(DateTimeOffset Started, JsonNode?[] Fields, JsonObject? Extension);

@@ -16,8 +16,11 @@ namespace SwAgent;
 /// In an unrestricted snippet (<c>sw_run_snippet</c> with <c>effects: "unrestricted"</c>, Auto mode only), <see cref="Sw"/> is the
 /// full <c>ISldWorks</c> with no allowlist, <see cref="Document"/> is the first declared target (or the active document when none
 /// is declared), <see cref="Params"/> holds <c>targets</c> and <c>output</c> as resolved Windows paths, and <c>Kit.Read</c> works.
-/// SW-Agent copies every unsaved document before the snippet runs, refuses saves of unsaved documents that are not declared
-/// targets, and reports what the snippet saved, closed, opened or dirtied. Nothing is restored automatically.
+/// The Kit write boundaries work on the declared scope: <c>Kit.Docs.SaveNativePart</c> and <c>Kit.Docs.SaveOpenPart</c> save a
+/// declared open target to its own path and check it, <c>Kit.Docs.Export</c> and <c>Kit.Docs.FirstSaveOpenPart</c> write a new file in
+/// the declared output folder, and <c>Kit.Batch</c> rebuilds a declared target once. SW-Agent copies every unsaved document before
+/// the snippet runs, refuses saves of unsaved documents that are not declared targets and save-as onto existing files that are not,
+/// and reports what the snippet saved, closed, opened or dirtied. Nothing is restored automatically.
 /// </summary>
 public sealed class ScriptContext
 {

@@ -1557,7 +1557,9 @@ internal static class Program
     }
 
     // SPEC/11 §7: an unrestricted act as the worker reports it: both boundaries, then a receipt. "crash" exits while acting;
-    // "breach" closes a dirty bystander; "script-failed" reports the snippet's exception; "wrong-receipt" names another plan.
+    // "breach" closes a dirty bystander; "script-failed" reports the snippet's exception; "failed-changed" does both;
+    // "notices-only" reports a receipt without an after-check; "crash-verifying" exits after the verification boundary;
+    // "wrong-receipt" names another plan.
     private static ResultMessage FakeUnrestrictedAct(RunMessage run, UnrestrictedSnippetActRequest act, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Request.Instance,
@@ -1569,12 +1571,15 @@ internal static class Program
             Environment.Exit(3);
         if (!SendBoundary(transition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+        if (_unrestrictedMode == "crash-verifying")
+            Environment.Exit(3);
         const string bystander = @"C:\Work\bystander.SLDPRT";
         var live = @"C:\SwAgentData\backups\" + act.ChangeId + @"\live\bystander.SLDPRT";
         var reference = "document:" + new string('b', 32);
         var copies = new UnrestrictedCopies(act.ChangeId, [new(reference, "bystander.SLDPRT", bystander, live)],
             [new(bystander, @"C:\SwAgentData\backups\" + act.ChangeId + @"\disk\bystander.SLDPRT", 10, new string('d', 64), false)], false, []);
-        var breach = _unrestrictedMode == "breach";
+        var breach = _unrestrictedMode is "breach" or "failed-changed" or "notices-only";
+        var failed = _unrestrictedMode is "script-failed" or "failed-changed";
         JsonObject Bystander() => new()
         {
             ["documentRef"] = reference, ["title"] = "bystander.SLDPRT", ["path"] = bystander,
@@ -1589,10 +1594,10 @@ internal static class Program
             ["planHash"] = _unrestrictedMode == "wrong-receipt" ? new string('0', 64) : act.PlanHash,
             ["route"] = UnrestrictedSnippetRequest.Route,
             ["revision"] = act.Plan.Revision,
-            ["stage"] = _unrestrictedMode == "script-failed" ? "script-failed" : "verified",
+            ["stage"] = _unrestrictedMode == "notices-only" ? "after-check-failed" : failed ? "script-failed" : "verified",
             ["result"] = 42,
             ["recoveryLevel"] = copies.RecoveryLevel,
-            ["verificationLevel"] = "reduced",
+            ["verificationLevel"] = _unrestrictedMode == "notices-only" ? "notices-only" : "reduced",
             ["copies"] = copies.ToJson(),
             ["documents"] = new JsonObject
             {
@@ -1604,7 +1609,7 @@ internal static class Program
                 : new JsonArray(),
             ["floorBreached"] = breach ? new JsonArray(floor) : new JsonArray(),
         };
-        if (_unrestrictedMode == "script-failed")
+        if (failed)
             receipt["scriptError"] = new JsonObject { ["message"] = "InvalidOperationException: boom", ["cancelled"] = false };
         return Value(run, receipt);
     }

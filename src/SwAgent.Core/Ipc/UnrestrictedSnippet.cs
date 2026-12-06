@@ -138,8 +138,13 @@ public sealed record UnrestrictedSnippetActRequest(string ChangeId, string Owner
 /// <param name="Disk">The saved files copied.</param>
 /// <param name="DiskLimited">Whether the 2 GB limit left out the saved files of clean documents that are not targets.</param>
 /// <param name="DiskFailures">The saved files that could not be copied, each with the reason.</param>
+/// <param name="LiveSkipped">Why no live copy was taken (the backup volume lacked room), or null.</param>
+/// <param name="DiskSkipped">Why no disk copy was taken (the backup volume lacked room), or null.</param>
+/// <param name="Output">The output folder's files before the snippet ran, or null without an output folder.</param>
+/// <param name="OutputTruncated">Whether the output folder held more entries than the listing keeps.</param>
 public sealed record UnrestrictedCopies(string ChangeId, UnrestrictedLiveCopy[] Live, UnrestrictedDiskCopy[] Disk, bool DiskLimited,
-    string[] DiskFailures)
+    string[] DiskFailures, string? LiveSkipped = null, string? DiskSkipped = null, UnrestrictedOutputFile[]? Output = null,
+    bool OutputTruncated = false)
 {
     /// <summary>The manifest's file name in the change's backup folder.</summary>
     public const string FileName = "copies.json";
@@ -147,8 +152,12 @@ public sealed record UnrestrictedCopies(string ChangeId, UnrestrictedLiveCopy[] 
     public const string LiveFolder = "live";
     /// <summary>The disk backup's subfolder.</summary>
     public const string DiskFolder = "disk";
-    /// <summary>Above this total, only targets and dirty documents get a disk copy.</summary>
+    /// <summary>Above this total, only targets, dirty documents and output-folder files get a disk copy.</summary>
     public const long DiskLimitBytes = 2L * 1024 * 1024 * 1024;
+    /// <summary>The most output-folder entries listed.</summary>
+    public const int OutputListLimit = 2000;
+    /// <summary>Output-folder files up to this size are hashed in the listing.</summary>
+    public const long OutputHashLimitBytes = 64L * 1024 * 1024;
 
     /// <summary>Every dirty document was copied.</summary>
     public const string UnverifiedCopy = "unverified-copy";
@@ -180,8 +189,27 @@ public sealed record UnrestrictedCopies(string ChangeId, UnrestrictedLiveCopy[] 
 /// <param name="Path">The saved path, or empty for an untitled document.</param>
 /// <param name="Copy">The copy, or null when it failed.</param>
 /// <param name="Error">Why the copy failed.</param>
+/// <param name="Type">The SolidWorks document type (1 part, 2 assembly, 3 drawing).</param>
+/// <param name="References">
+/// For an assembly or drawing copy: each referenced document that had unsaved changes too, and whether the copy now points at
+/// that document's live copy.
+/// </param>
 public sealed record UnrestrictedLiveCopy(string DocumentRef, string Title, string Path,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Copy, string? Error = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Copy, string? Error = null, int Type = 0,
+    UnrestrictedCopyReference[]? References = null);
+
+/// <summary>A reference of an assembly or drawing live copy to a document that had unsaved changes.</summary>
+/// <param name="Original">The referenced document's saved path.</param>
+/// <param name="Copy">Its live copy.</param>
+/// <param name="Repointed">Whether the assembly or drawing copy was changed to reference the live copy.</param>
+public sealed record UnrestrictedCopyReference(string Original, string Copy, bool Repointed);
+
+/// <summary>One file of the output folder as the snippet found it.</summary>
+/// <param name="RelativePath">The path below the output folder.</param>
+/// <param name="Length">Its length.</param>
+/// <param name="LastWriteUtc">Its last write time.</param>
+/// <param name="Sha256">Its hash, when it is small enough to hash.</param>
+public sealed record UnrestrictedOutputFile(string RelativePath, long Length, DateTime LastWriteUtc, string? Sha256);
 
 /// <summary>A plain file copy of a saved document.</summary>
 /// <param name="Source">The saved file.</param>
@@ -189,4 +217,5 @@ public sealed record UnrestrictedLiveCopy(string DocumentRef, string Title, stri
 /// <param name="Length">Its length.</param>
 /// <param name="Sha256">Its hash.</param>
 /// <param name="Target">Whether the file is a declared target.</param>
-public sealed record UnrestrictedDiskCopy(string Source, string Copy, long Length, string Sha256, bool Target);
+/// <param name="Output">Whether the file was in the output folder.</param>
+public sealed record UnrestrictedDiskCopy(string Source, string Copy, long Length, string Sha256, bool Target, bool Output = false);

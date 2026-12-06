@@ -160,8 +160,13 @@ internal sealed record ChangeRecord(
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
     string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
-    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null, ChangePolicy? Policy = null)
+    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null, ChangePolicy? Policy = null,
+    DateTimeOffset? FloorBreachesShown = null)
 {
+    /// <summary>How many floor breaches the change's report names (SPEC/11 §7.4); 0 for any other change.</summary>
+    [JsonIgnore]
+    internal int FloorBreachCount => Report?["floorBreached"] is JsonArray breaches ? breaches.Count : 0;
+
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
@@ -441,6 +446,19 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         {
             var current = RequireStage(id, expected);
             Write(current with { OwnedArtifactReconciliation = reconciliation });
+        }
+    }
+
+    /// <summary>Records when a finished change's floor breaches were shown to its session (SPEC/11 §7.4).</summary>
+    internal void RecordFloorBreachesShown(string id, DateTimeOffset at)
+    {
+        lock (_gate)
+        {
+            var current = Read(PathFor(id));
+            if (current.Stage != ChangeStage.Done)
+                throw new InvalidOperationException($"Change {id} is at {current.Stage}, not done.");
+            if (current.FloorBreachesShown is null)
+                Write(current with { FloorBreachesShown = at });
         }
     }
 

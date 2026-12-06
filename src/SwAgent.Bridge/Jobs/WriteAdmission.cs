@@ -1317,7 +1317,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             else if (prepared.Display is { } display)
             {
                 if (presenter is null)
-                    return Finish(running, expected, ToolResult.Failure(ErrorCode.PreflightFailed, "The required tray approval is unavailable."));
+                    return Finish(running, expected, DiscardsUnsaved(running)
+                        ? SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
+                            "This change would discard unsaved changes, which always needs the user's answer in the SW-Agent tray, and no tray is available to ask."),
+                            SafetyRules.FloorAskDiscardUnsaved)
+                        : ToolResult.Failure(ErrorCode.PreflightFailed, "The required tray approval is unavailable."));
                 lock (_gate)
                 {
                     if (running.Cancellation.IsCancellationRequested)
@@ -2147,7 +2151,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     }
 
     // How a confirmation ended without approval; the agent's next step depends on which.
-    private const string DeclinedEnding = " was declined.";
+    private const string DeclinedEnding = SafetyRefusals.DeclinedEnding;
     private const string ExpiredEnding = " confirmation expired.";
     private const string NotShownEnding = " confirmation could not be displayed.";
 

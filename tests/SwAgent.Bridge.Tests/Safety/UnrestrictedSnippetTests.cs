@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
@@ -83,6 +84,128 @@ public sealed class UnrestrictedSnippetTests
         Assert.Equal(result["changeId"]!.GetValue<string>(), warning["changeId"]!.GetValue<string>());
         var (second, _) = await client.CallAsync("sw_status");
         Assert.Null(second["floorBreaches"]);
+
+        // The change record keeps when the breach was shown, and the history counts its breaches.
+        var id = result["changeId"]!.GetValue<string>();
+        Assert.NotNull(bridge.Host.Changes.Find(id)!.FloorBreachesShown);
+        var (history, _) = await client.CallAsync("sw_changes_list");
+        var columns = history["columns"]!.AsArray().Select(column => column!.GetValue<string>()).ToList();
+        var row = Assert.Single(history["rows"]!.AsArray())!.AsArray();
+        Assert.Equal(1, row[columns.IndexOf("floorBreaches")]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task A_failed_snippet_that_already_changed_documents_ends_partial()
+    {
+        await using var bridge = await Ready(Setup("failed-changed", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Snippet("failed-changed")));
+
+        Assert.Equal("query_failed", Code(result));
+        Assert.Equal("partial", result["outcome"]!.GetValue<string>());
+        Assert.Single(result["floorBreached"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task A_receipt_without_an_after_check_ends_verify_incomplete_and_still_reports_its_breaches()
+    {
+        await using var bridge = await Ready(Setup("notices-only", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Snippet("notices-only")));
+
+        Assert.Equal("verify_incomplete", Code(result));
+        Assert.Equal("verify_incomplete", result["outcome"]!.GetValue<string>());
+        Assert.Equal("notices-only", result["policy"]!["verificationLevel"]!.GetValue<string>());
+        Assert.Single(result["floorBreached"]!.AsArray());
+        var (status, _) = await client.CallAsync("sw_status");
+        Assert.Single(status["floorBreaches"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task An_interruption_while_verifying_ends_verify_incomplete_with_the_copies()
+    {
+        await using var bridge = await Ready(Setup("crash-verifying", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Snippet("crash-verifying")));
+
+        Assert.Equal("verify_incomplete", result["outcome"]!.GetValue<string>());
+        Assert.Contains("could not detect what it saved or closed", result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.True(result["actDispatched"]!.GetValue<bool>());
+        var record = Assert.Single(bridge.Host.Changes.Recent(10));
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.NeedsRecovery);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
+    public async Task A_bridge_restart_while_acting_ends_the_change_partial_with_its_copies_and_frees_the_write_slot()
+    {
+        using var folder = new TempFolder();
+        var data = new SwAgent.Core.DataRoot(folder.Path);
+        var request = System.Text.Json.JsonSerializer.SerializeToElement(new { original = new { effects = UnrestrictedSnippetRequest.Effect } });
+        string id;
+        await using (var first = await Ready(Setup("ok", SafetyMode.Auto) with { ExistingDataRoot = data }))
+        {
+            Assert.True(first.Host.Changes.TryAdmit(new ChangeOwner("owner", "test agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow),
+                SnippetRequest.Tool, "Unrestricted snippet", request, out var admitted, ChangePolicy.Admitted(SafetyMode.Auto)));
+            id = admitted.Id;
+            first.Host.Changes.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
+            first.Host.Changes.Advance(id, ChangeStage.Preflight, ChangeStage.Backup);
+            first.Host.Changes.Advance(id, ChangeStage.Backup, ChangeStage.Acting);
+            var copies = new UnrestrictedCopies(id, [new("document:" + new string('b', 32), "bystander.SLDPRT", @"C:\Work\bystander.SLDPRT",
+                @"C:\b\live\bystander.SLDPRT")], [], false, []);
+            Directory.CreateDirectory(Path.Combine(data.BackupsDir, id));
+            File.WriteAllBytes(Path.Combine(data.BackupsDir, id, UnrestrictedCopies.FileName), copies.ToUtf8());
+        }
+
+        // The bridge stopped with the change at acting; the next start settles it (WriteAdmission.SettleInterruptedPreflight).
+        await using var second = await Ready(Setup("ok", SafetyMode.Auto) with { ExistingDataRoot = data });
+        var record = second.Host.Changes.Find(id)!;
+        Assert.Equal((ChangeStage.Done, "partial"), (record.Stage, record.Outcome));
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.NeedsRecovery);
+        Assert.Equal("unverified-copy", record.Report!["recoveryLevel"]!.GetValue<string>());
+        Assert.Contains("could not detect what it saved or closed", record.Report!["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(second.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
+    public async Task A_mode_change_between_the_first_check_and_the_freeze_refuses_before_the_act()
+    {
+        await using var bridge = await Ready(Setup("ok", SafetyMode.Auto) with { SafetyModes = new FlippingMode(SafetyMode.Auto, SafetyMode.Guarded) });
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Snippet("flip")));
+
+        Assert.Equal("preflight_failed", Code(result));
+        Assert.Equal(SafetyRules.ModeUnrestricted, result["error"]!["ruleId"]!.GetValue<string>());
+        Assert.DoesNotContain(bridge.Host.Changes.Recent(10), change => change.Stages.Any(step => step.Stage == ChangeStage.Acting));
+    }
+
+    [Fact]
+    public void Extensions_and_service_clients_are_refused_in_every_mode()
+    {
+        var refusal = WriteAdmission.UnrestrictedCallerRefusal("34.1.1", Targets, null);
+        var annotated = SafetyRefusals.Annotate(refusal, SafetyMode.Auto).ToJson();
+
+        var error = annotated["error"]!;
+        Assert.Equal((SafetyRules.ModeUnrestricted, "mode", SafetyRefusalReasons.Caller),
+            (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>(), error["reason"]!.GetValue<string>()));
+        Assert.False(error["overridable"]!.GetValue<bool>());
+        Assert.DoesNotContain("Auto", error["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(121)]
+    public async Task A_timeout_outside_the_route_limits_is_refused(int minutes)
+    {
+        await using var bridge = await Ready(Setup("ok", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var request = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(Snippet("timeout")))!.AsObject();
+        request["timeoutMinutes"] = minutes;
+        var (result, _) = await client.CallAsync("sw_run_snippet", request);
+
+        Assert.Equal("invalid_argument", Code(result));
+        Assert.Contains("timeoutMinutes", result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
     [Fact]
@@ -154,6 +277,7 @@ public sealed class UnrestrictedSnippetTests
     [InlineData("writeContract", "agent-v1")]
     [InlineData("recoveryPolicy", "agent-managed")]
     [InlineData("newDocument", "part")]
+    [InlineData("scriptId", "export-step")]
     public async Task Scoped_route_fields_are_refused(string field, string value)
     {
         await using var bridge = await Ready(Setup("ok", SafetyMode.Auto));
@@ -237,5 +361,13 @@ public sealed class UnrestrictedSnippetTests
     private sealed class FixedMode(SafetyMode mode) : ISafetyModeSource
     {
         public SafetyMode Current => mode;
+    }
+
+    // The user changes the mode in the tray between the request's first check and the freeze at admission.
+    private sealed class FlippingMode(SafetyMode first, SafetyMode then) : ISafetyModeSource
+    {
+        private int _reads;
+
+        public SafetyMode Current => Interlocked.Increment(ref _reads) == 1 ? first : then;
     }
 }

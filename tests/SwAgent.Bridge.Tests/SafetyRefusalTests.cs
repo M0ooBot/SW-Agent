@@ -101,10 +101,11 @@ public sealed class SafetyRefusalTests
 
         Assert.Equal("not_confirmed", Code(result));
         var error = result["error"]!;
-        Assert.Equal((SafetyRules.FloorAskDiscardUnsaved, "floor-ask", "floor-ask"),
+        // A decline is the user's decision (SPEC/11 §2.2 item 4, as amended): it stands in every mode.
+        Assert.Equal((SafetyRules.FloorAskDiscardUnsaved, "floor-ask", SafetyRefusalReasons.Declined),
             (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>(), error["reason"]!.GetValue<string>()));
         Assert.False(error["overridable"]!.GetValue<bool>());
-        Assert.Null(error["nextStep"]);
+        Assert.Equal(SafetyRefusals.DeclinedNextStep, error["nextStep"]!.GetValue<string>());
         Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
     }
 
@@ -126,9 +127,12 @@ public sealed class SafetyRefusalTests
         var error = result["error"]!;
         Assert.Equal((SafetyRules.ApprovalWriteConfirmation, "approval"),
             (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
-        // Auto skips this confirmation (SPEC/11 §6.2), so the decline is overridable by the user's mode.
-        Assert.True(error["overridable"]!.GetValue<bool>());
-        Assert.Null(error["reason"]);
+        // Auto skips this confirmation (SPEC/11 §6.2), but a decline is the user's decision, not missing proof: it stands in every
+        // mode, and the next step never steers the user to Auto to get past it.
+        Assert.False(error["overridable"]!.GetValue<bool>());
+        Assert.Equal(SafetyRefusalReasons.Declined, error["reason"]!.GetValue<string>());
+        Assert.Equal(SafetyRefusals.DeclinedNextStep, error["nextStep"]!.GetValue<string>());
+        Assert.DoesNotContain("Auto", error["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
     }
 

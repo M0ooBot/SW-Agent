@@ -59,4 +59,53 @@ public sealed class UnrestrictedEventsTests
         Assert.Equal(0, ((Func<int, int>)handlers["DestroyNotify2"])(1));
         Assert.Equal([UnrestrictedEvents.Saved, UnrestrictedEvents.Hidden], record.Notices.Select(notice => notice.Kind));
     }
+
+    [Fact]
+    public void A_save_as_onto_an_existing_undeclared_file_is_refused_for_any_document()
+    {
+        using var record = new UnrestrictedEvents(TimeProvider.System, file => file == @"C:\Work\existing.STEP");
+        var handlers = record.Handlers(typeof(DPartDocEvents), Bystander with { Dirty = false }, vetoSaves: false)
+            .ToDictionary(item => item.Event, item => item.Handler);
+        Assert.Equal(1, ((Func<string, int>)handlers["FileSaveAsNotify"])(@"C:\Work\existing.STEP"));
+        Assert.Equal(0, ((Func<string, int>)handlers["FileSaveAsNotify"])(@"C:\Work\new.STEP"));
+        var notice = Assert.Single(record.Notices);
+        Assert.Equal((UnrestrictedEvents.OverwriteVetoed, @"C:\Work\existing.STEP"), (notice.Kind, notice.FileName));
+    }
+
+    [Theory]
+    [InlineData(1, @"C:\Work\bystander.SLDPRT", UnrestrictedEvents.Saved)]
+    [InlineData(2, @"C:\Work\renamed.SLDPRT", UnrestrictedEvents.SavedAs)]
+    [InlineData(2, @"C:\Work\export.STEP", UnrestrictedEvents.WroteCopy)]
+    [InlineData(3, @"C:\Work\copy.SLDPRT", UnrestrictedEvents.WroteCopy)]
+    public void A_copy_or_export_is_not_a_save_of_the_document(int type, string file, string kind)
+    {
+        using var record = new UnrestrictedEvents(TimeProvider.System);
+        var handlers = record.Handlers(typeof(DPartDocEvents), Bystander, vetoSaves: false).ToDictionary(item => item.Event, item => item.Handler);
+        Assert.Equal(0, ((Func<int, string, int>)handlers["FileSavePostNotify"])(type, file));
+        Assert.Equal(kind, Assert.Single(record.Notices).Kind);
+    }
+
+    [Fact]
+    public void Releasing_the_subscriptions_never_throws_and_records_what_failed()
+    {
+        var record = new UnrestrictedEvents(TimeProvider.System);
+        var released = new Released();
+        record.Keep(released);
+        record.Keep(new Refused());
+        record.Dispose();
+        Assert.True(released.Done);
+        Assert.Contains("SolidWorks events are subscribed and released on the worker's STA thread.", Assert.Single(record.ReleaseFailures), StringComparison.Ordinal);
+    }
+
+    private sealed class Released : IDisposable
+    {
+        internal bool Done { get; private set; }
+
+        public void Dispose() => Done = true;
+    }
+
+    private sealed class Refused : IDisposable
+    {
+        public void Dispose() => throw new InvalidOperationException("SolidWorks events are subscribed and released on the worker's STA thread.");
+    }
 }

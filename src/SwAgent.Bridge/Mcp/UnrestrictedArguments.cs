@@ -16,7 +16,7 @@ internal sealed record UnrestrictedArguments(string Code, string Purpose, string
     int TimeoutMinutes)
 {
     // Fields that belong to the scoped routes and mean nothing here: refused rather than ignored.
-    private static readonly string[] Unsupported = ["writeContract", "recoveryPolicy", "newDocument", "batch", "expectedState"];
+    private static readonly string[] Unsupported = ["writeContract", "recoveryPolicy", "newDocument", "batch", "expectedState", "scriptId"];
 
     public static UnrestrictedArguments Bind(ToolArguments args, CallerInfo caller)
     {
@@ -35,7 +35,10 @@ internal sealed record UnrestrictedArguments(string Code, string Purpose, string
         if (targets.Distinct(StringComparer.OrdinalIgnoreCase).Count() != targets.Length)
             throw new ArgumentException("Declare each target once.");
         var folder = args.String("outputFolder") is { } output ? PathTranslator.ToWindows(output, caller) : null;
-        return new(code, purpose, targets, folder, AgentWriteArguments.NormalizeParameters(args), args.Int("timeoutMinutes", 10));
+        var minutes = args.Int("timeoutMinutes", 10);
+        if (minutes is < 1 or > UnrestrictedSnippetRequest.MaxTimeoutMinutes)
+            throw new ArgumentException($"timeoutMinutes must be between 1 and {UnrestrictedSnippetRequest.MaxTimeoutMinutes} for an unrestricted snippet.");
+        return new(code, purpose, targets, folder, AgentWriteArguments.NormalizeParameters(args), minutes);
     }
 
     public UnrestrictedSnippetRequest ForWorker(InstanceRef instance, string generation, string ownerSessionId) =>
