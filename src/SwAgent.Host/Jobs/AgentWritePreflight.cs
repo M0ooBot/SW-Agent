@@ -94,12 +94,21 @@ internal static class AgentWritePreflight
         // references exports from the loaded model, without a checkpoint, once those rules are waived.
         var loadedExport = false;
         ReparseIdentity? reparse = null;
+        // SPEC/11 §6.4: a live edit of a part that is hidden or referenced by visible open assemblies runs on the loaded model in
+        // place once those rules are waived; its referencing assemblies are rebuilt and reported. SPEC/11 §6.5: on the live edit,
+        // live save and first save routes, a checkpoint rule that is waived leaves the route a weaker recovery (weakened).
+        AgentDocumentState[]? referencing = null;
+        var backupRoute = resolved is not null && !stepExport ? waivers : null;
+        var weakened = false;
         if (resolved is not null)
         {
-            (loadedExport, reparse) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, stepExport ? waivers : null,
-                request.Effect == "modifies-models" ? waivers : null, cancel);
+            (loadedExport, reparse, referencing) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance,
+                stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
+                request.Effect == "edits-open-document" ? waivers : null, cancel);
             if (!loadedExport)
-                RequireCheckpointPart(resolved, stepExport ? waivers : null, ref loadedExport);
+                weakened = RequireCheckpointPart(resolved, stepExport ? waivers : null, backupRoute, ref loadedExport);
+            if (backupRoute is not null && !weakened)
+                weakened = ProbeCheckpointContent(resolved, backupRoute, cancel);
             if (resolved.State.Path.Length != 0 && WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))
                 throw Block(request.Effect, "The target is inside SW-Agent's private data. Save a separate user-owned copy first.",
                     SafetyRules.FloorPrivateDataRoot);
@@ -134,8 +143,13 @@ internal static class AgentWritePreflight
                 var discardsUnsaved = resolved.State.Dirty && request.Params["discardUnsaved"]?.GetValue<bool>() == true;
                 if (discardsUnsaved)
                     evidence["discardUnsaved"] = true;
+                if (referencing is not null)
+                    evidence[LoadedPartEvidence] = JsonSerializer.SerializeToNode(new LoadedPartEdit(referencing), Wire);
+                // The unsaved state is kept by a plain copy when there is one; a clean saved part is its disk backup.
+                var editLevel = !weakened ? null
+                    : resolved.State.Dirty || resolved.State.Path.Length == 0 ? RecoveryLevels.UnverifiedCopy : RecoveryLevels.DiskBackup;
                 return new(request, AgentWritePlan.LiveEdit, revision, discardsUnsaved, "manual-checked-copy",
-                    resolved.State.Path, null, documentNode, evidence, waivers.ToPlan());
+                    resolved.State.Path, null, documentNode, evidence, waivers.ToPlan(), editLevel);
             case "modifies-models":
                 if (request.OutputFolder is not null)
                     throw Block(request.Effect, "The native model edit saves to its original path. Omit outputFolder.");
@@ -160,7 +174,9 @@ internal static class AgentWritePreflight
                         throw Block(route, "The saved path does not identify the exact approved ordinary file.");
                     WritePreflight.RequireBackupCapability(data, directory, checked(state.Length * 3));
                     evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(directory), Wire);
-                    return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence, waivers.ToPlan());
+                    // SPEC/11 §6.5: without a checkpoint, the live save keeps the backup of the file it replaces.
+                    return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence, waivers.ToPlan(),
+                        weakened ? RecoveryLevels.DiskBackup : null);
                 }
                 RequireRevision(AgentWritePlan.ClosedEdit);
                 var native = new WritePreflightRequest(request.Instance, [target], Path.GetDirectoryName(target)!,
@@ -215,7 +231,12 @@ internal static class AgentWritePreflight
                         throw Block(route, "The selected output or its directory changed during preflight.");
                     evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(outputIdentity), Wire);
                     evidence["outputTree"] = JsonSerializer.SerializeToNode(outputTree, Wire);
-                    return new(request, route, revision, true, "manual-checked-copy", null, destination, documentNode, evidence);
+                    // SPEC/11 §6.5: without a checkpoint the first save starts from an unverified copy, and the copy and the saved
+                    // file are compared by body count and solid only.
+                    return weakened
+                        ? new(request, route, revision, true, "manual-checked-copy", null, destination, documentNode, evidence, waivers.ToPlan(),
+                            RecoveryLevels.UnverifiedCopy, RecoveryLevels.VerificationReduced, ReducedFirstSaveComparisons)
+                        : new(request, route, revision, true, "manual-checked-copy", null, destination, documentNode, evidence, waivers.ToPlan());
                 }
                 if (!ClosedStepPlan.IsStepLeaf(leaf) || resolved is not null && string.IsNullOrEmpty(resolved.State.Path))
                     throw Block(AgentWritePlan.Export, "The supported export is a STEP leaf from an independent saved native part.");
@@ -434,23 +455,32 @@ internal static class AgentWritePreflight
     // The live target must be one visible, writable, independently owned part with no external references. On the STEP export
     // route (export not null), SPEC/11 §6.3 item 4 makes three of these waivable: a hidden target, a target an open assembly
     // references and (because the export then takes no checkpoint) external references. It returns whether the export goes
-    // down that relaxed path, from the loaded model. Elsewhere those refusals carry no relaxed path. reparseWaivers: the live
-    // save's waivers, whose route resolves a model path through a reparse point (SPEC/11 §6.7 item 2).
-    private static (bool Loaded, ReparseIdentity? Reparse) RequireStandaloneLive(ModelDoc2 model, string path, AttachedInstance instance,
-        WaiverCollector? export, WaiverCollector? reparseWaivers, CancellationToken cancel)
+    // down that relaxed path, from the loaded model. On the live edit route (liveEdit not null), SPEC/11 §6.4 makes a hidden
+    // target and a target visible open assemblies reference waivable: it returns the referencing assemblies the act rebuilds,
+    // and external references are left to the checkpoint's own rule (§6.5). Elsewhere those refusals carry no relaxed path.
+    // reparseWaivers: the live save's waivers, whose route resolves a model path through a reparse point (SPEC/11 §6.7 item 2).
+    private static (bool Loaded, ReparseIdentity? Reparse, AgentDocumentState[]? Referencing) RequireStandaloneLive(ModelDoc2 model,
+        string path, AttachedInstance instance, WaiverCollector? export, WaiverCollector? reparseWaivers, WaiverCollector? liveEdit,
+        CancellationToken cancel)
     {
         ReparseIdentity? reparse = null;
         var name = string.IsNullOrEmpty(path) ? model.GetTitle() : path;
         var loaded = false;
+        var hiddenEdit = false;
+        var relaxing = export ?? liveEdit;
         const string notStandalone = "The live target must be one visible, writable part.";
         if (model is not PartDoc)
             throw Block("live-part", notStandalone);
         if (!model.Visible)
         {
             if (export?.TryWaive(SafetyRules.ScopeLiveTargetHidden, [name],
-                    $"'{name}' is loaded hidden by an open assembly. It is exported from the loaded model by a copy, without becoming visible.") != true)
-                throw Relaxable(Block("live-part", notStandalone, SafetyRules.ScopeLiveTargetHidden), export);
-            loaded = true;
+                    $"'{name}' is loaded hidden by an open assembly. It is exported from the loaded model by a copy, without becoming visible.") == true)
+                loaded = true;
+            else if (liveEdit?.TryWaive(SafetyRules.ScopeLiveTargetHidden, [name],
+                    $"'{name}' is loaded hidden by an open assembly. The edit runs on the loaded model in place, without making it visible.") == true)
+                hiddenEdit = true;
+            else
+                throw Relaxable(Block("live-part", notStandalone, SafetyRules.ScopeLiveTargetHidden), relaxing);
         }
         if (model.IsOpenedReadOnly())
             throw Block("live-part", notStandalone, SafetyRules.ScopeLiveTargetReadOnly);
@@ -458,8 +488,9 @@ internal static class AgentWritePreflight
         try
         {
             // The loaded-model export takes no checkpoint, so the checkpoint's limit does not apply to it; the STEP scope probe
-            // reports the references instead (scope.step-external-references).
-            if (!loaded && extension.ListExternalFileReferencesCount() is var references and not 0)
+            // reports the references instead (scope.step-external-references). A live edit meets the same limit through the
+            // checkpoint's preconditions, where a waived rule weakens its recovery (SPEC/11 §6.5).
+            if (!loaded && liveEdit is null && extension.ListExternalFileReferencesCount() is var references and not 0)
             {
                 if (export?.TryWaive(SafetyRules.BackupCheckpointExternalReferences, [name],
                         $"'{name}' has {references} external references, which the live checkpoint cannot capture. It is exported from the loaded model without a checkpoint.") != true)
@@ -470,7 +501,11 @@ internal static class AgentWritePreflight
         }
         finally { ComObjects.Release(extension); }
         if (string.IsNullOrEmpty(path))
-            return (loaded, null);
+        {
+            if (hiddenEdit)
+                throw Block("live-part", "An untitled part loaded hidden by an assembly cannot be edited in place.");
+            return (loaded, null, null);
+        }
         if (reparseWaivers is not null)
             reparse = ReparsePaths.Resolve(path, "Live part", reparseWaivers);
         else if (!PathIdentity.Comparer.Equals(path, WritePreflight.ResolveDeclaredPath(path, "Live part")))
@@ -481,20 +516,32 @@ internal static class AgentWritePreflight
         var referencing = scope.State is DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded
             ? DocumentWritePreflight.DescribeReferencingDocuments([scope], current) : [];
         if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0)
-            return (loaded, reparse);
+            return (loaded, reparse, null);
         var observed = $"The part must be independently owned. Observed {scope.Display}.";
         if (scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
             throw Block("live-part", observed, SafetyRules.FloorForeignInstance);
-        // Only a part a visible document loads may be exported from its loaded model; an invisible document nothing visible
-        // references stays on the floor (SW File Manager's, DESIGN §12.1).
-        if (export is not null && loaded && scope.State is DocumentWritePreflight.State.Hidden or DocumentWritePreflight.State.Unknown)
-            throw Block("live-part", $"{observed} Only a part an open document loads can be exported from its loaded model.",
+        // Only a part a visible document loads may be exported from its loaded model or edited in place; an invisible document
+        // nothing visible references stays on the floor (SW File Manager's, DESIGN §12.1).
+        if ((export is not null && loaded || hiddenEdit) && scope.State is DocumentWritePreflight.State.Hidden or DocumentWritePreflight.State.Unknown)
+            throw Block("live-part", $"{observed} Only a part an open document loads can be {(hiddenEdit ? "edited in place" : "exported from its loaded model")}.",
                 scope.State == DocumentWritePreflight.State.Hidden ? SafetyRules.FloorForeignHiddenDocument : null);
         var holders = referencing.Length != 0 ? string.Join(", ", referencing) : scope.Detail ?? "an open document";
         if (export?.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name],
                 $"'{name}' is referenced by {holders}{(ownership.Problems.Length == 0 ? "" : $" ({string.Join(" ", ownership.Problems)})")}. The export reads the loaded model and leaves its holders unchanged.") == true)
-            return (true, reparse);
-        throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), export);
+            return (true, reparse, null);
+        // A live edit needs every holder known: it rebuilds each one. Another SolidWorks session that cannot be inspected might
+        // hold the part too, which stays a refusal without a relaxed path.
+        if (liveEdit is not null && ownership.Problems.Length == 0 && LoadedPartEdit.Holders(path, current) is { Length: > 0 } parents)
+        {
+            var assemblies = LoadedPartEdit.Resolve((ISldWorks)instance.App, parents);
+            if (liveEdit.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. parents],
+                    $"'{name}' is referenced by {holders}. The edit runs on the loaded model in place; each referencing assembly is rebuilt once " +
+                    "and reported as dirtied, and its structure and health are compared before and after."))
+                return (false, reparse, assemblies);
+        }
+        if (hiddenEdit)
+            throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), liveEdit);
+        throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), relaxing);
     }
 
     // A refusal whose relaxed path exists only on the export route: on another route it says it has none.
@@ -502,23 +549,58 @@ internal static class AgentWritePreflight
         export is null ? SafetyRules.MarkNoRelaxedPath(refusal) : refusal;
 
     // The live checkpoint's preconditions. On the export route, external references the checkpoint cannot capture send the export
-    // down the loaded-model path when waived (SPEC/11 §6.3 item 4); elsewhere they refuse without a relaxed path.
-    private static void RequireCheckpointPart(AgentDocument resolved, WaiverCollector? export, ref bool loadedExport)
+    // down the loaded-model path when waived (SPEC/11 §6.3 item 4). On the live edit, live save and first save routes (backup not
+    // null), a waived precondition leaves the route a weaker recovery (SPEC/11 §6.5): it returns true. Elsewhere they refuse
+    // without a relaxed path.
+    private static bool RequireCheckpointPart(AgentDocument resolved, WaiverCollector? export, WaiverCollector? backup, ref bool loadedExport)
     {
         try
         {
             AgentDocuments.RequireCheckpointPart(resolved.Model, resolved.State);
+            return false;
         }
-        catch (IOException error) when (SafetyRules.RuleOf(error) == SafetyRules.BackupCheckpointExternalReferences)
+        catch (IOException error) when (SafetyRules.RuleOf(error) is SafetyRules.BackupCheckpointExternalReferences or
+            SafetyRules.BackupCheckpointPreconditions)
         {
-            if (export?.TryWaive(error, resolved.State.Path.Length != 0 ? resolved.State.Path : resolved.State.Title) == true)
+            var target = resolved.State.Path.Length != 0 ? resolved.State.Path : resolved.State.Title;
+            var external = SafetyRules.RuleOf(error) == SafetyRules.BackupCheckpointExternalReferences;
+            if (external && export?.TryWaive(error, target) == true)
             {
                 loadedExport = true;
-                return;
+                return false;
             }
-            if (export is null)
+            if (backup?.TryWaive(SafetyRules.RuleOf(error)!, [target], error.Message + " " + WeakerBackupNote) == true)
+                return true;
+            if (backup is null && (export is null || !external))
                 SafetyRules.MarkNoRelaxedPath(error);
             throw;
         }
     }
+
+    // SPEC/11 §2.3 item 3, §6.5: the checkpoint's structural read, without saving a copy, so geometry the comparison cannot verify is
+    // found before approval and becomes a preflight waiver. It runs only where the backup class is waivable: in Guarded the
+    // checkpoint itself still refuses it in the act, as before. Returns whether the route is weakened.
+    private static bool ProbeCheckpointContent(AgentDocument resolved, WaiverCollector backup, CancellationToken cancel)
+    {
+        if (!backup.Allows(SafetyRules.BackupCheckpointUnverifiableGeometry) || resolved.State.Configuration is not { } configuration)
+            return false;
+        try
+        {
+            _ = AgentDocuments.ReadCaptureContent(resolved.Model, configuration, cancel);
+            return false;
+        }
+        catch (IOException unverifiable) when (SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry)
+        {
+            var target = resolved.State.Path.Length != 0 ? resolved.State.Path : resolved.State.Title;
+            return backup.TryWaive(SafetyRules.BackupCheckpointUnverifiableGeometry, [target], unverifiable.Message + " " + WeakerBackupNote);
+        }
+    }
+
+    private const string WeakerBackupNote = "The change keeps a weaker recovery instead of a verified checkpoint, and the result names it.";
+
+    /// <summary>The comparisons a first save with an unverified copy leaves out (SPEC/11 §6.5); the body count and solid still compare.</summary>
+    internal static readonly string[] ReducedFirstSaveComparisons = ["featureSketchAndBodyEvidenceMatched", "copySketchContent", "savedSketchContent"];
+
+    /// <summary>The plan evidence of a live edit of a part referenced by open assemblies (SPEC/11 §6.4).</summary>
+    internal const string LoadedPartEvidence = "loadedPart";
 }

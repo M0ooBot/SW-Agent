@@ -144,11 +144,12 @@ internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[]
     /// <param name="consent"><see cref="ConsentUser"/>, <see cref="ConsentNotRequired"/>, <see cref="ConsentModeSkipped"/> or <see cref="ConsentAllowance"/>.</param>
     /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
     /// <returns>The policy.</returns>
-    public ChangePolicy Bound(string consent, string? recoveryGuarantee) => this with
+    /// <param name="verificationLevel">The plan's declared verification level (SPEC/11 §6.5), or null for full.</param>
+    public ChangePolicy Bound(string consent, string? recoveryGuarantee, string? verificationLevel = null) => this with
     {
         Consent = Consent ?? consent,
         RecoveryLevel = RecoveryLevel ?? recoveryGuarantee,
-        VerificationLevel = VerificationLevel ?? VerificationFull,
+        VerificationLevel = VerificationLevel ?? verificationLevel ?? VerificationFull,
     };
 
     public JsonObject ToJson() => (JsonObject)JsonSerializer.SerializeToNode(this, JsonSerializerOptions.Web)!;
@@ -390,7 +391,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 // The plan is bound for backup here: confirmed in the tray when the change waited in confirming.
                 Policy = next == ChangeStage.Backup
                     ? current.Policy?.Bound(consent ?? (expected == ChangeStage.Confirming ? ChangePolicy.ConsentUser : ChangePolicy.ConsentNotRequired),
-                        RecoveryGuarantee(approval ?? current.Approval))
+                        PlanText(approval ?? current.Approval, "recoveryLevel") ?? PlanText(approval ?? current.Approval, "recoveryGuarantee"),
+                        PlanText(approval ?? current.Approval, "verificationLevel"))
                     : current.Policy,
                 Approval = approval?.Clone() ?? current.Approval,
                 // Binding the exact plan replaces the provisional route disclosure. A qualified
@@ -557,10 +559,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         catch (DirectoryNotFoundException) { return []; }
     }
 
-    // The bound plan's own recovery guarantee (agent-v1 plans carry plan.recoveryGuarantee); null for a plan without one.
-    private static string? RecoveryGuarantee(JsonElement? approval) =>
+    // A bound plan's text field: its recovery level (SPEC/11 §6.5), recovery guarantee or verification level.
+    private static string? PlanText(JsonElement? approval, string name) =>
         approval is { ValueKind: JsonValueKind.Object } bound && bound.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
-        plan.TryGetProperty("recoveryGuarantee", out var guarantee) && guarantee.ValueKind == JsonValueKind.String ? guarantee.GetString() : null;
+        plan.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private ChangeRecord RequireStage(string id, ChangeStage expected)
     {

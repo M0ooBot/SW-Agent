@@ -33,17 +33,44 @@ public sealed record AgentDocumentCheckpoint(string CheckpointId, AgentDocumentS
     string RecoveryGuarantee, string CopyPath, string Sha256, string LiveContentSha256, WriteFileState? SourceDisk,
     IReadOnlyList<string> VerifiedChecks, IReadOnlyList<string> ObservationGaps);
 
+/// <summary>
+/// A native copy of a live document saved without a comparison (SPEC/11 §6.5 <c>unverified-copy</c>): it holds the unsaved state
+/// for manual recovery, but nothing showed that it matches the live model.
+/// </summary>
+/// <param name="DocumentRef">The copied document.</param>
+/// <param name="CopyPath">The copy, under the change's backup folder.</param>
+/// <param name="Sha256">The copy's bytes.</param>
+/// <param name="Length">The copy's length.</param>
+public sealed record AgentUnverifiedCopy(string DocumentRef, string CopyPath, string Sha256, long Length)
+{
+    /// <summary>The folder of a change's backup that holds its unverified copies.</summary>
+    public const string Folder = "live-copy";
+
+    /// <summary>The record written beside each copy, which the bridge reads back.</summary>
+    public const string RecordSuffix = ".json";
+}
+
 /// <summary>Evidence of a live document created by a particular change.</summary>
 public sealed record AgentDocumentArtifact(string ArtifactRef, string ChangeId, AgentDocumentState Document);
 
 /// <summary>Explicit cleanup scope.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record AgentCleanupRequest(InstanceRef Instance, string PriorChangeId, string[] ArtifactRefs,
+public sealed record AgentCleanupRequest(InstanceRef Instance,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorChangeId, string[] ArtifactRefs,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAssemblyLifetimeProof? AssemblyLifetime = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? Inherited = null)
 {
     // Waivable (SPEC/11 §5.2 item 2): the rule classes the change's frozen mode lets the worker waive; null in Guarded. It is
     // part of the cleanup plan hash through the plan's request.
+    // PriorChangeId (SPEC/11 §6.6 item 4): null when the artifacts come from several changes, each of which the bridge checked is
+    // owned by the requesting session; the worker then accepts each artifact under its own change.
+    // Inherited (SPEC/11 §6.6 item 2): artifacts an earlier worker generation recorded for this SolidWorks process, which a
+    // recycled worker has no witness for. The worker adopts each by its untitled title and type, with no change notices, so a
+    // dirty one is closed only after the user confirms (floor-ask.discard-unsaved). Only a request that may waive proof carries them.
+
+    /// <summary>The most artifacts one cleanup handles.</summary>
+    public const int MaxArtifacts = 32;
     /// <summary>Serializes the request for the worker.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.AgentCleanupRequest);
 
@@ -68,13 +95,20 @@ public sealed record AgentCleanupRequest(InstanceRef Instance, string PriorChang
 
     internal void Validate()
     {
-        if (Instance is not { Pid: > 0, Start: var started } || started == default || !IsChangeId(PriorChangeId) ||
+        if (Instance is not { Pid: > 0, Start: var started } || started == default ||
+            PriorChangeId is not null && !IsChangeId(PriorChangeId) || PriorChangeId is null && AssemblyLifetime is not null ||
             !ValidArtifactRefs(ArtifactRefs) || AssemblyLifetime is { } proof &&
             (string.IsNullOrWhiteSpace(proof.WorkerGeneration) || !Path.IsPathFullyQualified(proof.AssemblyPath) ||
              proof.LockIdentity is null or { Volume: 0, Low: 0, High: 0 }))
-            throw new ArgumentException("Cleanup requires a previous change ID and one or more distinct owned artifact references.");
+            throw new ArgumentException("Cleanup requires one or more distinct owned artifact references, and a valid previous change ID when one is named.");
         if (!Safety.SafetyWaivers.IsValidSet(Waivable))
             throw new ArgumentException("Invalid waivable rule classes.");
+        if (Inherited is not null && (Waivable is null || Inherited.Length is 0 or > MaxArtifacts ||
+            Inherited.Any(artifact => artifact?.Document is not { Path.Length: 0, Type: 1 or 2 } document ||
+                string.IsNullOrWhiteSpace(document.Title) || !ArtifactRefs.Contains(artifact.ArtifactRef, StringComparer.Ordinal) ||
+                !IsChangeId(artifact.ChangeId) || PriorChangeId is not null && artifact.ChangeId != PriorChangeId) ||
+            Inherited.Select(artifact => artifact.ArtifactRef).Distinct(StringComparer.Ordinal).Count() != Inherited.Length))
+            throw new ArgumentException("Inherited cleanup artifacts must be distinct requested untitled documents of a change, carried only where proof may be waived.");
     }
 }
 
@@ -86,8 +120,51 @@ public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocument
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? AdditionalArtifacts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentCleanupRetention[]? RetainedArtifacts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonObject? AssemblyEditEvidence = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CaptureMilliseconds = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CaptureMilliseconds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Safety.SafetyWaiver[]? Waivers = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentCleanupDisposition[]? Dispositions = null)
 {
+    // Waivers and Dispositions (SPEC/11 §6.6): null when every approved artifact has its originating proof, as in Guarded. With
+    // proof.cleanup-unproven waived, Dispositions has one row per approved artifact, in close order: whether it gets a checked copy
+    // or only an unverified one, and the reasons the user is asked before it is closed (floor-ask.discard-unsaved).
+
+    /// <summary>Whether the plan's waivers and dispositions are well formed and allowed by its request.</summary>
+    /// <returns>Whether they are.</returns>
+    public bool HasValidWaivers()
+    {
+        if (Waivers is null)
+            return Dispositions is null || Dispositions.All(row => row?.Copy == AgentCleanupDisposition.Checked) && DispositionsCover();
+        return Waivers.Length is > 0 and <= Safety.SafetyWaiver.MaxCount &&
+            Waivers.All(waiver => waiver is not null && waiver.IsValid() && Safety.SafetyWaivers.Allows(Request.Waivable, waiver.RuleId)) &&
+            Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal).Count() == Waivers.Length &&
+            (Dispositions is null || DispositionsCover());
+
+        bool DispositionsCover() => Dispositions!.Length == OrderedArtifacts().Count() &&
+            Dispositions.Zip(OrderedArtifacts()).All(pair => pair.First is { } row && row.ArtifactRef == pair.Second.ArtifactRef &&
+                row.Copy is AgentCleanupDisposition.Checked or AgentCleanupDisposition.Unverified or AgentCleanupDisposition.NoCopy &&
+                (row.Copy != AgentCleanupDisposition.NoCopy || row.DiscardReasons is { Length: > 0 }) &&
+                (row.DiscardReasons is null || row.DiscardReasons.Length is > 0 and <= 4 && row.DiscardReasons.All(reason => reason is { Length: > 0 and <= 512 })));
+    }
+
+    /// <summary>The artifacts the user must confirm closing without saving (floor-ask.discard-unsaved), in close order.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<AgentCleanupDisposition> DiscardRisks => [.. (Dispositions ?? []).Where(row => row.DiscardReasons is { Length: > 0 })];
+
+    /// <summary>The disposition of an approved artifact: its copy and any floor-ask reasons; a checked copy without one.</summary>
+    /// <param name="artifactRef">The artifact.</param>
+    /// <returns>The disposition.</returns>
+    public AgentCleanupDisposition DispositionOf(string artifactRef) =>
+        Dispositions?.SingleOrDefault(row => row.ArtifactRef == artifactRef) ?? new(artifactRef, AgentCleanupDisposition.Checked);
+
+    /// <summary>The recovery level of the whole cleanup when proof was waived: the weakest copy any artifact gets (SPEC/11 §6.5).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryLevel => Dispositions is null ? null : OrderedArtifacts().Select(artifact => DispositionOf(artifact.ArtifactRef).Copy switch
+    {
+        AgentCleanupDisposition.Unverified => Safety.RecoveryLevels.UnverifiedCopy,
+        AgentCleanupDisposition.NoCopy => Safety.RecoveryLevels.None,
+        _ => Safety.RecoveryLevels.VerifiedCheckpoint,
+    }).Aggregate(Safety.RecoveryLevels.VerifiedCheckpoint, Safety.RecoveryLevels.Weaker);
+
     /// <summary>The concrete SolidWorks instance to which approval applies.</summary>
     public InstanceRef Instance => Request.Instance;
     /// <summary>The worker route being approved.</summary>
@@ -106,7 +183,8 @@ public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocument
                 Artifact.ChangeId == Request.PriorChangeId && Artifact.Document is { Type: 2, Visible: true };
         var candidates = OrderedArtifacts().ToArray();
         return candidates.All(item => item?.Document is { Path.Length: 0, Visible: true, Type: 1 or 2 } state &&
-                   !string.IsNullOrWhiteSpace(state.Title) && item.ChangeId == Request.PriorChangeId) &&
+                   !string.IsNullOrWhiteSpace(state.Title) && AgentCleanupRequest.IsChangeId(item.ChangeId) &&
+                   (Request.PriorChangeId is null || item.ChangeId == Request.PriorChangeId)) &&
                candidates.Select(item => item.Document.DocumentRef).Distinct(StringComparer.Ordinal).Count() == candidates.Length &&
                candidates.Select(item => item.Document.Type).SequenceEqual(candidates.Select(item => item.Document.Type).OrderDescending()) &&
                (RetainedArtifacts ?? []).All(item => item is not null && !string.IsNullOrWhiteSpace(item.Reason)) &&
@@ -120,6 +198,26 @@ public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocument
     /// <summary>Cleanup retains a checked native copy for manual recovery.</summary>
     [SuppressMessage("Performance", "CA1822", Justification = "This is part of the serialized approval plan.")]
     public string RecoveryGuarantee => "manual-recovery-from-checked-copy";
+}
+
+/// <summary>
+/// How cleanup handles one approved artifact whose proof was waived (SPEC/11 §6.6): the copy it takes before closing, and the
+/// reasons the user is asked first, if any.
+/// </summary>
+/// <param name="ArtifactRef">The artifact.</param>
+/// <param name="Copy"><see cref="Checked"/>, <see cref="Unverified"/> or <see cref="NoCopy"/>.</param>
+/// <param name="DiscardReasons">Why closing it could discard work SW-Agent cannot attribute to itself; null when nothing is asked.</param>
+public sealed record AgentCleanupDisposition(string ArtifactRef, string Copy,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? DiscardReasons = null)
+{
+    /// <summary>A checkpoint copy compared against the originating proof, as today.</summary>
+    public const string Checked = "checked";
+
+    /// <summary>A native copy saved without a comparison.</summary>
+    public const string Unverified = "unverified";
+
+    /// <summary>An earlier attempt could not save any copy; the user confirms closing without one.</summary>
+    public const string NoCopy = "none";
 }
 
 /// <summary>A requested artifact excluded from close with its reason.</summary>
@@ -148,7 +246,8 @@ public sealed record AgentCleanupActRequest(string ChangeId, string OwnerSession
             throw new ArgumentException("The cleanup approval is missing or does not match the scope.");
         request.Plan.Request.Validate();
         if (request.ChangeId == request.Plan.Request.PriorChangeId ||
-            !request.Plan.CoversRequest())
+            request.Plan.OrderedArtifacts().Any(artifact => artifact.ChangeId == request.ChangeId) ||
+            !request.Plan.CoversRequest() || !request.Plan.HasValidWaivers())
             throw new ArgumentException("The cleanup approval must bind a new durable change to the requested artifact and originating change.");
         return request;
     }

@@ -71,6 +71,8 @@ internal sealed partial class WriteAdmission
         // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
         if (!plan.HasValidWaivers())
             throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
+        if (!plan.HasValidRecovery())
+            throw Refused("The worker planned a recovery level its route and waivers do not allow.", SafetyRules.PlumbingPlanBinding);
         var mode = changes.Find(running.Id)?.FrozenMode ?? SafetyMode.Guarded;
         if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
             throw new AskWaiverException(waived);
@@ -80,7 +82,7 @@ internal sealed partial class WriteAdmission
         {
             AgentWritePlan.ClosedEdit => request.Effect == "modifies-models" && plan.RequiresApproval && recovery is not null,
             AgentWritePlan.LiveEdit => request.Effect == "edits-open-document" && plan.Document is not null &&
-                plan.RecoveryGuarantee == "manual-checked-copy" && plan.RequiresApproval == discardRisk,
+                plan.RecoveryGuarantee == "manual-checked-copy" && plan.RequiresApproval == discardRisk && IsLoadedPartPlan(plan),
             AgentWritePlan.LiveAssemblyEdit => request.NewDocument is null && request.Effect == "edits-open-document" &&
                 ParseEvidence<AgentDocumentState>(plan.Document) is { Type: 2, Visible: true } &&
                 plan.Destination is null && plan.RecoveryGuarantee == "manual-assembly-copy" &&
@@ -168,7 +170,18 @@ internal sealed partial class WriteAdmission
         }
         var recoverySummary = recovery is not null ? "Verified backup restore is available." :
             plan.Route == AgentWritePlan.LiveAssemblyEdit ? "The checked assembly-only copy keeps original reference paths." :
-            "The checked live copy is available for manual recovery.";
+            plan.RecoveryLevel switch
+            {
+                RecoveryLevels.UnverifiedCopy => "An unverified copy of the live document is kept for manual recovery; it is not compared to the live model.",
+                RecoveryLevels.DiskBackup => "Only the saved file is backed up; unsaved live changes are not.",
+                RecoveryLevels.None => "Nothing can be captured for recovery.",
+                _ => "The checked live copy is available for manual recovery.",
+            };
+        if (plan.VerificationReduced)
+            recoverySummary += " Verification is reduced: " + string.Join(", ", plan.SkippedComparisons!) + " are not compared.";
+        if (plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } holders)
+            recoverySummary += " The referencing assemblies are rebuilt once and turn dirty: " +
+                string.Join(", ", holders.OfType<JsonObject>().Select(parent => ReceiptText(parent, "path") is { Length: > 0 } held ? held : ReceiptText(parent, "title"))) + ".";
         if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
@@ -417,6 +430,18 @@ internal sealed partial class WriteAdmission
         UnrestrictedSubmission unrestricted => unrestricted.Binding,
         _ => null,
     };
+
+    // SPEC/11 §6.4: a live edit of a hidden part, or of a part with referencing assemblies, must carry the waiver that allows it.
+    private static bool IsLoadedPartPlan(AgentWritePlan plan)
+    {
+        var hidden = !Flag(plan.Document, "visible");
+        var referenced = plan.Evidence["loadedPart"] is not null;
+        return (!hidden || plan.Waives(SafetyRules.ScopeLiveTargetHidden)) &&
+            (!referenced || plan.Waives(SafetyRules.ProofLiveTargetReferenced) &&
+                plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } parents &&
+                parents.All(parent => ParseEvidence<AgentDocumentState>(parent) is { Type: 2, Visible: true })) &&
+            (!hidden || referenced);
+    }
 
     // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
     private static bool IsExportBatch(AgentWritePlan plan) =>
@@ -671,18 +696,35 @@ internal sealed partial class WriteAdmission
         if (plan.Route is not (AgentWritePlan.LiveEdit or AgentWritePlan.LiveSave or AgentWritePlan.FirstSave))
             return true;
         var root = Path.Combine(backupsDirectory, id);
+        // SPEC/11 §6.5 item 2: one receipt shape per recovery level, and only the level the plan declared.
+        var level = plan.EffectiveRecoveryLevel;
+        var verified = level == RecoveryLevels.VerifiedCheckpoint;
+        var checkpoint = receipt["checkpoint"] as JsonObject;
         if (receipt["truncated"] is not null || ReceiptText(receipt, "route") != plan.Route ||
             ParseEvidence<AgentDocumentState>(plan.Document) is not { } prior ||
-            ParseEvidence<AgentDocumentState>(receipt["document"]) is not { Visible: true, Type: 1 } current ||
+            ParseEvidence<AgentDocumentState>(receipt["document"]) is not { Type: 1 } current ||
+            current.Visible != prior.Visible || !current.Visible && plan.Route != AgentWritePlan.LiveEdit ||
             current.DocumentRef != prior.DocumentRef || current.Configuration != prior.Configuration ||
-            receipt["checkpoint"] is not JsonObject checkpoint ||
-            ParseEvidence<AgentDocumentState>(checkpoint["document"]) != prior ||
-            ReceiptText(receipt, "checkpointId") != ReceiptText(checkpoint, "checkpointId") ||
-            !MatchesCheckpoint(checkpoint, prior.DocumentRef, root) ||
             receipt["verification"] is not JsonObject checks || !Flag(checks, "bystandersPreserved"))
             return false;
+        var recoveryMatches = level switch
+        {
+            RecoveryLevels.VerifiedCheckpoint => checkpoint is not null && receipt["unverifiedCopy"] is null &&
+                ParseEvidence<AgentDocumentState>(checkpoint["document"]) == prior &&
+                ReceiptText(receipt, "checkpointId") == ReceiptText(checkpoint, "checkpointId") &&
+                MatchesCheckpoint(checkpoint, prior.DocumentRef, root),
+            RecoveryLevels.UnverifiedCopy => checkpoint is null && receipt["checkpointId"] is null &&
+                MatchesUnverifiedCopy(receipt["unverifiedCopy"], prior.DocumentRef, root),
+            RecoveryLevels.DiskBackup or RecoveryLevels.None => checkpoint is null && receipt["checkpointId"] is null &&
+                receipt["unverifiedCopy"] is null,
+            _ => false,
+        };
+        if (!recoveryMatches)
+            return false;
         if (plan.Route == AgentWritePlan.LiveEdit)
-            return PathIdentity.Comparer.Equals(current.Path, prior.Path) && Flag(checks, "savedFilesPreserved");
+            return PathIdentity.Comparer.Equals(current.Path, prior.Path) && Flag(checks, "savedFilesPreserved") &&
+                (level != RecoveryLevels.DiskBackup || IsUnder(ReceiptText(receipt, "diskBackup"), root)) &&
+                MatchesLoadedPartReceipt(plan, receipt, checks);
 
         var firstSave = plan.Route == AgentWritePlan.FirstSave;
         var witness = ReadEvidence(Path.Combine(root, firstSave ? "agent-first-save-observed.json" : "agent-live-save-observed.json"));
@@ -696,8 +738,8 @@ internal sealed partial class WriteAdmission
             !PathIdentity.Comparer.Equals(ReceiptText(receipt, "nativePath"), plan.Destination) ||
             !PathIdentity.Comparer.Equals(ReceiptText(witness, "nativePath"), plan.Destination) ||
             ReceiptText(witness, "previousDocumentRef") != prior.DocumentRef ||
-            ReceiptText(witness, "checkpointId") != ReceiptText(checkpoint, "checkpointId") ||
-            !PathIdentity.Comparer.Equals(ReceiptText(witness, "checkpointCopy"), ReceiptText(checkpoint, "copyPath")) ||
+            ReceiptText(witness, "checkpointId") != (verified ? ReceiptText(checkpoint!, "checkpointId") : null) ||
+            !PathIdentity.Comparer.Equals(ReceiptText(witness, "checkpointCopy"), verified ? ReceiptText(checkpoint!, "copyPath") : null) ||
             saved is not { Length: > 0 } || !IsSha256(saved.Sha256) || ReceiptText(receipt, "nativeSha256") != saved.Sha256 ||
             string.IsNullOrWhiteSpace(savedCopy) || !ClosedStepPlan.IsPartLeaf(Path.GetFileName(savedCopy)) ||
             !PathIdentity.Comparer.Equals(Path.GetDirectoryName(savedCopy), root) || !Flag(checks, "nativeStageIndependentlyReopened"))
@@ -707,15 +749,44 @@ internal sealed partial class WriteAdmission
             var priorFiles = ParseEvidence<WriteOutputEntry[]>(plan.Evidence["outputTree"]);
             var replacing = priorFiles?.Any(entry => PathIdentity.Comparer.Equals(entry.RelativePath, Path.GetFileName(plan.Destination))) == true;
             var replacedArchive = ReceiptText(receipt, "previousDestinationBackup");
+            // Reduced verification (SPEC/11 §6.5): the body count and solid compared, and the receipt names what was skipped.
+            var contentChecks = plan.VerificationReduced
+                ? Flag(checks, "bodyCountAndSolidMatched") && checks["featureSketchAndBodyEvidenceMatched"] is null &&
+                    ParseEvidence<string[]>(checks["skippedComparisons"]) is { } skipped && skipped.SequenceEqual(plan.SkippedComparisons!)
+                : Flag(checks, "featureSketchAndBodyEvidenceMatched");
             return prior.Path.Length == 0 && ReceiptText(receipt, "previousDocumentRef") == prior.DocumentRef &&
-                ReceiptText(receipt, "documentRef") == current.DocumentRef && Flag(checks, "stateRemapVerified") &&
-                Flag(checks, "featureSketchAndBodyEvidenceMatched") &&
+                ReceiptText(receipt, "documentRef") == current.DocumentRef && Flag(checks, "stateRemapVerified") && contentChecks &&
                 (replacing ? PathIdentity.Comparer.Equals(Path.GetDirectoryName(replacedArchive), root) : replacedArchive is null);
         }
         var diskBackup = ReceiptText(receipt, "diskBackup");
         return ParseEvidence<WriteFileState>(plan.Evidence["disk"]) is { } original && original.Identity == saved.Identity &&
             PathIdentity.Comparer.Equals(Path.GetDirectoryName(diskBackup), root);
     }
+
+    // SPEC/11 §6.4 item 3: a part edited in place reports the referencing assemblies it rebuilt and the ones that turned dirty, all of
+    // them assemblies the plan named, and that the health check passed. A plan without referencing assemblies reports neither.
+    private static bool MatchesLoadedPartReceipt(AgentWritePlan plan, JsonObject receipt, JsonObject checks)
+    {
+        if (plan.Evidence["loadedPart"]?["parents"] is not JsonArray parents)
+            return receipt["dirtiedReferencing"] is null && receipt["referencingRebuilt"] is null;
+        var named = parents.OfType<JsonObject>().Select(parent => ParseEvidence<AgentDocumentState>(parent))
+            .Select(parent => parent is null ? null : parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title).ToArray();
+        return named.Length != 0 && named.All(name => name is not null) && Flag(checks, "healthPreserved") &&
+            ParseEvidence<string[]>(receipt["referencingRebuilt"]) is { } rebuilt && rebuilt.SequenceEqual(named!, PathIdentity.Comparer) &&
+            ParseEvidence<string[]>(receipt["dirtiedReferencing"]) is { } dirtied && dirtied.All(item => named.Contains(item, PathIdentity.Comparer));
+    }
+
+    // SPEC/11 §6.5: an unverified copy of the target lies in the change's backup folder with its record beside it, and both agree.
+    private static bool MatchesUnverifiedCopy(JsonNode? node, string documentRef, string root)
+    {
+        if (ParseEvidence<AgentUnverifiedCopy>(node) is not { } copy || copy.DocumentRef != documentRef || !IsSha256(copy.Sha256) ||
+            copy.Length <= 0 || !PathIdentity.Comparer.Equals(Path.GetDirectoryName(copy.CopyPath), Path.Combine(root, AgentUnverifiedCopy.Folder)))
+            return false;
+        return ParseEvidence<AgentUnverifiedCopy>(ReadEvidence(copy.CopyPath + AgentUnverifiedCopy.RecordSuffix)) == copy;
+    }
+
+    private static bool IsUnder(string? path, string root) =>
+        !string.IsNullOrWhiteSpace(path) && PathIdentity.Comparer.Equals(Path.GetDirectoryName(path), root);
 
     private bool MatchesCleanupReceipt(AgentCleanupPlan plan, string changeId, JsonObject receipt)
     {
