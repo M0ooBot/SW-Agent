@@ -89,6 +89,7 @@ public sealed class SafetyModeDesktopTests
                 tray.OpenAgentSetup(firstRun: true);
                 Pump(TimeSpan.FromSeconds(2));
                 Capture("setup-window", () => FindWindow(null, "SW-Agent setup (" + Instance + ")"), chrome: true);
+                PostMessage(FindWindow(null, "SW-Agent setup (" + Instance + ")"), 0x0010, 0, 0); // WM_CLOSE
 
                 // A change over an unreadable settings.json: refused, reported, the mode unchanged.
                 Pump(TimeSpan.FromSeconds(6));
@@ -348,6 +349,10 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
 
     [DllImport("user32.dll")]
     private static extern nint GetAncestor(nint window, uint flags);

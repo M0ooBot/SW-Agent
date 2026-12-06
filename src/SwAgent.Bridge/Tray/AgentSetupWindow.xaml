@@ -6,10 +6,11 @@
     <Grid Margin="24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <!-- The targets take the room they need, up to a cap past which they scroll; the results box takes the rest. -->
+            <RowDefinition Height="Auto" MaxHeight="240" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition Height="*" MinHeight="60" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Button x:Name="DiscoverAgain" Content="Check _again" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top"
