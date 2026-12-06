@@ -271,6 +271,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 }
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
+                if (args.Has(ReadVerifications.Field) && args.String("effects") != "read-only")
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                        "verification applies to read-only snippets only. Omit it for a write."));
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
                 string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
                 if (negotiation.Length > 0)
@@ -304,9 +307,6 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(ToolResult.Failure(ErrorCode.InvalidArgument,
                         "Legacy snippets accept activeConfiguration restore. Use an advertised agent-v1 write to require a named configuration."));
                 var payload = args.ToPayload("timeoutMinutes");
-                if (args.Has(ReadVerifications.Field) && args.String("effects") != "read-only")
-                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
-                        "verification applies to read-only snippets only. Omit it for a write."));
                 if (args.String("effects") is "edits-open-document" or "writes-new-files" or "modifies-models")
                 {
                     WritePreflightRequest? scope = null;
