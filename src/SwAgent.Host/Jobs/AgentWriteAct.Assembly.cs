@@ -24,7 +24,7 @@ internal sealed partial class AgentWriteAct
         using var ui = new UiDocumentScope();
         var model = live.Model;
         var target = ui.Identify(model);
-        var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
         var baseline = AgentAssemblySnapshot.Read(model, cancel);
@@ -50,7 +50,7 @@ internal sealed partial class AgentWriteAct
         var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
             RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
-        ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel);
+        ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
         VerifyDisk();
         _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
         _result["checkpointId"] = checkpoint.CheckpointId;
@@ -85,7 +85,7 @@ internal sealed partial class AgentWriteAct
                 if (part.Model.Visible || ui.Active(_app) != target || !inventory.ToHashSet().SetEquals(ui.Inventory(_app)))
                     throw new IOException($"SolidWorks did not keep the exact worker-opened input '{input.Path}' loaded.");
             }
-            openedState = ClosedStepAct.CaptureSession(_app, ui, cancel);
+            openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
             CaptureProtectedPartContent();
             Exception? bodyFailure = null;
 #pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.
@@ -329,7 +329,7 @@ internal sealed partial class AgentWriteAct
             }
             if (beforeSession.Active is { } active)
                 Activate(active);
-            var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
+            var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
             var admitted = new HashSet<Guid>();
             foreach (var change in difference.ChangedComponents)

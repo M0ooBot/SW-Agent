@@ -62,7 +62,7 @@ internal static class ClosedStepAct
             ExistingState(plan.ExistingOutput), tree);
 
         using var ui = new UiDocumentScope();
-        var before = CaptureSession(app, ui, cancel);
+        var before = CaptureSession(app, ui, cancel, journal: journal);
         if (plan.ImportsPart)
             ClosedNeutralImport.RequireEmpty(app);
         RequireOriginal(snapshot, cancel);
@@ -237,7 +237,7 @@ internal static class ClosedStepAct
 
         void RequireSessionPreserved(CancellationToken token)
         {
-            RequireSession(app, ui, before, token);
+            RequireSession(app, ui, before, token, journal);
             live?.RequireUnchanged(app, token);
         }
     }
@@ -381,12 +381,14 @@ internal static class ClosedStepAct
     }
 
     internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
-        SessionState? expected = null, StageTiming? timing = null,
+        SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null,
         [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
         var started = Stopwatch.GetTimestamp();
         double modelMs = 0, selectionMs = 0;
         var outcome = "failed";
+        // Every read below is the same with the flag set; only the cost of each call changes (#60).
+        using var reads = ReadBatchScope.Enter(new SldWorksSettings(app), journal);
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
@@ -415,6 +417,7 @@ internal static class ClosedStepAct
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
+            reads?.Complete();
             outcome = expected is null ? "captured" : "compared";
             return new(active, models);
         }
@@ -429,13 +432,14 @@ internal static class ClosedStepAct
                 ["outcome"] = outcome,
                 ["readModelMs"] = Math.Round(modelMs, 1),
                 ["readSelectionMs"] = Math.Round(selectionMs, 1),
+                ["readBatch"] = reads is not null,
             });
         }
     }
 
     internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel,
-        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
-        _ = CaptureSession(app, ui, cancel, expected, callerFile: callerFile, callerLine: callerLine);
+        WorkerJournal? journal = null, [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
+        _ = CaptureSession(app, ui, cancel, expected, journal: journal, callerFile: callerFile, callerLine: callerLine);
 
     private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
         ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, OutputDirectory work, WorkerJournal journal,

@@ -121,7 +121,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
-        var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
         var assemblyInputs = createAssembly ? AgentAssemblyCreate.Inputs(_plan) : [];
@@ -164,7 +164,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentDocuments.ValidateCheckpoint(_app, checkpoint, Reparse?.Final);
         }
         Recheck();
-        ClosedStepAct.RequireSession(_app, ui, session, cancel);
+        ClosedStepAct.RequireSession(_app, ui, session, cancel, journal);
         RequireDiskUnchanged();
         var runtime = new Runtime(_app, caller, cancel);
         var parameters = Parameters(_plan);
@@ -246,7 +246,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 }
                 if (openedInputs.Count != 0)
                 {
-                    inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
+                    inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
                     RequireBystanders();
                     RequireDiskUnchanged();
                 }
@@ -392,11 +392,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     catch
                     {
-                        if (createAssembly)
-                        {
-                            ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
-                            ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
-                        }
+                        // A snippet that changed another open document and then failed is reported like one that
+                        // succeeded: the created document is not a bystander, every other open one is (#60).
+                        ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
+                        ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
                         // Refresh ownership to the exact surviving study state only while input was reserved.
                         if (hold.IsHolding)
                             ClosedStepAct.InspectFailedWrite(initial.Title, () =>
@@ -515,14 +514,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         void VerifyUnchangedSession()
         {
-            ClosedStepAct.RequireSession(_app, ui, session, CancellationToken.None);
+            ClosedStepAct.RequireSession(_app, ui, session, CancellationToken.None, journal);
             RequireDiskUnchanged();
         }
 
         void RequireBystanders()
         {
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
-            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
+            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
