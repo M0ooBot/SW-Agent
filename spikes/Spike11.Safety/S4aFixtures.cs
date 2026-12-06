@@ -10,7 +10,8 @@ namespace SwAgent.Spikes.Spike11;
 /// <item><c>s4a-export</c> (#43): eight parts in an open assembly (twelve components): two plain, four with equations, one
 /// derived from another part (an external reference), one with two solids, and one of the plain ones dirty; plus a closed part
 /// with equations outside the assembly.</item>
-/// <item><c>s4a-reparse</c> (§6.7): a part and a bystander opened through a directory junction.</item>
+/// <item><c>s4a-reparse</c> (§6.7): a part and a bystander opened through a directory junction, plus a closed part with
+/// equations and a plain closed part.</item>
 /// </list>
 /// The spike holds the session until the release file in the run folder appears, then closes its own documents.
 /// </summary>
@@ -91,6 +92,8 @@ public static class S4aFixtures
         Directory.CreateDirectory(real);
         // A closed part with equations, for the Guarded STEP scope preflight in a session without an assembly open.
         string closedEquations = Path.Combine(root, "closed", "closed-gear.SLDPRT");
+        // A plain closed part for the legacy closed STEP route (#5), in a folder of its own.
+        string closedPlain = Path.Combine(root, "legacy", "plain.SLDPRT");
         await p.Run("s4a.reparse.build", app =>
         {
             p.BoxPart(app, Path.Combine(real, "jpart.SLDPRT"), 12, 24, 36);
@@ -100,6 +103,7 @@ public static class S4aFixtures
             gear.EditRebuild3();
             AddEquation(gear, 12, p.Log);
             Probe.SaveAs(gear, closedEquations);
+            p.BoxPart(app, closedPlain, 15, 15, 15);
             Probe.CloseAllOwn(app, p.Log);
         });
         var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
@@ -119,7 +123,7 @@ public static class S4aFixtures
             Probe.Activate(app, target);
             return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
         });
-        await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, closedEquations, opened });
+        await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, closedEquations, closedPlain, opened });
     }
 
     // An equation driving the extrude depth. EquationMgr.Add2 refuses some forms on some revisions, so the forms are tried in turn

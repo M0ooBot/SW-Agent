@@ -275,7 +275,7 @@ def waiver_rules(result):
 def run_export(r):
     fixture = r.fixture
     out = rf"{r.folder}\out"
-    ps(f"New-Item -ItemType Directory -Force '{out}','{out}-single','{out}-guarded','{out}-legacy' | Out-Null")
+    ps(f"New-Item -ItemType Directory -Force '{out}','{out}-single','{out}-guarded' | Out-Null")
     holder_disk = ps(f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{fixture['holder']}').Hash")
     status = r.start_bridge("guarded")
     r.results["revision"] = r.revision
@@ -302,16 +302,6 @@ def run_export(r):
     r.record("case", name="guarded_loaded_part", **case)
     require(case["ruleId"] == "scope.live-target-hidden" and case["overridable"] is True and "visible, writable part" in (case["message"] or ""),
             "Guarded did not refuse the hidden part as before", case)
-
-    # legacy_revision_next_step (#5): the legacy closed STEP request, on a revision its route is not verified on.
-    legacy = r.client.call("sw_run_snippet", code=EXPORT_ONE, purpose="SPEC/11 S4a acceptance: legacy closed STEP.", effects="writes-new-files",
-                           targets=[closed], outputFolder=out + "-legacy", params=dict(fileName="legacy.step"))
-    legacy = r.wait_change(legacy)
-    r.record("snippet", label="legacy closed STEP", result=legacy)
-    error = legacy.get("error") or {}
-    r.results["legacy_revision_next_step"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), nextStep=error.get("nextStep"),
-                                                         ok=legacy.get("ok"), changeId=legacy.get("changeId"), revision=r.revision)
-    r.record("case", name="legacy_revision_next_step", **case)
 
     status = r.set_mode("ask")
     asked = r.snippet("Ask: the batch needs waivers", code=EXPORT, effects="writes-new-files", targets=fixture["parts"], outputFolder=out,
@@ -385,6 +375,23 @@ def run_reparse(r):
                                                message=error.get("message"), changeId=refused.get("changeId"))
     r.record("case", name="guarded_reparse", **case)
     require(case["ruleId"] == "proof.path-reparse" and case["overridable"] is True, "Guarded did not refuse the reparse path overridably", case)
+
+    # legacy_revision_next_step (#5): the legacy closed STEP request (no writeContract). Where the route is qualified it runs
+    # through its review; where it is not, the refusal names the revision and the route.
+    legacy_out = rf"{r.folder}\legacy"
+    ps(f"New-Item -ItemType Directory -Force '{legacy_out}' | Out-Null")
+    legacy = r.client.call("sw_run_snippet", code=EXPORT_ONE, purpose="SPEC/11 S4a acceptance: legacy closed STEP.", effects="writes-new-files",
+                           targets=[fixture["closedPlain"]], outputFolder=legacy_out, params=dict(fileName="plain.step"))
+    legacy = r.wait_change(legacy, approve=("Export", legacy_out + r"\plain.step"))
+    r.record("snippet", label="legacy closed STEP", result=legacy)
+    error = legacy.get("error") or {}
+    written = ps(f"Test-Path -LiteralPath '{legacy_out}\\plain.step'") == "True"
+    r.results["legacy_revision_next_step"] = case = dict(
+        ok=legacy.get("ok"), code=error.get("code"), ruleId=error.get("ruleId"), message=error.get("message"), nextStep=error.get("nextStep"),
+        written=written, solids=solids(legacy_out + r"\plain.step") if written else None, changeId=legacy.get("changeId"), revision=r.revision)
+    r.record("case", name="legacy_revision_next_step", **case)
+    require((case["ok"] and case["solids"] == 1) or (r.revision in (case["message"] or "") and case["nextStep"]),
+            "The legacy closed STEP neither exported nor named the revision with a next step", case)
 
     r.set_mode("auto")
     saved = r.snippet("Auto live save through a junction", approve=("Save", fixture["part"]), code=SAVE, effects="modifies-models",
