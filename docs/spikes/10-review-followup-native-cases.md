@@ -926,3 +926,36 @@ with owned processes retired, the CAD slot empty and input on `Default`.
 | `save-proofs/cleanup-2-changed-retained.json` | `f9e5a1010a992eeb8a34e7dd04506d9b83e5e11340319441024fd8255566ecb1` |
 | `save-proofs/cleanup-3-receipt.json` | `3b61e8ab0c79c8e0cdb05b28615d38a5ca4b183c36ec01553476b69e9dd34dcb` |
 | `isolation.json` | `732c54fcced895662e253ee9cb7001a999f0b87ac522ea58b08103ef51cc20b6` |
+
+## Final-build R2 partial publication and retained gear on SOLIDWORKS 2026 SP0
+
+The ordinary `set_partial_reported` cohort `e3saveset4bec53ad4b2940`
+passed on the same sealed `4a1d9ea` build under
+`C:\SwAgentBuild\spec10-final-native-4a1d9ea`.
+
+Approved change `c_01M94AAP1AXJFQ0PXZGPCPKY0F` reported `partial` at
+`acting`. Direct, owner, ledger and durable progress agreed that
+Layout and Spur were saved and verified, and the third destination
+`ChangedGear.sldprt` was `not-saved`. The receipt stopped at
+`beforeSaveAs` for the exact third document reference after the
+test changed its spline equation text.
+
+Independent live reads matched the exact 25-tooth, one-body Part3
+and its sketch, feature and segment identity. The X expression on
+`U2 Acceptance Equation` changed from `10*t` to `t*10`. All other
+captured equation fields matched. Cleanup
+`c_01M94ADWVRAF93VEEFC0NZGBHY` refused that change at preflight and
+left the visible, dirty, untitled gear open with both saved parts.
+The launcher exited 0 and verified retirement, an empty CAD slot
+and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-owner-receipt.json` | `b60baa94c0477e504f1eb0f8d206bf213b6537e2c89b017614bc5cb88a3a8713` |
+| `save-proofs/save-set-durable-progress.json` | `8517f9a367c3e588f80b92c0946d0670decb09f451a2de925e1ff783379c0052` |
+| `save-proofs/save-set-terminal-ledger.json` | `b2e5190a015f4ad77704f4943d38cc76c2816aa927bed62519d8ca07419fb4c4` |
+| `save-proofs/retained-gear-before.json` | `560a9e47417f6eb1eb9363e3ffa1d5bd34ea53903bcccb5ee478eadce755771f` |
+| `save-proofs/retained-gear-after.json` | `2ce152e24f8164072bd9faff7007c06c5497b4247b244cdd11748145502299c4` |
+| `save-proofs/cleanup-3-changed-retained.json` | `f15ce3f389a2f112076a3530318f485df9a32f4902b20b2da1d78c0b32c6500e` |
+| `save-proofs/save-set-post-cleanup-inventory.json` | `9c659ddfeee42dccb213cce9dff124970612c0e0fa346ffc57dd59371d455967` |
+| `isolation.json` | `430c14640d04fda0e6b7875fe0b533a24b38ad3326521351b965a6ff3e7e4631` |
