@@ -6,6 +6,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
@@ -120,18 +121,17 @@ internal sealed partial class AgentWriteAct
                         {
                             var configuration = KitReader.ActiveConfigurationOf(model, DocType.Part) ??
                                 throw new IOException("The export configuration could not be established.");
-                            var bodies = StepBodyCount.Solids(model);
                             ClosedPartStepExport.WriteOwned(model, match.Staged, configuration,
                                 allowEquations: _plan.Waives(SafetyRules.ScopeStepEquations));
-                            if (StepBodyCount.Read(match.Staged) is var written && written != bodies)
-                                throw new IOException($"The STEP file holds {written} solid bodies, but '{match.Files.Source}' has {bodies}.");
+                            StepBodyCount.RequireMatch(match.Staged, model, match.Files.Source);
                             return FileFingerprint.Read(match.Staged);
                         }, allowDependencies: _plan.Waives(SafetyRules.ScopeStepExternalReferences));
                     match.Bodies = StepBodyCount.Read(match.Staged);
                 }
-                // A target's own export failure is its result; losing SolidWorks, the input hold or the job is the batch's.
+                // A target's own export failure is its result; losing SolidWorks, the input hold or the job is the batch's, and fails
+                // it once rather than once per remaining target.
                 catch (Exception error) when (error is IOException or COMException or InvalidOperationException &&
-                    !cancel.IsCancellationRequested && hold.IsHolding && error is not CleanupStageInterrupted)
+                    !cancel.IsCancellationRequested && hold.IsHolding && error is not CleanupStageInterrupted && !LostSolidWorks(error))
                 {
                     match.Error = error.Message;
                     report(new("exportTargetFailed", match.Target, error.Message));
@@ -150,7 +150,7 @@ internal sealed partial class AgentWriteAct
             ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
             RequireHolding();
             Recheck();
-            var uninspected = _plan.Waives(SafetyRules.ProofExportOwnership);
+            var uninspected = AgentWritePreflight.WaivedOwnershipGaps(_plan, _plan.Evidence[AgentWritePreflight.BatchEvidence]!.AsObject());
             foreach (var target in targets.Where(target => target.Error is null && target.Stage is not null))
             {
                 try
@@ -159,10 +159,10 @@ internal sealed partial class AgentWriteAct
                     {
                         RequireHolding();
                         WritePreflight.RequireSplitOutputClosed(target.Destination, instance, cancel, observeUntitledParts: true,
-                            allowUninspected: uninspected);
+                            allowedGaps: uninspected);
                         if (target.Loaded is null)
                             WritePreflight.RequireSplitOutputClosed(target.Files.Source, instance, cancel, observeUntitledParts: true,
-                                allowUninspected: uninspected);
+                                allowedGaps: uninspected);
                         verifySession();
                     }, expectedStage: new(target.Stage!.Identity, target.Stage.Length, target.Stage.Sha256));
                     target.Published = true;
@@ -241,6 +241,14 @@ internal sealed partial class AgentWriteAct
         {
             foreach (var target in targets)
                 target.Dispose();
+        }
+
+        static bool LostSolidWorks(Exception error)
+        {
+            for (var current = error; current is not null; current = current.InnerException)
+                if (current is InvalidComObjectException || current is COMException com && ComErrors.IsDisconnect(com.HResult))
+                    return true;
+            return false;
         }
 
         static void RequireUnchangedSource(BatchTarget target)

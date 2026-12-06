@@ -1898,9 +1898,18 @@ internal static class Program
     // refuses.
     private static (SafetyWaiver[]? ActWaivers, ResultMessage? Stop) FakeActRule(RunMessage run, AgentWriteActRequest act)
     {
-        if (act.Plan.Request.Params["actRule"]?.GetValue<string>() is not { } rule || act.Plan.Waives(rule))
+        if (act.Plan.Request.Params["actRule"]?.GetValue<string>() is not { } rule)
             return (null, null);
-        var waiver = new SafetyWaiver(rule, ["doc:Fixture"], $"The act met {rule}.");
+        string target = act.Plan.Request.Params["actTarget"]?.GetValue<string>() ?? "doc:Fixture";
+        if (act.Plan.Waives(rule, [target]))
+            return (null, null);
+        var waiver = new SafetyWaiver(rule, [target], $"The act met {rule}.");
+        // params.actFail: the act fails after it recorded the waiver, which goes with the failure (AgentWriteAct.Run).
+        if (SafetyWaivers.Allows(act.ActWaivable, rule) && act.Plan.Request.Params["actFail"]?.GetValue<bool>() == true)
+            return (null, ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "The act failed after its waiver.")
+            {
+                Waivers = [waiver],
+            }, JobTiming.Zero));
         if (SafetyWaivers.Allows(act.ActWaivable, rule))
             return ([waiver], null);
         return (null, ResultMessage.Failure(run.JobId, SafetyWaivers.Allows(act.Plan.Request.Waivable, rule)

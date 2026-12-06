@@ -62,20 +62,31 @@ internal static class WritePreflight
     /// <param name="cancel">Stops the inspection.</param>
     /// <param name="observeUntitledParts">Whether untitled standalone parts are inventoried.</param>
     /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
-    /// <param name="allowUninspected">The plan waived proof.export-ownership (SPEC/11 §6.3): documents whose indirect references
-    /// were not inspected do not refuse; a document that holds the path still does.</param>
+    /// <param name="allowedGaps">The ownership gaps a waived proof.export-ownership covers (SPEC/11 §6.3), or null when it is not
+    /// waived: those gaps do not refuse, a gap the preflight did not find does, and a document that holds the path still does.</param>
     internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel,
-        bool observeUntitledParts = false, OpenDocument? inspectedUntitledAssembly = null, bool allowUninspected = false)
+        bool observeUntitledParts = false, OpenDocument? inspectedUntitledAssembly = null, IReadOnlyCollection<string>? allowedGaps = null)
     {
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
         var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: observeUntitledParts);
+        var gaps = new List<OwnershipGap>();
         var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
-            inspectedUntitledAssembly: inspectedUntitledAssembly);
-        if (!allowUninspected)
+            inspectedUntitledAssembly: inspectedUntitledAssembly, gaps: gaps);
+        if (allowedGaps is null)
             RequireUnambiguousOwnership(unresolved);
+        else if (OwnershipKeys(gaps).Where(key => !allowedGaps.Contains(key, PathIdentity.Comparer)).ToArray() is { Length: > 0 } fresh)
+            throw SafetyRules.MarkNoRelaxedPath(Refusal(
+                "Since preflight, SW-Agent can no longer inspect " + string.Join(", ", fresh.Select(key => $"'{key}'")) +
+                ". The waiver covers only what the preflight found, so the file was not published. Submit the request again.",
+                SafetyRules.ProofExportOwnership));
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
+
+    /// <summary>The distinct keys of ownership gaps, in the order found.</summary>
+    /// <param name="gaps">The gaps.</param>
+    /// <returns>The keys.</returns>
+    internal static string[] OwnershipKeys(IEnumerable<OwnershipGap> gaps) => [.. gaps.Select(gap => gap.Key).Distinct(PathIdentity.Comparer)];
 
     internal static JsonObject InspectOpenSplitOwnership(ConfigurationSplitInspection scope, AttachedInstance instance,
         string dataRoot, CancellationToken cancel)
@@ -206,8 +217,9 @@ internal static class WritePreflight
         var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
         var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
             .Concat(targetIdentities).ToHashSet();
+        var gaps = new List<OwnershipGap>();
         var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel, liveSource, instance.Pid,
-            exemptSource: loadedSource);
+            exemptSource: loadedSource, gaps: gaps);
 
         WriteNativeClosure? closure = null;
         foreach (var path in targetPaths)
@@ -239,20 +251,20 @@ internal static class WritePreflight
             ["targets"] = targets,
             ["existingOutput"] = JsonSerializer.SerializeToNode(existingOutput, Wire),
             ["unverifiedOwnership"] = new JsonArray([.. unresolved.Select(problem => JsonValue.Create(problem))]),
+            ["ownershipGaps"] = new JsonArray([.. OwnershipKeys(gaps).Select(key => JsonValue.Create(key))]),
             ["solidWorksInspected"] = JsonSerializer.SerializeToNode(ownership.Instances.Select(value => new { value.Pid, value.Started }), Wire),
             ["solidWorksPid"] = instance.Pid,
             ["solidWorksStarted"] = instance.Started,
         };
         if (request.StepFileName is { } leaf)
         {
-            if (verifyClosedDependencies || loadedSource is not null)
-            {
-                var destination = Path.Combine(output, leaf);
-                if (!targetPaths.Contains(destination) && existingOutput.Any(entry => !entry.Directory && PathIdentity.Comparer.Equals(entry.Path, destination)))
-                    RequireFileAvailable(destination);
-            }
+            var destination = Path.Combine(output, leaf);
+            var replacing = !targetPaths.Contains(destination) &&
+                existingOutput.Any(entry => !entry.Directory && PathIdentity.Comparer.Equals(entry.Path, destination));
+            if ((verifyClosedDependencies || loadedSource is not null) && replacing)
+                RequireFileAvailable(destination);
             if (export)
-                RequireExportOwnership(unresolved, waivers);
+                RequireExportOwnership(unresolved, gaps, waivers, replacing);
             else
                 RequireUnambiguousOwnership(unresolved);
             var source = targetPaths.Single();
@@ -291,11 +303,22 @@ internal static class WritePreflight
         return NativePartVersion.Read(ComObjects.AsStrings(app.VersionHistory(source)), latest);
     }
 
+    /// <summary>
+    /// One thing an ownership inspection could not establish (SPEC/11 §6.3, <see cref="SafetyRules.ProofExportOwnership"/>): an open
+    /// document whose indirect references were not inspected (<paramref name="Key"/> is its canonical path, or its title when it
+    /// has none), or another SolidWorks process whose documents could not be inspected at all (<paramref name="OtherProcess"/>;
+    /// the key is <c>SolidWorks PID n</c>).
+    /// </summary>
+    internal sealed record OwnershipGap(string Key, bool OtherProcess);
+
     private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
         HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel,
-        string? liveSource = null, int attachedPid = 0, OpenDocument? inspectedUntitledAssembly = null, string? exemptSource = null)
+        string? liveSource = null, int attachedPid = 0, OpenDocument? inspectedUntitledAssembly = null, string? exemptSource = null,
+        List<OwnershipGap>? gaps = null)
     {
         var unresolved = new List<string>(ownership.Problems);
+        foreach (var pid in ownership.ProblemPids)
+            gaps?.Add(new($"SolidWorks PID {pid}", OtherProcess: true));
         // The loaded source of a SPEC/11 §6.3 item 4 export: read through its loaded model, never written, so the documents that
         // load it do not hold an affected file. Every other document is still checked.
         var exemptIdentity = exemptSource is null ? (FileObjectIdentity?)null : FileObjectIdentity.Read(exemptSource);
@@ -329,6 +352,7 @@ internal static class WritePreflight
             if (string.IsNullOrEmpty(path))
             {
                 unresolved.Add($"SolidWorks PID {pid}: '{title}' has no saved path; its complete reference ownership was not inspected.");
+                gaps?.Add(new($"SolidWorks PID {pid}: {title}", OtherProcess: false));
                 return;
             }
             var canonical = Resolve(path);
@@ -347,6 +371,7 @@ internal static class WritePreflight
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 {
                     unresolved.Add($"SolidWorks PID {pid}: '{canonical}': physical identity of the associated open document was not established.");
+                    gaps?.Add(new(canonical, OtherProcess: false));
                 }
             }
             if (affected)
@@ -356,7 +381,10 @@ internal static class WritePreflight
                 throw LoadedTarget(canonical, loadedBy, pid);
             }
             if (unloadedState is null && !closureKnown && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
                 unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
+                gaps?.Add(new(canonical, OtherProcess: false));
+            }
         }
     }
 
@@ -383,14 +411,30 @@ internal static class WritePreflight
     /// replaces. With the rule waived the export continues; the destination is still checked against every document that visibly
     /// holds it when the output is published.
     /// </summary>
+    /// <remarks>
+    /// Another SolidWorks process that could not be inspected at all is named in the waiver on its own. When the export replaces an
+    /// existing file, it is refused instead (<see cref="SafetyRules.FloorForeignInstance"/>): that process could hold the file.
+    /// </remarks>
     /// <param name="unresolved">What the ownership inspection could not establish.</param>
+    /// <param name="gaps">The same, by document or process.</param>
     /// <param name="waivers">The agent-v1 export's waivers, or null for a route without the relaxed path.</param>
-    internal static void RequireExportOwnership(IReadOnlyList<string> unresolved, WaiverCollector? waivers)
+    /// <param name="replacing">Whether the export replaces an existing file.</param>
+    internal static void RequireExportOwnership(IReadOnlyList<string> unresolved, IReadOnlyList<OwnershipGap> gaps, WaiverCollector? waivers,
+        bool replacing)
     {
         if (unresolved.Count == 0)
             return;
         var message = "Write preflight could not establish ownership: " + string.Join("; ", unresolved);
-        if (waivers?.TryWaive(SafetyRules.ProofExportOwnership, [], message) == true)
+        var processes = OwnershipKeys(gaps.Where(gap => gap.OtherProcess));
+        if (replacing && processes.Length != 0)
+            throw Refusal($"Another SolidWorks process could not be inspected ({string.Join(", ", processes)}), and this export replaces an existing file, which that process could hold. " +
+                "Let that SolidWorks finish starting or close it, or export to a new file name.", SafetyRules.FloorForeignInstance);
+        var documents = OwnershipKeys(gaps.Where(gap => !gap.OtherProcess));
+        var waived = (documents.Length == 0 ? "" : "Open documents whose indirect references were not inspected: " +
+                string.Join(", ", documents.Select(key => $"'{key}'")) + ". ") +
+            (processes.Length == 0 ? "" : "Other SolidWorks processes whose documents could not be inspected: " + string.Join(", ", processes) + ". ") +
+            "The destination is still checked against every document that visibly holds it when the file is published.";
+        if (waivers?.TryWaive(SafetyRules.ProofExportOwnership, [.. documents, .. processes], waived) == true)
             return;
         var refusal = Refusal(message, SafetyRules.ProofExportOwnership);
         throw waivers is null ? SafetyRules.MarkNoRelaxedPath(refusal) : refusal;
@@ -609,15 +653,21 @@ internal static class WritePreflight
                 {
                     foreach (var dirty in instance.DirtyDocuments.Where(dependencies.Contains))
                     {
-                        if (waivers?.TryWaive(SafetyRules.ScopeExportDirtyDependency, [path, dirty],
-                                $"'{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}). The export reads the saved file, without those changes.") != true)
+                        // Measured on 34.1.1 and 32.5.0 (docs/spikes/spec11-s4a-acceptance.md): the private copy, opened in the attached
+                        // SolidWorks, is updated from a reference open there, so the export has its unsaved changes. Another process's
+                        // unsaved changes are not seen; that export reads the saved file.
+                        var here = instance.Pid == app.GetProcessID();
+                        var effect = here
+                            ? $"which has unsaved changes in this SolidWorks (PID {instance.Pid}). SolidWorks updates the export from the open document, so the STEP file includes those unsaved changes, which the saved files do not have."
+                            : $"which has unsaved changes in another SolidWorks (PID {instance.Pid}). The export reads its saved file, without those changes.";
+                        if (waivers?.TryWaive(SafetyRules.ScopeExportDirtyDependency, [path, dirty], $"'{path}' depends on '{dirty}', {effect}") != true)
                             throw RefusalAt($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).",
                                 SafetyRules.ScopeExportDirtyDependency, waivers);
                     }
                 }
             }
             if (waivers?.TryWaive(SafetyRules.ScopeStepExternalReferences, [path, .. dependencies],
-                    $"'{path}' references {string.Join(", ", dependencies.Select(dependency => $"'{dependency}'"))}. The STEP file holds the in-context geometry as saved in the part.") == true)
+                    $"'{path}' references {string.Join(", ", dependencies.Select(dependency => $"'{dependency}'"))}. The STEP file holds the geometry as SolidWorks rebuilds it when the part opens: from a referenced file open in this SolidWorks as it is open, otherwise from the saved file.") == true)
                 return;
             throw RefusalAt($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.", SafetyRules.ScopeStepExternalReferences,
                 waivers);

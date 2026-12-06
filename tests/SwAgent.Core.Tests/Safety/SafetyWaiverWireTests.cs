@@ -99,6 +99,17 @@ public sealed class SafetyWaiverWireTests
     }
 
     [Fact]
+    public void A_plan_waiver_covers_an_act_only_for_the_targets_it_names()
+    {
+        var plan = Plan(Request(["backup", "proof", "scope"]),
+            [new SafetyWaiver(SafetyRules.ProofWriteDiskObservation, [@"E:\usb\a.SLDPRT"], "Not observable.")]);
+        Assert.True(plan.Waives(SafetyRules.ProofWriteDiskObservation, [@"e:\USB\a.sldprt"]));
+        Assert.False(plan.Waives(SafetyRules.ProofWriteDiskObservation, [@"E:\usb\a.SLDPRT", @"E:\usb\b.SLDPRT"]));
+        Assert.False(plan.Waives(SafetyRules.ProofPathReparse, [@"E:\usb\a.SLDPRT"]));
+        Assert.True(plan.Waives(SafetyRules.ProofWriteDiskObservation));
+    }
+
+    [Fact]
     public void Carried_waivers_need_a_waivable_set_that_allows_them()
     {
         var carried = new SafetyWaiver(SafetyRules.ProofWriteDiskObservation, ["E:\\usb\\part.SLDPRT"], "Not observable.");

@@ -39,18 +39,19 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         [.. inventory.Where(document => document.Path.Length != 0 && document.Identity != liveSaveTarget)
             .Select(document => document.Path).Distinct(PathIdentity.Comparer)];
 
-    // SPEC/11 §2.3 item 4: a waivable rule the act meets. Waived in preflight (or carried up front by priorChangeId), it passes.
-    // Otherwise Auto's act waivable set records an act waiver and the act continues down the relaxed path; Ask's empty set stops
-    // the act before its first write; Guarded refuses as before (false).
+    // SPEC/11 §2.3 item 4: a waivable rule the act meets. Waived in preflight (or carried up front by priorChangeId) for the same
+    // targets, it passes. Otherwise Auto's act waivable set records an act waiver and the act continues down the relaxed path; Ask's
+    // empty set stops the act before its first write; Guarded refuses as before (false).
     private bool WaiveAtAct(string ruleId, IEnumerable<string> targets, string message)
     {
-        if (_plan.Waives(ruleId))
+        string[] met = [.. targets.Where(target => target.Length is > 0 and <= SnippetWireLimits.PathLength)
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+        if (_plan.Waives(ruleId, met))
             return true;
         if (!SafetyWaivers.Allows(_plan.Request.Waivable, ruleId))
             return false;
-        var waiver = new SafetyWaiver(ruleId, [.. targets.Where(target => target.Length is > 0 and <= SnippetWireLimits.PathLength)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(SafetyWaiver.MaxTargets)], message.Length <= SnippetWireLimits.DetailLength
-                ? message : string.Concat(message.AsSpan(0, SnippetWireLimits.DetailLength - 1), "…"));
+        var waiver = new SafetyWaiver(ruleId, [.. met.Take(SafetyWaiver.MaxTargets)], message.Length <= SnippetWireLimits.DetailLength
+            ? message : string.Concat(message.AsSpan(0, SnippetWireLimits.DetailLength - 1), "…"));
         if (!SafetyWaivers.Allows(request.ActWaivable, ruleId))
             throw new WaiverFoundAtActException(waiver);
         _actWaivers.Add(waiver);
@@ -62,6 +63,27 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private void RecordOwnership(AgentDocumentArtifact artifact) => captureJournal?.RecordNewOwnership(artifact);
 
     internal JsonObject Run()
+    {
+        try
+        {
+            return RunRoute();
+        }
+        catch (Exception error) when (AttachActWaivers(error))
+        {
+            throw; // AttachActWaivers never catches: it annotates the failure on its way out.
+        }
+    }
+
+    // SPEC/11 §2.3 item 4: the act waivers recorded before a failure are part of the change's record on every outcome, so the
+    // failure carries them (JobError.Waivers) and the bridge records them. A stop that already names its waiver keeps it.
+    private bool AttachActWaivers(Exception error)
+    {
+        if (SafetyWaivers.Merge(_actWaivers) is { } recorded && error.Data[SafetyRules.WaiversKey] is null)
+            error.Data[SafetyRules.WaiversKey] = recorded;
+        return false;
+    }
+
+    private JsonObject RunRoute()
     {
         if (_plan.Route == AgentWritePlan.FirstSaveSet)
         {

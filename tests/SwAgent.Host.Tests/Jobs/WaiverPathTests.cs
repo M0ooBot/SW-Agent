@@ -163,4 +163,77 @@ public sealed class WaiverPathTests
         }
         finally { folder.Delete(recursive: true); }
     }
+
+    [Fact]
+    public void STEP_vertex_extents_are_read_in_millimetres_from_the_file_unit()
+    {
+        const string millimetres = """
+            #1 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+            #2 = CARTESIAN_POINT('',(0.,0.,0.));
+            #3 = CARTESIAN_POINT('',(10.,20.,30.));
+            #4 = CARTESIAN_POINT('',(500.,500.,500.));
+            #5 = VERTEX_POINT('',#2);
+            #6 = VERTEX_POINT('',#3);
+            """;
+        Assert.Equal([10.0, 20.0, 30.0], StepBodyCount.StepVertexExtents(millimetres)!);
+        Assert.Equal([254.0, 508.0, 762.0], StepBodyCount.StepVertexExtents(millimetres.Replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('INCH',#9)", StringComparison.Ordinal))!);
+        Assert.Null(StepBodyCount.StepVertexExtents(millimetres.Replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('FOOT',#9)", StringComparison.Ordinal)));
+        Assert.Null(StepBodyCount.StepVertexExtents("#1 = SI_UNIT(.MILLI.,.METRE.); #2 = CARTESIAN_POINT('',(1.,2.,3.));"));
+    }
+
+    [Fact]
+    public void A_long_waiver_target_is_marked_as_cut()
+    {
+        var waivers = new WaiverCollector(All);
+        var path = @"C:\" + new string('a', SwAgent.Core.Ipc.SnippetWireLimits.PathLength + 10) + ".SLDPRT";
+        Assert.True(waivers.TryWaive(SafetyRules.ScopeStepEquations, [path], "long"));
+        var target = Assert.Single(Assert.Single(waivers.ToPlan()!).Targets);
+        Assert.Equal(SwAgent.Core.Ipc.SnippetWireLimits.PathLength, target.Length);
+        Assert.EndsWith("…", target, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Export_ownership_names_documents_and_other_processes_and_refuses_a_replacement_another_process_could_hold()
+    {
+        string[] unresolved = ["SolidWorks PID 7: document ownership could not be inspected (busy).", @"SolidWorks PID 1: 'C:\a\holder.SLDASM': suppressed..."];
+        WritePreflight.OwnershipGap[] gaps = [new("SolidWorks PID 7", OtherProcess: true), new(@"C:\a\holder.SLDASM", OtherProcess: false)];
+
+        var waivers = new WaiverCollector(All);
+        WritePreflight.RequireExportOwnership(unresolved, gaps, waivers, replacing: false);
+        var waiver = Assert.Single(waivers.ToPlan()!);
+        Assert.Equal([@"C:\a\holder.SLDASM", "SolidWorks PID 7"], waiver.Targets);
+        Assert.Contains("Other SolidWorks processes whose documents could not be inspected: SolidWorks PID 7", waiver.Message, StringComparison.Ordinal);
+
+        var replacing = Assert.Throws<IOException>(() => WritePreflight.RequireExportOwnership(unresolved, gaps, new WaiverCollector(All), replacing: true));
+        Assert.Equal(SafetyRules.FloorForeignInstance, SafetyRules.RuleOf(replacing));
+        // A document gap alone does not stop a replacement.
+        WritePreflight.RequireExportOwnership(unresolved, [gaps[1]], new WaiverCollector(All), replacing: true);
+        // Without the relaxed path, it refuses as not overridable.
+        var guarded = Assert.Throws<IOException>(() => WritePreflight.RequireExportOwnership(unresolved, gaps, null, replacing: false));
+        Assert.True(SafetyRules.HasNoRelaxedPath(guarded));
+    }
+
+    [Theory]
+    [InlineData(0x9000001Au, true)]
+    [InlineData(0x9000701Au, true)]
+    [InlineData(0x9000F01Au, true)]
+    [InlineData(0xA0000003u, false)] // mount point (junction)
+    [InlineData(0xA000000Cu, false)] // symbolic link
+    [InlineData(0x80000017u, false)] // WOF
+    public void Cloud_files_reparse_tags_are_recognized(uint tag, bool cloud) => Assert.Equal(cloud, ReparseTags.IsCloud(tag));
+
+    [Fact]
+    public void A_hydrated_cloud_file_is_an_ordinary_path_and_one_not_on_the_device_is_not()
+    {
+        const string path = @"C:\Users\u\OneDrive\parts\gear.SLDPRT";
+        const FileAttributes reparse = FileAttributes.Archive | FileAttributes.ReparsePoint;
+        static (FileAttributes, uint?) Ordinary() => (FileAttributes.Directory, null);
+        Assert.Null(ReparsePaths.Through(path, current => current == path ? (reparse, 0x9000001Au) : Ordinary()));
+        Assert.Null(ReparsePaths.Through(path, current => current.EndsWith("OneDrive", StringComparison.Ordinal)
+            ? (FileAttributes.Directory | FileAttributes.ReparsePoint, 0x9000101Au) : Ordinary()));
+        Assert.Equal(path, ReparsePaths.Through(path, current => current == path
+            ? (reparse | (FileAttributes)0x400000, 0x9000001Au) : Ordinary()));
+        Assert.Equal(@"C:\Users\u\OneDrive", ReparsePaths.Through(path, current => current.EndsWith("OneDrive", StringComparison.Ordinal)
+            ? (FileAttributes.Directory | FileAttributes.ReparsePoint, 0xA0000003u) : Ordinary()));
+    }
 }

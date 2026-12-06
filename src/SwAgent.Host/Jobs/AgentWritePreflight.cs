@@ -120,17 +120,8 @@ internal static class AgentWritePreflight
             throw Block(request.Effect, "The declared configuration is not currently active. Activate it and submit fresh preflight.",
                 SafetyRules.ContractActiveConfiguration);
 
-        // SPEC/11 §6.7 item 1: with the disk observation rule waivable, find the open documents an oplock cannot observe now, so
-        // the waiver is in the plan; the act fingerprints them instead. In Guarded the act refuses them, as it always has.
-        if (waivers.Allows(SafetyRules.ProofWriteDiskObservation))
-        {
-            var unobservable = ProtectedFileObservation.Unobservable(AgentWriteAct.ProtectedPaths(ui.Inventory(app),
-                request.Effect == "modifies-models" && resolved is not null ? ui.Identify(resolved.Model).Identity : null));
-            if (unobservable.Count != 0)
-                waivers.TryWaive(SafetyRules.ProofWriteDiskObservation, unobservable.Select(item => item.Path),
-                    "These open documents cannot be observed by an oplock, so they are compared by size, modified time and hash instead: " +
-                    string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
-        }
+        ProbeDiskObservation(app, ui, waivers,
+            request.Effect == "modifies-models" && resolved is not null ? ui.Identify(resolved.Model).Identity : null);
 
         switch (request.Effect)
         {
@@ -248,6 +239,8 @@ internal static class AgentWritePreflight
                 var files = ReadInputs(inspected.Report);
                 if (inspected.Loaded is { } loadedEvidence)
                     evidence["loadedExport"] = loadedEvidence;
+                if (waivers.Has(SafetyRules.ProofExportOwnership))
+                    evidence[OwnershipGapsEvidence] = inspected.Report["ownershipGaps"]?.DeepClone();
                 return new(request, AgentWritePlan.Export, revision, true, "backup-restore",
                     files.Source, Path.Combine(files.OutputFolder, files.FileName), documentNode, evidence, waivers.ToPlan());
         }
@@ -298,13 +291,31 @@ internal static class AgentWritePreflight
     /// <summary>The plan evidence of a STEP export batch (SPEC/11 §6.3 item 5).</summary>
     internal const string BatchEvidence = "batch";
 
-    /// <summary>The recovery of a STEP export batch: it writes new files only, and recovery deletes them.</summary>
-    internal const string DeleteOutputs = "delete-outputs";
+    /// <summary>
+    /// The ownership gaps a waived proof.export-ownership covers (SPEC/11 §6.3): what the preflight could not inspect. The publish
+    /// check refuses anything beyond them.
+    /// </summary>
+    internal const string OwnershipGapsEvidence = "ownershipGaps";
+
+    /// <summary>The waived ownership gaps of a plan's evidence, or null when proof.export-ownership is not waived.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="evidence">The evidence that holds them: the plan's, or a batch's.</param>
+    /// <returns>The gaps.</returns>
+    internal static string[]? WaivedOwnershipGaps(AgentWritePlan plan, JsonObject evidence) =>
+        !plan.Waives(SafetyRules.ProofExportOwnership) ? null
+            : evidence[OwnershipGapsEvidence] is JsonArray gaps ? [.. gaps.Select(gap => gap!.GetValue<string>())] : [];
+
+    /// <summary>
+    /// The recovery of a STEP export batch: none automatic. It writes new files only; SW-Agent has no undo that deletes them yet, so
+    /// the result lists each published file with its SHA-256 for the user to remove by hand (SPEC/11 §6.5 <c>delete-outputs</c> is
+    /// not built).
+    /// </summary>
+    internal const string BatchRecovery = "none";
 
     // SPEC/11 §6.3 item 5: up to 32 targets in one change, with scope.export-batch waived. Each target is inspected as a single
     // export is (file scope, STEP scope, its own waivers); a live target always exports from its loaded model, since one
     // checkpoint per target is not what a batch needs. The destinations must be vacant, so the batch replaces nothing; it has no
-    // verified restore, and recovery deletes the new files.
+    // verified restore and no automatic recovery: the result lists the new files for manual removal.
     private static AgentWritePlan InspectExportBatch(AgentWriteRequest request, AttachedInstance instance, DataRoot data, string revision,
         WaiverCollector waivers, IStepScopeProbe? stepScope, CancellationToken cancel)
     {
@@ -315,7 +326,7 @@ internal static class AgentWritePreflight
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
             throw Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
         if (request.RecoveryPolicy != "agent-managed")
-            throw Block(route, "A STEP export batch has no verified automatic reversal: it writes new files, which recovery deletes. Submit it with recoveryPolicy agent-managed.",
+            throw Block(route, "A STEP export batch has no verified automatic reversal: it writes new files, which are removed by hand if unwanted. Submit it with recoveryPolicy agent-managed.",
                 SafetyRules.ContractVerifiedOnly);
         if (request.ExpectedState is not null || request.ActiveConfiguration is not null)
             throw Block(route, "A STEP export batch takes no expectedState or activeConfiguration; each part exports its active configuration.");
@@ -332,6 +343,7 @@ internal static class AgentWritePreflight
         WriteFileIdentity? outputIdentity = null;
         string? outputFolder = null;
         var sources = new HashSet<string>(PathIdentity.Comparer);
+        var gaps = new List<string>();
         for (var index = 0; index < request.Targets.Length; index++)
         {
             cancel.ThrowIfCancellationRequested();
@@ -353,6 +365,7 @@ internal static class AgentWritePreflight
             var (report, loaded) = InspectStepSource(app, instance, data, request, resolved, target, output, leaf, resolved is not null,
                 waivers, stepScope, cancel);
             var files = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
+            gaps.AddRange(report["ownershipGaps"]?.AsArray().Select(gap => gap!.GetValue<string>()) ?? []);
             if (!sources.Add(files.Source))
                 throw Block(route, $"Target '{target}' is the same part as an earlier target.", SafetyRules.FloorPathIdentity);
             if (files.ExistingOutput is not null)
@@ -378,6 +391,7 @@ internal static class AgentWritePreflight
             }
             items.Add(item);
         }
+        ProbeDiskObservation(app, ui, waivers, liveSaveTarget: null);
         var evidence = new JsonObject
         {
             [BatchEvidence] = new JsonObject
@@ -388,7 +402,9 @@ internal static class AgentWritePreflight
                 ["targets"] = items,
             },
         };
-        return new(request, route, revision, true, DeleteOutputs, null, null, null, evidence, waivers.ToPlan());
+        if (waivers.Has(SafetyRules.ProofExportOwnership))
+            evidence[BatchEvidence]![OwnershipGapsEvidence] = new JsonArray([.. gaps.Distinct(PathIdentity.Comparer).Select(gap => (JsonNode?)JsonValue.Create(gap))]);
+        return new(request, route, revision, true, BatchRecovery, null, null, null, evidence, waivers.ToPlan());
     }
 
     // The file scope and STEP scope of one export source (SPEC/11 §6.3): the saved file's fingerprint and output tree, the
@@ -431,6 +447,20 @@ internal static class AgentWritePreflight
             ["solidBodies"] = StepBodyCount.Solids(resolved.Model),
             ["dirty"] = resolved.State.Dirty,
         });
+    }
+
+    // SPEC/11 §6.7 item 1: with the disk observation rule waivable, find the open documents an oplock cannot observe now, so the
+    // waiver is in the plan; the act fingerprints them instead. In Guarded the act refuses them, as it always has. The act checks
+    // the same set (AgentWriteAct.ProtectedPaths) and needs an act waiver only for a document this probe did not see.
+    private static void ProbeDiskObservation(ISldWorks app, UiDocumentScope ui, WaiverCollector waivers, Guid? liveSaveTarget)
+    {
+        if (!waivers.Allows(SafetyRules.ProofWriteDiskObservation))
+            return;
+        var unobservable = ProtectedFileObservation.Unobservable(AgentWriteAct.ProtectedPaths(ui.Inventory(app), liveSaveTarget));
+        if (unobservable.Count != 0)
+            waivers.TryWaive(SafetyRules.ProofWriteDiskObservation, unobservable.Select(item => item.Path),
+                "These open documents cannot be observed by an oplock, so they are compared by size, modified time and hash instead: " +
+                string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
     }
 
     internal static IOException Block(string route, string reason) => new($"{route}: {reason}");

@@ -175,6 +175,20 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     /// <returns>Whether the plan carries a waiver of it.</returns>
     public bool Waives(string ruleId) => Waivers?.Any(waiver => waiver.RuleId == ruleId) == true;
 
+    /// <summary>
+    /// Whether the plan waives the rule for every one of these targets (SPEC/11 §2.3 item 4). An act that meets a rule passes on
+    /// the plan's waiver only where that waiver names the same targets; a waiver carried up front for one file does not cover another.
+    /// </summary>
+    /// <param name="ruleId">The rule.</param>
+    /// <param name="targets">What the act met it on.</param>
+    /// <returns>Whether one waiver of the rule names them all.</returns>
+    public bool Waives(string ruleId, IEnumerable<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        return Waivers?.FirstOrDefault(waiver => waiver.RuleId == ruleId) is { } waiver &&
+            targets.All(target => waiver.Targets.Contains(target, StringComparer.OrdinalIgnoreCase));
+    }
+
     /// <summary>The plan's waivers must be well formed and allowed by its request's waivable set.</summary>
     /// <returns>Whether they are.</returns>
     public bool HasValidWaivers() => Waivers is null || Waivers.Length is > 0 and <= SafetyWaiver.MaxCount &&

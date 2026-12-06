@@ -122,6 +122,97 @@ internal static partial class StepBodyCount
     /// <returns>The count.</returns>
     internal static int Count(string text) => SolidEntity().Count(text);
 
+    /// <summary>
+    /// Checks a written STEP file against the part it was exported from (SPEC/11 §6.3 item 4): the solid body count, and the
+    /// extents of the bodies' vertices, which must match the part's own within 0.01 mm. A file written from another document does
+    /// not pass. (SolidWorks names the STEP PRODUCT after the output file, so the name proves nothing.) Bodies without vertices,
+    /// such as a sphere, are checked by count only.
+    /// </summary>
+    /// <param name="path">The STEP file.</param>
+    /// <param name="model">The part, after the export.</param>
+    /// <param name="source">The source to name in a refusal.</param>
+    /// <returns>The body count written.</returns>
+    internal static int RequireMatch(string path, ModelDoc2 model, string source)
+    {
+        string text;
+        using (var reader = new StreamReader(ClosedPartSnapshot.OpenForBackup(path)))
+            text = reader.ReadToEnd();
+        var bodies = Solids(model);
+        var written = Count(text);
+        if (written != bodies)
+            throw new IOException($"The STEP file holds {written} solid bodies, but '{source}' has {bodies}.");
+        if (VertexExtents(model) is { } expected && StepVertexExtents(text) is { } actual &&
+            expected.Zip(actual).Any(pair => Math.Abs(pair.First - pair.Second) > 0.01))
+            throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"The STEP file's bodies span {Format(actual)} mm, but '{source}' spans {Format(expected)} mm."));
+        return written;
+
+        static string Format(double[] extents) => string.Join(" x ", extents.Select(value => value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    /// <summary>The extents (mm, per axis) of the vertices of a part's visible solid bodies, or null when they have none.</summary>
+    /// <param name="model">The part.</param>
+    /// <returns>The extents.</returns>
+    internal static double[]? VertexExtents(ModelDoc2 model)
+    {
+        if (model is not PartDoc part)
+            throw new IOException("Only a part has STEP extents.");
+        var points = new List<double[]>();
+        var bodies = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSolidBody, true));
+        try
+        {
+            foreach (var body in bodies.OfType<Body2>())
+            {
+                var vertices = ComObjects.AsArray(body.GetVertices());
+                try
+                {
+                    foreach (var vertex in vertices.OfType<Vertex>())
+                        if (vertex.GetPoint() is double[] { Length: >= 3 } point)
+                            points.Add([point[0] * 1000, point[1] * 1000, point[2] * 1000]);
+                }
+                finally
+                {
+                    foreach (var vertex in vertices)
+                        ComObjects.Release(vertex);
+                }
+            }
+        }
+        finally
+        {
+            foreach (var body in bodies)
+                ComObjects.Release(body);
+        }
+        return Extents(points);
+    }
+
+    /// <summary>
+    /// The extents (mm, per axis) of the vertex points in STEP text, in the file's length unit converted to millimetres; null when
+    /// it has no vertices or its unit is not millimetre, metre or inch.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The extents.</returns>
+    internal static double[]? StepVertexExtents(string text)
+    {
+        double? scale = text.Contains("SI_UNIT(.MILLI.,.METRE.)", StringComparison.Ordinal) ? 1
+            : text.Contains("'INCH'", StringComparison.OrdinalIgnoreCase) ? 25.4
+            : text.Contains("SI_UNIT($,.METRE.)", StringComparison.Ordinal) ? 1000 : null;
+        if (scale is not { } factor)
+            return null;
+        var points = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        foreach (Match match in PointEntity().Matches(text))
+        {
+            var values = match.Groups[2].Value.Split(',');
+            if (values.Length == 3 && values.All(value => double.TryParse(value, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out _)))
+                points[match.Groups[1].Value] = [.. values.Select(value =>
+                    double.Parse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture) * factor)];
+        }
+        return Extents([.. VertexEntity().Matches(text).Select(match => points.GetValueOrDefault(match.Groups[1].Value)).OfType<double[]>()]);
+    }
+
+    private static double[]? Extents(List<double[]> points) => points.Count == 0 ? null
+        : [.. Enumerable.Range(0, 3).Select(axis => points.Max(point => point[axis]) - points.Min(point => point[axis]))];
+
     /// <summary>The visible solid bodies of a part, which its STEP export writes.</summary>
     /// <param name="model">The part.</param>
     /// <returns>The count.</returns>
@@ -137,4 +228,10 @@ internal static partial class StepBodyCount
 
     [GeneratedRegex(@"=\s*(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS)\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex SolidEntity();
+
+    [GeneratedRegex(@"#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)\s*\)", RegexOptions.CultureInvariant)]
+    private static partial Regex PointEntity();
+
+    [GeneratedRegex(@"=\s*VERTEX_POINT\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*\)", RegexOptions.CultureInvariant)]
+    private static partial Regex VertexEntity();
 }

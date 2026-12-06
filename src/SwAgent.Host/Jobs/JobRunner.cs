@@ -1018,6 +1018,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
+    {
+        var diagnosis = ClassifyFailure(error, cancelled, lost, entered, tool, classifySaveSetFailure);
+        // SPEC/11 §2.3 item 4: the act waivers recorded before the failure (AgentWriteAct.Run) go with it on every classification.
+        return diagnosis.Waivers is null && error.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers
+            ? diagnosis with { Waivers = waivers } : diagnosis;
+    }
+
+    private static JobError ClassifyFailure(Exception error, bool cancelled, bool lost,
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure) =>
         error switch
         {

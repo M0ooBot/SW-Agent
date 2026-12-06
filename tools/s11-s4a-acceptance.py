@@ -352,6 +352,67 @@ def run_export(r):
             "The single loaded export did not record its waivers", case)
 
 
+POINT = re.compile(r"#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)\s*\)")
+VERTEX = re.compile(r"=\s*VERTEX_POINT\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*\)")
+
+
+def vertex_extents(path):
+    """The sorted extents (mm) of the vertices of the solids in a STEP file: which base-part state an in-context export used."""
+    text = Path(wsl(path)).read_text(encoding="utf-8", errors="replace")
+    points = {match.group(1): [float(value) for value in match.group(2).split(",")] for match in POINT.finditer(text)}
+    vertices = [points[match.group(1)] for match in VERTEX.finditer(text) if match.group(1) in points]
+    if not vertices:
+        return None
+    return sorted(round(max(v[axis] for v in vertices) - min(v[axis] for v in vertices), 3) for axis in range(3))
+
+
+def run_context(r):
+    fixture = r.fixture
+    out = rf"{r.folder}\out"
+    ps(f"New-Item -ItemType Directory -Force '{out}','{out}-guarded' | Out-Null")
+    r.start_bridge("guarded")
+    r.results["revision"] = r.revision
+    refused = r.snippet("Guarded export of a closed in-context part", code=EXPORT_ONE, effects="writes-new-files",
+                        targets=[fixture["closedDerived"]], outputFolder=out + "-guarded", params=dict(fileName="cderived.step"))
+    error = refused.get("error") or {}
+    r.results["guarded_in_context"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"),
+                                                  stages=stages(r, refused["changeId"]), changeId=refused.get("changeId"))
+    r.record("case", name="guarded_in_context", **case)
+    require(case["ruleId"] == "scope.step-external-references" and case["overridable"] is True and "confirming" not in case["stages"],
+            "Guarded did not refuse the in-context part in preflight", case)
+
+    r.set_mode("auto")
+    for name, part, base in (("closed_in_context", fixture["closedDerived"], "closed"), ("closed_dirty_dependency", fixture["dirtyDerived"], "dirty")):
+        leaf = Path(part.replace("\\", "/")).stem + ".step"
+        result = r.snippet(f"Auto export of {name}", code=EXPORT_ONE, effects="writes-new-files", targets=[part], outputFolder=out,
+                           params=dict(fileName=leaf))
+        policy = result.get("policy") or {}
+        waivers = {w["ruleId"]: w["message"] for w in policy.get("waivers") or []}
+        destination = rf"{out}\{leaf}"
+        exported = result.get("ok") and ps(f"Test-Path -LiteralPath '{destination}'") == "True"
+        extents = vertex_extents(destination) if exported else None
+        findings = [f for f in result.get("findings") or [] if f.get("kind") == "snapshotReferencesLoaded"]
+        r.results[name] = case = dict(ok=result.get("ok"), error=result.get("error"), waivers=waivers, extents=extents,
+                                      referencesLoaded=[f.get("detail") for f in findings], changeId=result.get("changeId"),
+                                      usedState=None if extents is None else "unsaved (45 mm)" if 45.0 in extents else "saved (30 mm)" if 30.0 in extents else "other")
+        r.record("case", name=name, **case)
+        require(case["ok"] and extents is not None, f"The {name} export did not succeed", case)
+        require("scope.step-external-references" in waivers, f"The {name} export did not record its external references", case)
+        if base == "closed":
+            # 2026 loads the closed base as a document of its own (reported and closed again); 2024 rebuilds without one.
+            require(extents == [10.0, 20.0, 30.0], "The closed in-context export did not use the saved base", case)
+        else:
+            message = waivers.get("scope.export-dirty-dependency", "")
+            require(message, "The dirty dependency was not recorded", case)
+            unsaved = 45.0 in extents
+            require(("includes those unsaved changes" in message) == unsaved,
+                    "The dirty-dependency waiver message does not say what the export did", case)
+    # The session is as it was: the base the closed export loaded is not left open.
+    docs = r.client.call("sw_query", code="Kit.Read.OpenDocuments()")
+    r.results["context_session"] = dict(documents=docs.get("value"))
+    r.record("case", name="context_session", documents=docs.get("value"))
+
+
 def run_reparse(r):
     fixture = r.fixture
     r.start_bridge("guarded")
@@ -406,7 +467,7 @@ def run_reparse(r):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixture", choices=["export", "reparse"])
+    parser.add_argument("fixture", choices=["export", "reparse", "context"])
     parser.add_argument("--ready", required=True, help="the spike's ready.json (Windows path)")
     parser.add_argument("--instance", default="s11s4a")
     parser.add_argument("--approval-helper", default=r"C:\SwAgentBuild\spec11-s4a\tools\approve-dev-write.ps1")
@@ -414,7 +475,7 @@ def main():
     args = parser.parse_args()
     r = Run(args)
     try:
-        (run_export if args.fixture == "export" else run_reparse)(r)
+        {"export": run_export, "reparse": run_reparse, "context": run_context}[args.fixture](r)
         r.record("summary", results=r.results, passed=True)
     except Failed as error:
         r.record("summary", results=r.results, passed=False, error=str(error))
