@@ -107,7 +107,7 @@ internal static class JobResults
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
                     Worker.ElevationNotes.NotRunning, [("reason", ElevationClassifier.ElevationMismatch)]);
             }
-            var failed = ToolResult.Failure(error.Code, error.Message);
+            var failed = SafetyRefusals.WithRule(ToolResult.Failure(error.Code, error.Message), error.RuleId);
             return error.ExtensionResult is { } structured
                 ? failed.Edit(body => body["extensionResult"] = JsonNode.Parse(structured.GetRawText()))
                 : failed;

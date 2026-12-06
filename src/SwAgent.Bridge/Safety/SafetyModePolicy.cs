@@ -12,19 +12,11 @@ namespace SwAgent.Bridge.Safety;
 /// </summary>
 internal static class SafetyModePolicy
 {
-    /// <summary>
-    /// The hard floor (SPEC/11 §3): refused in every mode. The rule registry (SPEC/11 §2.1) holds the same ids with
-    /// their summaries.
-    /// </summary>
-    public static IReadOnlyList<string> Floor { get; } =
-    [
-        "floor.private-data-root", "floor.overwrite-undeclared", "floor.foreign-instance", "floor.foreign-hidden-document",
-        "floor.path-identity", "floor.wsl-filesystem", "floor.same-name-document", "floor.close-unowned",
-        "floor.save-writes-bystanders",
-    ];
+    /// <summary>The hard floor (SPEC/11 §3): every floor rule of the registry, refused in every mode.</summary>
+    public static IReadOnlyList<string> Floor { get; } = Ids(SafetyRuleClass.Floor);
 
     /// <summary>Rules that discard unsaved user work: asked in every mode, never covered by an allowance (SPEC/11 §3).</summary>
-    public static IReadOnlyList<string> FloorAsk { get; } = ["floor-ask.discard-unsaved"];
+    public static IReadOnlyList<string> FloorAsk { get; } = Ids(SafetyRuleClass.FloorAsk);
 
     /// <summary>The rule classes a mode relaxes in this build. Stage S1 relaxes none: the mode is recorded, not yet applied.</summary>
     /// <param name="mode">The mode.</param>
@@ -88,21 +80,10 @@ internal static class SafetyModePolicy
         return new JsonObject { ["mode"] = SafetyModeText.ToWire(stored.Mode), ["since"] = Time(stored.Since) };
     }
 
+    private static string[] Ids(SafetyRuleClass @class) => [.. SafetyRules.All.Where(rule => rule.Class == @class).Select(rule => rule.Id)];
+
     private static string? Time(DateTimeOffset? time) => time?.ToString("O", CultureInfo.InvariantCulture);
 
     private static JsonArray Texts(IEnumerable<string> values) => new([.. values.Select(value => (JsonNode?)JsonValue.Create(value))]);
 }
 
-/// <summary>A mode source that is always Guarded: for hosts without the user's setting (tests, tools).</summary>
-internal sealed class GuardedSafetyMode : ISafetyModeSource
-{
-    /// <summary>The one instance.</summary>
-    public static GuardedSafetyMode Instance { get; } = new();
-
-    private GuardedSafetyMode()
-    {
-    }
-
-    /// <inheritdoc/>
-    public SafetyMode Current => SafetyMode.Guarded;
-}

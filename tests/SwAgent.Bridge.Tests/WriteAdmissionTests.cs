@@ -1353,11 +1353,23 @@ public sealed class WriteAdmissionTests
         if (mode == "config-drift")
             Assert.Equal("scope-drift", result["diagnostic"]!["kind"]!.GetValue<string>());
 
-        var (changed, rejected) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
+        var (changed, _) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
             activeConfiguration: "Other"));
-        Assert.True(rejected);
-        Assert.Equal("invalid_argument", Code(changed));
-        Assert.Single(bridge.Host.Changes.Recent(10));
+        if (changed["pending"] is not null)
+            changed = await PollFinal(client, changed["id"]!.GetValue<string>());
+        Assert.False(changed["ok"]!.GetValue<bool>());
+        if (dispatched)
+        {
+            // A change that dispatched its act keeps its request key: a different request with it is refused.
+            Assert.Equal("invalid_argument", Code(changed));
+            Assert.Single(bridge.Host.Changes.Recent(10));
+        }
+        else
+        {
+            // One that never dispatched released its key (SPEC/11 §5.3): the new request is a fresh change, refused on its own scope.
+            Assert.Equal("preflight_failed", Code(changed));
+            Assert.Equal(2, bridge.Host.Changes.Recent(10).Count);
+        }
     }
 
     [Fact]

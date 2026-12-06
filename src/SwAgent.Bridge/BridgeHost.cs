@@ -79,6 +79,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
         SafetyMode = new SafetyModeSetting(Settings, _log, config.Time);
+        // The tray-held setting decides everywhere; only a test host substitutes a fixed mode.
+        ISafetyModeSource safetyModes = config.SafetyModeOverride ?? SafetyMode;
         _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
         var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
@@ -126,7 +128,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             _dataRoot, _log, config.Time, config.IsRunning) { UpdateAdmission = _updateAdmission };
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
-        { UpdateAdmission = _updateAdmission, SafetyModes = SafetyMode };
+        { UpdateAdmission = _updateAdmission, SafetyModes = safetyModes };
         Grants = new ServiceGrants(config.Time) { DeveloperEnabled = Settings.DeveloperExtensions };
         var extensionAuthority = new ExtensionServiceAuthority(Grants);
         Router = new ExtensionRouter(_dataRoot.Root, config.PipeName, Grants, extensionAuthority, cut, config.Drives, _log,
@@ -191,6 +193,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
             SafetyMode = () => SafetyMode.Stored,
+            SafetyModes = safetyModes,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge, Grants, _extensionCatalog);
         var serviceClients = new ServicePipeSession(_serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
@@ -1009,6 +1012,12 @@ internal sealed record BridgeConfig(
     public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
+
+    /// <summary>
+    /// Tests only: a fixed safety mode instead of the user's tray setting (SPEC/11 §5.1). Null, as the product leaves it, means
+    /// the setting the bridge reads from settings.json decides admissions, refusals and status alike.
+    /// </summary>
+    public ISafetyModeSource? SafetyModeOverride { get; init; }
 
     public StudyVariantExecutor? StudyExecutor { get; init; }
 

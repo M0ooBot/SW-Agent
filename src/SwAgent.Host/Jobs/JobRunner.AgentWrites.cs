@@ -28,7 +28,7 @@ internal sealed partial class JobRunner
         }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
-            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+            return Failed(run, JobError.From(ErrorCode.InvalidArgument, error), JobTiming.Zero);
         }
         if (services.AgentWriteGeneration is not { } generation || generation != request.WorkerGeneration ||
             services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
@@ -112,7 +112,7 @@ internal sealed partial class JobRunner
                 findings.Add(new JobFinding("agentWritePreflight", string.Join(", ", request.Targets),
                     $"SolidWorks {instance.Revision}, {request.Effect}: {error.Message} Approval cannot proceed."));
             var problem = lost || cancel.IsCancellationRequested ? JobErrors.Classify(error, cancel.IsCancellationRequested, lost) :
-                new JobError(error is WritePreflight.BusyException ? ErrorCode.UserBusy : ErrorCode.PreflightFailed, error.Message);
+                JobError.From(error is WritePreflight.BusyException ? ErrorCode.UserBusy : ErrorCode.PreflightFailed, error);
             return Outcome.Failed(problem, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }

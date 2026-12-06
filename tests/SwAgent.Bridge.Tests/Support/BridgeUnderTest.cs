@@ -11,6 +11,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Support;
@@ -31,6 +32,9 @@ internal sealed record BridgeSetup
     public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
+
+    /// <summary>The safety mode refusals read (SPEC/11 §5); Guarded when null.</summary>
+    public ISafetyModeSource? SafetyModes { get; init; }
 
     public InstanceRef? OpenStepProbeTarget { get; init; }
 
@@ -151,6 +155,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             ExtensionFeed = setup.ExtensionFeed,
             WriteApprovalPresenter = setup.WriteApprovalPresenter,
             WriteApprovalTimeout = setup.WriteApprovalTimeout,
+            SafetyModeOverride = setup.SafetyModes,
             OpenStepProbeTarget = setup.OpenStepProbeTarget,
             StudyWorker = _study,
             StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>

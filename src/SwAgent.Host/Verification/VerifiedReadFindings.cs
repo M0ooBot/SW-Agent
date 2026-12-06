@@ -1,4 +1,5 @@
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Host.Verification;
 
@@ -19,9 +20,24 @@ internal sealed class VerifiedReadFindings(Func<string, string> display, Action<
             AddCore(finding);
     }
 
+    /// <summary>Whether a finding fails verification: everything but the user's own activity, a failed callback and a skipped script.</summary>
+    internal static bool IsHard(string kind) =>
+        kind is not ("changedDuringJob" or "userActivation" or "userSelection" or "callbackFailed" or "scriptSkipped");
+
+    /// <summary>
+    /// The safety rule a failed verification carries (SPEC/11 §4.1): a SolidWorks save during the read is the hard floor; any
+    /// other hard finding but a lost connection is missing proof; a lost connection alone is no safety rule.
+    /// </summary>
+    internal static string? RuleOf(IEnumerable<VerifiedReadFinding> findings)
+    {
+        var kinds = findings.Select(finding => finding.Kind).Where(IsHard).ToArray();
+        return kinds.Contains("solidWorksSave") ? SafetyRules.FloorReadSaved :
+            kinds.Any(kind => kind != "connectionLost") ? SafetyRules.ProofReadVerifyFindings : null;
+    }
+
     private void AddCore(VerifiedReadFinding finding)
     {
-        var hard = finding.Kind is not ("changedDuringJob" or "userActivation" or "userSelection" or "callbackFailed" or "scriptSkipped");
+        var hard = IsHard(finding.Kind);
         Failed |= hard;
         var slot = finding.Kind switch
         {

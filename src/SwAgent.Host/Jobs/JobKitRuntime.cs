@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Safety;
+using SwHiddenOpen;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -73,7 +75,13 @@ internal sealed class JobKitRuntime : IKitRuntime
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(read);
         KitPaths.RequireNotOnWslFileSystem(path, Caller);
-        return _hiddenDoc(App).With(path.WindowsPath, read, Cancel);
+        try { return _hiddenDoc(App).With(path.WindowsPath, read, Cancel); }
+        catch (HiddenOpenBusyException loaded) when (loaded.LoadedInvisibly)
+        {
+            // Kit.Read's hidden open is the read path (SPEC/11 §4.1).
+            SafetyRules.Attach(loaded, SafetyRules.ScopeReadLoadedInvisibly);
+            throw;
+        }
     }
 
     /// <inheritdoc/>

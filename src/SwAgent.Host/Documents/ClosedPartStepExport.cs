@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Safety;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Documents;
@@ -38,12 +39,13 @@ internal static class ClosedPartStepExport
         if (KitReader.ActiveConfigurationOf(model, DocType.Part) != configuration)
             throw new IOException("The private part did not open in the approved configuration.");
         if (extension.HasDesignTable())
-            throw new IOException("Parts with design tables are outside the tested STEP scope.");
+            throw SafetyRules.Attach(new IOException("Parts with design tables are outside the tested STEP scope."), SafetyRules.ScopeStepEquations);
         var equations = model.GetEquationMgr();
         try
         {
             if (equations is null || equations.GetCount() != 0)
-                throw new IOException("Parts with equations or an unavailable equation count are outside the tested STEP scope.");
+                throw SafetyRules.Attach(new IOException("Parts with equations or an unavailable equation count are outside the tested STEP scope."),
+                    SafetyRules.ScopeStepEquations);
         }
         finally { ComObjects.Release(equations); }
     }
@@ -55,7 +57,8 @@ internal static class ClosedPartStepExport
         try
         {
             if (extension.ListExternalFileReferencesCount() != 0)
-                throw new InvalidOperationException("The part snapshot contains external references.");
+                throw SafetyRules.Attach(new InvalidOperationException("The part snapshot contains external references."),
+                    SafetyRules.ScopeStepExternalReferences);
         }
         finally { ComObjects.Release(extension); }
     }
