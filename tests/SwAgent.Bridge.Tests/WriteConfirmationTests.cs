@@ -155,34 +155,59 @@ public sealed class WriteConfirmationTests
         Assert.Equal(ChangeStage.Done, durable.Stage);
     }
 
-    [Theory]
-    [InlineData(WriteBoundaryStage.Acting)]
-    [InlineData(WriteBoundaryStage.Verifying)]
-    public async Task A_boundary_not_decided_by_its_deadline_is_refused_and_neither_side_crosses_it(WriteBoundaryStage slow)
+    [Fact]
+    public async Task An_acting_boundary_not_decided_by_its_deadline_is_refused_and_neither_side_crosses_it()
     {
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "500"]);
-        HoldBoundary(bridge, slow, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.Zero);
+        HoldBoundary(bridge, WriteBoundaryStage.Acting, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.Zero);
         var (final, durable) = await ApproveAndFinish(bridge, presenter);
-        var stage = slow == WriteBoundaryStage.Acting ? ChangeStage.Acting : ChangeStage.Verifying;
         Assert.False(final["ok"]!.GetValue<bool>(), final.ToJsonString());
-        Assert.DoesNotContain(durable.Stages, step => step.Stage == stage);
+        Assert.DoesNotContain(durable.Stages, step => step.Stage == ChangeStage.Acting);
         Assert.Equal(ChangeStage.Done, durable.Stage);
-        var name = slow == WriteBoundaryStage.Acting ? "acting" : "verifying";
-        Assert.Contains($"did not decide the {name} boundary within 0.5 s", final.ToJsonString(), StringComparison.Ordinal);
-        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} {slow} refused", StringComparison.Ordinal));
-        if (slow == WriteBoundaryStage.Acting)
+        Assert.Contains("did not decide the acting boundary within 0.5 s", final.ToJsonString(), StringComparison.Ordinal);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Acting refused", StringComparison.Ordinal));
+        // Nothing was touched, so nothing is recovered.
+        Assert.Equal("preflight_failed", final["error"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Equal(2, final["queueReceipt"]!["jobs"]!.AsArray().Count);
+    }
+
+    // The act has already happened: refusing a late verifying boundary would roll back a correct, approved write.
+    [Fact]
+    public async Task A_late_verifying_boundary_is_committed_and_the_act_is_not_rolled_back()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "500"]);
+        HoldBoundary(bridge, WriteBoundaryStage.Verifying, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.Zero);
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Verifying committed", StringComparison.Ordinal));
+    }
+
+    // A failure after the durable write (here a status listener) must not turn the commit into a refusal: the record says
+    // Acting, so the worker must act.
+    [Fact]
+    public async Task A_failure_after_the_durable_boundary_write_still_replies_committed()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, []);
+        var thrown = 0;
+        bridge.Host.Changes.StatusChanged += () =>
         {
-            // Nothing was touched, so nothing is recovered.
-            Assert.Equal("preflight_failed", final["error"]!["code"]!.GetValue<string>());
-            Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
-            Assert.Equal(2, final["queueReceipt"]!["jobs"]!.AsArray().Count);
-        }
-        else
-        {
-            // The act ran and verification never started: both sides say so, and the record recovers from Acting.
-            Assert.Contains(durable.Stages, step => step.Stage == ChangeStage.Acting);
-        }
+            if (bridge.Host.Changes.Active()?.Stage == ChangeStage.Acting && Interlocked.Exchange(ref thrown, 1) == 0)
+                throw new InvalidOperationException("A status listener failed after the write.");
+        };
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.Equal(1, thrown);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundaryAfterCommit {durable.Id} Acting", StringComparison.Ordinal));
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Acting committed", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -305,7 +330,8 @@ public sealed class WriteConfirmationTests
 
     private static string Stages(ChangeRecord record) => string.Join(" ", record.Stages.Select(step => step.Stage));
 
-    // What a process exit leaves: the change records and the backups, each written atomically.
+    // What a process exit leaves: the change records and the backups. A copy taken while the bridge runs is a consistent crash
+    // image only because ChangeHistory writes each record by atomic rename (AtomicFile.Write), so a file is old or new, never torn.
     private static void CopyDurableState(DataRoot from, string toRoot)
     {
         var to = new DataRoot(toRoot);

@@ -1682,26 +1682,36 @@ before the first effectful operation, and acting → verifying, once the act has
 bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
 nonce and a decision deadline (`deadlineMs`, 20 s) and blocks its STA until the reply.
 
-- **The bridge decides once, by the deadline.** The deadline starts when the bridge's pipe reader
-  receives the request, on the bridge's monotonic clock. The decision runs on its own thread, not
-  the thread pool. It waits for each lock only for the time left, then rechecks the approval, the
-  worker generation, the attachment and the durable stage. The deadline is the last check before
-  the durable write. A request decided at or before its deadline is committed: the record is
-  written synchronously and the reply says committed, however long the write took. A request
-  whose deadline passed, or that fails a check, is refused, and the record stays at the expected
-  stage.
+- **The bridge decides once.** The decision runs on its own thread, not the thread pool. It
+  rechecks the approval, the worker generation, the attachment, that the job is still running and
+  the durable stage, then writes the record synchronously. Once the stage is durable the reply is
+  committed: a failure after the write (a status listener, a lease note) is logged and never turns
+  the answer into a refusal. A request that fails a check is refused, and the record stays at the
+  expected stage.
+- **The deadline binds acting only.** It starts when the bridge's pipe reader receives the
+  request, on the bridge's monotonic clock. For acting, each lock is waited for only for the time
+  left, and the deadline is the last check before the durable write: decided at or before it, the
+  request is committed however long the write takes; past it, refused, and nothing was touched.
+  The verifying request follows an act that has already happened, so refusing it for lateness
+  would roll back a correct, approved write under exactly the load that made it late. It waits for
+  its locks without a cap and is never refused for time; the job deadline still bounds it.
 - **The worker never decides for the bridge.** It has no timer of its own. A job cancellation
   after the request was sent does not end the wait, and the worker goes on only after a committed
   reply. Under load a boundary can be late, but the two sides never disagree. Issue #57 showed the
   old failure: a worker gave up after a fixed 20 s while the bridge committed later, so the record
   said `acting` or `verifying` while the job had failed before that stage.
-- **A refusal is a stage not entered.** Before `acting`, nothing was touched. A refused
-  `verifying` is an uncertain act. The record, still at `acting`, recovers it as one (§12.10).
+- **A refusal is a stage not entered.** Before `acting`, nothing was touched. A `verifying`
+  refused by a failed check (another worker generation, a store failure) is an uncertain act. The
+  record, still at `acting`, recovers it as one (§12.10).
 - **Without a reply, the durable record decides.** Only the end of the worker or the bridge ends
   a wait without a reply. If the bridge never answers, its job deadline (§10.2) stops the worker.
   The bridge reads a finished job's stage only after any decision already in progress has been
   written. It refuses every request that arrives after the job has ended. So the record never
   moves past what the worker could have done.
+- **Stopping during a boundary.** A worker waiting for a decision reaches no cancellation
+  checkpoint, so a cooperative **Stop now** (§12.9) falls back to stopping the worker when the
+  cooperative wait ends, and recovery reads the durable record. With worker kills disabled (a development test
+  mode), a bridge that never answers leaves the worker waiting until its pipe closes.
 
 The **explicit save path**: a change that declares `modifies-models` on an open document edits
 and saves it in the document profile. It always shows the dialog, which says when the save will

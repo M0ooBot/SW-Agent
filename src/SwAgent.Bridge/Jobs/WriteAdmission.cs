@@ -1526,9 +1526,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     }
 
     /// <summary>
-    /// Decides one write boundary (DESIGN.md §12.3). The deadline is checked last, immediately before the durable write: past it
-    /// the request is refused and the record stays at the expected stage. A decision to commit is completed however long the
-    /// write takes, and the worker waits for it.
+    /// Decides one write boundary (DESIGN.md §12.3). An acting deadline is checked last, immediately before the durable write:
+    /// past it the request is refused and the record stays at the expected stage. A decision to commit is completed however long
+    /// the write takes, and the worker waits for it. Once the stage is durable the answer is committed: nothing after the write
+    /// can turn it into a refusal.
     /// </summary>
     public string? CommitBoundary(WriteBoundaryRequest transition, WriteBoundaryDeadline deadline)
     {
@@ -1575,9 +1576,28 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
             if (deadline.HasPassed)
                 return deadline.Refusal(transition.Next);
-            changes.Advance(bound.ChangeId, from, to);
+            try
+            {
+                changes.Advance(bound.ChangeId, from, to);
+            }
+            catch (Exception error) when (changes.Find(bound.ChangeId)?.Stage == to)
+            {
+                // Durable before the failure (a status listener, say): the stage is crossed, and the reply must say so.
+                log.Event("write.boundaryAfterCommit", $"{bound.ChangeId} {to}: {error.Message}");
+            }
             if (to == ChangeStage.Acting)
-                RememberAssemblyLifetime(running);
+            {
+                try
+                {
+                    RememberAssemblyLifetime(running);
+                }
+#pragma warning disable CA1031 // Acting is durable; a missing lease only makes a later cleanup refuse, which is the safe side.
+                catch (Exception error)
+#pragma warning restore CA1031
+                {
+                    log.Event("write.boundaryAfterCommit", $"{bound.ChangeId} {to}: the assembly lease was not recorded: {error.Message}");
+                }
+            }
             return null;
         }
         finally

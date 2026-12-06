@@ -1657,7 +1657,8 @@ internal static class Program
             return Refused("Bridge accepted a duplicate act boundary.");
         if (_stopAfterActing)
             return Refused("Worker stopped after the act began.");
-        // As the worker classifies a refusal after act (JobRunner.ClassifyControlledWriteFailure): the act ran, verification never started.
+        // As the worker classifies a refusal after act (JobRunner.ClassifyControlledWriteFailure, which falls through to
+        // JobErrors.Classify for this exception; keep the text in step with it): the act ran, verification never started.
         if (SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel)
             is { Committed: false } refusedVerify)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed,

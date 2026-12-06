@@ -38,6 +38,20 @@ public sealed class WriteBoundaryDeadlineTests
     }
 
     [Fact]
+    public void A_verifying_deadline_never_refuses_and_waits_for_locks_without_a_cap()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero));
+        var deadline = WriteBoundaryDeadline.Start(clock, Request(1000) with
+        {
+            Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying,
+        });
+        Assert.False(deadline.Binding);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.False(deadline.HasPassed);
+        Assert.Equal(Timeout.InfiniteTimeSpan, deadline.LockWait);
+    }
+
+    [Fact]
     public void A_refusal_names_the_stage_that_was_not_entered_and_the_deadline()
     {
         var deadline = WriteBoundaryDeadline.Start(TimeProvider.System, Request(20_000));

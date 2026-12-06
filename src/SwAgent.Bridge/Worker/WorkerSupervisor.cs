@@ -2204,42 +2204,22 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
-    // Every request gets one final decision. A reply that cannot be delivered changes nothing: the worker that asked is gone, and
-    // the durable record decides the interrupted change (DESIGN.md §12.10).
+    // Every request gets one final decision, and a reply is always attempted. A reply that cannot be delivered changes nothing:
+    // the worker that asked is gone, and the durable record decides the interrupted change (DESIGN.md §12.10).
     private async Task ReplyWriteBoundaryAsync(WorkerProcess sender, WriteBoundaryRequest transition, WriteBoundaryDeadline deadline)
     {
         string? refusal;
-        if (!_gate.TryEnter(deadline.LockWait))
-            refusal = deadline.Refusal(transition.Next);
-        else
+        try
         {
-            try
-            {
-                var identity = transition.Identity;
-                refusal = ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
-                    sender.PipeName == transition.WorkerGeneration &&
-                    _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
-                    pid == identity.Instance.Pid && started == identity.Instance.Start ? null :
-                    "The requesting worker generation, job or attached SolidWorks no longer matches.";
-            }
-            finally
-            {
-                _gate.Exit();
-            }
+            refusal = DecideWriteBoundary(sender, transition, deadline);
         }
-        if (refusal is null)
-        {
-            try
-            {
-                refusal = CommitWriteBoundary is { } commit ? commit(transition, deadline) : "No approved write is bound to this worker.";
-            }
 #pragma warning disable CA1031 // A damaged or unavailable store must fail closed at the boundary, not fault the worker reader.
-            catch (Exception error)
+        catch (Exception error)
 #pragma warning restore CA1031
-            {
-                _log.Event("write.boundaryFailed", $"{transition.Identity.ChangeId}: {error.Message}");
-                refusal = "The bridge could not commit the requested durable stage.";
-            }
+        {
+            // WriteAdmission.CommitBoundary answers committed itself once the stage is durable, so this failure came before it.
+            refusal = "The bridge could not commit the requested durable stage.";
+            _log.Event("write.boundaryFailed", $"{transition.Identity.ChangeId}: {error.Message}");
         }
 
         var ack = new WriteBoundaryAck(transition.Identity.JobId, transition.Identity.ChangeId,
@@ -2248,6 +2228,26 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             $"{transition.Identity.ChangeId} {transition.Next} {(refusal is null ? "committed" : "refused")} after {deadline.Time.GetElapsedTime(deadline.ReceivedAt).TotalMilliseconds:0} ms of {transition.DeadlineMs} ms"));
         if (!await sender.SendAsync(ack).ConfigureAwait(false))
             _log.Event("write.boundaryReplyLost", $"{transition.Identity.ChangeId}: {transition.Next}");
+    }
+
+    private string? DecideWriteBoundary(WorkerProcess sender, WriteBoundaryRequest transition, WriteBoundaryDeadline deadline)
+    {
+        if (!_gate.TryEnter(deadline.LockWait))
+            return deadline.Refusal(transition.Next);
+        try
+        {
+            var identity = transition.Identity;
+            if (!(ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
+                sender.PipeName == transition.WorkerGeneration &&
+                _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
+                pid == identity.Instance.Pid && started == identity.Instance.Start))
+                return "The requesting worker generation, job or attached SolidWorks no longer matches.";
+        }
+        finally
+        {
+            _gate.Exit();
+        }
+        return CommitWriteBoundary is { } commit ? commit(transition, deadline) : "No approved write is bound to this worker.";
     }
 
     // At ready: the choice the worker was launched with holds; a recycle that asked for this worker is done.
