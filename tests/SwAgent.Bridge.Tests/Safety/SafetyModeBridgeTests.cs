@@ -1,8 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tests.Support;
+#if DEBUG
 using SwAgent.Core;
 using SwAgent.Core.Safety;
+#endif
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Safety;
