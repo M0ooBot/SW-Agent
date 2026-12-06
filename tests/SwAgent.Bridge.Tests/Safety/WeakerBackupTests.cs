@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using SwAgent.Core.Safety;
 using Xunit;
 using static SwAgent.Bridge.Tests.SafetyRefusalTests;
