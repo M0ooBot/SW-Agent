@@ -1,0 +1,235 @@
+name: SPEC-11 S5 native override review capture
+
+# Disposable: captures the Ask override review windows and the allowance menu on a clean hosted desktop at native
+# 96 DPI, then at native 144 DPI after switching the expendable runner's display to 150 percent.
+on:
+  push:
+    branches: [spec11/s5-capture]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build the fake-worker desktop fixture
+        run: dotnet build tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Debug
+      - name: Turn Do not disturb off on the expendable runner, so notifications show as banners
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+          Add-Type -TypeDefinition @"
+          using System.Runtime.InteropServices;
+          public static class Keys { [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.IntPtr e); }
+          "@
+          function Chord([byte[]] $keys) { foreach ($k in $keys) { [Keys]::keybd_event($k, 0, 0, [IntPtr]::Zero) }; [array]::Reverse($keys); foreach ($k in $keys) { [Keys]::keybd_event($k, 0, 2, [IntPtr]::Zero) } }
+          Chord @(0x5B, 0x4E); Start-Sleep 2
+          $root = [Windows.Automation.AutomationElement]::RootElement
+          $all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+          $toggle = $all | Where-Object { $_.Current.Name -like '*Do not disturb*' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+          if ($toggle) {
+            $pattern = $null
+            if ($toggle.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref] $pattern)) { $pattern.Toggle(); "toggled: $($pattern.Current.ToggleState)" }
+            elseif ($toggle.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $pattern)) { $pattern.Invoke(); 'invoked' }
+          } else { 'no Do not disturb button found' }
+          Start-Sleep 1; Chord @(0x1B); Start-Sleep 1
+      - name: Capture at native 96 DPI
+        shell: pwsh
+        run: |
+          $env:SWAGENT_SAFETY_MODE_CAPTURE = Join-Path $env:GITHUB_WORKSPACE 'capture'
+          $env:SWAGENT_SAFETY_MODE_NATIVE_DPI = '96'
+          dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Debug --no-build -- --filter-method '*Capture_the_override_review_in_the_real_tray'
+      - name: Set native 150 percent scale on the expendable runner
+        shell: powershell
+        run: |
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+
+          public static class ScaleProbe
+          {
+              [DllImport("user32.dll")]
+              public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern IntPtr CreateWindowEx(int exStyle, string className, string title,
+                  int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr module, IntPtr init);
+              [DllImport("user32.dll")]
+              public static extern uint GetDpiForWindow(IntPtr window);
+              [DllImport("user32.dll")]
+              public static extern bool DestroyWindow(IntPtr window);
+
+              [StructLayout(LayoutKind.Explicit, Size = 72)]
+              private struct ActivePath
+              {
+                  // DISPLAYCONFIG_PATH_INFO begins with sourceInfo: LUID then source id.
+                  [FieldOffset(0)] public uint AdapterLow;
+                  [FieldOffset(4)] public int AdapterHigh;
+                  [FieldOffset(8)] public uint Source;
+              }
+              [StructLayout(LayoutKind.Explicit, Size = 64)]
+              private struct ModeInfo { [FieldOffset(0)] public int Kind; }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct ScaleHeader
+              {
+                  public int Type, Size;
+                  public uint AdapterLow;
+                  public int AdapterHigh;
+                  public uint Source;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct GetScale
+              {
+                  public ScaleHeader Header;
+                  public int Min, Current, Max;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct SetScale
+              {
+                  public ScaleHeader Header;
+                  public int Relative;
+              }
+              [DllImport("user32.dll")]
+              private static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
+              [DllImport("user32.dll")]
+              private static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] ActivePath[] paths,
+                  ref uint modeCount, [Out] ModeInfo[] modes, IntPtr topologyId);
+              [DllImport("user32.dll")]
+              private static extern int DisplayConfigGetDeviceInfo(ref GetScale request);
+              [DllImport("user32.dll")]
+              private static extern int DisplayConfigSetDeviceInfo(ref SetScale request);
+              [DllImport("user32.dll")]
+              public static extern int GetSystemMetrics(int index);
+
+              [StructLayout(LayoutKind.Explicit, Size = 220, CharSet = CharSet.Unicode)]
+              private struct DisplayMode
+              {
+                  [FieldOffset(68)] public ushort Size;
+                  [FieldOffset(72)] public uint Fields;
+                  [FieldOffset(172)] public uint Width;
+                  [FieldOffset(176)] public uint Height;
+              }
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              private static extern bool EnumDisplaySettings(string device, int selector, ref DisplayMode mode);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              private static extern int ChangeDisplaySettings(ref DisplayMode mode, uint flags);
+
+              public static string LargestMode()
+              {
+                  var current = new DisplayMode { Size = 220 };
+                  if (!EnumDisplaySettings(null, -1, ref current))
+                      throw new InvalidOperationException("Cannot read the hosted display mode.");
+                  var largest = current;
+                  for (int index = 0; index < 512; index++)
+                  {
+                      var candidate = new DisplayMode { Size = 220 };
+                      if (!EnumDisplaySettings(null, index, ref candidate))
+                          break;
+                      if ((long)candidate.Width * candidate.Height > (long)largest.Width * largest.Height)
+                          largest = candidate;
+                  }
+                  string result = current.Width + "x" + current.Height + " -> " + largest.Width + "x" + largest.Height;
+                  if (largest.Width != current.Width || largest.Height != current.Height)
+                  {
+                      largest.Fields = 0x180000;
+                      Check("ChangeDisplaySettings test", ChangeDisplaySettings(ref largest, 2));
+                      Check("ChangeDisplaySettings", ChangeDisplaySettings(ref largest, 0));
+                  }
+                  return result;
+              }
+
+              private static void Check(string operation, int status)
+              {
+                  if (status != 0)
+                      throw new InvalidOperationException(operation + " returned Win32 error " + status);
+              }
+
+              // The Scale page may be unavailable on this disposable server image. The sender is
+              // limited to the runner's single active path, and this private display API is a probe.
+              public static void Select150Percent()
+              {
+                  const uint active = 2;
+                  uint paths, modes;
+                  Check("GetDisplayConfigBufferSizes", GetDisplayConfigBufferSizes(active, out paths, out modes));
+                  var pathData = new ActivePath[paths];
+                  Check("QueryDisplayConfig", QueryDisplayConfig(active, ref paths, pathData,
+                      ref modes, new ModeInfo[modes], IntPtr.Zero));
+                  if (paths != 1)
+                      throw new InvalidOperationException("Expected exactly one active hosted display.");
+                  var display = pathData[0];
+                  var get = new GetScale { Header = new ScaleHeader { Type = -3, Size = 32,
+                      AdapterLow = display.AdapterLow, AdapterHigh = display.AdapterHigh, Source = display.Source } };
+                  Check("DisplayConfigGetDeviceInfo", DisplayConfigGetDeviceInfo(ref get));
+                  // An independent 96 DPI HWND sample confirms that the currently active minimum
+                  // represents the 100% preset. Windows' next standard steps are 125% and 150%.
+                  string range = " min=" + get.Min + ", current=" + get.Current + ", max=" + get.Max;
+                  if (Sample() != 96 || get.Min != get.Current)
+                      throw new InvalidOperationException("Cannot anchor the preset sequence at measured 100 percent:" + range);
+                  int relative = get.Current + 2;
+                  if (relative > get.Max)
+                      throw new InvalidOperationException("150 percent is outside the advertised display range:" + range);
+                  var set = new SetScale { Header = get.Header, Relative = relative };
+                  set.Header.Type = -4;
+                  set.Header.Size = 24;
+                  Check("DisplayConfigSetDeviceInfo", DisplayConfigSetDeviceInfo(ref set));
+              }
+
+              public static uint Sample()
+              {
+                  var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+                  if (previous == IntPtr.Zero)
+                      throw new InvalidOperationException("Cannot enter PMv2.");
+                  try
+                  {
+                      var window = CreateWindowEx(0, "STATIC", "F7 DPI probe", unchecked((int)0x80000000),
+                          100, 100, 120, 100, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                      if (window == IntPtr.Zero)
+                          throw new InvalidOperationException("Cannot create native DPI probe window.");
+                      try { return GetDpiForWindow(window); }
+                      finally { DestroyWindow(window); }
+                  }
+                  finally { SetThreadDpiAwarenessContext(previous); }
+              }
+          }
+          "@
+
+          $report = [ordered]@{
+            before = [ScaleProbe]::Sample()
+            after = $null
+            modes = $null
+            remoteSession = [ScaleProbe]::GetSystemMetrics(0x1000) -ne 0
+            source = $env:GITHUB_SHA
+          }
+          try {
+            if ($report.remoteSession) { throw 'A console display is required for this hosted capture.' }
+            $report.modes = [ScaleProbe]::LargestMode()
+            [ScaleProbe]::Select150Percent()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            do {
+              $report.after = [ScaleProbe]::Sample()
+              if ($report.after -eq 144) { break }
+              Start-Sleep -Milliseconds 250
+            } while ($clock.Elapsed.TotalSeconds -lt 10)
+            if ($report.after -ne 144) { throw 'The native display command did not produce 144 DPI.' }
+          } finally {
+            $report | ConvertTo-Json -Depth 4 | Tee-Object -FilePath desktop-scale.json
+          }
+      - name: Capture at native 144 DPI
+        shell: pwsh
+        run: |
+          $env:SWAGENT_SAFETY_MODE_CAPTURE = Join-Path $env:GITHUB_WORKSPACE 'capture'
+          $env:SWAGENT_SAFETY_MODE_NATIVE_DPI = '144'
+          dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Debug --no-build -- --filter-method '*Capture_the_override_review_in_the_real_tray'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: spec11-s5-capture
+          path: |
+            capture/*
+            desktop-scale.json
