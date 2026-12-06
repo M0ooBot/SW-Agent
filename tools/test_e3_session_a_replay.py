@@ -75,6 +75,13 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertIn(b"Suspend", launcher)
             self.assertIn(b"CreateVisible", launcher)
             self.assertIn(b"normalShowRequested=$visibleControlStart;revision=$Revision", launcher)
+            self.assertIn(b"'durable-worker-save-progress.json'", launcher)
+            verifier = (stage_root / "verify-desktop.ps1").read_bytes()
+            self.assertIn(b"'32.5.0'=@('SOLIDWORKS (2)','32.5.0.0048')", verifier)
+            self.assertIn(b"'34.0.0'=@('SOLIDWORKS (3)','34.0.0.5070')", verifier)
+            self.assertIn(b"$m.cadImage -cne $expectedCad", verifier)
+            self.assertIn(b"$process.Path -cne $expectedImage", verifier)
+            self.assertIn(b"$process.MainModule.FileVersionInfo.FileVersion -cne $cadVersion[1]", verifier)
 
     def test_authentic_sp0_save_owner_receipt_and_durable_plan(self):
         archive = ARCHIVES / "spec10-save-set-run-4369c35339d7/e3saveseta06ee643090c45"

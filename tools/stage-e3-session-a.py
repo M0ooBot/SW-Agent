@@ -21,6 +21,7 @@ DRIVER_SHA = "bf38fb7d70ec8d11ddf92d24dd984d627ae7187507f924ecec8f3da462ea3ecd"
 replace = shared.replace_once
 require = shared.require
 read = shared.read
+CAD_VERSIONS = "$versions=@{'32.5.0'=@('SOLIDWORKS (2)','32.5.0.0048');'34.0.0'=@('SOLIDWORKS (3)','34.0.0.5070')}"
 
 
 def digest(path):
@@ -39,6 +40,26 @@ def app_manifest(app, manifest, expected, commit):
             files[path.relative_to(app).as_posix()] = digest(path)
     require(files == build["files"], "App file inventory differs from the independent build manifest.")
     return files
+
+
+def stage_desktop_verifier(source):
+    verifier = replace(read(source), "$case=Split-Path -Parent $Manifest",
+        CAD_VERSIONS + "\n" + r"""if (!$versions.ContainsKey([string]$m.revision)){throw 'Unexpected evidence CAD revision'}
+$cadVersion=$versions[$m.revision]
+$expectedCad=Join-Path ('C:\Program Files\SOLIDWORKS Corp\'+$cadVersion[0]) 'SLDWORKS.exe'
+if($m.cadImage -cne $expectedCad){throw 'Unexpected evidence CAD image for pinned revision'}
+$case=Split-Path -Parent $Manifest""")
+    old_images = r"""$checkNames = @{"SwAgent.Host.exe"="$($m.Run)\bin\worker\SwAgent.Host.exe";"SwAgent.Bridge.exe"="$($m.Run)\bin\SwAgent.Bridge.exe";"SLDWORKS.exe"='C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe'}"""
+    verifier = replace(verifier, old_images,
+        r"""$bridgeImage="$($m.Run)\bin\SwAgent.Bridge.exe"
+$workerImage="$($m.Run)\bin\worker\SwAgent.Host.exe" """.rstrip())
+    return replace(verifier,
+        "    if($process.Path -cne $checkNames[(Split-Path -Leaf $process.Path)]){throw 'Unexpected evidence process image'}",
+        """    $expectedImage=if($processId -eq $m.CadPid){$expectedCad}elseif($processId -eq $m.BridgePid){$bridgeImage}else{$workerImage}
+    if($process.Path -cne $expectedImage){throw 'Unexpected evidence process image'}
+    if($processId -eq $m.CadPid -and $process.MainModule.FileVersionInfo.FileVersion -cne $cadVersion[1]){
+        throw 'Unexpected evidence CAD version'
+    }""")
 
 
 def stage(candidate, archive, commit, gear, python, build_manifest, build_manifest_sha256):
@@ -104,7 +125,7 @@ function VerifyApp([string]$directory){
     }
 }
 VerifyApp $source
-$versions=@{'32.5.0'=@('SOLIDWORKS (2)','32.5.0.0048');'34.0.0'=@('SOLIDWORKS (3)','34.0.0.5070')}
+""" + CAD_VERSIONS + r"""
 $target=Join-Path ('C:\Program Files\SOLIDWORKS Corp\'+$versions[$Revision][0]) 'SLDWORKS.exe'
 if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revision][1]){throw 'Unexpected SolidWorks image'}""")
     copy_app = r'Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse'
@@ -124,6 +145,9 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
         Copy-Item -LiteralPath "$case\stage-receipts" -Destination $archive -Recurse
     }
     $proof | ConvertTo-Json''')
+    launcher = replace(launcher, "'desktop-processes.json','review-ended.json'",
+                       "'durable-worker-save-progress.json','desktop-processes.json','review-ended.json'")
+    desktop_verifier = stage_desktop_verifier(BASELINE / "verify-desktop.ps1")
     controller = read(BASELINE / "session-a-control.py")
     first = controller.index("MIRROR = ")
     last = controller.index("SECRET_KEYS = ", first)
@@ -202,8 +226,8 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
         require(launcher.count("$case\\" + leaf) == 2, f"Missing literal archive path for {leaf}.")
     (archive / "launch-session-a.ps1").write_text(launcher, encoding="utf-8")
     (archive / "session-a-control.py").write_text(controller, encoding="utf-8")
-    for source in (BASELINE / "verify-desktop.ps1", TOOLS / "replay_evidence.py"):
-        (archive / source.name).write_bytes(source.read_bytes())
+    (archive / "verify-desktop.ps1").write_text(desktop_verifier, encoding="utf-8")
+    (archive / "replay_evidence.py").write_bytes((TOOLS / "replay_evidence.py").read_bytes())
     print(shared.windows_path(archive / "launch-session-a.ps1"))
 
 
