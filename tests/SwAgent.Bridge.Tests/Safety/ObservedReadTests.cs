@@ -17,6 +17,8 @@ public sealed class ObservedReadTests
 {
     private const string AssemblyTarget = @"C:\Work\top.SLDASM";
     private const string PartTarget = @"C:\Work\gear.SLDPRT";
+    private static readonly string[] LiveTarget = ["doc:Part1"];
+    private static readonly string[] AgentWrite = ["--fake-agent-write", "ok"];
 
     [Theory]
     [InlineData(SafetyMode.Guarded, SafetyRefusals.ObservedReadGuarded)]
@@ -151,7 +153,7 @@ public sealed class ObservedReadTests
         await using var client = await bridge.ConnectAsync();
         var (result, _) = await client.CallAsync("sw_run_snippet", new
         {
-            code = "ctx.SetResult(1);", purpose = "Edit.", effects = "edits-open-document", targets = new[] { "doc:Part1" },
+            code = "ctx.SetResult(1);", purpose = "Edit.", effects = "edits-open-document", targets = LiveTarget,
             writeContract = "agent-v1", recoveryPolicy = "agent-managed", verification = "observed",
         });
         Assert.Equal("invalid_argument", result["error"]!["code"]!.GetValue<string>());
@@ -160,7 +162,7 @@ public sealed class ObservedReadTests
     [Fact]
     public async Task A_write_submitted_during_an_observed_read_is_admitted()
     {
-        await using var bridge = await Ready(SafetyMode.Auto, extra: ["--fake-agent-write", "ok"]);
+        await using var bridge = await Ready(SafetyMode.Auto, extra: AgentWrite);
         await using var reader = await bridge.ConnectAsync();
         await using var writer = await bridge.ConnectAsync();
         var (pending, _) = await reader.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed", "sleep:3000"));
@@ -170,7 +172,7 @@ public sealed class ObservedReadTests
         var write = await writer.CallAsync("sw_run_snippet", new
         {
             code = "ctx.SetResult(Kit.Read.OpenDocuments());", purpose = "Edit while a read runs.", effects = "edits-open-document",
-            targets = new[] { "doc:Part1" }, writeContract = "agent-v1", recoveryPolicy = "agent-managed", requestKey = "during-read",
+            targets = LiveTarget, writeContract = "agent-v1", recoveryPolicy = "agent-managed", requestKey = "during-read",
         });
         Assert.NotEqual("sw_busy", write.Result["error"]?["code"]?.GetValue<string>());
         var written = await Final(writer, write);
