@@ -1055,8 +1055,8 @@ internal static class Program
                 return WithActWaivers(FakeAgentLiveReceipt(run, agentAct), actWaivers);
             case AgentDiskRestoreRequest.Tool:
             {
-                var restore = AgentDiskRestoreRequest.Parse(run.Payload);
-                return Value(run, new { diskRestorePlan = new AgentDiskRestorePlan(restore, new WriteFileState(new(1, 2, 3), 7, new string('e', 64)),
+                var diskRestore = AgentDiskRestoreRequest.Parse(run.Payload);
+                return Value(run, new { diskRestorePlan = new AgentDiskRestorePlan(diskRestore, new WriteFileState(new(1, 2, 3), 7, new string('e', 64)),
                     new WriteFileIdentity(1, 2, 9)).ToJson() });
             }
             case AgentDiskRestoreActRequest.Tool:
