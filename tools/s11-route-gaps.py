@@ -221,6 +221,20 @@ def run(r, expect_fixed):
         dirtied = [p.casefold() for p in case["dirtiedReferencing"] or []]
         require(derived.casefold() in dirtied and holder.casefold() in dirtied, "derived and the assembly were not listed as dirtiedReferencing", case)
 
+    # The limit: pin had unsaved changes before the edit (the fixture set its depth to 45 mm), so no copy holds its state before the
+    # edit and a reload would discard those changes too. The refusal names it as not restored. Run last: it leaves pin changed.
+    pin = f["pin"]
+    pin_before = r.read(pin)
+    r.set_mode("guarded")
+    dirty = r.snippet("Guarded: the assembly route changes a loaded part that had unsaved changes", code=ASSEMBLY_ROUTE_EDIT,
+                      effects="edits-open-document", targets=[holder], params=dict(part=Path(pin.replace("\\", "/")).name, metres=0.047),
+                      approve=("Edit", holder))
+    r.results["guarded_assembly_route_dirty_part"] = case = dict(case_of(dirty), pinBefore=pin_before, pinAfter=r.read(pin))
+    r.record("case", name="guarded_assembly_route_dirty_part", **case)
+    if expect_fixed:
+        require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and "Not restored: 'pin.SLDPRT'" in (case["message"] or ""),
+                "The dirty part was not reported as not restored", case)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
