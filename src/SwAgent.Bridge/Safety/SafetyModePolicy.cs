@@ -22,13 +22,14 @@ internal static class SafetyModePolicy
     /// The version of what Auto does in this build. Raise it with every stage that makes Auto skip more: the first-time Auto
     /// window then shows again for a user who confirmed an earlier version.
     /// </summary>
-    public const int AutoPolicyVersion = 5;
+    public const int AutoPolicyVersion = 6;
 
     /// <summary>
     /// What Auto skips in this build, for the user: tray confirmations and unrestricted snippets (stage S2), the verified read
     /// where an observed read covers it (stage S3), and the STEP export scope checks (SPEC/11 §6.3) and disk observation and
     /// reparse identity (§6.7) (stage S4a), and editing a part an open assembly loads (§6.4), weaker backups (§6.5) and cleanup of
-    /// unproven artifacts in one batch (§6.6) (stage S4b).
+    /// unproven artifacts in one batch (§6.6) (stage S4b), and from version 6 the open documents derived from such a part, which that
+    /// edit rebuilds (PR #65).
     /// </summary>
     public static IReadOnlyList<string> AutoSkips { get; } =
     [
@@ -37,7 +38,7 @@ internal static class SafetyModePolicy
         "Reads of assemblies, drawings, closed files and parts an open assembly loads run as observed reads, decided before they start: SW-Agent compares the open documents before and after instead of verifying the read, and reports what changed.",
         "STEP exports run for parts with equations, design tables or external references, for parts an open assembly loads, and for several parts at once. Each skipped check is recorded and the result warns about it.",
         "Open files SW-Agent cannot watch on disk, such as on a USB drive or a network share, are compared by size, date and contents instead. A part saved through a junction or link is checked by its file ID before and after.",
-        "Agents can edit a part an open assembly uses, in place. SW-Agent rebuilds each assembly that uses it once and lists it as changed, and fails the change if a sketch is left open, a rollback bar moves or a new rebuild error appears.",
+        "Agents can edit a part an open assembly or another open document uses (a part inserted or mirrored from it), in place. SW-Agent rebuilds each document that uses it once and lists it as changed, and fails the change if a sketch is left open, a rollback bar moves or a new rebuild error appears.",
         "When SW-Agent cannot take a checked copy of unsaved work, for example of splines, several configurations or a part an assembly loads, the change runs with a weaker backup, and the result says which.",
         "Cleanup closes documents agents made, from several changes in one call, even without proof they are unchanged. SW-Agent keeps a copy first, and asks you when one has unsaved changes it cannot show are its own.",
     ];
