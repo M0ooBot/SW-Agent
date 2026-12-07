@@ -132,6 +132,9 @@ internal static partial class AgentDocuments
         stages?.Start(recheck ? "finishRecheck" : "finishInspection");
         if (!inventory.ToHashSet().SetEquals(timing.Time("finalInventory", () => Inventory(app))))
             throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
+        // #66: a close that could only make SolidWorks activate and rebuild another open part refuses here, before anything closes.
+        timing.Time("closeRoutes", () => RequireClosableWithoutRebuild(ReadCloseWindows(app), ActiveDocumentRef(app),
+            [.. approved.Select(artifact => artifact.Document.DocumentRef)]));
         var captureCosts = candidates.Select(item => item.Witness is { } witness &&
             witness.Artifact.ChangeId == request.PriorChangeId ? (double?)witness.CaptureMilliseconds : null).ToArray();
         var waived = waivers.ToPlan();
@@ -545,9 +548,10 @@ internal static partial class AgentDocuments
             var document = artifact.Document;
             var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            string[] later = [.. scope.Skip(index + 1).Select(item => item.Document.DocumentRef)];
             if (current.DispositionOf(artifact.ArtifactRef).Copy != AgentCleanupDisposition.Checked)
             {
-                CloseWaived(artifact, witness, artifactTiming);
+                CloseWaived(artifact, witness, artifactTiming, later);
                 return;
             }
             var checkedAt = checkedRefs.IndexOf(artifact.ArtifactRef);
@@ -596,18 +600,15 @@ internal static partial class AgentDocuments
                         RequireHold("beforeClose.closeAfterFinalChecks");
                         witness.RequireNoMutationBeforeClose();
                     },
-                    close: () =>
-                    {
-                        interruption.BeginClose(artifact.ArtifactRef);
-                        app.CloseDoc(document.Title);
-                    }, timing: artifactTiming);
+                    close: () => CloseWithoutRebuild(app, document, expectedInventory, later,
+                        () => interruption.BeginClose(artifact.ArtifactRef)), timing: artifactTiming);
             }
             FinishClose(artifact, workerInputs, artifactTiming);
         }
 
         // SPEC/11 §6.6 item 1: an artifact whose proof was waived closes in the state the plan approved: the same identity, stamp and
         // save flag right before the close, still unreferenced, after its unverified copy (or, confirmed by the user, none).
-        void CloseWaived(AgentDocumentArtifact artifact, OwnedArtifact witness, StageTiming? artifactTiming)
+        void CloseWaived(AgentDocumentArtifact artifact, OwnedArtifact witness, StageTiming? artifactTiming, string[] later)
         {
             var document = artifact.Document;
             if (unverified.GetValueOrDefault(artifact.ArtifactRef) is { } copy &&
@@ -625,8 +626,7 @@ internal static partial class AgentDocuments
                 if (Observe(app, live.Model) != document)
                     throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
                 ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
-                interruption.BeginClose(artifact.ArtifactRef);
-                app.CloseDoc(document.Title);
+                CloseWithoutRebuild(app, document, expectedInventory, later, () => interruption.BeginClose(artifact.ArtifactRef));
             }
             FinishClose(artifact, witness.WorkerAssemblyInputs, artifactTiming);
         }
