@@ -47,8 +47,9 @@ still reads and compares every document's full content.
 
 `CaptureSession` holds `CommandInProgress` true over its reads (`ReadBatchScope`), when the caller passes the worker journal
 (every `agent-v1` write act and the closed STEP act do). The flag is journaled before it is set, like `Kit.Batch`'s, so a worker
-killed during the reads leaves an entry the next worker's replay sets back. A flag already true, or an unrestored entry, is left
-alone. What is read and compared is unchanged.
+killed during the reads leaves an entry the next worker's replay sets back. A flag already true, or an unrestored entry another
+holder wrote, is left alone; an entry this worker's own scope could not restore is handled as the last section says. What is read
+and compared is unchanged.
 
 Paired reads, alternating the flag on the same documents:
 
@@ -89,8 +90,12 @@ reasons outside this change, each caused by a tamper victim left with a dimensio
   'Part93'" (before, `c_01M96TZG924V6WK41BZG7VJ7WF`) and "… 'Part118'" (after, `c_01M96W4YENX8450JKQRTVE3SN6`). Closing a part makes
   SolidWorks activate another window, and activating a part that waits for a rebuild rebuilds it, so the close proof saw a bystander
   change (#66).
-- The timed cleanup of "after 1" (Part55) and the cleanup of the rest in the tamper runs (Part77, Part72) refused before closing
-  anything: "'PartN' changed while its unverified copy was saved". Saving a copy of the unrebuilt victim rebuilds it.
+- The timed cleanup of "after 1" (Part55), the cleanup of the rest in "after, tamper cases" (Part77) and the first cleanup of the
+  rest in the review run (Part72) refused before closing anything: "'PartN' changed while its unverified copy was saved". Saving a
+  copy of the unrebuilt victim rebuilds it.
+- The review run's second cleanup of the rest (a second SolidWorks session, so its Part77 is another part) stopped at its first
+  close, nothing closed: "SolidWorks could not prove it closed exactly 'Part77'" (`c_01M96ZHG7KRGV557MV1MJ7A4E9`). Its unrebuilt
+  victim, Part72, was still open, so this is #66 again.
 
 ## Safety
 

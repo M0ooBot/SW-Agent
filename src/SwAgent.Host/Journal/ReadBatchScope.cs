@@ -16,7 +16,9 @@ namespace SwAgent.Host.Journal;
 /// The flag is journaled like <see cref="Jobs.JournaledPartBatch"/>'s, so a worker killed during the reads leaves an entry the next
 /// worker's replay sets back. An entry a scope of this worker left behind (its restore did not take) is restored by the next scope
 /// or part batch on this STA (<see cref="RecoverAbandoned"/>), so it never holds the flag or blocks a batch for the rest of the
-/// worker's life. A flag already true (a Kit batch, an add-in) and any other unrestored entry are left alone.
+/// worker's life; when that restore read the flag back true and it still reads true, the entry is dropped without touching the flag,
+/// which another holder may have set. A flag already true (a Kit batch, an add-in) and any other unrestored entry are left alone.
+/// Each leftover entry, recovery and drop is logged.
 /// </remarks>
 internal sealed class ReadBatchScope : IDisposable
 {
@@ -84,13 +86,35 @@ internal sealed class ReadBatchScope : IDisposable
         var abandoned = tracking.Abandoned;
         if (abandoned.Count == 0 || tracking.Live is not null)
             return true;
-        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => abandoned.Contains(entry.Id)).ToArray())
+        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => abandoned.ContainsKey(entry.Id)).ToArray())
         {
-            if (!TryRestore(settings, journal, entry))
+            // A restore that failed on a COM or journal error left the flag as this worker set it: it is ours and stale, so it is
+            // set back. One whose setter ran but read back true may now be held by someone else (an add-in or macro that set it
+            // meanwhile): when it still reads true, the entry is dropped without touching the flag, which is that holder's to clear.
+            var heldElsewhere = abandoned[entry.Id];
+            try
+            {
+                if (heldElsewhere && settings.CommandInProgress)
+                {
+                    journal.Restored(entry);
+                    abandoned.Remove(entry.Id);
+                    journal.Log?.Event("journal.commandInProgressReleased",
+                        $"A read scope's CommandInProgress entry {entry.Id} was dropped without touching the flag, which still reads true: " +
+                        "it may belong to another holder.");
+                    continue;
+                }
+            }
+            catch (Exception error) when (IsFlagFailure(error))
+            {
+                return false;
+            }
+            if (TryRestore(settings, journal, entry) != RestoreOutcome.Restored)
                 return false;
             abandoned.Remove(entry.Id);
+            journal.Log?.Event("journal.commandInProgressRecovered", $"A read scope's leftover CommandInProgress entry {entry.Id} was set back to false.");
         }
-        abandoned.IntersectWith(journal.Entries.Select(entry => entry.Id));
+        foreach (var gone in abandoned.Keys.Where(id => journal.Entries.All(entry => entry.Id != id)).ToArray())
+            abandoned.Remove(gone);
         return true;
     }
 
@@ -108,30 +132,38 @@ internal sealed class ReadBatchScope : IDisposable
 
     private void Restore()
     {
-        if (TryRestore(_settings, _journal, _entry) || TryRestore(_settings, _journal, _entry))
+        var outcome = TryRestore(_settings, _journal, _entry);
+        if (outcome == RestoreOutcome.Restored || (outcome = TryRestore(_settings, _journal, _entry)) == RestoreOutcome.Restored)
             return;
-        Journals.GetOrCreateValue(_journal).Abandoned.Add(_entry.Id);
+        var heldElsewhere = outcome == RestoreOutcome.ReadBackTrue;
+        Journals.GetOrCreateValue(_journal).Abandoned[_entry.Id] = heldElsewhere;
+        _journal.Log?.Event("journal.commandInProgressLeft",
+            $"A read scope could not set CommandInProgress back to false ({(heldElsewhere ? "it still read true" : "the call or the journal failed")}); " +
+            $"entry {_entry.Id} stays for the next read scope, Kit batch or replay.");
     }
 
-    private static bool TryRestore(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    private static RestoreOutcome TryRestore(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
     {
         try
         {
             settings.CommandInProgress = false;
             if (settings.CommandInProgress)
-                return false;
+                return RestoreOutcome.ReadBackTrue;
             journal.Restored(entry);
-            return true;
+            return RestoreOutcome.Restored;
         }
         catch (Exception error) when (IsFlagFailure(error))
         {
-            return false;
+            return RestoreOutcome.Failed;
         }
     }
 
+    private enum RestoreOutcome { Restored, ReadBackTrue, Failed }
+
     private sealed class Tracking
     {
-        internal HashSet<string> Abandoned { get; } = new(StringComparer.Ordinal);
+        // Entry id → whether its last restore read the flag back true (so another holder may have it now).
+        internal Dictionary<string, bool> Abandoned { get; } = new(StringComparer.Ordinal);
         internal ReadBatchScope? Live { get; set; }
     }
 

@@ -147,14 +147,17 @@ public sealed class SessionCaptureTests : IDisposable
     {
         foreach (var next in new[] { "scope", "batch" })
         {
-            var journal = OpenJournal();
+            var log = new TestLog();
+            var journal = OpenJournal(log: log);
             var settings = new FakeSettings([]);
             var stuck = ReadBatchScope.Enter(settings, journal)!;
-            settings.StickyCommand = true;
+            // Both restore attempts fail on the call: the flag stays as this worker set it, so it is ours and stale.
+            settings.ThrowNext = new System.Runtime.InteropServices.InvalidComObjectException("SolidWorks stopped answering.");
+            settings.FailCalls = 2;
             stuck.Dispose();
             Assert.True(settings.CommandInProgress);
             Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
-            settings.StickyCommand = false;
+            Assert.True(log.Has("journal.commandInProgressLeft"));
 
             if (next == "scope")
             {
@@ -174,7 +177,38 @@ public sealed class SessionCaptureTests : IDisposable
             Assert.True(rebuilt);
             Assert.False(settings.CommandInProgress);
             Assert.Empty(journal.Entries);
+            Assert.True(log.Has("journal.commandInProgressRecovered"));
         }
+    }
+
+    [Fact]
+    public void A_leftover_flag_that_read_back_true_and_still_does_is_released_without_touching_it()
+    {
+        var log = new TestLog();
+        var journal = OpenJournal(log: log);
+        var events = new List<string>();
+        var settings = new FakeSettings(events);
+        var stuck = ReadBatchScope.Enter(settings, journal)!;
+        // The setter runs but the flag reads back true: something else (an add-in, a macro) may hold it now.
+        settings.StickyCommand = true;
+        stuck.Dispose();
+        Assert.True(log.Has("journal.commandInProgressLeft"));
+        Assert.Single(journal.Entries);
+        settings.StickyCommand = false;
+        events.Clear();
+
+        var rebuilt = false;
+        using (JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => rebuilt = true, () => { }, _ => { },
+            TestContext.Current.CancellationToken, suppressGraphics: false))
+        {
+        }
+
+        // Neither the recovery nor the batch (which leaves a flag that is already true alone) set it.
+        Assert.True(rebuilt);
+        Assert.Empty(events);
+        Assert.True(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+        Assert.True(log.Has("journal.commandInProgressReleased"));
     }
 
     [Fact]
@@ -207,9 +241,9 @@ public sealed class SessionCaptureTests : IDisposable
         Assert.Empty(findings);
     }
 
-    private WorkerJournal OpenJournal(JournalStore? store = null) =>
+    private WorkerJournal OpenJournal(JournalStore? store = null, TestLog? log = null) =>
         WorkerJournal.Open(store ?? new JournalStore(Path.Combine(_directory, Guid.NewGuid().ToString("N") + ".json")), 42,
-            DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
+            DateTimeOffset.UnixEpoch, (_, _) => true, log ?? new TestLog(), TimeProvider.System, swMajor: 34);
 
     public void Dispose()
     {

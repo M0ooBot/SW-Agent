@@ -55,6 +55,9 @@ internal sealed class WorkerJournal : IWorkerJournal
     private readonly DateTimeOffset _swStart;
     private readonly int? _swMajor;
     private readonly TimeProvider _time;
+
+    /// <summary>The worker log the journal was opened with, for scopes that record what they could not restore.</summary>
+    internal IWorkerLog? Log { get; private init; }
     private JournalDocument _document;
 
     private WorkerJournal(JournalStore store, int swPid, DateTimeOffset swStart, int? swMajor, JournalDocument document, TimeProvider time)
@@ -168,7 +171,7 @@ internal sealed class WorkerJournal : IWorkerJournal
         var pending = document.EntriesFor(swPid, swStart);
         if (pending.Count > 0)
             log.Event("journal.pending", $"{pending.Count} entries left by an earlier worker for this instance ({string.Join(", ", pending.Select(e => e.GetType().Name))}); kept for the replay");
-        return new WorkerJournal(store, swPid, swStart, swMajor, document, time);
+        return new WorkerJournal(store, swPid, swStart, swMajor, document, time) { Log = log };
     }
 
     private static string Major(int? major) => major?.ToString(CultureInfo.InvariantCulture) ?? "unknown";

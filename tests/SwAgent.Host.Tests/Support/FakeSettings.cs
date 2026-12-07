@@ -24,8 +24,11 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
 
     public bool StickyCommand { get; set; }
 
-    /// <summary>Thrown by the next settings call, once.</summary>
+    /// <summary>Thrown by the next settings call, once (or by the next <see cref="FailCalls"/> calls).</summary>
     public Exception? ThrowNext { get; set; }
+
+    /// <summary>How many consecutive calls throw <see cref="ThrowNext"/>; 0 or 1 is one.</summary>
+    public int FailCalls { get; set; }
 
     /// <summary>Read at each set and added to its event (the journal on disk, for example).</summary>
     public Func<string>? Snapshot { get; set; }
@@ -120,7 +123,8 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
     {
         if (ThrowNext is { } failure)
         {
-            ThrowNext = null;
+            if (--FailCalls <= 0)
+                ThrowNext = null;
             throw failure;
         }
     }
