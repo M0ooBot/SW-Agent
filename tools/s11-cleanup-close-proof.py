@@ -99,6 +99,35 @@ throw new InvalidOperationException("The fixture's creation fails after changing
 
 READ_STATES = STATES + "ctx.SetResult(States());"
 
+# An assembly holding a saved part that waits for a rebuild: does the assembly report pending, and does activating it rebuild the
+# part? The reason assemblies and drawings are not landings until this is known.
+PROBE_ASSEMBLY = STATES + r"""
+var folder = ctx.Params.GetString("folder");
+var template = ctx.Sw.GetUserPreferenceStringValue(8);
+var part = (ModelDoc2)ctx.Sw.NewDocument(template, 0, 0, 0);
+part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+part.SketchManager.InsertSketch(true);
+part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
+part.SketchManager.InsertSketch(true);
+part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true, 0, 0, false);
+int e = 0, w = 0;
+var path = System.IO.Path.Combine(folder, "close-proof-probe-part.SLDPRT");
+part.Extension.SaveAs3(path, 0, 1, null, null, ref e, ref w);
+var asm = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0);
+((AssemblyDoc)asm).AddComponent5(path, 0, "", false, "", 0, 0, 0);
+asm.EditRebuild3();
+var other = (ModelDoc2)ctx.Sw.NewDocument(template, 0, 0, 0);
+var log = new System.Collections.Generic.List<string> { "made: " + States() };
+var d = (Dimension)part.Parameter("D1@Boss-Extrude1");
+d.SetSystemValue3(d.SystemValue * 1.1, 1, null);
+log.Add("part unrebuilt: " + States() + $" | assembly NeedsRebuild2={asm.Extension.NeedsRebuild2}");
+int err = 0;
+ctx.Sw.ActivateDoc3(asm.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref err);
+log.Add("assembly activated: " + States() + $" | assembly NeedsRebuild2={asm.Extension.NeedsRebuild2}");
+foreach (var t in new[] { asm.GetTitle(), other.GetTitle(), part.GetTitle() }) ctx.Sw.QuitDoc(t);
+ctx.SetResult(log);
+"""
+
 # A live edit of the active part that sets a dimension without a rebuild and then fails: the part stays open, active and pending.
 LIVE_TAMPER = r"""
 var dimension = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
@@ -197,8 +226,10 @@ def states(r, titles):
     """Every open document's stamp, save flag, pending rebuild and the active one, through an observed read, which saves nothing
     (an unrestricted snippet saves copies first, which rebuilds a pending part)."""
     answer = r.wait(r.client.call("sw_run_snippet", purpose="Cleanup close proof: read the open documents.", effects="read-only",
-                                  verification="observed", code=READ_STATES))
-    return answer.get("result") if answer.get("ok") else answer.get("error")
+                                  verification="observed", code=READ_STATES, targets=[f"doc:{title}" for title in titles]))
+    if not answer.get("ok"):
+        return answer.get("error")
+    return answer.get("value")
 
 
 def create(r, index):
@@ -223,6 +254,7 @@ def main():
         r.start()
         if args.mode == "probe":
             r.unrestricted("probe matrix", PROBE)
+            r.unrestricted("assembly probe", PROBE_ASSEMBLY, folder=r.ready["fixture"]["output"])
             return
         if args.mode == "active-pending":
             # The user's active part waits for a rebuild (a live edit that set a dimension and failed), so a close must land on another
@@ -239,7 +271,8 @@ def main():
             r.record("cleanup", ok=cleanup.get("ok"), outcome=cleanup.get("outcome"), error=cleanup.get("error"),
                      closed=[a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"],
                      changeId=cleanup.get("changeId"), findings=[f for f in cleanup.get("findings") or [] if f.get("kind") != "cleanupTiming"][:40])
-            r.record("states", label="after the cleanup", states=states(r, titles))
+            closed = {a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"}
+            r.record("states", label="after the cleanup", states=states(r, [title for title in titles if title not in closed]))
             r.unrestricted("close what is left", QUIT_ALL)
             r.record("summary", mode=args.mode, cleanupOk=cleanup.get("ok"))
             return
@@ -264,7 +297,8 @@ def main():
                  closed=[a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"],
                  changeId=cleanup.get("changeId"),
                  findings=[f for f in cleanup.get("findings") or [] if f.get("kind") not in ("cleanupTiming",)][:40])
-        r.record("states", label="after the cleanup", states=states(r, titles))
+        closed = {a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"}
+        r.record("states", label="after the cleanup", states=states(r, [title for title in titles if title not in closed]))
         r.unrestricted("close what is left", QUIT_ALL)
         r.record("summary", mode=args.mode, cleanupOk=cleanup.get("ok"))
     except Failed as error:
