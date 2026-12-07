@@ -115,13 +115,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // SPEC/11 §6.4: the assemblies that reference a part edited in place; they may turn dirty and are rebuilt once.
         var loadedPart = _plan.Route == AgentWritePlan.LiveEdit
             ? _plan.Evidence[AgentWritePreflight.LoadedPartEvidence]?.Deserialize<LoadedPartEdit>(Wire) : null;
-        // SPEC/11 §6.4 item 3: what each referencing assembly must keep through the edit and its rebuild.
+        // SPEC/11 §6.4 item 3: what each referencing assembly, and each open document derived from the part (S6 finding 2), must keep
+        // through the edit and its rebuild.
         var parents = new Dictionary<Guid, (AgentDocumentState State, LoadedPartEdit.ParentSnapshot Snapshot)>();
-        foreach (var parent in loadedPart?.Parents ?? [])
+        foreach (var parent in loadedPart?.Referencing ?? [])
         {
             using var resolvedParent = AgentDocuments.Resolve(_app, parent.DocumentRef);
             if (resolvedParent.State != parent)
-                throw SafetyRules.Attach(new IOException($"The referencing assembly '{parent.Title}' changed after preflight."), SafetyRules.PlumbingScopeDrift);
+                throw SafetyRules.Attach(new IOException($"The referencing document '{parent.Title}' changed after preflight."), SafetyRules.PlumbingScopeDrift);
             parents.Add(ui.Identify(resolvedParent.Model).Identity, (parent, LoadedPartEdit.CaptureParent(resolvedParent.Model, cancel)));
         }
         // SPEC/11 §6.6 item 2: an owned artifact's notice count before this act, so only the act's own notices are attributed to it.
@@ -472,22 +473,38 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             JsonArray? dirtied = null;
             if (loadedPart is not null)
             {
-                // SPEC/11 §6.4 item 3: each referencing assembly is rebuilt once, with EditRebuild3.
+                // SPEC/11 §6.4 item 3: each referencing assembly, and each part derived from the edited one, is rebuilt once, with EditRebuild3.
                 var failed = loadedPart.RebuildParents(_app, RequireHolding);
                 foreach (var parent in failed)
-                    report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing assembly."));
+                    report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing document."));
                 LoadedPartEdit.Health[] healthAfter = [partHealthAfter!, .. ReadParentHealth(loadedPart)];
                 var changes = healthBefore!.Zip(healthAfter).SelectMany(pair => LoadedPartEdit.HealthChanges(pair.First, pair.Second)).ToArray();
                 if (changes.Length != 0)
                     throw new IOException("The edit left SolidWorks in a different state: " + string.Join("; ", changes) + ".");
-                dirtied = new JsonArray([.. loadedPart.Parents.Where(parent =>
+                dirtied = new JsonArray([.. loadedPart.Referencing.Where(parent =>
                 {
                     using var current = AgentDocuments.Resolve(_app, parent.DocumentRef);
                     return current.State.Dirty && (!parent.Dirty || current.State.Stamp != parent.Stamp);
-                }).Select(parent => (JsonNode?)JsonValue.Create(parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title))]);
-                _result["referencingRebuilt"] = new JsonArray([.. loadedPart.Parents
-                    .Select(parent => (JsonNode?)JsonValue.Create(parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title))]);
+                }).Select(parent => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(parent)))]);
+                _result["referencingRebuilt"] = new JsonArray([.. loadedPart.Rebuilt
+                    .Select(parent => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(parent)))]);
                 _result["dirtiedReferencing"] = dirtied;
+                // SPEC/11 §6.4 item 7: Guarded leaves the documents derived from the part as they were: SW-Agent neither rebuilds nor
+                // dirties them, and they show the part's earlier geometry until the user rebuilds them (a warning, not an undo note).
+                if (loadedPart.LeaveDependents)
+                {
+                    if (dirtied.Count != 0)
+                        throw new IOException("The edit changed documents derived from the part, which Guarded leaves as they are: " +
+                            string.Join(", ", dirtied.Select(item => item!.GetValue<string>())) + ".");
+                    var stale = (loadedPart.Dependents ?? []).Select(LoadedPartEdit.NameOf).ToArray();
+                    _result["staleReferencing"] = new JsonArray([.. stale.Select(name => (JsonNode?)JsonValue.Create(name))]);
+                    _warnings.Add("These open documents derived from the part were not rebuilt and show its earlier geometry until rebuilt: " +
+                        string.Join(", ", stale) + ".");
+                }
+                // The undo restores the part only; the documents derived from it that this edit rebuilt are not rebuilt again.
+                else if (loadedPart.Dependents is { Length: > 0 } derived)
+                    _result["undoNote"] = "sw_undo_change restores the part only and does not rebuild the documents derived from it: " +
+                        string.Join(", ", derived.Select(LoadedPartEdit.NameOf)) + ".";
             }
             RequireBystanders();
             var state = AgentDocuments.Observe(_app, live.Model);
@@ -502,7 +519,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             return new JsonObject
             {
                 ["summary"] = loadedPart is null ? "Ran the approved live edit and preserved the saved files."
-                    : "Ran the approved live edit on the loaded part in place, rebuilt each referencing assembly once and preserved the saved files.",
+                    : "Ran the approved live edit on the loaded part in place, rebuilt each referencing document once and preserved the saved files.",
                 ["document"] = JsonSerializer.SerializeToNode(state, Wire),
                 ["verification"] = verification,
             };
@@ -545,7 +562,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 var differences = before.Differences(LoadedPartEdit.CaptureParent(resolved.Model, CancellationToken.None));
                 if (differences.Length != 0)
                     report(new("referencingChanged", parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title,
-                        "The referencing assembly changed " + string.Join(", ", differences) + "."));
+                        "The referencing document changed " + string.Join(", ", differences) + "."));
                 return differences.Length == 0;
             }
 

@@ -395,7 +395,7 @@ internal static class Program
                         capabilities.Add(AgentWriteRequest.CreatedPartBatchCapability);
                         capabilities.Add(AgentWriteRequest.CreatedPartPreferencesCapability);
                     }
-                    if (_agentWriteMode == "live-assembly-features")
+                    if (_agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed")
                         capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
                     if (_agentWriteMode == "owned-budget")
                         capabilities.Add(AgentWritePlan.FirstSaveSet);
@@ -914,7 +914,7 @@ internal static class Program
                             "retain-artifacts", Source: null, Destination: null, Document: null,
                             new JsonObject { ["template"] = @"C:\ProgramData\SOLIDWORKS\templates\Part.prtdot" }).ToJson(),
                     });
-                var isAssembly = _agentWriteMode == "live-assembly-features";
+                var isAssembly = _agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed";
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
                     "", "Fixture", "Default", true, 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
@@ -941,6 +941,37 @@ internal static class Program
                         RecoveryLevel = RecoveryLevels.DiskBackup,
                         RecoveryGuarantee = RecoveryLevels.DiskBackup,
                     };
+                }
+                // SPEC/11 §6.4 with the S6 finding 2: a part a visible assembly loads, which a hidden part (an inserted part) is derived
+                // from. Guarded refuses it as the worker does; Ask and Auto plan both as referencing documents. "-unlisted" receipts
+                // leave the derived part out of referencingRebuilt, which the bridge must not accept.
+                if (_agentWriteMode is "loaded-part-dependents" or "loaded-part-dependents-unlisted" or "loaded-part-dependents-extra" or
+                    "loaded-part-dependents-only" or "loaded-part-dependents-only-dirtied")
+                {
+                    if (!_agentWriteMode.StartsWith("loaded-part-dependents-only", StringComparison.Ordinal) && !SafetyWaivers.Allows(agent.Waivable, SafetyRules.ProofLiveTargetReferenced))
+                        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                            "live-part: The part must be independently owned. Observed loaded by an open document. Open documents that depend on it: " +
+                            FakeDerived + ".") { RuleId = SafetyRules.ProofLiveTargetReferenced }, JobTiming.Zero);
+                    // "-only": a visible part with only a derived part open, no referencing assembly. Guarded leaves the derived part
+                    // as it is and reports it as stale; Ask and Auto rebuild it under the waiver (SPEC/11 §6.4 item 7).
+                    var only = _agentWriteMode.StartsWith("loaded-part-dependents-only", StringComparison.Ordinal);
+                    var leave = only && !SafetyWaivers.Allows(agent.Waivable, SafetyRules.ProofLiveTargetReferenced);
+                    agentPlan.Evidence["loadedPart"] = new JsonObject
+                    {
+                        ["parents"] = only ? new JsonArray() : new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentState(
+                            "document:" + Guid.NewGuid().ToString("N"), FakeHolder, "holder.SLDASM", "Default", false, 7, 2, true), JsonSerializerOptions.Web)),
+                        ["dependents"] = new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
+                            FakeDerived, "derived.SLDPRT", "Default", false, 5, 1, only), JsonSerializerOptions.Web)),
+                        ["rebuildOrder"] = leave ? null : only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder),
+                    };
+                    if (leave)
+                        agentPlan.Evidence["loadedPart"]!["leaveDependents"] = true;
+                    else
+                        agentPlan = agentPlan with
+                        {
+                            Waivers = [new(SafetyRules.ProofLiveTargetReferenced, only ? ["Fixture", FakeDerived] : ["Fixture", FakeHolder, FakeDerived],
+                                "'Fixture' is referenced by holder.SLDASM, and derived.SLDPRT that depends on it.")],
+                        };
                 }
                 // SPEC/11 §6.5: a live edit of a dirty part whose checkpoint precondition was waived keeps an unverified copy.
                 if (_agentWriteMode is "unverified-copy-edit" or "unverified-copy-no-record" && agent.Waivable is not null)
@@ -1024,6 +1055,15 @@ internal static class Program
                 if (_agentWriteMode == "scope-drift")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "live-edit: The live scope changed after approval.") { RuleId = SafetyRules.PlumbingScopeDrift }, JobTiming.Zero);
+                // SPEC/11 §6.4 item 6, as AgentWriteAct.EditAssembly: the live copy of a reachable loaded part with unsaved changes
+                // failed before the snippet ran; the backup rule has no relaxed path in any mode.
+                if (_agentWriteMode == "assembly-copy-failed")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The live assembly edit stopped before the snippet ran: the live copy of 'C:\\Work\\pin.SLDPRT', a loaded part with " +
+                        "unsaved changes the snippet can reach, could not be saved (disk full). Nothing was changed.")
+                    {
+                        RuleId = SafetyRules.BackupAssemblyComponentCopy,
+                    }, JobTiming.Zero);
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
                     agentAct.Plan.Request.Params["simulateBackupStop"]?.GetValue<string>() is { } reason)
                 {
@@ -1057,6 +1097,18 @@ internal static class Program
                         "The approved file could not be opened exclusively."), JobTiming.Zero);
                 if (_agentWriteMode == "partial")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The live edit stopped after act."), JobTiming.Zero);
+                // Issue #64, as AgentWriteAct.EditAssembly: the snippet changed a part the assembly loads; the worker restored it and
+                // refuses with the scope rule, marked as having no relaxed path at this site where the mode waives scope rules.
+                if (_agentWriteMode == "assembly-loaded-part")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed,
+                        "The live assembly edit changed 'block.SLDPRT' (dimensions: position 0 value differs by 0.015), which the assembly loads. " +
+                        "The live assembly edit never keeps a change to a part the assembly loads: only the part's own live edit may change it " +
+                        "(SPEC/11 §6.4). Restored: 'block.SLDPRT', reloaded from the unchanged saved file and verified to match the state before the edit; " +
+                        "the assembly was rebuilt once.")
+                    {
+                        RuleId = SafetyRules.ScopeAssemblyEditLoadedPart,
+                        NoRelaxedPath = SafetyWaivers.Allows(agentAct.Plan.Request.Waivable, SafetyRules.ScopeAssemblyEditLoadedPart) ? true : null,
+                    }, JobTiming.Zero);
                 Sleep(_agentWriteMode == "ack-loss" ? 1600 : 600, cancel);
                 if (!SendBoundary(agentTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                     Next = WriteBoundaryStage.Verifying }, cancel).Committed)
@@ -1596,6 +1648,23 @@ internal static class Program
         if (liveEdit)
         {
             verification["savedFilesPreserved"] = true;
+            if (act.Plan.Evidence["loadedPart"] is JsonObject)
+            {
+                // SPEC/11 §6.4 item 3: the derived part is rebuilt first, then the referencing assembly; both turned dirty.
+                verification["healthPreserved"] = true;
+                var only = _agentWriteMode?.StartsWith("loaded-part-dependents-only", StringComparison.Ordinal) == true;
+                var leave = act.Plan.Evidence["loadedPart"]!["leaveDependents"] is not null;
+                fields["referencingRebuilt"] = _agentWriteMode == "loaded-part-dependents-unlisted" ? new JsonArray(FakeHolder)
+                    : leave ? new JsonArray() : only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder);
+                if (leave)
+                    fields["staleReferencing"] = new JsonArray(FakeDerived);
+                // "-extra" names a document the plan did not list, which the bridge must not accept.
+                fields["dirtiedReferencing"] = _agentWriteMode == "loaded-part-dependents-extra"
+                    ? new JsonArray(FakeDerived, FakeHolder, @"C:\Work\unlisted.SLDPRT")
+                    // "-only-dirtied" reports a derived part Guarded left as it was as dirtied, which the bridge must not accept.
+                    : leave ? (_agentWriteMode == "loaded-part-dependents-only-dirtied" ? new JsonArray(FakeDerived) : new JsonArray())
+                    : only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder);
+            }
             return Value(run, fields);
         }
         var identity = firstSave ? new WriteFileIdentity(1, 8, 9) : new WriteFileIdentity(1, 2, 3);
@@ -1627,6 +1696,10 @@ internal static class Program
     }
 
     private const string NativeExtension = ".sldprt";
+
+    // The referencing assembly and the part derived from the edited one, in the loaded-part fake (SPEC/11 §6.4, S6 finding 2).
+    private const string FakeHolder = @"C:\Work\holder.SLDASM";
+    private const string FakeDerived = @"C:\Work\derived.SLDPRT";
 
     // SPEC/11 §6.5 unverified-copy: no checkpoint; a copy of the live document with its record in the change's live-copy folder. A
     // first save from it compares body count and solid only and names the comparisons it skipped.

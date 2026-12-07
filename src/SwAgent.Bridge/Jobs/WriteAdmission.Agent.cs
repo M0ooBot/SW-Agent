@@ -189,10 +189,18 @@ internal sealed partial class WriteAdmission
             };
         if (plan.VerificationReduced)
             recoverySummary += " Verification is reduced: " + string.Join(", ", plan.SkippedComparisons!) + " are not compared.";
-        if (plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } holders)
-            recoverySummary += " The referencing assemblies are rebuilt once and turn dirty: " +
-                string.Join(", ", holders.OfType<JsonObject>().Select(parent => ReceiptText(parent, "path") is { Length: > 0 } held ? held : ReceiptText(parent, "title"))) + ".";
-        if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
+        if (!LeavesDependents(plan) && LoadedPartReferencing(plan) is { Length: > 0 } holders)
+            recoverySummary += " The referencing documents are rebuilt once and turn dirty: " +
+                string.Join(", ", holders.Select(parent => parent.Path.Length != 0 ? parent.Path : parent.Title)) + ".";
+        if (LeavesDependents(plan))
+            recoverySummary += " The documents derived from the part are left as they are and show its earlier geometry until rebuilt.";
+        // SPEC/11 §6.4 item 6: unsaved component state is outside the assembly copy; a snippet that can reach the parts' documents gets
+        // an unverified live copy of each loaded part with unsaved changes before it runs. One sentence, whichever applies (third review, F).
+        if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["componentCopies"] is JsonArray { Count: > 0 } copied)
+            recoverySummary += " Unsaved component state is outside that copy; because the snippet can reach the parts' documents, each loaded " +
+                "part with unsaved changes gets an unverified live copy before it runs: " +
+                string.Join(", ", copied.OfType<JsonObject>().Select(part => ReceiptText(part, "title"))) + ".";
+        else if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
         var action = plan.Route switch
@@ -528,16 +536,55 @@ internal sealed partial class WriteAdmission
         _ => null,
     };
 
-    // SPEC/11 §6.4: a live edit of a hidden part, or of a part with referencing assemblies, must carry the waiver that allows it.
+    // SPEC/11 §6.4: a live edit of a hidden part, or of a part with referencing documents, must carry the waiver that allows it. The
+    // referencing assemblies are visible; the documents derived from the part (S6 finding 2) are open parts or assemblies, any
+    // visibility. A hidden part is loaded by at least one referencing assembly.
     private static bool IsLoadedPartPlan(AgentWritePlan plan)
     {
         var hidden = !Flag(plan.Document, "visible");
         var referenced = plan.Evidence["loadedPart"] is not null;
+        var parents = plan.Evidence["loadedPart"]?["parents"] as JsonArray;
+        var dependents = plan.Evidence["loadedPart"]?["dependents"];
         return (!hidden || plan.Waives(SafetyRules.ScopeLiveTargetHidden)) &&
-            (!referenced || plan.Waives(SafetyRules.ProofLiveTargetReferenced) &&
-                plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } parents &&
-                parents.All(parent => ParseEvidence<AgentDocumentState>(parent) is { Type: 2, Visible: true })) &&
-            (!hidden || referenced);
+            // The waiver is needed to rebuild referencing documents; Guarded leaves the derived documents of a part no assembly holds
+            // as they are (leaveDependents), without one (SPEC/11 §6.4 item 7).
+            (!referenced || (LeavesDependents(plan) ? parents is { Count: 0 } : plan.Waives(SafetyRules.ProofLiveTargetReferenced)) && parents is not null &&
+                parents.All(parent => ParseEvidence<AgentDocumentState>(parent) is { Type: 2, Visible: true }) &&
+                (dependents is null || dependents is JsonArray { Count: > 0 } derived &&
+                    derived.All(document => ParseEvidence<AgentDocumentState>(document) is { Type: 1 or 2 })) &&
+                LoadedPartReferencing(plan) is { Length: > 0 } && LoadedPartRebuildOrder(plan) is not null) &&
+            (!hidden || referenced && parents is { Count: > 0 });
+    }
+
+    private static bool LeavesDependents(AgentWritePlan plan) => Flag(plan.Evidence["loadedPart"] as JsonObject, "leaveDependents");
+
+    // SPEC/11 §6.4 item 7: the order in which a loaded-part plan rebuilds its referencing documents. With dependents it is the plan's
+    // dependency order, which must name every referencing document once; without, the referencing assemblies in their order. Null when
+    // the plan's order is not such a permutation.
+    private static string[]? LoadedPartRebuildOrder(AgentWritePlan plan)
+    {
+        if (LoadedPartReferencing(plan) is not { } referencing)
+            return null;
+        string[] named = [.. referencing.Select(document => document.Path.Length != 0 ? document.Path : "doc:" + document.Title)];
+        var order = plan.Evidence["loadedPart"]!["rebuildOrder"];
+        if (LeavesDependents(plan))
+            return order is null && plan.Evidence["loadedPart"]!["dependents"] is JsonArray { Count: > 0 } ? [] : null;
+        if (order is null)
+            return plan.Evidence["loadedPart"]!["dependents"] is null ? named : null;
+        return ParseEvidence<string[]>(order) is { } names && names.Length == named.Length &&
+            names.Distinct(PathIdentity.Comparer).Count() == names.Length && names.All(name => named.Contains(name, PathIdentity.Comparer))
+            ? names : null;
+    }
+
+    // SPEC/11 §6.4 item 3: every referencing document a loaded-part plan names, in its order: the dependents (S6 finding 2), then the
+    // referencing assemblies. Null when the plan names none, or names one it cannot parse.
+    private static AgentDocumentState[]? LoadedPartReferencing(AgentWritePlan plan)
+    {
+        if (plan.Evidence["loadedPart"] is not JsonObject loaded || loaded["parents"] is not JsonArray parents)
+            return null;
+        var dependents = loaded["dependents"] as JsonArray ?? [];
+        var states = dependents.Concat(parents).Select(node => ParseEvidence<AgentDocumentState>(node)).ToArray();
+        return states.Length == 0 || states.Any(state => state is null) ? null : [.. states.OfType<AgentDocumentState>()];
     }
 
     // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
@@ -895,16 +942,23 @@ internal sealed partial class WriteAdmission
             PathIdentity.Comparer.Equals(Path.GetDirectoryName(diskBackup), root);
     }
 
-    // SPEC/11 §6.4 item 3: a part edited in place reports the referencing assemblies it rebuilt and the ones that turned dirty, all of
-    // them assemblies the plan named, and that the health check passed. A plan without referencing assemblies reports neither.
+    // SPEC/11 §6.4 item 3: a part edited in place reports the referencing documents it rebuilt and the ones that turned dirty, all of
+    // them documents the plan named (the referencing assemblies and the documents derived from the part), and that the health check
+    // passed. A plan without referencing documents reports neither.
     private static bool MatchesLoadedPartReceipt(AgentWritePlan plan, JsonObject receipt, JsonObject checks)
     {
-        if (plan.Evidence["loadedPart"]?["parents"] is not JsonArray parents)
+        if (plan.Evidence["loadedPart"] is null)
             return receipt["dirtiedReferencing"] is null && receipt["referencingRebuilt"] is null;
-        var named = parents.OfType<JsonObject>().Select(parent => ParseEvidence<AgentDocumentState>(parent))
-            .Select(parent => parent is null ? null : parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title).ToArray();
-        return named.Length != 0 && named.All(name => name is not null) && Flag(checks, "healthPreserved") &&
-            ParseEvidence<string[]>(receipt["referencingRebuilt"]) is { } rebuilt && rebuilt.SequenceEqual(named!, PathIdentity.Comparer) &&
+        if (LoadedPartReferencing(plan) is not { } referencing)
+            return false;
+        // The documents rebuilt once, in the plan's order (LoadedPartRebuildOrder). Any referencing document may turn dirty.
+        var named = referencing.Select(document => document.Path.Length != 0 ? document.Path : "doc:" + document.Title).ToArray();
+        // Guarded's untouched dependents are reported as stale, every one of them, and none was dirtied (SPEC/11 §6.4 item 7).
+        if (LeavesDependents(plan) && !(ParseEvidence<string[]>(receipt["staleReferencing"]) is { } stale &&
+                stale.ToHashSet(PathIdentity.Comparer).SetEquals(named) && ParseEvidence<string[]>(receipt["dirtiedReferencing"]) is { Length: 0 }))
+            return false;
+        return Flag(checks, "healthPreserved") && LoadedPartRebuildOrder(plan) is { } order &&
+            ParseEvidence<string[]>(receipt["referencingRebuilt"]) is { } rebuilt && rebuilt.SequenceEqual(order, PathIdentity.Comparer) &&
             ParseEvidence<string[]>(receipt["dirtiedReferencing"]) is { } dirtied && dirtied.All(item => named.Contains(item, PathIdentity.Comparer));
     }
 

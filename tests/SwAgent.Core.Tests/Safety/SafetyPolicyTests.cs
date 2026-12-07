@@ -101,6 +101,9 @@ public sealed class SafetyPolicyTests
             SafetyRules.ScopeStepExternalReferences,
             // S4b: the weaker recovery levels (§6.5) and the cleanup of unproven artifacts (§6.6).
             SafetyRules.BackupCheckpointPreconditions, SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.ProofCleanupUnproven,
+            // Issue #64: the change the assembly route refuses, which the part's own route makes where the mode waives the loaded-part
+            // checks; the assembly route marks its refusal as having no relaxed path at its own site.
+            SafetyRules.ScopeAssemblyEditLoadedPart,
         ];
         foreach (var rule in SafetyRules.All)
             Assert.Equal(relaxed.Contains(rule.Id) || writeRelaxed.Contains(rule.Id) || rule.RelaxedPath == SafetyRules.ObservedReadPath,

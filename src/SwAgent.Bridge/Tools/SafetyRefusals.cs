@@ -172,6 +172,8 @@ internal static class SafetyRefusals
         },
         SafetyRules.ScopeReadLightweight => LightweightInPlace,
         SafetyRules.FloorCleanupRebuildsBystander => CleanupRebuildsBystander,
+        SafetyRules.ScopeAssemblyEditLoadedPart => mode == SafetyMode.Guarded ? AssemblyLoadedPartGuarded : AssemblyLoadedPartRelaxed,
+        SafetyRules.BackupAssemblyComponentCopy => AssemblyComponentCopyStep,
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
@@ -214,6 +216,33 @@ internal static class SafetyRefusals
     internal const string CleanupRebuildsBystander =
         "Ask the user to rebuild the documents the message names in SolidWorks (Ctrl+B), or to keep another part open that has no " +
         "pending changes, no external references and a name no other open document shares, then call sw_cleanup_change again.";
+
+    // Issue #64: the assembly route never keeps a change to a part it loads; only the part's own live edit may change it (SPEC/11 §6.4).
+    internal const string AssemblyLoadedPartGuarded =
+        "The live assembly edit never keeps a change to a part the assembly loads; the message says whether SW-Agent restored it. Changing " +
+        "that part needs its own live edit, which Guarded refuses for a part an open assembly loads. Tell the user this ruleId and ask " +
+        "whether to switch the SW-Agent tray to Ask or Auto, which let the part's own live edit change it in place; after a switch, use " +
+        "the part's own live edit (the part as the target), not this route. Until the user decides, do not try the change through another " +
+        "route, a script or raw COM. " + AssemblyLoadedPartTail;
+
+    internal const string AssemblyLoadedPartRelaxed =
+        "The live assembly edit never keeps a change to a part the assembly loads; the message says whether SW-Agent restored it. Change the " +
+        "part through its own live edit instead: sw_run_snippet with the part's path as the target, effects \"edits-open-document\", " +
+        "writeContract \"agent-v1\" and recoveryPolicy \"agent-managed\", changing ctx.Document inside Kit.Batch(ctx.Document). The " +
+        "user's safety mode lets that route edit a part an open assembly loads, in place (in Ask, once the user answers its tray question). " +
+        AssemblyLoadedPartTail;
+
+    // SPEC/11 §6.4 item 6: the copy is taken in every mode, so no mode change helps.
+    internal const string AssemblyComponentCopyStep =
+        "Nothing was changed. The snippet names a call that can reach a part's own document (GetModelDoc2, GetDocuments, OpenDoc and the " +
+        "like), so SW-Agent first keeps a live copy of each loaded part with unsaved changes, and one could not be saved; no safety mode " +
+        "skips that copy. If the message says the part changed after the edit was planned, submit the edit again. Otherwise change the " +
+        "assembly without reaching its parts' documents, or tell the user the reason the message gives (disk space, the part) and ask " +
+        "them to save that part first.";
+
+    private const string AssemblyLoadedPartTail =
+        "If the message lists a part as not restored, tell the user what it says that part now holds (still the change, or the version on " +
+        "disk), with the reason, and name the live copy if it gives one. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

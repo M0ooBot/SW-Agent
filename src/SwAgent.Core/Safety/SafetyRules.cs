@@ -174,6 +174,10 @@ public static partial class SafetyRules
     public const string ScopeLiveTargetReadOnly = "scope.live-target-readonly";
     /// <summary>A live part referenced by an open assembly.</summary>
     public const string ProofLiveTargetReferenced = "proof.live-target-referenced";
+    /// <summary>A live assembly edit that changed a part the assembly loads (issue #64): the route restores it and refuses.</summary>
+    public const string ScopeAssemblyEditLoadedPart = "scope.assembly-edit-loaded-part";
+    /// <summary>The live copy a live assembly edit keeps of a reachable loaded part with unsaved changes could not be taken.</summary>
+    public const string BackupAssemblyComponentCopy = "backup.assembly-component-copy";
     /// <summary>Equations or design tables outside the tested STEP scope.</summary>
     public const string ScopeStepEquations = "scope.step-equations";
     /// <summary>External references on a STEP export.</summary>
@@ -324,6 +328,13 @@ public static partial class SafetyRules
         Rule(ProofLiveTargetReferenced, SafetyRuleClass.Proof,
             "The part is referenced by an open assembly, so SW-Agent cannot prove an edit leaves the assembly unchanged; it could end up in rollback state.",
             relaxedPath: RelaxedLoadedPart, issues: [8, 12, 43]),
+        Rule(ScopeAssemblyEditLoadedPart, SafetyRuleClass.Scope,
+            "The assembly edit changed a part the assembly loads, which only the part's own live edit may change, with its backup and checks. SW-Agent restores the part and keeps nothing.",
+            relaxedPath: RelaxedAssemblyLoadedPart, discoveredAt: RuleDiscovery.Act, issues: [64]),
+        // SPEC/11 §6.4 item 6: the copy is a backup the route takes in every mode, not a waiver, so no mode skips it.
+        Rule(BackupAssemblyComponentCopy, SafetyRuleClass.Backup,
+            "A snippet that can reach the assembly's parts needs a live copy of each loaded part with unsaved changes first, and one could not be taken. Nothing was changed.",
+            issues: [64]),
         Rule(ScopeStepEquations, SafetyRuleClass.Scope,
             "The part has equations or design tables, which are outside the tested STEP export scope. The export may not match the rebuilt part.",
             relaxedPath: "SPEC/11 §6.3 item 2: the export runs from the part as it rebuilds, and the result names the equation count.", issues: [43]),
@@ -389,6 +400,13 @@ public static partial class SafetyRules
     private const string RelaxedLoadedExport =
         "SPEC/11 §6.3 item 4, on the STEP export route: the loaded model is exported by a SaveAs3 copy, without making it visible and " +
         "without a checkpoint, and the STEP body count is checked.";
+
+    // Issue #64: the live assembly edit never keeps a change to a part it loads, in any mode. Where the mode waives the loaded-part
+    // checks, the part's own live edit route (SPEC/11 §6.4) makes that change instead: the assembly route refuses with that next step
+    // and marks the refusal as having no relaxed path at its own site.
+    private const string RelaxedAssemblyLoadedPart = "SPEC/11 §6.4, on the part's own live edit route: the part is edited in place with its " +
+        "disk backup, each referencing document is rebuilt once and reported as dirtied, and its health is compared. The assembly route " +
+        "itself never keeps the change.";
 
     private const string RelaxedLoadedPart = RelaxedLoadedExport + " SPEC/11 §6.4, on the live edit route: the part's loaded model is " +
         "edited in place, each referencing assembly is rebuilt once with EditRebuild3 and reported as dirtied, and a sketch left in edit, " +

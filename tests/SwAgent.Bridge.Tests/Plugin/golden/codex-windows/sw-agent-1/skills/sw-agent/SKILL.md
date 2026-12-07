@@ -94,8 +94,13 @@ others, by API member or by topic.
 - **Edit an open part with agent-v1** (`effects: "edits-open-document"`, the part as the target): change
   `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. `Kit.Docs.EditOpenPart` belongs to the legacy live
   route and has no grant in an agent-v1 snippet. The assembly edit route (`liveAssemblyEdit`) is for the assembly
-  itself (components, mates, assembly features). It must not be used to edit a part the assembly loads, and never
-  as a way around a refusal of the part's own edit.
+  itself (components, mates, assembly features). It never keeps a change to a part the assembly loads: such an
+  edit is refused (`scope.assembly-edit-loaded-part`) and the part reloaded from its saved file where SW-Agent can
+  show that file is the version loaded; otherwise the message says the part still holds the change and why, and
+  names its live copy if it has one: tell the user. Avoid `GetModelDoc2`, `GetDocuments`, `EditPart2` and the like
+  in assembly snippets: they cost live copies of parts with unsaved changes. A result's `dirtiedReferencing` lists
+  parts with in-context references the edit left unsaved. Edit a loaded part through its own live edit, and never
+  use the assembly route as a way around a refusal of the part's own edit.
 - **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
   and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
   `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part

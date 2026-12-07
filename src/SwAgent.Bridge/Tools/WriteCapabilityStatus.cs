@@ -137,7 +137,10 @@ internal static class WriteCapabilityStatus
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
             ["liveAssemblyEdit"] = Boundary(mode, assemblyEdit, false,
                 "Open visible writable assembly with one observed configuration and direct part occurrences, for edits of the assembly " +
-                "itself (components, mates, assembly features). It must not be used to edit a part the assembly loads; that is liveEdit. " +
+                "itself (components, mates, assembly features). It never keeps a change to a part the assembly loads: such an edit is refused and " +
+                "the part reloaded from its saved file where that file is provably the version loaded; otherwise the part keeps the change and the " +
+                "refusal says why (a part with unsaved changes has a live copy when the snippet names a call reaching part documents, which assembly " +
+                "snippets should avoid). Edit the part with liveEdit. " +
                 "Preflight checks an assembly copy and reports child coverage. Resolve lightweight occurrences before submitting an edit.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
