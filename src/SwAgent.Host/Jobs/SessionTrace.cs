@@ -41,8 +41,10 @@ internal static class SessionTrace
         }.ToJsonString() + "\n";
         lock (Gate)
         {
+#pragma warning disable CA1031 // Called from finally blocks: a trace failure must never replace the operation's own exception.
             try { File.AppendAllText(path, line, Encoding.UTF8); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            catch (Exception) { }
+#pragma warning restore CA1031
         }
     }
 

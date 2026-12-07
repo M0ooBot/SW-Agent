@@ -179,6 +179,9 @@ class Run:
 
     def describe(self, title):
         answer = self.client.call("sw_describe_document", target=f"doc:{title}")
+        if not (answer.get("documentRef") or (answer.get("document") or {}).get("documentRef")):
+            # A saved part's title carries its extension.
+            answer = self.client.call("sw_describe_document", target=f"doc:{title}.SLDPRT")
         document = answer.get("document") or answer
         return dict(documentRef=answer.get("documentRef") or document.get("documentRef"), stamp=document.get("stamp"),
                     dirty=document.get("dirty"), raw=answer if not answer.get("documentRef") else None)
@@ -236,9 +239,16 @@ def main():
             # Each change on its own bystander: a rename would hide the dimension the next case looks up.
             dirty = [p["title"] for p in parts[:3]]
             cases = [(dirty[0], "property"), (dirty[1], "rename"), (dirty[2], "dimension"), (dirty[0], "property-then-fail")]
-            if save.get("ok"):
-                clean = f"e60-{args.tag}"
-                cases += [(clean, "property"), (clean, "rename"), (clean, "dimension")]
+            # Each clean case on its own saved part as well: a rename or a dimension change leaves its victim dirty.
+            for kind in ("property", "rename", "dimension"):
+                victim = create(r, f"part to save for the clean {kind} case", s4b.BOX, width=0.05)
+                clean = f"e60-{args.tag}-clean-{kind}"
+                saved_clean = r.snippet(f"first save for the clean {kind} case", code=s4b.FIRST_SAVE, effects="writes-new-files",
+                                        targets=[f"doc:{victim['title']}"], outputFolder=out,
+                                        params=dict(fileName=clean + ".SLDPRT", overwrite=False), approve=("Save", out),
+                                        activeConfiguration="Default")
+                require(saved_clean.get("ok"), f"The clean {kind} victim was not saved", saved_clean)
+                cases.append((clean, kind))
             for victim, kind in cases:
                 result = tamper(r, victim, kind)
                 retained += [f.get("path") for f in result.get("findings") or []

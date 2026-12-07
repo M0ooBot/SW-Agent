@@ -61,6 +61,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
+    // A snippet that changed another open document and then failed is reported like one that succeeded: the created document is
+    // not a bystander (targetIdentity names it before the snippet runs), every other open one is (#60).
+    internal static void InspectFailedCreation(Action requireBystanders, Action requireDiskUnchanged, Action<JobFinding> report)
+    {
+        ClosedStepAct.InspectFailedWrite("(session)", requireBystanders, report);
+        ClosedStepAct.InspectFailedWrite("(saved files)", requireDiskUnchanged, report);
+    }
+
     private void RecordOwnership(AgentDocumentArtifact artifact) => captureJournal?.RecordNewOwnership(artifact);
 
     internal JsonObject Run()
@@ -392,10 +400,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     catch
                     {
-                        // A snippet that changed another open document and then failed is reported like one that
-                        // succeeded: the created document is not a bystander, every other open one is (#60).
-                        ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
-                        ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
+                        InspectFailedCreation(RequireBystanders, RequireDiskUnchanged, report);
                         // Refresh ownership to the exact surviving study state only while input was reserved.
                         if (hold.IsHolding)
                             ClosedStepAct.InspectFailedWrite(initial.Title, () =>

@@ -1,4 +1,5 @@
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -59,6 +60,7 @@ public sealed class SessionCaptureTests : IDisposable
     [InlineData("property", true)]
     [InlineData("property", false)]
     [InlineData("rename", true)]
+    [InlineData("dimension", true)]
     [InlineData("dimension", false)]
     public Task A_bystander_changed_without_a_stamp_or_save_flag_move_is_caught(string change, bool dirty) => OnSta(() =>
     {
@@ -115,7 +117,7 @@ public sealed class SessionCaptureTests : IDisposable
         Assert.NotNull(scope);
         Assert.True(settings.CommandInProgress);
         Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
-        scope.Complete();
+        scope.Dispose();
         scope.Dispose();
 
         Assert.False(settings.CommandInProgress);
@@ -124,26 +126,85 @@ public sealed class SessionCaptureTests : IDisposable
     }
 
     [Fact]
-    public void A_flag_that_does_not_restore_keeps_its_entry_for_the_replay_and_an_unrestored_entry_blocks_a_new_scope()
+    public void A_flag_that_does_not_take_is_only_a_lost_speed_up_and_a_failed_restore_is_retried_once()
+    {
+        var journal = OpenJournal();
+        var sticky = new FakeSettings([]) { StickyCommand = true };
+        Assert.Null(ReadBatchScope.Enter(sticky, journal));
+        Assert.False(sticky.CommandInProgress);
+        Assert.Empty(journal.Entries);
+
+        var settings = new FakeSettings([]);
+        var scope = ReadBatchScope.Enter(settings, journal)!;
+        settings.ThrowNext = new System.Runtime.InteropServices.InvalidComObjectException("SolidWorks was busy.");
+        scope.Dispose();
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void An_entry_a_scope_could_not_restore_is_set_back_by_the_next_scope_or_part_batch_and_never_refuses_a_batch()
+    {
+        foreach (var next in new[] { "scope", "batch" })
+        {
+            var journal = OpenJournal();
+            var settings = new FakeSettings([]);
+            var stuck = ReadBatchScope.Enter(settings, journal)!;
+            settings.StickyCommand = true;
+            stuck.Dispose();
+            Assert.True(settings.CommandInProgress);
+            Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+            settings.StickyCommand = false;
+
+            if (next == "scope")
+            {
+                using (var scope = ReadBatchScope.Enter(settings, journal))
+                {
+                    Assert.NotNull(scope);
+                    Assert.True(settings.CommandInProgress);
+                    Assert.Single(journal.Entries);
+                }
+                Assert.False(settings.CommandInProgress);
+                Assert.Empty(journal.Entries);
+            }
+            var rebuilt = false;
+            using (JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => rebuilt = true, () => { }, _ => { },
+                TestContext.Current.CancellationToken, suppressGraphics: false))
+                Assert.True(settings.CommandInProgress);
+            Assert.True(rebuilt);
+            Assert.False(settings.CommandInProgress);
+            Assert.Empty(journal.Entries);
+        }
+    }
+
+    [Fact]
+    public void Another_unrestored_entry_is_left_alone_and_the_reads_go_on_without_the_flag()
     {
         var journal = OpenJournal();
         var settings = new FakeSettings([]);
-        var scope = ReadBatchScope.Enter(settings, journal)!;
-        settings.StickyCommand = true;
+        var foreign = journal.BeforeCommandInProgress(false);
 
-        Assert.Throws<IOException>(scope.Complete);
-        Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
-        settings.StickyCommand = false;
-        settings.CommandInProgress = false;
         Assert.Null(ReadBatchScope.Enter(settings, journal));
         Assert.False(settings.CommandInProgress);
+        Assert.Same(foreign, Assert.Single(journal.Entries));
+        Assert.Throws<IOException>(() => JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => true, () => { }, _ => { },
+            TestContext.Current.CancellationToken, suppressGraphics: false));
+    }
 
-        var failing = new FakeSettings([]);
-        var other = OpenJournal(new JournalStore(Path.Combine(_directory, "other.json")));
-        var unwinding = ReadBatchScope.Enter(failing, other)!;
-        failing.ThrowNext = new System.Runtime.InteropServices.InvalidComObjectException("SolidWorks stopped answering.");
-        unwinding.Dispose();
-        Assert.Single(other.Entries);
+    [Fact]
+    public void A_failed_creation_reports_a_changed_bystander_and_keeps_the_snippet_failure()
+    {
+        var findings = new List<JobFinding>();
+        AgentWriteAct.InspectFailedCreation(
+            () => throw new IOException("A pre-existing SolidWorks document changed during the negotiated write."), () => { }, findings.Add);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("writeScopeUnreconciled", finding.Kind);
+        Assert.Equal("(session)", finding.Path);
+        Assert.Contains("pre-existing SolidWorks document changed", finding.Detail, StringComparison.Ordinal);
+        findings.Clear();
+        AgentWriteAct.InspectFailedCreation(() => { }, () => { }, findings.Add);
+        Assert.Empty(findings);
     }
 
     private WorkerJournal OpenJournal(JournalStore? store = null) =>

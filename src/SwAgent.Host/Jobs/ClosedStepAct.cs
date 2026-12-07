@@ -417,7 +417,6 @@ internal static class ClosedStepAct
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
-            reads?.Complete();
             outcome = expected is null ? "captured" : "compared";
             return new(active, models);
         }
