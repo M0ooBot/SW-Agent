@@ -169,6 +169,7 @@ internal static class SafetyRefusals
             _ => ObservedReadAuto,
         },
         SafetyRules.ScopeReadLightweight => LightweightInPlace,
+        SafetyRules.ScopeAssemblyEditLoadedPart => mode == SafetyMode.Guarded ? AssemblyLoadedPartGuarded : AssemblyLoadedPartRelaxed,
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
@@ -195,6 +196,19 @@ internal static class SafetyRefusals
     internal const string ObservedReadAuto =
         "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": instead of verifying the read it compares " +
         "the open documents before and after, and reports what changed as findings.";
+
+    // Issue #64: the assembly route never keeps a change to a part it loads; only the part's own live edit may change it (SPEC/11 §6.4).
+    internal const string AssemblyLoadedPartGuarded =
+        "The live assembly edit never keeps a change to a part the assembly loads; the message says whether SW-Agent restored it. Changing " +
+        "that part needs its own live edit, which Guarded refuses for a part an open assembly loads. Tell the user this ruleId and ask " +
+        "whether to switch the SW-Agent tray to Ask or Auto, which let the part's own live edit change it in place. Until the user decides, " +
+        "do not try the change through another route, a script or raw COM.";
+
+    internal const string AssemblyLoadedPartRelaxed =
+        "The live assembly edit never keeps a change to a part the assembly loads; the message says whether SW-Agent restored it. Change the " +
+        "part through its own live edit instead: sw_run_snippet with the part's path as the target, effects \"edits-open-document\", " +
+        "writeContract \"agent-v1\" and recoveryPolicy \"agent-managed\", changing ctx.Document inside Kit.Batch(ctx.Document). The " +
+        "user's safety mode lets that route edit a part an open assembly loads, in place (in Ask, once the user answers its tray question).";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

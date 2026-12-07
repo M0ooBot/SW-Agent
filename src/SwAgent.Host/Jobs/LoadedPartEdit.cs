@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -17,8 +18,92 @@ namespace SwAgent.Host.Jobs;
 /// no new rebuild error). Users leave rollback bars up on purpose (#25), so only a change fails.
 /// </summary>
 /// <param name="Parents">The referencing assemblies as preflight observed them, in a stable order.</param>
-internal sealed record LoadedPartEdit(AgentDocumentState[] Parents)
+/// <param name="Dependents">
+/// The other open documents that depend on the part, as preflight observed them, nearest first (<see cref="FindDependents"/>): parts derived from it (an inserted or mirrored part, any external-reference
+/// parent) and assemblies that hold it below a referencing assembly. They get the treatment of the referencing assemblies: each may
+/// turn dirty and change its stamp but keeps its structure and health, and is reported as dirtied; a dependent part is rebuilt once,
+/// before the assemblies, and a dependent assembly is rebuilt by its referencing assembly. Null when there are none.
+/// </param>
+internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentState[]? Dependents = null)
 {
+    /// <summary>Every referencing document the edit lets change: the dependents, nearest first, then the referencing assemblies.</summary>
+    internal AgentDocumentState[] Referencing => [.. Dependents ?? [], .. Parents];
+
+    /// <summary>The documents the edit rebuilds once, in order: the dependent parts, nearest first, then the referencing assemblies.</summary>
+    internal AgentDocumentState[] Rebuilt => [.. (Dependents ?? []).Where(document => document.Type == (int)swDocumentTypes_e.swDocPART), .. Parents];
+
+    /// <summary>A referencing document's name in results: its path, or <c>doc:</c> and the title of an untitled one.</summary>
+    /// <param name="document">The document.</param>
+    /// <returns>The name.</returns>
+    internal static string NameOf(AgentDocumentState document) => document.Path.Length != 0 ? document.Path : "doc:" + document.Title;
+
+    /// <summary>
+    /// The open documents that depend on a saved part, other than <paramref name="holders"/> and the part itself, nearest first: each
+    /// open part or assembly whose immediate dependencies (<c>IModelDocExtension.GetDependencies</c>) name the part or a document already
+    /// found. A derived part, a mirror part and an in-context parent appear here; drawings, which hold views, are left to the holders.
+    /// </summary>
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="path">The part's saved path.</param>
+    /// <param name="holders">The referencing assemblies, by path or untitled title, which are not repeated here.</param>
+    /// <param name="cancel">Cancels between reads.</param>
+    /// <returns>Their states, nearest first.</returns>
+    internal static AgentDocumentState[] FindDependents(ISldWorks app, string path, IReadOnlyCollection<string> holders, CancellationToken cancel)
+    {
+        var documents = new List<DependencyNode>();
+        foreach (var state in AgentDocuments.Inventory(app))
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (state.Type is not ((int)swDocumentTypes_e.swDocPART or (int)swDocumentTypes_e.swDocASSEMBLY) ||
+                PathIdentity.Comparer.Equals(state.Path, path) || holders.Contains(NameOf(state), PathIdentity.Comparer) ||
+                state.Path.Length == 0 && holders.Contains(state.Title, StringComparer.OrdinalIgnoreCase))
+                continue;
+            using var document = AgentDocuments.Resolve(app, state.DocumentRef);
+            var extension = document.Model.Extension;
+            try
+            {
+                var pairs = ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false));
+                documents.Add(new(state, [.. pairs.Where((_, index) => (index & 1) == 1)]));
+            }
+            finally { ComObjects.Release(extension); }
+        }
+        return Closure(path, documents);
+    }
+
+    /// <summary>One open document and the saved paths it immediately depends on.</summary>
+    /// <param name="State">The document.</param>
+    /// <param name="Dependencies">The saved paths of its immediate dependencies.</param>
+    internal sealed record DependencyNode(AgentDocumentState State, string[] Dependencies);
+
+    /// <summary>
+    /// The documents that depend on <paramref name="path"/>, directly or through another of them, nearest first and, at one distance,
+    /// in inventory order. A document is listed once; one without a saved path depends on others but is never depended on.
+    /// </summary>
+    /// <param name="path">The edited part's saved path.</param>
+    /// <param name="documents">The open documents to consider, with their immediate dependencies.</param>
+    /// <returns>The dependents.</returns>
+    internal static AgentDocumentState[] Closure(string path, IReadOnlyList<DependencyNode> documents)
+    {
+        var reached = new HashSet<string>(PathIdentity.Comparer) { path };
+        var found = new List<AgentDocumentState>();
+        var frontier = new HashSet<string>(PathIdentity.Comparer) { path };
+        while (frontier.Count != 0)
+        {
+            var next = new HashSet<string>(PathIdentity.Comparer);
+            foreach (var node in documents)
+            {
+                if (found.Contains(node.State) || PathIdentity.Comparer.Equals(node.State.Path, path) ||
+                    !node.Dependencies.Any(frontier.Contains))
+                    continue;
+                found.Add(node.State);
+                if (node.State.Path.Length != 0 && reached.Add(node.State.Path))
+                    next.Add(node.State.Path);
+            }
+            frontier = next;
+        }
+        return [.. found];
+    }
+
     /// <summary>The visible documents that hold a saved part, by path or, for an untitled holder, by title.</summary>
     /// <param name="path">The part's saved path.</param>
     /// <param name="inventory">The attached instance's ownership inventory.</param>
@@ -152,7 +237,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents)
     /// <returns>The snapshot.</returns>
     internal static ParentSnapshot CaptureParent(ModelDoc2 model, CancellationToken cancel)
     {
-        var configuration = KitReader.ActiveConfigurationOf(model, DocType.Assembly);
+        var configuration = KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType()));
         var tree = new List<ParentFeature>();
         var driving = new List<ReadModelContent.ReadDimension>();
         Walk(model.FirstFeature(), depth: 0, subfeatures: false);
@@ -229,14 +314,17 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents)
         }
     }
 
-    /// <summary>Rebuilds each referencing assembly once, in plan order, with <c>EditRebuild3</c>.</summary>
+    /// <summary>
+    /// Rebuilds each document of <see cref="Rebuilt"/> once, in order, with <c>EditRebuild3</c>: the dependent parts nearest first, so
+    /// each sees the edited part, then the referencing assemblies, which also rebuild the dependents they hold.
+    /// </summary>
     /// <param name="app">SolidWorks.</param>
     /// <param name="requireHolding">Checks the input hold before each rebuild.</param>
-    /// <returns>The assemblies whose rebuild SolidWorks reported as failed.</returns>
+    /// <returns>The documents whose rebuild SolidWorks reported as failed.</returns>
     internal string[] RebuildParents(ISldWorks app, Action requireHolding)
     {
         var failed = new List<string>();
-        foreach (var parent in Parents)
+        foreach (var parent in Rebuilt)
         {
             requireHolding();
             using var live = AgentDocuments.Resolve(app, parent.DocumentRef);

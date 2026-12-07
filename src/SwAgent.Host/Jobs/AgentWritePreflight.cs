@@ -97,7 +97,7 @@ internal static class AgentWritePreflight
         // SPEC/11 §6.4: a live edit of a part that is hidden or referenced by visible open assemblies runs on the loaded model in
         // place once those rules are waived; its referencing assemblies are rebuilt and reported. SPEC/11 §6.5: on the live edit,
         // live save and first save routes, a checkpoint rule that is waived leaves the route a weaker recovery (weakened).
-        AgentDocumentState[]? referencing = null;
+        LoadedPartEdit? referencing = null;
         var backupRoute = resolved is not null && !stepExport ? waivers : null;
         var weakened = false;
         if (resolved is not null)
@@ -135,7 +135,7 @@ internal static class AgentWritePreflight
                 if (discardsUnsaved)
                     evidence["discardUnsaved"] = true;
                 if (referencing is not null)
-                    evidence[LoadedPartEvidence] = JsonSerializer.SerializeToNode(new LoadedPartEdit(referencing), Wire);
+                    evidence[LoadedPartEvidence] = JsonSerializer.SerializeToNode(referencing, Wire);
                 // The unsaved state is kept by a plain copy when there is one; a clean saved part is its disk backup.
                 var editLevel = !weakened ? null
                     : resolved.State.Dirty || resolved.State.Path.Length == 0 ? RecoveryLevels.UnverifiedCopy : RecoveryLevels.DiskBackup;
@@ -486,10 +486,12 @@ internal static class AgentWritePreflight
     // route (export not null), SPEC/11 §6.3 item 4 makes three of these waivable: a hidden target, a target an open assembly
     // references and (because the export then takes no checkpoint) external references. It returns whether the export goes
     // down that relaxed path, from the loaded model. On the live edit route (liveEdit not null), SPEC/11 §6.4 makes a hidden
-    // target and a target visible open assemblies reference waivable: it returns the referencing assemblies the act rebuilds,
-    // and external references are left to the checkpoint's own rule (§6.5). Elsewhere those refusals carry no relaxed path.
+    // target and a target visible open assemblies reference waivable: it returns the referencing assemblies the act rebuilds, and
+    // the open documents derived from the target (S6 finding 2: an inserted or mirrored part, a sub-assembly that holds it), which
+    // count as referencing documents there; external references are left to the checkpoint's own rule (§6.5). Elsewhere those
+    // refusals carry no relaxed path.
     // reparseWaivers: the live save's waivers, whose route resolves a model path through a reparse point (SPEC/11 §6.7 item 2).
-    private static (bool Loaded, ReparseIdentity? Reparse, AgentDocumentState[]? Referencing) RequireStandaloneLive(ModelDoc2 model,
+    private static (bool Loaded, ReparseIdentity? Reparse, LoadedPartEdit? Referencing) RequireStandaloneLive(ModelDoc2 model,
         string path, AttachedInstance instance, WaiverCollector? export, WaiverCollector? reparseWaivers, WaiverCollector? liveEdit,
         CancellationToken cancel, string? editCode = null)
     {
@@ -551,9 +553,17 @@ internal static class AgentWritePreflight
         var current = ownership.Instances.Single(value => value.Pid == instance.Pid);
         var referencing = scope.State is DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded
             ? DocumentWritePreflight.DescribeReferencingDocuments([scope], current) : [];
-        if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0)
+        var parents = LoadedPartEdit.Holders(path, current);
+        // S6 finding 2: on the live edit route, an open document derived from the part (an inserted or mirrored part, a sub-assembly
+        // that holds it) changes with it, so it references the part as a holder does.
+        var dependents = liveEdit is null || scope.State is not (DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded)
+            ? [] : LoadedPartEdit.FindDependents((ISldWorks)instance.App, path, parents, cancel);
+        if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0 &&
+            dependents.Length == 0)
             return (loaded, reparse, null);
-        var observed = $"The part must be independently owned. Observed {scope.Display}.";
+        var derivedText = dependents.Length == 0 ? "" :
+            $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
+        var observed = $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
         if (scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
             throw Block("live-part", observed, SafetyRules.FloorForeignInstance);
         // Only a part a visible document loads may be exported from its loaded model or edited in place; an invisible document
@@ -562,6 +572,9 @@ internal static class AgentWritePreflight
             throw Block("live-part", $"{observed} Only a part an open document loads can be {(hiddenEdit ? "edited in place" : "exported from its loaded model")}.",
                 scope.State == DocumentWritePreflight.State.Hidden ? SafetyRules.FloorForeignHiddenDocument : null);
         var holders = referencing.Length != 0 ? string.Join(", ", referencing) : scope.Detail ?? "an open document";
+        if (dependents.Length != 0)
+            holders = (referencing.Length != 0 || scope.Detail is not null ? holders + ", and " : "") +
+                string.Join(", ", dependents.Select(LoadedPartEdit.NameOf)) + " that depend" + (dependents.Length == 1 ? "s" : "") + " on it";
         if (export?.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name],
                 $"'{name}' is referenced by {holders}{(ownership.Problems.Length == 0 ? "" : $" ({string.Join(" ", ownership.Problems)})")}. The export reads the loaded model and leaves its holders unchanged.") == true)
             return (true, reparse, null);
@@ -569,7 +582,7 @@ internal static class AgentWritePreflight
         // hold the part too, which stays a refusal without a relaxed path.
         // The waiver is decided before the holders are resolved, so a Guarded refusal keeps proof.live-target-referenced.
         if (liveEdit?.Allows(SafetyRules.ProofLiveTargetReferenced) == true && ownership.Problems.Length == 0 &&
-            LoadedPartEdit.Holders(path, current) is { Length: > 0 } parents)
+            parents.Length + dependents.Length > 0)
         {
             AgentDocumentState[] assemblies;
             try { assemblies = LoadedPartEdit.Resolve((ISldWorks)instance.App, parents); }
@@ -577,10 +590,10 @@ internal static class AgentWritePreflight
             {
                 throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(unresolved, SafetyRules.ProofLiveTargetReferenced));
             }
-            if (liveEdit.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. parents],
-                    $"'{name}' is referenced by {holders}. The edit runs on the loaded model in place; each referencing assembly is rebuilt once " +
+            if (liveEdit.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. parents, .. dependents.Select(LoadedPartEdit.NameOf)],
+                    $"'{name}' is referenced by {holders}. The edit runs on the loaded model in place; each referencing document is rebuilt once " +
                     "and reported as dirtied, and its structure and health are compared before and after."))
-                return (false, reparse, assemblies);
+                return (false, reparse, new LoadedPartEdit(assemblies, dependents.Length == 0 ? null : dependents));
         }
         if (hiddenEdit)
             throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), liveEdit);

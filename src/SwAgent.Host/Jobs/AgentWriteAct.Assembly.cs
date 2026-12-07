@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -43,7 +44,7 @@ internal sealed partial class AgentWriteAct
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).Concat(declared)
             .Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
-        var protectedContent = new Dictionary<Guid, string>();
+        var protectedContent = new Dictionary<Guid, ProtectedPart>();
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
             throw new IOException("The live assembly state changed after approval.");
@@ -105,88 +106,101 @@ internal sealed partial class AgentWriteAct
         catch (Exception error) { failure = error; }
 #pragma warning restore CA1031
 
+        // Issue #64: a part the assembly loads that the snippet changed is restored on every way out of the verification, and the
+        // failure is classified (RestoreChangedParts). The route never keeps such a change.
         try
         {
-            var observations = new AssemblyObjectObservations();
-            AgentAssemblySnapshot after;
-            AssemblyDifference difference;
             try
             {
-                after = AgentAssemblySnapshot.Read(model, CancellationToken.None, observations);
-                difference = baseline.Compare(model, after, options.TransformTolerance);
-            }
-            catch
-            {
-                RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
-                    error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
-                throw;
-            }
-            var artifact = RetainCreated(difference.Created);
-            var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
-            report(new("assemblyDifference", target.Path, JsonSerializer.Serialize(published, Wire)));
-            ValidateAssemblyDelta(difference, declared);
-            VerifyExactCreatedBindings(difference.Created.Components);
-            var current = AgentDocuments.Observe(_app, model);
-            if (current.Path != live.State.Path || current.Configuration != live.State.Configuration || !current.Visible ||
-                current.DocumentRef != live.State.DocumentRef)
-                throw new IOException("The approved assembly identity, path, configuration or visibility changed.");
-            var dirtyParts = after.Components.Where(component => component.DocumentDirty == true &&
-                baseline.Components.All(before => before.Name != component.Name || before.DocumentDirty != true))
-                .Select(component => component.Name).ToArray();
-            foreach (string name in dirtyParts)
-                report(new("assemblyComponentDirty", target.Path, name));
-            RequireHolding();
-            RestoreSession(after, difference);
-            RequireHolding();
-            VerifyDisk();
-            if (after.VerifiedStructureBlocker() is { } blocker)
-                throw new AssemblyVerificationException(blocker);
-            AddedAssemblyEquation[] addedEquations = [];
-            var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
-                ? AssemblyEquationPreservation.FindBlocker(baseline, after,
-                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel),
-                    out addedEquations)
-                : null;
-            if (equationBlocker is not null)
-                report(new("assemblyEquationPreservation", target.Path, equationBlocker));
-            var verified = AgentAssemblySnapshot.Read(model, cancel);
-            if (AgentDocuments.Observe(_app, model) != current || !after.Compare(model, verified, options.TransformTolerance).IsEmpty)
-                throw new AssemblyVerificationException("The target changed while the assembly edit was verified.");
-            RequireHolding();
-            if (failure is not null)
-                ExceptionDispatchInfo.Capture(failure).Throw();
-            if (options.PreserveExisting && (difference.Removed.Components.Length != 0 || difference.Removed.Mates.Length != 0 ||
-                difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
-                difference.FeaturesChanged is not null || difference.ConfigurationsChanged ||
-                difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || equationBlocker is not null))
-                throw new IOException("The live assembly edit did not preserve the protected existing state; see the recorded differences.");
+                var observations = new AssemblyObjectObservations();
+                AgentAssemblySnapshot after;
+                AssemblyDifference difference;
+                try
+                {
+                    after = AgentAssemblySnapshot.Read(model, CancellationToken.None, observations);
+                    difference = baseline.Compare(model, after, options.TransformTolerance);
+                }
+                catch
+                {
+                    RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
+                        error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
+                    throw;
+                }
+                var artifact = RetainCreated(difference.Created);
+                var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
+                report(new("assemblyDifference", target.Path, JsonSerializer.Serialize(published, Wire)));
+                ValidateAssemblyDelta(difference, declared);
+                VerifyExactCreatedBindings(difference.Created.Components);
+                var current = AgentDocuments.Observe(_app, model);
+                if (current.Path != live.State.Path || current.Configuration != live.State.Configuration || !current.Visible ||
+                    current.DocumentRef != live.State.DocumentRef)
+                    throw new IOException("The approved assembly identity, path, configuration or visibility changed.");
+                var dirtyParts = after.Components.Where(component => component.DocumentDirty == true &&
+                    baseline.Components.All(before => before.Name != component.Name || before.DocumentDirty != true))
+                    .Select(component => component.Name).ToArray();
+                foreach (string name in dirtyParts)
+                    report(new("assemblyComponentDirty", target.Path, name));
+                RequireHolding();
+                RestoreSession(after, difference);
+                RequireHolding();
+                VerifyDisk();
+                if (after.VerifiedStructureBlocker() is { } blocker)
+                    throw new AssemblyVerificationException(blocker);
+                AddedAssemblyEquation[] addedEquations = [];
+                var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
+                    ? AssemblyEquationPreservation.FindBlocker(baseline, after,
+                        () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel),
+                        out addedEquations)
+                    : null;
+                if (equationBlocker is not null)
+                    report(new("assemblyEquationPreservation", target.Path, equationBlocker));
+                var verified = AgentAssemblySnapshot.Read(model, cancel);
+                if (AgentDocuments.Observe(_app, model) != current || !after.Compare(model, verified, options.TransformTolerance).IsEmpty)
+                    throw new AssemblyVerificationException("The target changed while the assembly edit was verified.");
+                RequireHolding();
+                if (failure is not null)
+                    ExceptionDispatchInfo.Capture(failure).Throw();
+                if (options.PreserveExisting && (difference.Removed.Components.Length != 0 || difference.Removed.Mates.Length != 0 ||
+                    difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
+                    difference.FeaturesChanged is not null || difference.ConfigurationsChanged ||
+                    difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || equationBlocker is not null))
+                    throw new IOException("The live assembly edit did not preserve the protected existing state; see the recorded differences.");
 
-            var receipt = JsonSerializer.SerializeToNode(new
+                var receipt = JsonSerializer.SerializeToNode(new
+                {
+                    summary = "Ran the live assembly edit and verified saved files.",
+                    document = current,
+                    published.Created,
+                    published.Removed,
+                    occurrences = after.Components.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
+                    changed = new { components = published.ChangedComponents, mates = published.ChangedMates,
+                        equations = published.EquationsChanged, features = published.FeaturesChanged, configurations = published.ConfigurationsChanged },
+                    nativeRebuildSamples = scopes.NativeRebuildSamples,
+                    published.Moved,
+                    returned = scopes.Returned.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
+                    unprotected = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name).ToArray(),
+                    dirtyComponents = dirtyParts,
+                    saveFlagSet = !live.State.Dirty && current.Dirty,
+                    artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
+                }, Wire)!.AsObject();
+                if (!options.ExpectNoNetChange && addedEquations.Length != 0)
+                    receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
+                return receipt;
+            }
+            catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
             {
-                summary = "Ran the live assembly edit and verified saved files.",
-                document = current,
-                published.Created,
-                published.Removed,
-                occurrences = after.Components.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
-                changed = new { components = published.ChangedComponents, mates = published.ChangedMates,
-                    equations = published.EquationsChanged, features = published.FeaturesChanged, configurations = published.ConfigurationsChanged },
-                nativeRebuildSamples = scopes.NativeRebuildSamples,
-                published.Moved,
-                returned = scopes.Returned.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
-                unprotected = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name).ToArray(),
-                dirtyComponents = dirtyParts,
-                saveFlagSet = !live.State.Dirty && current.Dirty,
-                artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
-            }, Wire)!.AsObject();
-            if (!options.ExpectNoNetChange && addedEquations.Length != 0)
-                receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
-            return receipt;
+                report(new("assemblyVerificationFailure", target.Path, verification.Message));
+                throw new AssemblyVerificationException($"The live assembly edit and its verification failed. {verification.Message}",
+                    verification, failure);
+            }
         }
-        catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
+#pragma warning disable CA1031 // Restore a changed loaded part whatever ended the verification, then report it with the original failure.
+        catch (Exception error)
+#pragma warning restore CA1031
         {
-            report(new("assemblyVerificationFailure", target.Path, verification.Message));
-            throw new AssemblyVerificationException($"The live assembly edit and its verification failed. {verification.Message}",
-                verification, failure);
+            if (RestoreChangedParts(error) is { } refusal)
+                throw refusal;
+            throw;
         }
 
         AgentDocumentArtifact? RetainCreated(AssemblyObjectSet created)
@@ -241,7 +255,106 @@ internal sealed partial class AgentWriteAct
             {
                 using var current = AgentDocuments.Resolve(_app, part.Path);
                 if (current.Model is PartDoc && !protectedContent.ContainsKey(part.Identity))
-                    protectedContent.Add(part.Identity, ReadProtectedPart(current));
+                    protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty, current.Model.IsOpenedReadOnly(),
+                        ReadProtectedPart(current)));
+            }
+        }
+
+        // Issue #64: the snippet reached a part the assembly loads (Component2.GetModelDoc2, say) and changed it. The route never keeps
+        // that change, in any mode. A part whose pre-edit state was its saved file (clean before, saved file unchanged) is reloaded from
+        // that file, discarding the change, and proven by the same content comparison that found it; the assembly is then rebuilt once
+        // (EditRebuild3, gotcha 93) so it agrees with the restored part. A part that had unsaved changes before the edit is not reloaded:
+        // no copy holds its pre-edit state, and a reload would discard the user's earlier changes as well. Returns the classified
+        // refusal, or null when no protected part changed (the original failure then stands as it is).
+        IOException? RestoreChangedParts(Exception error)
+        {
+            var restored = new List<string>();
+            var kept = new List<string>();
+            var changed = new List<string>();
+            foreach (var part in protectedContent.Values)
+            {
+                string difference;
+                try
+                {
+                    using var document = AgentDocuments.Resolve(_app, part.Path);
+                    var now = ReadProtectedPart(document);
+                    if (now == part.Content)
+                        continue;
+                    difference = AgentDocuments.FirstContentDifference(part.Content, now, includeSketchName: true);
+                }
+#pragma warning disable CA1031 // A part that cannot be read after the act is reported; the failure that ended the act still stands.
+                catch (Exception unreadable)
+#pragma warning restore CA1031
+                {
+                    report(new("protectedPartUnverified", part.Path, unreadable.Message));
+                    continue;
+                }
+                changed.Add($"'{part.Title}' ({difference})");
+                var reason = RestoreProtectedPart(part);
+                if (reason is null)
+                {
+                    restored.Add($"'{part.Title}'");
+                    report(new("protectedPartRestored", part.Path,
+                        "The part the assembly loads was reloaded from its unchanged saved file and matches its content before the edit."));
+                }
+                else
+                {
+                    kept.Add($"'{part.Title}' ({reason})");
+                    report(new("protectedPartChanged", part.Path, "Not restored: " + reason + "."));
+                }
+            }
+            if (changed.Count == 0)
+                return null;
+            if (restored.Count != 0)
+            {
+#pragma warning disable CA1031 // The rebuild is reported; the refusal below states what was restored either way.
+                try
+                {
+                    RequireHolding();
+                    if (!model.EditRebuild3())
+                        report(new("rebuildWarning", target.Path, "EditRebuild3 reported a failed rebuild of the assembly after the restore."));
+                }
+                catch (Exception rebuild) { report(new("assemblyRebuildAfterRestore", target.Path, rebuild.Message)); }
+#pragma warning restore CA1031
+            }
+            return LoadedPartRefusal(changed, restored, kept, error, _plan.Request.Waivable);
+        }
+
+        // Null when the part was reloaded and proven unchanged; otherwise why it was left as the edit left it.
+        string? RestoreProtectedPart(ProtectedPart part)
+        {
+            var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, part.Path));
+            try
+            {
+                if (RestoreBlocker(part.Dirty, saved?.State, saved is null ? null : LivePartWritePreflight.ReadFile(part.Path), hold.IsHolding) is { } blocker)
+                    return blocker;
+                int code;
+                using (var document = AgentDocuments.Resolve(_app, part.Path))
+                {
+                    var extension = document.Model.Extension;
+                    // Spike 3 (docs/spikes/03-saveas-copy-replace.md, DESIGN §12.8): a component-loaded part reloads in place with the
+                    // assembly open; discard drops the in-memory change. A worker-opened input stays read-only.
+                    try { code = extension.ReloadOrReplace(part.ReadOnly, part.Path, true, true); }
+                    finally { ComObjects.Release(extension); }
+                }
+                if (code != (int)swComponentReloadError_e.swReloadOkay)
+                    return $"SolidWorks did not reload it (swComponentReloadError_e {code})";
+                // A reload may hand back a new document object: resolve it again by its path.
+                using var reloaded = AgentDocuments.Resolve(_app, part.Path);
+                if (reloaded.State.Dirty)
+                    return "it was reloaded but still has unsaved changes";
+                var now = ReadProtectedPart(reloaded);
+                if (now != part.Content)
+                    return "it was reloaded but still differs: " + AgentDocuments.FirstContentDifference(part.Content, now, includeSketchName: true);
+                if (LivePartWritePreflight.ReadFile(part.Path) != saved!.State)
+                    return "its saved file changed during the reload";
+                return null;
+            }
+#pragma warning disable CA1031 // A failed restore is reported in the refusal; it never hides the change.
+            catch (Exception failed)
+#pragma warning restore CA1031
+            {
+                return "restoring it failed: " + failed.Message;
             }
         }
 
@@ -406,13 +519,14 @@ internal sealed partial class AgentWriteAct
                 var state = observed.State;
                 if (dirtyLoadedParts.Contains(identity) && !previous.State.Dirty && state.Dirty)
                     state = state with { Dirty = false, Stamp = previous.State.Stamp };
-                if (protectedContent.TryGetValue(identity, out var contents))
+                if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
                     var actualContent = ReadProtectedPart(bystander);
-                    if (actualContent != contents)
+                    if (actualContent != protectedPart.Content)
                     {
-                        var contentDifference = AgentDocuments.FirstContentDifference(contents, actualContent, includeSketchName: true);
-                        throw new IOException($"The live assembly edit changed the protected document '{doc.Title}': {contentDifference}.");
+                        var contentDifference = AgentDocuments.FirstContentDifference(protectedPart.Content, actualContent, includeSketchName: true);
+                        throw SafetyRules.Attach(new IOException($"The live assembly edit changed the protected document '{doc.Title}': {contentDifference}."),
+                            SafetyRules.ScopeAssemblyEditLoadedPart);
                     }
                 }
                 if (observed.Visible != previous.Visible || !previous.State.SameAs(state) ||
@@ -420,6 +534,53 @@ internal sealed partial class AgentWriteAct
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
             }
         }
+    }
+
+    // A part the live assembly edit protects, as it was before the snippet (issue #64): what RestoreChangedParts compares and restores.
+    private sealed record ProtectedPart(string Path, string Title, bool Dirty, bool ReadOnly, string Content);
+
+    /// <summary>
+    /// Why a part the assembly loads, which the live assembly edit changed, cannot be reloaded to its state before the edit; null when
+    /// it can (issue #64). Only a part whose state before the edit was its saved file can: it was clean, and the file is as recorded.
+    /// </summary>
+    /// <param name="dirtyBefore">Whether the part had unsaved changes before the edit.</param>
+    /// <param name="recorded">Its saved file as preflight recorded it, or null when none was recorded.</param>
+    /// <param name="current">Its saved file now.</param>
+    /// <param name="holding">Whether SW-Agent still holds SolidWorks input.</param>
+    /// <returns>The reason, in words, or null.</returns>
+    internal static string? RestoreBlocker(bool dirtyBefore, WriteFileState? recorded, WriteFileState? current, bool holding) =>
+        dirtyBefore ? "it had unsaved changes before the edit, which no copy holds, and a reload would discard those too" :
+        recorded is null ? "its saved file was not recorded before the edit" :
+        current != recorded ? "its saved file changed too, so it no longer holds the state before the edit" :
+        !holding ? "SolidWorks input was handed back to the user before the part could be reloaded" :
+        null;
+
+    /// <summary>
+    /// The refusal of a live assembly edit that changed parts the assembly loads (issue #64): <c>scope.assembly-edit-loaded-part</c>,
+    /// naming what changed, what was restored and what was not, and the failure that ended the act when it was another one. Where the
+    /// request's waivable set allows the rule (Ask, Auto), its relaxed path is the part's own live edit, not this route, so the refusal
+    /// is marked as having none here (SPEC/11 §2.2 item 4).
+    /// </summary>
+    /// <param name="changed">Each changed part and its first difference.</param>
+    /// <param name="restored">The parts reloaded and proven unchanged.</param>
+    /// <param name="kept">The parts left as the edit left them, each with its reason.</param>
+    /// <param name="error">The failure that ended the act.</param>
+    /// <param name="waivable">The request's waivable classes.</param>
+    /// <returns>The refusal, wrapping <paramref name="error"/>.</returns>
+    internal static IOException LoadedPartRefusal(IReadOnlyList<string> changed, IReadOnlyList<string> restored, IReadOnlyList<string> kept,
+        Exception error, IReadOnlyCollection<string>? waivable)
+    {
+        var message = $"The live assembly edit changed {string.Join(", ", changed)}, which the assembly loads. The live assembly edit " +
+            "never keeps a change to a part the assembly loads: only the part's own live edit may change it (SPEC/11 §6.4).";
+        if (restored.Count != 0)
+            message += $" Restored: {string.Join(", ", restored)}, reloaded from the unchanged saved file and verified to match the state " +
+                "before the edit; the assembly was rebuilt once.";
+        if (kept.Count != 0)
+            message += $" Not restored: {string.Join("; ", kept)}. Its saved file is unchanged unless its reason says otherwise.";
+        if (SafetyRules.RuleOf(error) != SafetyRules.ScopeAssemblyEditLoadedPart)
+            message += " Also: " + error.Message;
+        var refusal = SafetyRules.Attach(new IOException(message, error), SafetyRules.ScopeAssemblyEditLoadedPart);
+        return SafetyWaivers.Allows(waivable, SafetyRules.ScopeAssemblyEditLoadedPart) ? SafetyRules.MarkNoRelaxedPath(refusal) : refusal;
     }
 
     internal static void ValidateAssemblyDelta(AssemblyDifference difference, IReadOnlySet<string> declared)

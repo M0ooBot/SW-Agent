@@ -35,14 +35,15 @@ internal sealed partial class AgentWriteAct
         }
     }
 
-    // SPEC/11 §6.4 item 4: the health of the edited part, then of each referencing assembly in plan order.
+    // SPEC/11 §6.4 item 4: the health of the edited part, then of each referencing document in plan order: the parts and sub-assemblies
+    // derived from it, then the referencing assemblies.
     private LoadedPartEdit.Health[] ReadLoadedHealth(AgentDocument live, LoadedPartEdit loaded) =>
         [LoadedPartEdit.ReadHealth(live.Model, cancel), .. ReadParentHealth(loaded)];
 
     private LoadedPartEdit.Health[] ReadParentHealth(LoadedPartEdit loaded)
     {
         var rows = new List<LoadedPartEdit.Health>();
-        foreach (var parent in loaded.Parents)
+        foreach (var parent in loaded.Referencing)
         {
             using var document = AgentDocuments.Resolve(_app, parent.DocumentRef);
             rows.Add(LoadedPartEdit.ReadHealth(document.Model, cancel));
