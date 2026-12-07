@@ -7,9 +7,10 @@ disposable SolidWorks spikes/Spike11.Safety holds (s4b-session). Never touches t
 
   probe:   an unrestricted snippet makes parts, leaves one with a dimension set and not rebuilt, and reads every open document's
            title, stamp, save flag and visibility before and after closing another part.
-  repro:   agent parts created through sw_run_snippet (agent-v1), one bystander left with a dimension set and not rebuilt by a
-           failed act, then one sw_cleanup_change batch over untouched parts.
-  control: the same without the unrebuilt bystander.
+  repro:   agent parts created through sw_run_snippet (agent-v1), part 1 left with a dimension set and not rebuilt by a failed
+           creation, then one sw_cleanup_change batch: the failed creation's retained part first (it sits right above part 1), then
+           the other parts but the last --keep ones.
+  control: the same, with part 1 given a custom property instead (nothing to rebuild).
 
   python3 tools/s11-cleanup-close-proof.py repro --ready 'C:\SwAgentSpikes\<root>\runs\<run>\ready.json' --instance closeproof
 """
@@ -64,13 +65,16 @@ foreach (var t in new[] { titles[0], titles[1] }) ctx.Sw.QuitDoc(t);
 ctx.SetResult(log);
 """
 
-TAMPER_DIMENSION = r"""
-var doc = ctx.Document!;
+TAMPER = r"""
 var victim = ((object[])ctx.Sw.GetDocuments()).OfType<ModelDoc2>().First(m => m.GetTitle() == ctx.Params.GetString("victim"));
-var dimension = (Dimension)victim.Parameter("D1@Boss-Extrude1");
-dimension.SetSystemValue3(dimension.SystemValue * 1.1, 1, null);
-ctx.SetResult(victim.GetTitle());
+if (ctx.Params.GetString("kind") == "dimension") {
+    var dimension = (Dimension)victim.Parameter("D1@Boss-Extrude1");
+    dimension.SetSystemValue3(dimension.SystemValue * 1.1, 1, null);
+} else
+    victim.Extension.get_CustomPropertyManager("").Add3("Tamper", 30, "x", 2);
+throw new InvalidOperationException("The fixture's creation fails after changing part 1.");
 """
+
 
 READ_STATES = STATES + "ctx.SetResult(States());"
 QUIT_ALL = r"""
@@ -161,6 +165,16 @@ class Run:
         return result
 
 
+def states(r, titles):
+    """Each part's stamp and save flag through sw_describe_document, which saves nothing."""
+    out = {}
+    for title in titles:
+        answer = r.client.call("sw_describe_document", target=f"doc:{title}")
+        document = answer.get("document") or answer
+        out[title] = dict(stamp=document.get("stamp"), dirty=document.get("dirty")) if document.get("documentRef") else answer.get("error")
+    return out
+
+
 def create(r, index):
     made = r.agent(f"create part {index}", code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.03 + 0.002 * index))
     require(made.get("ok"), "Part creation failed", made)
@@ -173,6 +187,7 @@ def main():
     parser.add_argument("--ready", required=True)
     parser.add_argument("--instance", default="closeproof")
     parser.add_argument("--parts", type=int, default=5)
+    parser.add_argument("--keep", type=int, default=1, help="created parts left open after the batch (0: the batch closes every window but part 1)")
     parser.add_argument("--out", default=r"C:\SwAgentBuild\closeproof-runs")
     parser.add_argument("--approval-helper", default=r"C:\SwAgentBuild\closeproof\tools\approve-dev-write.ps1")
     args = parser.parse_args()
@@ -183,24 +198,30 @@ def main():
             r.unrestricted("probe without an unrebuilt part", PROBE, unrebuilt="no")
             r.unrestricted("probe with an unrebuilt part", PROBE, unrebuilt="yes")
             return
-        parts = [create(r, index + 1) for index in range(args.parts)]
-        retained = []
-        if args.mode == "repro":
-            tampered = r.agent("leave a bystander with an unrebuilt dimension", code=TAMPER_DIMENSION, effects="edits-open-document",
-                               newDocument="part", params=dict(victim=parts[0]["title"]))
-            retained = [f["path"] for f in tampered.get("findings") or [] if f.get("kind") == "artifactRetained"
-                        and str(f.get("path", "")).startswith("artifact:")]
-        r.unrestricted("states before the cleanup", READ_STATES)
-        batch = parts[1:]
+        # A failed creation leaves part 1 changed by its snippet: with a dimension set and not rebuilt (repro) or a custom property
+        # (control, nothing to rebuild). Its retained part opens on top of part 1, and the batch closes it first, so a plain close of
+        # it activates part 1. States are read through sw_query: an unrestricted snippet saves copies first, which rebuilds part 1.
+        first = create(r, 1)
+        tampered = r.agent("change part 1 from a failing creation", code=TAMPER, effects="edits-open-document", newDocument="part",
+                           params=dict(victim=first["title"], kind="dimension" if args.mode == "repro" else "property"))
+        retained = list(dict.fromkeys(f["path"] for f in tampered.get("findings") or [] if f.get("kind") == "artifactRetained"
+                                      and str(f.get("path", "")).startswith("artifact:")))
+        require(len(retained) == 1, "The failed creation did not retain exactly one part", tampered)
+        made = [create(r, index + 2) for index in range(args.parts - 1)]
+        # --keep leaves the last parts open (the last one is active), as a user's other windows would be.
+        kept = made[len(made) - args.keep:] if args.keep else []
+        batch = [dict(title="(retained)", artifactRef=retained[0])] + made[:len(made) - args.keep]
+        titles = [first["title"]] + [p["title"] for p in made]
+        r.record("states", label="before the cleanup", states=states(r, titles))
         cleanup = r.wait(r.client.call("sw_cleanup_change", artifactRefs=[p["artifactRef"] for p in batch]),
                          approve=s4b.batch_approval(batch))
         r.record("cleanup", ok=cleanup.get("ok"), outcome=cleanup.get("outcome"), error=cleanup.get("error"),
                  closed=[a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"],
                  changeId=cleanup.get("changeId"),
                  findings=[f for f in cleanup.get("findings") or [] if f.get("kind") not in ("cleanupTiming",)][:40])
-        r.unrestricted("states after the cleanup", READ_STATES)
+        r.record("states", label="after the cleanup", states=states(r, titles))
         r.unrestricted("close what is left", QUIT_ALL)
-        r.record("summary", mode=args.mode, cleanupOk=cleanup.get("ok"), retained=retained)
+        r.record("summary", mode=args.mode, cleanupOk=cleanup.get("ok"))
     except Failed as error:
         r.record("summary", passed=False, error=str(error))
         raise SystemExit(f"FAILED: {error}") from error
