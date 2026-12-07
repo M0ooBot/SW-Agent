@@ -115,6 +115,12 @@ internal static class AgentAssemblyEditPreflight
         }).ToArray();
         var unprotected = snapshot.Components.Where(component => component.DocumentDirty == true)
             .Select(component => component.Name).ToArray();
+        // SPEC/11 §6.4 item 6 (#64 review): a snippet that names a way to reach a component's document gets a live copy of every loaded
+        // saved part with unsaved changes before it runs, in every mode: such a part cannot be reloaded to its state before the edit.
+        var reaching = ComponentDocumentAccess.Find(request.Code);
+        var copied = reaching.Length == 0 ? [] :
+            snapshot.Components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
+                .Select(component => component.Path).Distinct(PathIdentity.Comparer).Order(PathIdentity.Comparer).ToArray();
 
         var wire = AgentWritePreflight.Wire;
         var evidence = new JsonObject
@@ -125,6 +131,10 @@ internal static class AgentAssemblyEditPreflight
             ["componentInputs"] = JsonSerializer.SerializeToNode(componentInputs, wire),
             ["unprotected"] = JsonSerializer.SerializeToNode(unprotected, wire),
         };
+        if (reaching.Length != 0)
+            evidence[ComponentAccessEvidence] = JsonSerializer.SerializeToNode(reaching, wire);
+        if (copied.Length != 0)
+            evidence[ComponentCopiesEvidence] = JsonSerializer.SerializeToNode(copied, wire);
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (options.DiscardUnsaved)
@@ -133,6 +143,12 @@ internal static class AgentAssemblyEditPreflight
             resolved.State.Path, null, (JsonObject)JsonSerializer.SerializeToNode(resolved.State, wire)!, evidence);
     }
     internal const string ResolveLightweight = "Resolve lightweight occurrences before submitting a live assembly edit.";
+
+    /// <summary>The plan evidence naming the loaded parts with unsaved changes the act copies before the snippet (SPEC/11 §6.4 item 6).</summary>
+    internal const string ComponentCopiesEvidence = "componentCopies";
+
+    /// <summary>The plan evidence naming the calls through which the snippet can reach a component's document (SPEC/11 §6.4 item 6).</summary>
+    internal const string ComponentAccessEvidence = "componentAccess";
 
     internal static string? LightweightBlocker(AgentAssemblySnapshot snapshot) =>
         snapshot.HasLightweightOccurrences() ? ResolveLightweight : null;

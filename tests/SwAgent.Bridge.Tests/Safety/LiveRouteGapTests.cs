@@ -91,6 +91,32 @@ public sealed class LiveRouteGapTests
     }
 
     [Fact]
+    public async Task A_receipt_that_names_a_dirtied_document_the_plan_did_not_list_is_not_accepted()
+    {
+        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-extra", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-extra")));
+
+        Assert.Equal("verify_incomplete", Code(result));
+    }
+
+    [Theory]
+    [InlineData(SafetyMode.Guarded)]
+    [InlineData(SafetyMode.Auto)]
+    public async Task A_visible_part_with_only_a_derived_part_open_is_edited_in_every_mode_and_lists_it(SafetyMode mode)
+    {
+        // Guarded edited such a part before (the S6 follow-up's base run): no waiver, no refusal.
+        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only", mode));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-only-" + mode)));
+
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Empty(result["policy"]?["waivers"]?.AsArray() ?? []);
+        Assert.Equal([@"C:\Work\derived.SLDPRT"], result["dirtiedReferencing"]!.AsArray().Select(item => item!.GetValue<string>()));
+        Assert.Equal([@"C:\Work\derived.SLDPRT"], result["referencingRebuilt"]!.AsArray().Select(item => item!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task Guarded_refuses_a_part_another_open_part_is_derived_from_as_referenced()
     {
         await using var bridge = await Ready(AgentSetup("loaded-part-dependents", SafetyMode.Guarded));

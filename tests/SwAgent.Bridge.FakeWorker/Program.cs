@@ -945,24 +945,30 @@ internal static class Program
                 // SPEC/11 §6.4 with the S6 finding 2: a part a visible assembly loads, which a hidden part (an inserted part) is derived
                 // from. Guarded refuses it as the worker does; Ask and Auto plan both as referencing documents. "-unlisted" receipts
                 // leave the derived part out of referencingRebuilt, which the bridge must not accept.
-                if (_agentWriteMode is "loaded-part-dependents" or "loaded-part-dependents-unlisted")
+                if (_agentWriteMode is "loaded-part-dependents" or "loaded-part-dependents-unlisted" or "loaded-part-dependents-extra" or
+                    "loaded-part-dependents-only")
                 {
-                    if (!SafetyWaivers.Allows(agent.Waivable, SafetyRules.ProofLiveTargetReferenced))
+                    if (_agentWriteMode != "loaded-part-dependents-only" && !SafetyWaivers.Allows(agent.Waivable, SafetyRules.ProofLiveTargetReferenced))
                         return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                             "live-part: The part must be independently owned. Observed loaded by an open document. Open documents that depend on it: " +
                             FakeDerived + ".") { RuleId = SafetyRules.ProofLiveTargetReferenced }, JobTiming.Zero);
+                    // "-only": a visible part with only a derived part open, no referencing assembly.
+                    var only = _agentWriteMode == "loaded-part-dependents-only";
                     agentPlan.Evidence["loadedPart"] = new JsonObject
                     {
-                        ["parents"] = new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
-                            FakeHolder, "holder.SLDASM", "Default", false, 7, 2, true), JsonSerializerOptions.Web)),
+                        ["parents"] = only ? new JsonArray() : new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentState(
+                            "document:" + Guid.NewGuid().ToString("N"), FakeHolder, "holder.SLDASM", "Default", false, 7, 2, true), JsonSerializerOptions.Web)),
                         ["dependents"] = new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
-                            FakeDerived, "derived.SLDPRT", "Default", false, 5, 1, false), JsonSerializerOptions.Web)),
+                            FakeDerived, "derived.SLDPRT", "Default", false, 5, 1, only), JsonSerializerOptions.Web)),
+                        ["rebuildOrder"] = only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder),
                     };
-                    agentPlan = agentPlan with
-                    {
-                        Waivers = [new(SafetyRules.ProofLiveTargetReferenced, ["Fixture", FakeHolder, FakeDerived],
-                            "'Fixture' is referenced by holder.SLDASM, and derived.SLDPRT that depends on it.")],
-                    };
+                    // A visible part that only a derived part depends on needs no waiver, in any mode (SPEC/11 §6.4 item 7).
+                    if (!only)
+                        agentPlan = agentPlan with
+                        {
+                            Waivers = [new(SafetyRules.ProofLiveTargetReferenced, ["Fixture", FakeHolder, FakeDerived],
+                                "'Fixture' is referenced by holder.SLDASM, and derived.SLDPRT that depends on it.")],
+                        };
                 }
                 // SPEC/11 §6.5: a live edit of a dirty part whose checkpoint precondition was waived keeps an unverified copy.
                 if (_agentWriteMode is "unverified-copy-edit" or "unverified-copy-no-record" && agent.Waivable is not null)
@@ -1634,9 +1640,12 @@ internal static class Program
             {
                 // SPEC/11 §6.4 item 3: the derived part is rebuilt first, then the referencing assembly; both turned dirty.
                 verification["healthPreserved"] = true;
-                fields["referencingRebuilt"] = _agentWriteMode == "loaded-part-dependents-unlisted"
-                    ? new JsonArray(FakeHolder) : new JsonArray(FakeDerived, FakeHolder);
-                fields["dirtiedReferencing"] = new JsonArray(FakeDerived, FakeHolder);
+                var only = _agentWriteMode == "loaded-part-dependents-only";
+                fields["referencingRebuilt"] = _agentWriteMode == "loaded-part-dependents-unlisted" ? new JsonArray(FakeHolder)
+                    : only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder);
+                // "-extra" names a document the plan did not list, which the bridge must not accept.
+                fields["dirtiedReferencing"] = _agentWriteMode == "loaded-part-dependents-extra"
+                    ? new JsonArray(FakeDerived, FakeHolder, @"C:\Work\unlisted.SLDPRT") : only ? new JsonArray(FakeDerived) : new JsonArray(FakeDerived, FakeHolder);
             }
             return Value(run, fields);
         }

@@ -556,11 +556,13 @@ internal static class AgentWritePreflight
         var parents = LoadedPartEdit.Holders(path, current);
         // S6 finding 2: on the live edit route, an open document derived from the part (an inserted or mirrored part, a sub-assembly
         // that holds it) changes with it, so it references the part as a holder does.
-        var dependents = liveEdit is null || scope.State is not (DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded)
-            ? [] : LoadedPartEdit.FindDependents((ISldWorks)instance.App, path, parents, cancel);
-        if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0 &&
-            dependents.Length == 0)
-            return (loaded, reparse, null);
+        var (dependents, rebuildOrder) = liveEdit is null || scope.State is not (DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded)
+            ? ([], null) : LoadedPartEdit.FindDependents((ISldWorks)instance.App, path, parents, cancel);
+        if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0)
+            // No assembly or drawing holds the part. A part derived from it is not a holder: Guarded edited such a part before (the
+            // S6 follow-up's base run), so in every mode the edit plans the dependents, rebuilds them once and lists them, without a
+            // waiver (SPEC/11 §6.4 item 7).
+            return (loaded, reparse, dependents.Length == 0 ? null : new LoadedPartEdit([], dependents, rebuildOrder));
         var derivedText = dependents.Length == 0 ? "" :
             $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
         var observed = $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
@@ -593,7 +595,7 @@ internal static class AgentWritePreflight
             if (liveEdit.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. parents, .. dependents.Select(LoadedPartEdit.NameOf)],
                     $"'{name}' is referenced by {holders}. The edit runs on the loaded model in place; each referencing document is rebuilt once " +
                     "and reported as dirtied, and its structure and health are compared before and after."))
-                return (false, reparse, new LoadedPartEdit(assemblies, dependents.Length == 0 ? null : dependents));
+                return (false, reparse, new LoadedPartEdit(assemblies, dependents.Length == 0 ? null : dependents, rebuildOrder));
         }
         if (hiddenEdit)
             throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), liveEdit);
