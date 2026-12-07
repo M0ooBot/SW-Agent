@@ -38,7 +38,8 @@ driver reads states through an observed read for that reason.
 
 ## The change
 
-- **What counts as pending**: a window that waits for a rebuild itself, or that could depend on an open document that does (hidden
+- **What counts as pending**: a window whose non-frozen features wait for a rebuild (`NeedsRebuild2`'s
+  `swModelRebuildStatus_NonFrozenFeatureNeedsRebuild` bit; a frozen feature's pending rebuild is not done by an activation), or that could depend on an open document that does (hidden
   ones included, to the end of the chain, through the references the cleanup's incoming-reference check already reads); a document
   the references do not cover counts as depending.
 - **What may take the focus**: only a visible part with nothing pending, no external references
@@ -49,8 +50,9 @@ driver reads states through an observed read for that reason.
   inside the close's `requireUnchanged` step, so the artifact's state checks and the final hold and mutation gate run after the
   activations. It skips a busy SolidWorks (`InteractivePrecheck.FindBusy`), requires the activations to leave the open inventory and
   the pending set as they were, checks after the close that SolidWorks returned to the landing, activates the user's window again
-  when it stops after an activation (if that rebuilds nothing), and reports `cleanupFocusMoved` when the user's window cannot keep
-  the focus.
+  when it stops after an activation (only while the input is held, SolidWorks is not busy, and a fresh read shows the window has
+  nothing pending and a unique activation name), and reports `cleanupFocusMoved` whenever the user's window (other than the artifact)
+  loses the focus or cannot get it back.
 - **The refusal**: the inspection (preflight and the act's recheck) refuses a batch where some close could only activate a pending
   window, before anything is backed up or closed, as `floor.cleanup-rebuilds-bystander` (every mode) with a `nextStep`.
 - With nothing pending, closes are unchanged: SolidWorks still moves the focus to the window below a closed one (the control run).
@@ -68,6 +70,10 @@ rebuild and fails; the batch closes parts 2 and 3, so the close must land on par
 | repro, the batch also closes part 5 | stopped at the first close the same way (`c_01M970EBZFPQ7JDP1FS539PGB1`) | refused in preflight, nothing closed, `floor.cleanup-rebuilds-bystander` with its `nextStep` (`c_01M9744XCPKG7G5VN0QD8AQ7HR`) |
 | active-pending | not run | 2 closed; part 5 still 106, pending; part 1 became active (landing); `cleanupFocusMoved` reported; `c_01M974GX8G1J8T5W0QRKNXQEWX` |
 | control | 5 closed (`c_01M970JGF984N664CPBCSKKKD6`) | 4 closed, the focus moved from part 5 to part 1 as before (`c_01M974W9JQ2X9J9M5T2CG6584M`) |
+
+The re-review build (013fc1f: fresh focus restore, reverse-edge closure, non-frozen pending only) repeated repro (4 closed, part 1
+still 106 and pending, part 5 still active; `c_01M976ZEDR9Y39ZM56GQQ256WC`) and active-pending (2 closed, the pending active part
+untouched, `cleanupFocusMoved`; `c_01M97745Y4BBDQPH3JZKDR0RHM`): the unrebuilt dimension sets the non-frozen bit.
 
 Every row in `e66-cleanup-close-proof.jsonl` carries the build it ran on; rows before the review fixes are from 42b3a51 (after) and
 5f9f968 (before).
