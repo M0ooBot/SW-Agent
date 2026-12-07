@@ -128,7 +128,7 @@ internal static partial class AgentDocuments
         var witness = new OwnedArtifact(artifact, ownerSessionId);
         try
         {
-            witness.Track(app, live.Model, cancel);
+            SessionTrace.Time("act.ownTrack", () => witness.Track(app, live.Model, cancel));
             recordOwnership?.Invoke(artifact);
             cancel.ThrowIfCancellationRequested();
             if (isHolding?.Invoke() == false)

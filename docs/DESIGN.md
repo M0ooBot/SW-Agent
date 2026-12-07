@@ -754,7 +754,7 @@ and the next worker read it. Entries:
 | Entry | Replay |
 |---|---|
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
-| `CommandInProgress` set | reset |
+| `CommandInProgress` set (`Kit.Batch`, the open-session capture's reads, #60) | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
@@ -1100,6 +1100,14 @@ writable (P5-5 above; P5-4's hint when that fails).
     user did: click, rename, sketch, Ctrl+B, Ctrl+S. It stayed true through those edits while its
     setter lived. Set by a worker that was then killed, it still read true 2 s later and false again
     within 33 s. The journal reset (§7.5) stays.
+  - *(#60, 2026-12-06, 2026 SP1.1:)* the open-session capture behind every guarded write's bystander proof
+    (`ClosedStepAct.CaptureSession`) holds `CommandInProgress` over its reads, journaled the same way, when it was false and no
+    entry is unrestored. It is only a speed hint there: a flag it cannot set or restore never fails the capture, and an entry its
+    restore left is set back by the next capture or `Kit.Batch` on the same journal. Every open document's full content (features, dimension values, custom properties) is still read and
+    compared at every check: the update stamp and save flag do not show a custom property added through the API on a clean part
+    (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
+    read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
+    630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the

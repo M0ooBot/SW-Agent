@@ -94,7 +94,7 @@ internal sealed partial class AgentWriteAct
         using var ui = new UiDocumentScope();
         var setup = timingJournal.At("setup");
         var session = setup.Time("captureSession", () => ClosedStepAct.CaptureSession(_app, ui, cancel,
-            timing: setup.At("captureSession")));
+            timing: setup.At("captureSession"), journal: journal));
         var active = session.Active;
         var allDocuments = setup.Time("inventory", () => AgentDocuments.Inventory(_app));
         var bystanders = allDocuments.Where(item => !targetRefs.Contains(item.DocumentRef)).ToArray();
@@ -724,7 +724,7 @@ internal sealed partial class AgentWriteAct
                 states.Values.Any(item => !current.Contains(item)))
                 throw new IOException("An open bystander or a saved first-save document changed.");
             var currentSession = timing.Time("captureSession", () => ClosedStepAct.CaptureSession(_app, ui,
-                CancellationToken.None, timing: timing.At("captureSession")));
+                CancellationToken.None, timing: timing.At("captureSession"), journal: journal));
             using var compareBystanders = timing.Measure("compareBystanders");
             foreach (var bystander in bystanders)
             {

@@ -61,13 +61,21 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
+    // A snippet that changed another open document and then failed is reported like one that succeeded: the created document is
+    // not a bystander (targetIdentity names it before the snippet runs), every other open one is (#60).
+    internal static void InspectFailedCreation(Action requireBystanders, Action requireDiskUnchanged, Action<JobFinding> report)
+    {
+        ClosedStepAct.InspectFailedWrite("(session)", requireBystanders, report);
+        ClosedStepAct.InspectFailedWrite("(saved files)", requireDiskUnchanged, report);
+    }
+
     private void RecordOwnership(AgentDocumentArtifact artifact) => captureJournal?.RecordNewOwnership(artifact);
 
     internal JsonObject Run()
     {
         try
         {
-            return RunRoute();
+            return SessionTrace.Time("act." + _plan.Route, RunRoute);
         }
         catch (Exception error) when (AttachActWaivers(error))
         {
@@ -121,7 +129,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
-        var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
         var assemblyInputs = createAssembly ? AgentAssemblyCreate.Inputs(_plan) : [];
@@ -164,7 +172,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentDocuments.ValidateCheckpoint(_app, checkpoint, Reparse?.Final);
         }
         Recheck();
-        ClosedStepAct.RequireSession(_app, ui, session, cancel);
+        ClosedStepAct.RequireSession(_app, ui, session, cancel, journal);
         RequireDiskUnchanged();
         var runtime = new Runtime(_app, caller, cancel);
         var parameters = Parameters(_plan);
@@ -246,7 +254,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 }
                 if (openedInputs.Count != 0)
                 {
-                    inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
+                    inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
                     RequireBystanders();
                     RequireDiskUnchanged();
                 }
@@ -392,11 +400,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     catch
                     {
-                        if (createAssembly)
-                        {
-                            ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
-                            ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
-                        }
+                        InspectFailedCreation(RequireBystanders, RequireDiskUnchanged, report);
                         // Refresh ownership to the exact surviving study state only while input was reserved.
                         if (hold.IsHolding)
                             ClosedStepAct.InspectFailedWrite(initial.Title, () =>
@@ -515,14 +519,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         void VerifyUnchangedSession()
         {
-            ClosedStepAct.RequireSession(_app, ui, session, CancellationToken.None);
+            ClosedStepAct.RequireSession(_app, ui, session, CancellationToken.None, journal);
             RequireDiskUnchanged();
         }
 
         void RequireBystanders()
         {
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
-            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
+            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
@@ -636,7 +640,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         try
         {
-            var result = execute(runtime, model, parameters);
+            var result = SessionTrace.Time("act.snippet", () => execute(runtime, model, parameters));
             if (batchStarted && !batchCompleted)
                 throw new IOException("The Kit.Batch scope must finish inside the snippet.");
             if (toggleGranted && HasPendingToggle())
@@ -704,8 +708,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // preflight waivers; a new one is scope drift.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
-        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
-            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden));
+        var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
+            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw SafetyRules.Attach(new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
                 SafetyRules.PlumbingScopeDrift);
