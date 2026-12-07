@@ -173,7 +173,13 @@ internal static partial class AgentDocuments
         }
 
         /// <summary>Plans the close and, when steered, activates the landing and the artifact without changing any open document.</summary>
+        /// <param name="app">SolidWorks.</param>
+        /// <param name="document">The artifact, as its final checks will compare it.</param>
+        /// <param name="laterArtifacts">Artifacts this cleanup closes after it.</param>
+        /// <param name="references">The open documents' references, read once for the pass.</param>
+        /// <param name="expected">The open inventory before the close; the activations must leave it as it is.</param>
         /// <param name="busy">SolidWorks' running command or modal window, if any (<see cref="InteractivePrecheck.FindBusy"/>).</param>
+        /// <param name="report">Receives a finding when the user's window cannot keep the focus.</param>
         internal static CloseSteer Prepare(ISldWorks app, AgentDocumentState document, IReadOnlyCollection<string> laterArtifacts,
             IncomingReferenceMap references, IReadOnlySet<AgentDocumentState> expected, Func<string?>? busy, Action<JobFinding>? report)
         {
