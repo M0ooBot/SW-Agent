@@ -82,23 +82,40 @@ Creation act time grows by about 1.1 to 1.9 s per open part after the change, ag
 (1.2 to 3.7 s, not changed here) and the snippet.
 
 The cleanup batch does not use `CaptureSession` and is not changed. Before, 15 parts closed in 310 s (42.5 s preflight, 264 s act;
-its content reads, `CleanupStageBudget.ReadContent`, were 3 to 4 s each). The 12-part batches of the second runs both stopped at
-their first close with "SolidWorks could not prove it closed exactly 'Part93'" (before, `c_01M96TZG924V6WK41BZG7VJ7WF`) and
-"… 'Part118'" (after, `c_01M96W4YENX8450JKQRTVE3SN6`), after about 230 s and 417 s of preflight and backups; that failure is not
-from this change.
+its content reads, `CleanupStageBudget.ReadContent`, were 3 to 4 s each). No other cleanup in these runs completed, all for
+reasons outside this change, each caused by a tamper victim left with a dimension set and not rebuilt:
+
+- The 12-part batches of the second runs both stopped at their first close with "SolidWorks could not prove it closed exactly
+  'Part93'" (before, `c_01M96TZG924V6WK41BZG7VJ7WF`) and "… 'Part118'" (after, `c_01M96W4YENX8450JKQRTVE3SN6`). Closing a part makes
+  SolidWorks activate another window, and activating a part that waits for a rebuild rebuilds it, so the close proof saw a bystander
+  change (#66).
+- The timed cleanup of "after 1" (Part55) and the cleanup of the rest in the tamper runs (Part77, Part72) refused before closing
+  anything: "'PartN' changed while its unverified copy was saved". Saving a copy of the unrebuilt victim rebuilds it.
 
 ## Safety
 
-Every tamper case below ran inside a guarded part creation whose snippet also changed another open part:
+Every tamper case below ran inside a guarded part creation whose snippet also changed another open part. The clean cases each had
+their own saved part in the review run ("after, review", 2026-12-06 19:43); before that the runner reused one clean victim, whose
+rename hid the dimension the next case looked up.
 
 | Case | Before | After |
 | --- | --- | --- |
 | custom property added to a dirty bystander | refused (`verify_failed`, a pre-existing document changed) | refused, the same |
 | feature renamed on a dirty bystander | refused | refused |
-| dimension set without a rebuild on a dirty bystander | (not reached: the runner renamed the dimension's feature first) | refused |
-| custom property added to a clean saved bystander | (not reached: the runner did not find the saved title) | refused |
-| feature renamed on a clean saved bystander | (not reached) | refused |
+| dimension set without a rebuild on a dirty bystander | refused (run 2, Part92) | refused |
+| custom property added to a clean saved bystander (stamp 106 → 106, save flag false → false) | refused (run 2) | refused |
+| feature renamed on a clean saved bystander (106 → 106, false → true) | refused (run 2) | refused |
+| dimension set without a rebuild on a clean saved bystander (106 → 106, false → true) | not run | refused (review run) |
 | custom property added, then the snippet failed | **not reported**: the act failed with the snippet's error and no finding | the snippet's error and `writeScopeUnreconciled` on `(session)` |
 
 The last row was a gap: a created part's failure path compared no bystanders (only the assembly route did). It now runs the same
-bystander and saved-file inspection as the assembly route.
+bystander and saved-file inspection as the assembly route. The same inspection also runs when the success-path bystander check
+refuses a creation, so such a refusal now carries a `writeScopeUnreconciled` finding on `(session)` as well (Part117 and Part77
+after, Part92 before has none), as the assembly route's refusals already did.
+
+## The flag is only a speed hint
+
+`ReadBatchScope` never fails a capture. A flag it cannot journal, set or read back means the reads go on without it. A restore that
+does not take is retried once; an entry still left is this worker's own, and the next capture or `Kit.Batch` on the same journal sets
+the flag back and removes it before deciding, so it neither holds the flag nor refuses batches until the worker restarts. Entries it
+did not write (a `Kit.Batch`'s, an earlier worker's) are left alone as before.

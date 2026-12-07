@@ -243,8 +243,11 @@ def main():
             for kind in ("property", "rename", "dimension"):
                 victim = create(r, f"part to save for the clean {kind} case", s4b.BOX, width=0.05)
                 clean = f"e60-{args.tag}-clean-{kind}"
+                # Its own folder: SolidWorks holds the open saved parts' files, which a first save's output inventory reads.
+                folder = out + "\\" + clean
+                ps(f"New-Item -ItemType Directory -Force -Path '{folder}' | Out-Null")
                 saved_clean = r.snippet(f"first save for the clean {kind} case", code=s4b.FIRST_SAVE, effects="writes-new-files",
-                                        targets=[f"doc:{victim['title']}"], outputFolder=out,
+                                        targets=[f"doc:{victim['title']}"], outputFolder=folder,
                                         params=dict(fileName=clean + ".SLDPRT", overwrite=False), approve=("Save", out),
                                         activeConfiguration="Default")
                 require(saved_clean.get("ok"), f"The clean {kind} victim was not saved", saved_clean)

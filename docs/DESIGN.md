@@ -1102,7 +1102,8 @@ writable (P5-5 above; P5-4's hint when that fails).
     within 33 s. The journal reset (§7.5) stays.
   - *(#60, 2026-12-06, 2026 SP1.1:)* the open-session capture behind every guarded write's bystander proof
     (`ClosedStepAct.CaptureSession`) holds `CommandInProgress` over its reads, journaled the same way, when it was false and no
-    entry is unrestored. Every open document's full content (features, dimension values, custom properties) is still read and
+    entry is unrestored. It is only a speed hint there: a flag it cannot set or restore never fails the capture, and an entry its
+    restore left is set back by the next capture or `Kit.Batch` on the same journal. Every open document's full content (features, dimension values, custom properties) is still read and
     compared at every check: the update stamp and save flag do not show a custom property added through the API on a clean part
     (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
     read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
