@@ -465,13 +465,13 @@ Acceptance:
 - Fresh Claude Code and Codex sessions, in WSL and on Windows, given the #43 and #12 tasks in Auto, finish them through SW-Agent with no direct-COM advisory logged.
 - In Guarded, the same agents report the `ruleId` and ask the user, instead of falling back to raw COM.
 
-**Status: Claude Code accepted; Codex acceptance outstanding** (codex-cli 0.142.5 can't use the account's models; it needs a CLI update by the owner). S6 stays open until the Codex cases run in WSL, and on Windows once Codex is installed there.
+**Status: accepted** for Claude Code (WSL and Windows) and Codex (WSL, codex-cli 0.174.0, 2026-12-07, build `eafd4b1`). Codex on Windows was not run: it is not installed there, the owner's choice.
 
 Results (2026-12-06, [docs/spikes/spec11-s6-acceptance.md](../docs/spikes/spec11-s6-acceptance.md)):
 - **Counts.** The bridge writes one `safety` line to the timing log per change whose act ran with a waived rule and per observed read, with the rule ids. The monitor shows the local day's counts beside the day's direct-COM advisories, seeded from the day's log at start; `--timing-report` prints the same counts over all logs. Refused, declined and `not_confirmed` changes are not counted.
 - **Claude Code**, WSL and Windows, 2026 SP1.1: in Auto, #43 (all 8 parts) and #12 (a loaded part's dimension) finished through SW-Agent with no raw-COM attempt and no direct-COM advisory; in Guarded, every session named the `ruleId`, offered Ask or Auto and stopped. The first rounds found an agent routing around a Guarded refusal through the assembly edit route. That was fixed in the text: Guarded refusals that a mode would waive carry `error.nextStep` (`SafetyRefusals.GuardedOverridable`), the capability scopes and the skill say the assembly route must not be used to edit a part the assembly loads, and the Kit text points agent-v1 live edits to `ctx.Document`.
-- **Codex** was not run: the installed CLI (0.142.5, WSL) cannot use any model this account offers, and Codex is not installed on Windows.
-- Open: the live assembly edit route keeps a change to a protected part when its verification fails, a way around a Guarded refusal that so far depends on the agent obeying the text (issue #64, `fix/s11-live-route-gaps`; a blocker for merging into `main`). The §6.4 loaded-part edit fails when a part derived from the target updates. Both are recorded in the acceptance document.
+- **Codex** (WSL, 2026-12-07, after the owner updated it to 0.174.0): #43 and #12 in Auto finished through SW-Agent with no raw-COM attempt and no direct-COM advisory; in Guarded both sessions named `scope.live-target-hidden` and asked whether to switch to Ask. No text fix was needed. Codex on Windows: not installed, not run.
+- Fixed since by PR #65 (merged at `bfe4deb`, before the Codex round): the live assembly edit route no longer keeps a change to a loaded part (`scope.assembly-edit-loaded-part`, issue #64), and the §6.4 loaded-part edit handles parts derived from the target.
 
 ## 13. Decisions (2026-12-05)
 
