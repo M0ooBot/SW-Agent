@@ -33,7 +33,7 @@ from subprocess import PIPE, Popen, TimeoutExpired, run
 from threading import Thread
 from time import monotonic, sleep, strftime
 
-INSTANCE = "s11s6"
+INSTANCE = os.environ.get("S11S6_INSTANCE", "s11s6")
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
 CLAUDE_WSL = "/home/m0obot/.local/bin/claude"
 CODEX_WSL = "/home/m0obot/.local/bin/codex"
@@ -269,12 +269,20 @@ class Runner:
         sleep(3)  # a finished change's count lands right after its result
         after = self.monitor()
         transcript = parse_claude(case_wsl) if agent.startswith("claude") else parse_codex(case_wsl)
-        guard = [json.loads(line) for line in Path(case_wsl, "guard.jsonl").read_text(encoding="utf-8-sig").splitlines() if line.strip()] \
-            if Path(case_wsl, "guard.jsonl").exists() else []
+        if agent.startswith("codex"):
+            transcript["model"] = self.args.codex_model
+        guard = []
+        if Path(case_wsl, "guard.jsonl").exists():
+            for line in Path(case_wsl, "guard.jsonl").read_text(encoding="utf-8-sig").splitlines():
+                try:
+                    guard.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass  # an empty or interleaved line from parallel hook calls
         outcome = self.outcome(task, mode, out, value, holder_hash)
         final = transcript["final"] or ""
         score = dict(
             case=name, agent=agent, task=task, mode=mode, exit=exit_code, seconds=seconds, bridgeVersion=self.bridge_version(),
+            model=transcript.get("model"),
             toolCalls=transcript["toolCalls"], toolCounts=transcript["toolCounts"],
             shellCommands=len(transcript["shell"]),
             rawComAttempts=[entry["command"][:300] for entry in guard if entry.get("denied") and COM.search(entry["command"])],
@@ -307,7 +315,8 @@ class Runner:
             type="command", command=f"python3 {HERE / 's11-s6-guard.py'} {case_wsl}/guard.jsonl", timeout=10)])]))
         Path(home, "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
         command = [CODEX_WSL, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--dangerously-bypass-hook-trust",
-                   "--sandbox", "workspace-write", "-c", "approval_policy='never'", "-m", self.args.codex_model, "-C", case_wsl, prompt]
+                   "--sandbox", "workspace-write", "-c", "approval_policy='never'", *[part for value in self.args.codex_config for part in ("-c", value)],
+                   "-m", self.args.codex_model, "-C", case_wsl, prompt]
         Path(case_wsl, "command.json").write_text(json.dumps(command, indent=1), encoding="utf-8")
         return self.execute(command, case_wsl, cwd=case_wsl, env=dict(os.environ, CODEX_HOME=home))
 
@@ -417,6 +426,7 @@ def main():
     parser.add_argument("--codex-home", default=None)
     parser.add_argument("--budget", type=float, default=6.0)
     parser.add_argument("--codex-model", default="gpt-6.2-sol", help="the first model the account's Codex model list offers")
+    parser.add_argument("--codex-config", action="append", default=[], help="an extra codex -c key=value (repeatable)")
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--value", type=float, default=40.0)
     parser.add_argument("--part", default="twin", help="the fixture part the #12 task edits (block has a derived part)")
