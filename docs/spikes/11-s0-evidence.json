@@ -1,0 +1,2222 @@
+{
+ "note": "Distilled from the spike logs named in each section (C:\\SwAgentSpikes\\spec11\\runs\\<run>\\spike11.jsonl on the development machine). Spike: spikes/Spike11.Safety.",
+ "s0b": {
+  "34.1.1": {
+   "run": "20261205-193145-spike11-s0b-2026",
+   "cases": [
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-a.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(copy-0-58ed96071af34de7bbbbbc889cb7c11a.SLDPRT) -> 0",
+      "FileSavePostNotify(3, copy-0-58ed96071af34de7bbbbbc889cb7c11a.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(copy-0-21e24c60fe2c488b99b752161ca0086b.STEP) -> 0",
+      "FileSavePostNotify(3, copy-0-21e24c60fe2c488b99b752161ca0086b.STEP)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(renamed-0-b89eac4663b1494f82bffdf1c23d0cfd.SLDPRT) -> 0",
+      "FileSavePostNotify(2, renamed-0-b89eac4663b1494f82bffdf1c23d0cfd.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-a.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": false
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-c.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 0,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> 0"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 0,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> 0"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy-1-30d57f9d2346417291ce0393b8f7caa8.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy-1-e954c4d1f09d4815a6076897a6e2591c.STEP) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(renamed-1-2582af603b9644ec9e34a62935d59fc0.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": true
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 1,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> 1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 1,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> 1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy--1-a41960a430764b67a64ffb0f09f21b18.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy--1-67bad7fd46094d9bb715053da5c57ce9.STEP) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(renamed--1-4d2836f3d5ea4178be6a3e41a78a32d6.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": true
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": -1,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> -1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": -1,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> -1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    }
+   ]
+  },
+  "32.5.0": {
+   "run": "20261205-195745-spike11-s0b-2024",
+   "cases": [
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-a.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(copy-0-e4308dd8b0f74338a8260873cdaace17.SLDPRT) -> 0",
+      "FileSavePostNotify(3, copy-0-e4308dd8b0f74338a8260873cdaace17.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(copy-0-0028abf87a774c40a57ece0162b246ce.STEP) -> 0",
+      "FileSavePostNotify(3, copy-0-0028abf87a774c40a57ece0162b246ce.STEP)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "written": true
+     },
+     "events": [
+      "FileSaveAsNotify(renamed-0-4f0fff18d46d41f1b8649c34d8acb789.SLDPRT) -> 0",
+      "FileSavePostNotify(2, renamed-0-4f0fff18d46d41f1b8649c34d8acb789.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-a.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 0,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": false
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> 0",
+      "FileSavePostNotify(1, veto-c.SLDPRT)"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": false,
+     "fileChanged": true,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 0,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> 0"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 0,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> 0"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy-1-d724e4cce5d647a1a9872f331f8dfa48.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy-1-881f5dd4581244838c423415c46d4533.STEP) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(renamed-1-5337cc7e557b48b992fb46e02aa5d850.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": 1,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": true
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> 1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 1,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> 1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": 1,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> 1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDoc2.Save3",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy--1-f072a42b9a2c4047ad0162cb685bc777.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 STEP copy",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(copy--1-2c9aa1c4333a4143b080839461fa7c2e.STEP) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "IModelDocExtension.SaveAs3 rename",
+     "outcome": {
+      "ok": false,
+      "errors": 1,
+      "warnings": 0,
+      "written": false
+     },
+     "events": [
+      "FileSaveAsNotify(renamed--1-b7bddbc2b7934337b03de405f756fb91.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "ISldWorks.RunCommand(swCommands_Save)",
+     "outcome": {
+      "ok": true
+     },
+     "events": [
+      "FileSaveNotify(veto-a.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "save",
+     "veto": -1,
+     "call": "assembly IModelDoc2.Save3 with the vetoed dirty component",
+     "outcome": {
+      "ok": true,
+      "errors": 0,
+      "warnings": 0,
+      "assemblyDirty": false,
+      "componentDirty": true
+     },
+     "events": [
+      "FileSaveNotify(veto-c.SLDPRT) -> -1",
+      "FileSavePostCancelNotify"
+     ],
+     "dirtyBefore": true,
+     "dirtyAfter": true,
+     "fileChanged": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": -1,
+     "call": "ISldWorks.CloseDoc",
+     "events": [
+      "DestroyNotify2(0) -> -1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    },
+    {
+     "kind": "close",
+     "veto": -1,
+     "call": "ISldWorks.QuitDoc",
+     "events": [
+      "DestroyNotify2(0) -> -1"
+     ],
+     "dirtyBefore": true,
+     "stillOpen": false,
+     "dialogs": []
+    }
+   ]
+  }
+ },
+ "s0c": {
+  "34.1.1": {
+   "run": "20261205-191108-spike11-probes-2026",
+   "repeatedIn": "20261205-192142-spike11-probes-2026",
+   "cases": [
+    {
+     "case": "hidden-clean-other-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "01-hidden-clean-other-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-assembly-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "holder.SLDASM",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "02-hidden-clean-assembly-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-other-active-legacy-call",
+     "call": "IModelDoc2.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "03-hidden-clean-other-active-legacy-call.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "control-active-other",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": true,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "04-control-active-other.STEP"
+     ],
+     "manifoldSolids": 2,
+     "sizeMm": [
+      60,
+      0,
+      70
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-other-active-stl",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "05-hidden-clean-other-active-stl.STL"
+     ],
+     "sizeMm": [
+      60,
+      9.991,
+      70
+     ],
+     "stlTriangles": 305,
+     "dialogs": []
+    },
+    {
+     "case": "hidden-dirty-other-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": true,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "06-hidden-dirty-other-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      50
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-dirty-assembly-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "holder.SLDASM",
+     "sourceVisible": false,
+     "sourceDirty": true,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "07-hidden-dirty-assembly-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      50
+     ],
+     "dialogs": []
+    }
+   ]
+  },
+  "32.5.0": {
+   "run": "20261205-193503-spike11-probes-2024",
+   "cases": [
+    {
+     "case": "hidden-clean-other-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "01-hidden-clean-other-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-assembly-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "holder.SLDASM",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "02-hidden-clean-assembly-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-other-active-legacy-call",
+     "call": "IModelDoc2.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "03-hidden-clean-other-active-legacy-call.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      30
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "control-active-other",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": true,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "04-control-active-other.STEP"
+     ],
+     "manifoldSolids": 2,
+     "sizeMm": [
+      60,
+      0,
+      70
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-clean-other-active-stl",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": false,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "05-hidden-clean-other-active-stl.STL"
+     ],
+     "sizeMm": [
+      60,
+      9.991,
+      70
+     ],
+     "stlTriangles": 304,
+     "dialogs": []
+    },
+    {
+     "case": "hidden-dirty-other-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "other.SLDPRT",
+     "sourceVisible": false,
+     "sourceDirty": true,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "06-hidden-dirty-other-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      50
+     ],
+     "dialogs": []
+    },
+    {
+     "case": "hidden-dirty-assembly-active",
+     "call": "IModelDocExtension.SaveAs3",
+     "active": "holder.SLDASM",
+     "sourceVisible": false,
+     "sourceDirty": true,
+     "ok": true,
+     "errors": 0,
+     "warnings": 0,
+     "activeUnchanged": true,
+     "docsUnchanged": true,
+     "output": [
+      "07-hidden-dirty-assembly-active.STEP"
+     ],
+     "manifoldSolids": 1,
+     "sizeMm": [
+      10,
+      20,
+      50
+     ],
+     "dialogs": [
+      ""
+     ]
+    }
+   ]
+  }
+ },
+ "s0d": {
+  "34.1.1": {
+   "run": "20261205-192639-spike11-s0d-s0b-2026",
+   "baseline": {
+    "dirty": false,
+    "stamp": 110,
+    "lightweightCount": 4,
+    "components": [
+     {
+      "name": "lw-a-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-b-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-sub-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-sub-1/lw-c-1",
+      "suppression": 1,
+      "isSuppressed": true
+     }
+    ],
+    "openDocuments": [
+     "lw-top.SLDASM"
+    ]
+   },
+   "reads": [
+    {
+     "read": "GetOpenDocumentByName",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-a-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-b-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-sub-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetModelDoc2",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-a-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-b-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-sub-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "model": false,
+       "title": null
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetBodies3",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-a-1",
+       "bodies": 1,
+       "faceCount": 6,
+       "box": [
+        -0.015,
+        -0.01,
+        0,
+        0.015,
+        0.01,
+        0.01
+       ],
+       "faces": [
+        {
+         "area": 200,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 300,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 200,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 300,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 600,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 600,
+         "kind": "plane",
+         "edges": 4
+        }
+       ]
+      },
+      {
+       "name2": "lw-b-1",
+       "bodies": 1,
+       "faceCount": 3,
+       "box": [
+        -0.008,
+        -0.008,
+        0,
+        0.008,
+        0.008,
+        0.04
+       ],
+       "faces": [
+        {
+         "area": 2010.619,
+         "kind": "cylinder",
+         "edges": 2
+        },
+        {
+         "area": 201.062,
+         "kind": "plane",
+         "edges": 1
+        },
+        {
+         "area": 201.062,
+         "kind": "plane",
+         "edges": 1
+        }
+       ]
+      },
+      {
+       "name2": "lw-sub-1",
+       "bodies": null,
+       "faceCount": null,
+       "box": null,
+       "faces": []
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "bodies": 1,
+       "faceCount": 6,
+       "box": [
+        -0.0025,
+        -0.0025,
+        0,
+        0.0025,
+        0.0025,
+        0.05
+       ],
+       "faces": [
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 25,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 25,
+         "kind": "plane",
+         "edges": 4
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetBody",
+     "unchanged": true,
+     "error": "Invalid advise flags (0x80040001 (OLE_E_ADVF)) (0x80040001)",
+     "value": null
+    },
+    {
+     "read": "IComponent2.GetBox",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-a-1",
+       "box": [
+        -0.015,
+        -0.01,
+        -0.005,
+        0.015,
+        0.01,
+        0.005
+       ]
+      },
+      {
+       "name2": "lw-b-1",
+       "box": [
+        0.052,
+        -0.008,
+        -0.005000000000000001,
+        0.068,
+        0.008,
+        0.035
+       ]
+      },
+      {
+       "name2": "lw-sub-1",
+       "box": [
+        -0.0025,
+        0.057499999999999996,
+        -0.025,
+        0.0025,
+        0.0625,
+        0.025
+       ]
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "box": [
+        -0.0025,
+        0.057499999999999996,
+        -0.025,
+        0.0025,
+        0.0625,
+        0.025
+       ]
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.properties",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-a-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-192639-spike11-s0d-s0b-2026\\s0d\\lw-a.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.005,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      },
+      {
+       "name2": "lw-b-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-192639-spike11-s0d-s0b-2026\\s0d\\lw-b.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0.06,
+        0,
+        -0.005000000000000001,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      },
+      {
+       "name2": "lw-sub-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-192639-spike11-s0d-s0b-2026\\s0d\\lw-sub.SLDASM",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.06,
+        0,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 1
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-192639-spike11-s0d-s0b-2026\\s0d\\lw-c.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.06,
+        -0.025,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      }
+     ]
+    },
+    {
+     "read": "IMate2.MateEntity",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name": "Coincident1",
+       "type": 0,
+       "error": 0,
+       "warning": false,
+       "entities": [
+        {
+         "component": "lw-a-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0,
+          0,
+          -0.005,
+          0,
+          0,
+          1,
+          0,
+          0
+         ]
+        },
+        {
+         "component": "lw-b-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0.06,
+          0,
+          -0.005000000000000001,
+          0,
+          0,
+          1,
+          0,
+          0
+         ]
+        }
+       ]
+      },
+      {
+       "name": "Coincident2",
+       "type": 0,
+       "error": 0,
+       "warning": false,
+       "entities": [
+        {
+         "component": "lw-a-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0,
+          0,
+          -0.005,
+          0,
+          1,
+          0,
+          0,
+          0
+         ]
+        },
+        {
+         "component": "lw-b-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0.06,
+          0,
+          -0.005000000000000001,
+          0,
+          1,
+          0,
+          0,
+          0
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "read": "OpenDoc6 hidden read-only",
+     "file": "lw-a.SLDPRT",
+     "returnedSameObjectAsComponentModel": true,
+     "visible": false,
+     "readOnly": true,
+     "componentSuppressionAfter": 2,
+     "lightweightCountBefore": 4,
+     "lightweightCountWhileOpen": 3,
+     "saveFlagAndStampUnchanged": true,
+     "geometry": {
+      "bodies": 1,
+      "faces": 6,
+      "box": [
+       -0.015,
+       -0.01,
+       0,
+       0.015,
+       0.01,
+       0.01
+      ]
+     }
+    },
+    {
+     "read": "CloseDoc of the hidden open",
+     "unchanged": false,
+     "lightweightCountAfter": 3,
+     "components": [
+      "lw-a-1:2",
+      "lw-b-1:1",
+      "lw-sub-1:1",
+      "lw-sub-1/lw-c-1:1"
+     ],
+     "openDocuments": [
+      "lw-a.SLDPRT",
+      "lw-top.SLDASM"
+     ]
+    },
+    {
+     "read": "OpenDoc6 hidden read-only",
+     "file": "lw-sub.SLDASM",
+     "returnedSameObjectAsComponentModel": true,
+     "visible": false,
+     "readOnly": true,
+     "componentSuppressionAfter": 2,
+     "lightweightCountBefore": 4,
+     "lightweightCountWhileOpen": 2,
+     "saveFlagAndStampUnchanged": true,
+     "geometry": {
+      "components": 1
+     }
+    },
+    {
+     "read": "CloseDoc of the hidden open",
+     "unchanged": false,
+     "lightweightCountAfter": 2,
+     "components": [
+      "lw-a-1:1",
+      "lw-b-1:1",
+      "lw-sub-1:2",
+      "lw-sub-1/lw-c-1:2"
+     ],
+     "openDocuments": [
+      "lw-c.SLDPRT",
+      "lw-top.SLDASM",
+      "lw-sub.SLDASM"
+     ]
+    }
+   ]
+  },
+  "32.5.0": {
+   "run": "20261205-193503-spike11-probes-2024",
+   "baseline": {
+    "dirty": false,
+    "stamp": 110,
+    "lightweightCount": 4,
+    "components": [
+     {
+      "name": "lw-a-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-b-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-sub-1",
+      "suppression": 1,
+      "isSuppressed": true
+     },
+     {
+      "name": "lw-sub-1/lw-c-1",
+      "suppression": 1,
+      "isSuppressed": true
+     }
+    ],
+    "openDocuments": [
+     "lw-top.SLDASM"
+    ]
+   },
+   "reads": [
+    {
+     "read": "GetOpenDocumentByName",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-sub-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-a-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      },
+      {
+       "name2": "lw-b-1",
+       "loaded": false,
+       "visible": null,
+       "type": null
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetModelDoc2",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-sub-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-a-1",
+       "model": false,
+       "title": null
+      },
+      {
+       "name2": "lw-b-1",
+       "model": false,
+       "title": null
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetBodies3",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-sub-1",
+       "bodies": null,
+       "faceCount": null,
+       "box": null,
+       "faces": []
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "bodies": 1,
+       "faceCount": 6,
+       "box": [
+        -0.0025,
+        -0.0025,
+        0,
+        0.0025,
+        0.0025,
+        0.05
+       ],
+       "faces": [
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 250,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 25,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 25,
+         "kind": "plane",
+         "edges": 4
+        }
+       ]
+      },
+      {
+       "name2": "lw-a-1",
+       "bodies": 1,
+       "faceCount": 6,
+       "box": [
+        -0.015,
+        -0.01,
+        0,
+        0.015,
+        0.01,
+        0.01
+       ],
+       "faces": [
+        {
+         "area": 200,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 300,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 200,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 300,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 600,
+         "kind": "plane",
+         "edges": 4
+        },
+        {
+         "area": 600,
+         "kind": "plane",
+         "edges": 4
+        }
+       ]
+      },
+      {
+       "name2": "lw-b-1",
+       "bodies": 1,
+       "faceCount": 3,
+       "box": [
+        -0.008,
+        -0.008,
+        0,
+        0.008,
+        0.008,
+        0.04
+       ],
+       "faces": [
+        {
+         "area": 2010.619,
+         "kind": "cylinder",
+         "edges": 2
+        },
+        {
+         "area": 201.062,
+         "kind": "plane",
+         "edges": 1
+        },
+        {
+         "area": 201.062,
+         "kind": "plane",
+         "edges": 1
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.GetBody",
+     "unchanged": true,
+     "error": "Invalid advise flags (0x80040001 (OLE_E_ADVF)) (0x80040001)",
+     "value": null
+    },
+    {
+     "read": "IComponent2.GetBox",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-sub-1",
+       "box": [
+        -0.0025,
+        0.057499999999999996,
+        -0.025,
+        0.0025,
+        0.0625,
+        0.025
+       ]
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "box": [
+        -0.0025,
+        0.057499999999999996,
+        -0.025,
+        0.0025,
+        0.0625,
+        0.025
+       ]
+      },
+      {
+       "name2": "lw-a-1",
+       "box": [
+        -0.015,
+        -0.01,
+        -0.005,
+        0.015,
+        0.01,
+        0.005
+       ]
+      },
+      {
+       "name2": "lw-b-1",
+       "box": [
+        0.052,
+        -0.008,
+        -0.005000000000000001,
+        0.068,
+        0.008,
+        0.035
+       ]
+      }
+     ]
+    },
+    {
+     "read": "IComponent2.properties",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name2": "lw-sub-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-193503-spike11-probes-2024\\s0d\\lw-sub.SLDASM",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.06,
+        0,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 1
+      },
+      {
+       "name2": "lw-sub-1/lw-c-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-193503-spike11-probes-2024\\s0d\\lw-c.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.06,
+        -0.025,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      },
+      {
+       "name2": "lw-a-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-193503-spike11-probes-2024\\s0d\\lw-a.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.005,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      },
+      {
+       "name2": "lw-b-1",
+       "path": "C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-193503-spike11-probes-2024\\s0d\\lw-b.SLDPRT",
+       "configuration": "Default",
+       "isVirtual": false,
+       "transform": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0.06,
+        0,
+        -0.005000000000000001,
+        1,
+        0,
+        0,
+        0
+       ],
+       "children": 0
+      }
+     ]
+    },
+    {
+     "read": "IMate2.MateEntity",
+     "unchanged": true,
+     "error": null,
+     "value": [
+      {
+       "name": "Coincident1",
+       "type": 0,
+       "error": 0,
+       "warning": false,
+       "entities": [
+        {
+         "component": "lw-a-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0,
+          0,
+          -0.005,
+          0,
+          0,
+          1,
+          0,
+          0
+         ]
+        },
+        {
+         "component": "lw-b-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0.06,
+          0,
+          -0.005000000000000001,
+          0,
+          0,
+          1,
+          0,
+          0
+         ]
+        }
+       ]
+      },
+      {
+       "name": "Coincident2",
+       "type": 0,
+       "error": 0,
+       "warning": false,
+       "entities": [
+        {
+         "component": "lw-a-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0,
+          0,
+          -0.005,
+          0,
+          1,
+          0,
+          0,
+          0
+         ]
+        },
+        {
+         "component": "lw-b-1",
+         "type": 4,
+         "reference": true,
+         "parameters": [
+          0.06,
+          0,
+          -0.005000000000000001,
+          0,
+          1,
+          0,
+          0,
+          0
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "read": "OpenDoc6 hidden read-only",
+     "file": "lw-a.SLDPRT",
+     "returnedSameObjectAsComponentModel": true,
+     "visible": false,
+     "readOnly": true,
+     "componentSuppressionAfter": 2,
+     "lightweightCountBefore": 4,
+     "lightweightCountWhileOpen": 3,
+     "saveFlagAndStampUnchanged": true,
+     "geometry": {
+      "bodies": 1,
+      "faces": 6,
+      "box": [
+       -0.015,
+       -0.01,
+       0,
+       0.015,
+       0.01,
+       0.01
+      ]
+     }
+    },
+    {
+     "read": "CloseDoc of the hidden open",
+     "unchanged": false,
+     "lightweightCountAfter": 3,
+     "components": [
+      "lw-a-1:2",
+      "lw-b-1:1",
+      "lw-sub-1:1",
+      "lw-sub-1/lw-c-1:1"
+     ],
+     "openDocuments": [
+      "lw-a.SLDPRT",
+      "lw-top.SLDASM"
+     ]
+    },
+    {
+     "read": "OpenDoc6 hidden read-only",
+     "file": "lw-sub.SLDASM",
+     "returnedSameObjectAsComponentModel": true,
+     "visible": false,
+     "readOnly": true,
+     "componentSuppressionAfter": 2,
+     "lightweightCountBefore": 4,
+     "lightweightCountWhileOpen": 2,
+     "saveFlagAndStampUnchanged": true,
+     "geometry": {
+      "components": 1
+     }
+    },
+    {
+     "read": "CloseDoc of the hidden open",
+     "unchanged": false,
+     "lightweightCountAfter": 2,
+     "components": [
+      "lw-a-1:1",
+      "lw-b-1:1",
+      "lw-sub-1:2",
+      "lw-sub-1/lw-c-1:2"
+     ],
+     "openDocuments": [
+      "lw-c.SLDPRT",
+      "lw-top.SLDASM",
+      "lw-sub.SLDASM"
+     ]
+    }
+   ]
+  }
+ }
+}

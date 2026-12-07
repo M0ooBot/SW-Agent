@@ -1,5 +1,8 @@
 using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using SwAgent.Host.Verification;
 using Xunit;
 
@@ -9,6 +12,7 @@ namespace SwAgent.Host.Tests.Jobs;
 public sealed class CheckpointCopyDiagnosticsTests
 {
     private const string Sketch = "Tooth Space Sketch";
+    private static readonly bool[] Unsuppressed = [false];
 
     private static readonly LivePartStructure.BSplineShape Cubic = new(Identity: 3005, Start: 0, End: 1, Closed: false,
         Periodic: false, Dimension: 3, Order: 4, PeriodicData: 0, ControlPoints: 4, Knots: 8);
@@ -49,6 +53,110 @@ public sealed class CheckpointCopyDiagnosticsTests
 
     private static string First(Part live, Part copy) => AgentDocuments.FirstContentDifference(live.Content(), copy.Content());
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Checkpoint_keeps_independent_inventory_and_structure_reads(bool transientInInventory)
+    {
+        var observations = new List<string>();
+        var baselineTop = Feature("Original");
+        var transientTop = Feature("Transient", Feature("Transient child", subfeature: true));
+        var baseline = AgentDocuments.ReadCheckpointContent(Model(baselineTop, baselineTop), "Default", CancellationToken.None);
+        observations.Clear();
+        var observed = AgentDocuments.ReadCheckpointContent(
+            transientInInventory ? Model(transientTop, baselineTop) : Model(baselineTop, transientTop),
+            "Default", CancellationToken.None);
+
+        var detail = AgentDocuments.FirstContentDifference(baseline, observed);
+        Assert.StartsWith(transientInInventory ? "feature inventory:" : "feature tree:", detail, StringComparison.Ordinal);
+        Assert.Equal(2, observations.Count(row => row == "begin feature read"));
+        Assert.Equal(2, observations.Count(row => row == "properties"));
+        Assert.Equal(transientInInventory ? 2 : 1, observations.Count(row => row == "dimensions"));
+        Assert.Equal(transientInInventory ? 1 : 2, observations.Count(row => row == "structure"));
+        Assert.True(observations.IndexOf("dimensions") < observations.IndexOf("properties"));
+        Assert.True(observations.LastIndexOf("properties") < observations.LastIndexOf("begin feature read"));
+        Assert.True(observations.LastIndexOf("begin feature read") < observations.IndexOf("structure"));
+
+        ModelDoc2 Model(Feature inventory, Feature structure)
+        {
+            var phase = 0;
+            var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+            var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ =>
+            {
+                observations.Add("properties");
+                return properties;
+            }));
+            return StandIn.Create<ModelDoc2>(("FirstFeature", _ =>
+            {
+                observations.Add("begin feature read");
+                return ++phase == 1 ? inventory : structure;
+            }), ("get_Extension", _ => extension));
+        }
+
+        Feature Feature(string name, Feature? child = null, bool subfeature = false) =>
+            StandIn.Create<Feature>(
+                ("get_Name", _ => name), ("GetFirstSubFeature", _ => child),
+                (subfeature ? "GetNextSubFeature" : "GetNextFeature", _ => null),
+                ("GetFirstDisplayDimension", _ =>
+                {
+                    observations.Add("dimensions");
+                    return null;
+                }),
+                ("GetTypeName2", _ =>
+                {
+                    observations.Add("structure");
+                    return "Extrusion";
+                }),
+                ("IsSuppressed2", _ => Unsuppressed));
+    }
+
+    [Fact]
+    public void Cleanup_retains_the_exact_changed_gear_with_the_sketch_and_field()
+    {
+        const string change = "c_00000000000000000000000001";
+        var original = new AgentDocumentState("document:gear", "", "Bevel", "Default", true, 20, 1, true);
+        var artifact = new AgentDocumentArtifact("artifact:gear", change, original);
+        var sibling = original with { DocumentRef = "document:sibling", Title = "Spur" };
+        var siblingArtifact = new AgentDocumentArtifact("artifact:sibling", change, sibling);
+        var request = new AgentCleanupRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch), change,
+            [artifact.ArtifactRef, siblingArtifact.ArtifactRef]);
+        var edited = original with { Stamp = 21 };
+        AgentDocumentState[] inventory = [edited, sibling];
+        var content = new Part().Content();
+        var modified = new Part(Sketches: SketchRows(Spline(Involute with { X = "2 * t" }, Cubic, Knots))).Content();
+
+        var retained = Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, artifact, inventory,
+            artifact.ArtifactRef, observed =>
+            {
+                Assert.Equal(edited, observed);
+                return AgentDocuments.FirstContentDifference(content, modified, includeSketchName: true);
+            }));
+
+        Assert.StartsWith("'Bevel' (artifact:gear) was left open for you to save or close.", retained.Message, StringComparison.Ordinal);
+        Assert.Contains(Sketch, retained.Message, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", retained.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("2 * t", retained.Message, StringComparison.Ordinal);
+        Assert.Equal(siblingArtifact, AgentDocuments.RequireOwnedArtifact(request, siblingArtifact, inventory, siblingArtifact.ArtifactRef));
+    }
+
+    [Fact]
+    public void Save_set_approved_content_refusal_names_the_live_document()
+    {
+        var live = new AgentDocumentState("document:gear", "", "Bevel", "Default", true, 20, 1, true);
+        var sample = new Part().Content();
+        var target = new AgentFirstSaveSetTarget("doc:Bevel", @"C:\Bevel.sldprt", live,
+            "artifact:gear", "c_00000000000000000000000001", new AgentFirstSaveSetPartEvidence(AgentDocuments.ContentHash(sample), 0));
+        using var proof = new FirstSavePartProof(target, sample);
+
+        var changed = sample.Replace("Extrusion", "Cut", StringComparison.Ordinal);
+        var refusal = Assert.Throws<IOException>(() => proof.RequireApproved(live, 0, changed, AgentDocuments.ContentHash(changed)));
+
+        Assert.StartsWith("The live document 'Bevel'", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("reopened", refusal.Message, StringComparison.Ordinal);
+        var publicMessage = AgentWriteAct.SaveSetMemberFailureMessage(target, refusal.Message);
+        Assert.StartsWith("Save-set member document:gear ('Bevel'): The live document 'Bevel'", publicMessage, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_native_parameter_change_is_named_by_sketch_row_kind_and_field_with_only_its_size()
     {
@@ -79,6 +187,41 @@ public sealed class CheckpointCopyDiagnosticsTests
             Cubic, Knots))));
         Assert.EndsWith("(spline): equation text differs", equation, StringComparison.Ordinal);
         Assert.DoesNotContain("Base Radius", equation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_set_can_name_the_sketch_and_field_even_if_other_content_also_changed()
+    {
+        var live = new Part();
+        var changed = new Part(Dimensions: [new ReadModelContent.ReadDimension("D1@Sketch1", 0.025)],
+            Sketches: SketchRows(Spline(Involute with { X = "t * 0" }, Cubic, Knots)));
+
+        var difference = AgentDocuments.FirstContentDifference(live.Content(), changed.Content(), includeSketchName: true);
+
+        Assert.Contains("dimensions:", difference, StringComparison.Ordinal);
+        Assert.Contains($"Sketch '{Sketch}'", difference, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", difference, StringComparison.Ordinal);
+        Assert.DoesNotContain("t * 0", difference, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_set_prepass_names_state_and_content_differences_together()
+    {
+        var baseline = new Part().Content();
+        var changed = new Part(Sketches: SketchRows(Spline(Involute with { X = "t * 0" }, Cubic, Knots))).Content();
+        var state = new AgentDocumentState("document:part", "", "Part1", "Default", false, 1, 1, true);
+        var target = new AgentFirstSaveSetTarget(state.DocumentRef, "part.sldprt", state, "artifact:part",
+            "c_00000000000000000000000001", new(AgentDocuments.ContentHash(baseline), 1));
+        using var proof = new FirstSavePartProof(target, baseline);
+        proof.RequireApproved(state, 1, baseline, AgentDocuments.ContentHash(baseline));
+
+        var refusal = Assert.Throws<IOException>(() => proof.RequireApproved(state with { Stamp = 2, Dirty = true, Title = "Displaced Part1" },
+            1, changed, AgentDocuments.ContentHash(changed)));
+
+        Assert.Contains("stamp 1 to 2", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("title changed from 'Part1' to 'Displaced Part1'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains($"Sketch '{Sketch}'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

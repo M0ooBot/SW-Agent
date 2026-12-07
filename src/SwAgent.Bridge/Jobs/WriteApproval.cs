@@ -12,8 +12,12 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     internal string? QualificationNotice { get; init; }
     internal string? ExtensionJobData { get; init; }
     internal bool LoadedParts { get; init; }
+    /// <summary>The word before "parts" in a several-part heading; null for "loaded" or "closed" from <see cref="LoadedParts"/>, empty for none (a batch that mixes them).</summary>
+    internal string? PartsKind { get; init; }
     internal string? UntitledDocumentKind { get; init; }
     internal int FirstSaveDocumentCount { get; init; }
+    /// <summary>How many documents a cleanup closes; the heading names their count instead of one title when it is more than one.</summary>
+    internal int CloseDocumentCount { get; init; }
 
     internal WriteApproval ForExtension(ExtensionInvocation extension, AgentSession session)
     {

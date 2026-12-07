@@ -2,7 +2,7 @@
 
 The [owned-stop runner](../../tools/e3-owned-stop.py) runs through the installed bridge, the pinned private SolidWorks process generation, and the actual WPF hold notification. The private desktop launcher prepares the disposable cohort. The [Windows tray driver](../../tools/invoke-dev-owned-stop.ps1) invokes real WPF controls on that already launched cohort. The runner also has a Debug gate that can hold the worker at a chosen stage. A cooperative gate gives the runner a repeatable invocation point. A simulated-native gate models a call that does not return in time. An observation run invokes Stop during the timing interval of an ordinary SolidWorks work stage. A timing overlap alone cannot locate the invocation inside a blocking COM call.
 
-The checked WPF render assets show the [hold notification](../reviews/assets/spec10-owned-stop/owned-act-hold-96.png), [stopping state](../reviews/assets/spec10-owned-stop/owned-act-stopping-96.png), and [force-stop confirmation](../reviews/assets/spec10-owned-stop/owned-act-force-confirmation-96.png).
+The native 96 and 144 DPI evidence covers the hold notification, full tray menu, stopping state, and force-stop confirmation. It records the external approval sequence and the bridge result over a disposable fake worker. [Native DPI evidence and receipts](../assets/spec10-owned-stop/)
 
 ## Reviewed build live qualification
 

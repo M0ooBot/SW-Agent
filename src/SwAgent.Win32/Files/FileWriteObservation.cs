@@ -55,19 +55,34 @@ public sealed class FileWriteObservation : IDisposable
     public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
         Arm(paths, static () => new FileOplockPort(), cancellationToken);
 
+#if DEBUG
+    /// <summary>Watch data through an intentional native reopen of an independently pinned private
+    /// fixture file. Read caching observes stream writes but omits handle-cache notifications.
+    /// Establish this witness before retiring the original observation and verify it after rearming
+    /// the normal witness. The caller must deny replacement independently throughout the handoff.</summary>
+    public static FileWriteObservation ArmForPinnedFixtureReopen(string path, CancellationToken cancellationToken = default) =>
+        ArmForPinnedFixtureReopen([path], cancellationToken);
+
+    /// <summary>Observe writes through intentional native reopens. The caller must independently
+    /// pin all fixtures against replacement for the full observation interval.</summary>
+    public static FileWriteObservation ArmForPinnedFixtureReopen(IEnumerable<string> paths,
+        CancellationToken cancellationToken = default) =>
+        Arm(paths, [], static () => new FileOplockPort(), CacheRead, cancellationToken);
+#endif
+
     /// <summary>Observe directory enumeration changes, including transient entries, with one NTFS RH oplock per directory.</summary>
     public static FileWriteObservation ArmDirectories(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
         ArmTree([], paths, cancellationToken);
 
     /// <summary>Observe data streams and directory enumeration changes with one native completion fence.</summary>
     public static FileWriteObservation ArmTree(IEnumerable<string> files, IEnumerable<string> directories,
-        CancellationToken cancellationToken = default) => Arm(files, directories, static () => new FileOplockPort(), cancellationToken);
+        CancellationToken cancellationToken = default) => Arm(files, directories, static () => new FileOplockPort(), CacheReadAndHandle, cancellationToken);
 
     internal static FileWriteObservation Arm(IEnumerable<string> paths, Func<FileOplockPort> createPort,
-        CancellationToken cancellationToken) => Arm(paths, [], createPort, cancellationToken);
+        CancellationToken cancellationToken) => Arm(paths, [], createPort, CacheReadAndHandle, cancellationToken);
 
     private static FileWriteObservation Arm(IEnumerable<string> files, IEnumerable<string> directories,
-        Func<FileOplockPort> createPort, CancellationToken cancellationToken)
+        Func<FileOplockPort> createPort, uint level, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(directories);
@@ -85,7 +100,7 @@ public sealed class FileWriteObservation : IDisposable
                 try
                 {
                     ValidateStorage(path, checkedVolumes, checkedDirectories);
-                    var file = FileOplock.Arm(path, observation._port, directory);
+                    var file = FileOplock.Arm(path, observation._port, directory, level);
                     observation._files.Add(file);
                 }
                 catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
@@ -191,15 +206,61 @@ public sealed class FileWriteObservation : IDisposable
                 "The file oplock completion port lost coverage.", error)
             : file.ReadCompletion();
 
+    /// <summary>
+    /// The SPEC/11 safety rule an unobservable path carries, in <see cref="Exception.Data"/> under <see cref="RuleDataKey"/>. The
+    /// values are SwAgent.Core's SafetyRules.ProofWriteDiskObservation and SafetyRules.DataKey, which this assembly cannot reference.
+    /// A read that arms observation re-marks it as the read rule.
+    /// </summary>
+    public const string UnavailableRule = "proof.write-disk-observation";
+
+    /// <summary>The <see cref="Exception.Data"/> key of a refusal's safety rule (SwAgent.Core's SafetyRules.DataKey).</summary>
+    public const string RuleDataKey = "swagent.rule";
+
+    /// <summary>
+    /// The <see cref="Exception.Data"/> key (SwAgent.Core's SafetyRules.NoRelaxedPathKey) that marks this refusal as having no
+    /// relaxed path where it is thrown. Only a caller that observes the unobservable paths by hash instead (SPEC/11 §6.7 item 1)
+    /// has one, and it partitions the paths with <see cref="Unobservable"/> before arming.
+    /// </summary>
+    public const string NoRelaxedPathDataKey = "swagent.rule.no-relaxed-path";
+
+    private static IOException Unavailable(string message)
+    {
+        var error = new IOException(message);
+        error.Data[RuleDataKey] = UnavailableRule;
+        error.Data[NoRelaxedPathDataKey] = true;
+        return error;
+    }
+
+    /// <summary>
+    /// Why a path cannot be observed by an oplock (the operating system, the volume, a reparse point on the way or the file
+    /// itself, a remote device), or null when the storage checks pass. Arming can still fail for a path this accepts.
+    /// </summary>
+    /// <param name="path">A canonical fully qualified Windows path.</param>
+    /// <returns>The reason, or null.</returns>
+    public static string? Unobservable(string path)
+    {
+        try
+        {
+            ValidateStorage(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.Ordinal));
+            if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                return "The file is a reparse point.";
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return error.Message;
+        }
+    }
+
     private static unsafe void ValidateStorage(string path, HashSet<string> volumes, HashSet<string> directories)
     {
         if (path is null || path.Length is < 4 or > 32762 || !char.IsAsciiLetter(path[0]) ||
             path[1] != ':' || path[2] != Path.DirectorySeparatorChar || path.AsSpan(2).Contains(':') ||
             !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal))
-            throw new IOException("A canonical local drive path without an alternate stream is required.");
+            throw Unavailable("A canonical local drive path without an alternate stream is required.");
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
-            throw new IOException("File observation requires Windows 11 version 24H2 or later.");
+            throw Unavailable("File observation requires Windows 11 version 24H2 or later.");
 
         var root = Path.GetPathRoot(path)!;
         if (volumes.Add(root))
@@ -211,19 +272,19 @@ public sealed class FileWriteObservation : IDisposable
             {
                 var length = QueryDosDevice(root[..2], buffer, (uint)names.Length);
                 if (length == 0 || !names[..(int)length].StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("The drive must map directly to a local disk volume.");
+                    throw Unavailable("The drive must map directly to a local disk volume.");
             }
 
             var drive = new DriveInfo(root);
             if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.Ordinal))
-                throw new IOException("File observation requires a fixed local NTFS volume.");
+                throw Unavailable("File observation requires a fixed local NTFS volume.");
         }
 
         for (var directory = Path.GetDirectoryName(path); directory is not null && directories.Add(directory);
              directory = Path.GetDirectoryName(directory))
         {
             if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("Reparse points in watched paths are unsupported.");
+                throw Unavailable("Reparse points in watched paths are unsupported.");
         }
     }
 

@@ -25,6 +25,10 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(AgentWriteRequest))]
 [JsonSerializable(typeof(AgentWriteActRequest))]
 [JsonSerializable(typeof(AgentWritePlan))]
+[JsonSerializable(typeof(UnrestrictedSnippetRequest))]
+[JsonSerializable(typeof(UnrestrictedSnippetPlan))]
+[JsonSerializable(typeof(UnrestrictedSnippetActRequest))]
+[JsonSerializable(typeof(UnrestrictedCopies))]
 [JsonSerializable(typeof(AgentFirstSaveSetScope))]
 [JsonSerializable(typeof(AgentCleanupRequest))]
 [JsonSerializable(typeof(AgentCleanupPlan))]
@@ -68,4 +72,7 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(StepRestorePlan))]
 [JsonSerializable(typeof(StepRestoreInputs))]
 [JsonSerializable(typeof(WriteRecoveryRequest))]
+[JsonSerializable(typeof(AgentDiskRestoreRequest))]
+[JsonSerializable(typeof(AgentDiskRestorePlan))]
+[JsonSerializable(typeof(AgentDiskRestoreActRequest))]
 internal sealed partial class IpcJsonContext : JsonSerializerContext;

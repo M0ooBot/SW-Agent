@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\SolidWorksInterop.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike51</RootNamespace>
+    <!-- The raw IDispatch sinks read DISPPARAMS and VARIANTs. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <!-- Probe (session helpers, builders) and Fixture26 (the #26-shaped fixture). -->
+    <ProjectReference Include="..\Spike11.Safety\Spike11.Safety.csproj" />
+  </ItemGroup>
+  <PropertyGroup>
+    <!-- In the repository the product sits beside spikes/. run.ps1 builds a mirror of spikes/ alone (<spikes root>\src), so it
+         copies the product files a spike compiles into the mirror's _product folder, which wins when it is there. -->
+    <ProductHostSource Condition="Exists('$(MSBuildThisFileDirectory)..\_product\SwAgent.Host')">$(MSBuildThisFileDirectory)..\_product\SwAgent.Host</ProductHostSource>
+    <ProductHostSource Condition="'$(ProductHostSource)' == ''">$(MSBuildThisFileDirectory)..\..\src\SwAgent.Host</ProductHostSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The product's sink, compiled in unchanged, so the matrix exercises the code the worker runs. -->
+    <Compile Include="$(ProductHostSource)\Interop\SolidWorksEvents.cs" Link="Product\SolidWorksEvents.cs" />
+  </ItemGroup>
+</Project>

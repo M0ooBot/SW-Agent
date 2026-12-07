@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
@@ -120,6 +121,31 @@ internal sealed class HiddenDoc<TDoc>
         finally { ComObjects.Release(model); }
     }
 
+    /// <summary>
+    /// Holds the shared hidden-open claim on an already loaded document's file name while <paramref name="work"/> runs, so no peer
+    /// (another SW-Agent hidden read, SW File Manager) can use or close it meanwhile. Nothing is opened or closed.
+    /// </summary>
+    /// <typeparam name="T">The work's result.</typeparam>
+    /// <param name="path">The loaded document's Windows path.</param>
+    /// <param name="work">The work.</param>
+    /// <param name="cancel">Checked before the work.</param>
+    /// <returns>What the work returned.</returns>
+    /// <exception cref="HiddenOpenBusyException">A peer holds the name, or the gate timed out.</exception>
+    internal T WithClaim<T>(string path, Func<T> work, CancellationToken cancel)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(work);
+        using var claim = new HiddenOpenClaim();
+        using (var gate = HiddenOpenLock.Enter(_host.SessionIdentity, message => _log.Event("hidden.mutex", message), cancel))
+        {
+            if (gate.ActiveNames().Contains(Path.GetFileName(path)))
+                throw new HiddenOpenBusyException($"'{Path.GetFileName(path)}' is in use by another SolidWorks hidden read.");
+            claim.Acquire(gate, [path]);
+        }
+        cancel.ThrowIfCancellationRequested();
+        return work();
+    }
+
     /// <summary>Runs <paramref name="work"/> on <paramref name="path"/> opened hidden and read-only, then closes what the call opened.</summary>
     /// <typeparam name="T">The work's result: plain data, never a COM object.</typeparam>
     /// <param name="path">The document's Windows path; no document with its file name may be open.</param>
@@ -138,10 +164,22 @@ internal sealed class HiddenDoc<TDoc>
     /// <param name="observeOpenWarnings">Records the native warning bits after the checked open is accepted.</param>
     /// <param name="timing">Optionally records the native reopen and hidden cleanup durations.</param>
     /// <param name="beforeOpen">Optional caller guard checked after the timing start and just before checking the native open.</param>
+    /// <param name="retainLoadedDependencies">
+    /// Whether dependencies already loaded when the gate is entered, visible or not, are retained as they are instead of refusing the
+    /// open: exactly those found under the gate become <paramref name="retainedDependencies"/>, with visible ones allowed. An observed
+    /// read (SPEC/11 §6.1 item 3) leaves such documents to their owners. Not combined with <paramref name="retainedDependencies"/>.
+    /// </param>
+    /// <param name="refuseLightweightDependencies">
+    /// Whether the open is refused, before it happens, when an open assembly holds the target or one of its dependencies as a
+    /// lightweight component (<see cref="LightweightComponentException"/>): opening would resolve it (SPEC/11 S0d).
+    /// </param>
     public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
         IReadOnlySet<string>? retainedDependencies = null, bool allowVisibleRetainedDependencies = false,
-        Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null)
+        Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null, bool retainLoadedDependencies = false,
+        bool refuseLightweightDependencies = false)
     {
+        if (retainLoadedDependencies && retainedDependencies is not null)
+            throw new ArgumentException("Retain either the loaded dependencies found under the gate or an exact set, not both.", nameof(retainLoadedDependencies));
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(work);
         var type = DocTypes.ToSolidWorks(DocTypes.FromPath(path));
@@ -182,10 +220,20 @@ internal sealed class HiddenDoc<TDoc>
             if (before.Where(d => SameFileName(d, path)).Select(d => (OpenDocument?)d).FirstOrDefault() is { } conflict)
             {
                 if (!conflict.Visible && !earlier.Contains(conflict.Path))
-                    throw new HiddenOpenBusyException($"'{path}' is already loaded invisibly in SolidWorks.");
-                throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
+                    throw new HiddenOpenBusyException($"'{path}' is already loaded invisibly in SolidWorks.") { LoadedInvisibly = true };
+                throw SafetyRules.Attach(new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title,
+                    earlier.Contains(conflict.Path)), SafetyRules.FloorSameNameDocument);
             }
             scope = new HashSet<string>(_host.Dependencies(path), StringComparer.OrdinalIgnoreCase) { path };
+            if (refuseLightweightDependencies && _host.LightweightHolder(scope) is { } lightweight)
+                throw LightweightComponentException.For(lightweight.Path, lightweight.Holder,
+                    string.Equals(lightweight.Path, path, StringComparison.OrdinalIgnoreCase) ? null : path);
+            if (retainLoadedDependencies)
+            {
+                // Under the gate, so no peer can load or close one between this listing and the open.
+                allowVisibleRetainedDependencies = true;
+                retainedDependencies = before.Where(d => scope.Contains(d.Path)).Select(d => d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
             var loadedDependencies = before.Where(d => !d.Visible && scope.Contains(d.Path))
                 .Select(d => d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var retained = allowVisibleRetainedDependencies
@@ -193,9 +241,9 @@ internal sealed class HiddenDoc<TDoc>
                 : loadedDependencies;
             if (retainedDependencies is not null && (!retained.SetEquals(retainedDependencies) ||
                 !allowVisibleRetainedDependencies && !scope.SetEquals(retainedDependencies.Append(path))))
-                throw new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies.");
+                throw new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies.") { LoadedInvisibly = true };
             if (retainedDependencies is null && loadedDependencies.FirstOrDefault() is { Length: > 0 } dependency)
-                throw new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
+                throw new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks.") { LoadedInvisibly = true };
             var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
             userNames = FileNames(users);
 

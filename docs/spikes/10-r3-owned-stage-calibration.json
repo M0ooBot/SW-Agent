@@ -1,0 +1,910 @@
+{
+  "stageColumns": ["phase","sequence","stage","memberRef","milliseconds","computeMilliseconds","allowanceMs","captureCostMs","minimumMultiple","halfAllowanceHeadroomMs"],
+  "runs": [
+    {
+      "revision": "32.5.0",
+      "fixture": "calibrate_set_bevel_pair",
+      "changeId": "c_01M920PDJVZG4F94EB2FH19EAT",
+      "planHash": "746d9f23255eddae74ea4d1b9668ff83577a307dc291301c937fe91335876456",
+      "archive": "e3saveset20262259550646/independent-calibration",
+      "workerGeneration": "SwAgent-worker-2e3ea05de09d4effba8dd980037c079a",
+      "measurementOverride": true,
+      "builtSaveMultiple": 16,
+      "phaseJobs": {
+        "preflight": {
+          "jobId": "j_01M920PDKDDRZWXRJRQMN1QMA1",
+          "workerRunMs": 44058,
+          "bridgeExecutionMs": 44112,
+          "queueWaitMs": 8,
+          "streams": {
+            "guard": {
+              "path": "preflight-j_01M920PDKDDRZWXRJRQMN1QMA1-owned-guard.json",
+              "sha256": "231ae61134b033ba6699120fa7b467c5bcb8d8a25c1a7599867c20a3b7d2ff7a"
+            },
+            "proof": {
+              "path": "preflight-j_01M920PDKDDRZWXRJRQMN1QMA1-owned-proof.json",
+              "sha256": "b6d4d00b9e47b9cb1552fff013241aa0a0141ced5658342fdedec8fc0fc8dc8e"
+            },
+            "inventory": {
+              "path": "preflight-j_01M920PDKDDRZWXRJRQMN1QMA1-owned-inventory.json",
+              "sha256": "e9093c8dcabe83019c50d09f0e66228095f3061e363e5f851f776a0f3a7f66c7"
+            },
+            "diagnostics": {
+              "path": "preflight-j_01M920PDKDDRZWXRJRQMN1QMA1-cleanup-timings.json",
+              "sha256": "13bd838fb16b8292d4342e161ee2c8b353cb4f5821a1ae653d7ab64bc95cd6f8"
+            }
+          },
+          "plannedAllowanceMs": 4800000
+        },
+        "act": {
+          "jobId": "j_01M920QTG9KEQS0G0HYX9AACZ2",
+          "workerRunMs": 649716,
+          "bridgeExecutionMs": 649720,
+          "queueWaitMs": 5,
+          "streams": {
+            "guard": {
+              "path": "act-j_01M920QTG9KEQS0G0HYX9AACZ2-owned-guard.json",
+              "sha256": "a5c10fdbba918cc0d440a930b4e7972bebd74c12047e77105cb859ce9a851f63"
+            },
+            "proof": {
+              "path": "act-j_01M920QTG9KEQS0G0HYX9AACZ2-owned-proof.json",
+              "sha256": "e7b87bad812baf15753ea7f6a63aeede3618c2f4dcf8f45a231d84207bfa5b87"
+            },
+            "inventory": {
+              "path": "act-j_01M920QTG9KEQS0G0HYX9AACZ2-owned-inventory.json",
+              "sha256": "e9093c8dcabe83019c50d09f0e66228095f3061e363e5f851f776a0f3a7f66c7"
+            },
+            "diagnostics": {
+              "path": "act-j_01M920QTG9KEQS0G0HYX9AACZ2-cleanup-timings.json",
+              "sha256": "e893d9e722f6bdad5237768a3b627de62d00e255269755fa716759da101992ae"
+            }
+          },
+          "plannedAllowanceMs": 19800000
+        }
+      },
+      "ledgerWallMs": 695734.388,
+      "origins": [
+        {
+          "member": "Bevel-20.sldprt",
+          "changeId": "c_01M920FYQAGS6RW5ER207HHXTC",
+          "artifactRef": "artifact:21453725793244f2b447207889b29278",
+          "documentRef": "document:65cc27b3f72546f0afd54f24d01d2985",
+          "captureCostMs": 20431.8927,
+          "receipt": "owned-origin-1.json",
+          "sha256": "9c9360de2ee4af3082b578cb790679e9f779b863b081d4eda54fcb07f3e5f5fa",
+          "rawJournal": "owned-origin-1-j_01M920FYXWSK4SXJQK4C0HVVW9-cleanup-timings.json",
+          "rawJournalSha256": "43c35ae7cfd8b64953587a1edbc3f6e1c314c7fc1296a729fea2e055c7635919",
+          "readContentMs": 20394.6959,
+          "captureGeometryMs": 37.1968
+        },
+        {
+          "member": "Bevel-35.sldprt",
+          "changeId": "c_01M920K0AFEVGS3GEBQQEBGNHJ",
+          "artifactRef": "artifact:887ade3737c4480dbf916bcc4b35ab99",
+          "documentRef": "document:690e98a8cef94e2f9769dfff6659bd58",
+          "captureCostMs": 20197.2131,
+          "receipt": "owned-origin-2.json",
+          "sha256": "5307ba0a8757f8fee02f925f9d02a474c27d6b50502daa4741b4bb7e501c9acd",
+          "rawJournal": "owned-origin-2-j_01M920K0DBT4Z09PBR9GDX9A1S-cleanup-timings.json",
+          "rawJournalSha256": "422b47db67bb2baac560110f18939843d6076dfadeb37bd435e76fd00aac2bae",
+          "readContentMs": 20167.1077,
+          "captureGeometryMs": 30.1054
+        }
+      ],
+      "minimumMultiple": 13,
+      "archiveSha256": {
+        "save-set-client-result.json": "3bcc8e8b476608cb67718222199a1718a9977ff1744b48090fc9077cf18499a5",
+        "save-set-terminal-ledger.json": "a819bc094f8b6ac07e52c1ba6de8231bb9322d7bd895b0b8ea8ee881c798f7f8",
+        "save-set-pending-plan.json": "199c6154937280ddd79eadd4804ab70333e470175745f502d2d7c8c16b1744b4",
+        "save-set-approval.json": "caaf3ef79a6f506e4a57bce6faaebadab6a453e881f038524a63e20d8ada385b",
+        "../build-sha256.json": "ca8c7d5ce6f6791e08f9db966a9831c35a214ca50f29a88dfeaa8047123e4478",
+        "../source-sha256.json": "b41f3ac7e3225977bde3b623e3b36996a29c94b436a539acd829685212efa748",
+        "../input-sha256.json": "2c26f8922e778ca96a01a2efb27887080c67b2428c9d8df10b1c1330ac01d8e1",
+        "act-j_01M920QTG9KEQS0G0HYX9AACZ2-worker.json": "88b7acdb919b71d3e844d7260a5482d12fca74d9e585f1d4ad5c9540f22d727d"
+      },
+      "candidateCommit": "0cc61fbd7bc9de4dabf6f5827db67263b0266923",
+      "buildManifestSha256": "095a753d64b4b16d1ad06de0fc38fc16dec60e1f4fa87d912f6b7cf7bf9a5e2d",
+      "archiveRoot": "C:\\SwAgentBuild\\spec10-r3-native-calibration-0cc61fb",
+      "cadProcess": {
+        "pid": 77452,
+        "startTicks": "639320344871156268"
+      },
+      "productOutcome": {
+        "stage": "verified",
+        "outcome": "success",
+        "bystandersPreserved": true,
+        "savedPathsAndLiveRemapsVerified": true
+      },
+      "fixtureClientSuspension": {
+        "relativePath": "e3saveset20262259550646/save-proofs/client-suspension.json",
+        "sha256": "ca6f2cdbedc01ed4bfa3fcad419726d9f17a53233d4b0c607ecbc70bebaa2473"
+      },
+      "nativeReceiptEvidence": [
+        {
+          "member": "Bevel-20.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "f22c23b2cc2a2b069788a8afd474767ad9bd2d9e1d0680e10c2052d9d0d343cb",
+          "checkpointRebasedCurves": 4,
+          "reopenedRebasedCurves": 4
+        },
+        {
+          "member": "Bevel-35.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "e05cd6056a49c6603228c5413af4be6327b68def7925a0275e2147057e957e25",
+          "checkpointRebasedCurves": 4,
+          "reopenedRebasedCurves": 4
+        }
+      ],
+      "overlappingDiagnostics": [
+        {
+          "callSite": "prepass",
+          "milliseconds": 317308.5339,
+          "sequence": 8
+        },
+        {
+          "callSite": "finalVerification.integrityBeforeRestore.total",
+          "milliseconds": 6445.3572,
+          "sequence": 197
+        },
+        {
+          "callSite": "finalVerification.restoreActive",
+          "milliseconds": 107.5142,
+          "sequence": 208
+        },
+        {
+          "callSite": "finalVerification.verifyArchive",
+          "milliseconds": 0.5832,
+          "sequence": 209
+        },
+        {
+          "callSite": "finalVerification.integrityAfterRestore.total",
+          "milliseconds": 6390.9572,
+          "sequence": 210
+        }
+      ],
+      "independentReadback": {
+        "../save-proofs/manual-full-receipt.json": "1146034925ec728bb03cda8369a244e4aa015f74f56ffaa4c9b74ebf89842cfe",
+        "../save-proofs/manual-final-readback.json": "140b58e6ec6297716a1fe35ce78c04601101177da6769de9481c54900cc5dfd2",
+        "../save-proofs/manual-durable-progress.json": "a85c7091004cacd378eed493e5c4bbeda376bcb2517cf566173e9daf8256085b",
+        "../save-proofs/independent-retirement-final.json": "ec31e31e8e06fedf96f6d3bc1b41cf7bac7a90945e4835a918f9cd81129edf18",
+        "../isolation.json": "38408323e52f77e4c3781aac01f6465b3d5d3ce81755b654d9eea7145fb57c5c"
+      },
+      "stages": [
+        ["preflight",1,"setup",null,266.2168,275.2429,600000,40629.1058,1,278814.2571],
+        ["preflight",2,"inspectMember","target:1",21641.8865,21641.6885,600000,20431.8927,1,126165.8115],
+        ["preflight",3,"inspectMember","target:2",21693.7258,21693.5324,600000,20197.2131,1,124588.4676],
+        ["preflight",4,"inspectDestination","target:1",221.3668,221.1681,600000,20431.8927,1,147586.3319],
+        ["preflight",5,"inspectDestination","target:2",200.2957,200.0191,600000,20197.2131,1,146081.9809],
+        ["preflight",6,"writeManifest",null,87.0945,86.9024,600000,40629.1058,1,279002.5976],
+        ["act",1,"setup",null,124.6691,127.501,600000,40629.1058,1,278961.999],
+        ["act",2,"recheck",null,843.2561,843.0235,600000,40629.1058,1,278246.4765],
+        ["act",3,"workspaceSetup",null,6559.0092,6558.8207,600000,40629.1058,1,272530.6793],
+        ["act",4,"prepass",null,6.7284,6.4856,600000,40629.1058,1,279083.0144],
+        ["act",5,"capture","document:65cc27b3f72546f0afd54f24d01d2985",139411.1464,139410.9607,600000,20431.8927,13,8396.5393],
+        ["act",6,"validate","document:65cc27b3f72546f0afd54f24d01d2985",21269.0938,21268.8943,600000,20431.8927,1,126538.6057],
+        ["act",7,"capture","document:690e98a8cef94e2f9769dfff6659bd58",135469.98,135469.7744,600000,20197.2131,12,10812.2256],
+        ["act",8,"validate","document:690e98a8cef94e2f9769dfff6659bd58",21152.1827,21151.9088,600000,20197.2131,1,125130.0912],
+        ["act",9,"workspaceBeforeAct",null,4.8392,4.6378,600000,40629.1058,1,279084.8622],
+        ["act",10,"actingBoundary",null,2.9587,2.7997,600000,40629.1058,1,279086.7003],
+        ["act",11,"snippet",null,3.2975,2.9564,600000,40629.1058,1,279086.5436],
+        ["act",12,"workspaceBeforeResolve",null,6256.3991,6256.263,600000,40629.1058,1,272833.237],
+        ["act",13,"prepareMember","document:65cc27b3f72546f0afd54f24d01d2985",714.524,714.2875,600000,20431.8927,1,147093.2125],
+        ["act",14,"workspaceBeforeSave",null,6283.7085,6283.5201,600000,40629.1058,1,272805.9799],
+        ["act",15,"checkBeforeSave","document:65cc27b3f72546f0afd54f24d01d2985",21320.0606,21319.8613,600000,20431.8927,1,126487.6387],
+        ["act",16,"save","document:65cc27b3f72546f0afd54f24d01d2985",395.4238,395.1968,600000,20431.8927,1,147412.3032],
+        ["act",17,"verify","document:65cc27b3f72546f0afd54f24d01d2985",113917.3203,113917.1222,600000,20431.8927,10,33890.3778],
+        ["act",18,"workspaceAfterSave",null,6341.5473,6341.3487,600000,40629.1058,1,272748.1513],
+        ["act",19,"snippetAfterMember",null,1.5994,1.3938,600000,40629.1058,1,279088.1062],
+        ["act",20,"workspaceBeforeResolve",null,6184.1581,6184.0373,600000,40629.1058,1,272905.4627],
+        ["act",21,"prepareMember","document:690e98a8cef94e2f9769dfff6659bd58",751.2281,750.9591,600000,20197.2131,1,145531.0409],
+        ["act",22,"workspaceBeforeSave",null,6161.4269,6161.2083,600000,40629.1058,1,272928.2917],
+        ["act",23,"checkBeforeSave","document:690e98a8cef94e2f9769dfff6659bd58",21919.8619,21919.67,600000,20197.2131,1,124362.33],
+        ["act",24,"save","document:690e98a8cef94e2f9769dfff6659bd58",422.3569,422.1618,600000,20197.2131,1,145859.8382],
+        ["act",25,"verify","document:690e98a8cef94e2f9769dfff6659bd58",114637.1899,114636.9781,600000,20197.2131,10,31645.0219],
+        ["act",26,"workspaceAfterSave",null,6585.0585,6584.7821,600000,40629.1058,1,272504.7179],
+        ["act",27,"snippetAfterMember",null,0.3838,0.1907,600000,40629.1058,1,279089.3093],
+        ["act",28,"verifyingBoundary",null,3.3663,3.2821,600000,40629.1058,1,279086.2179],
+        ["act",29,"workspaceBeforeRestore",null,6451.2053,6450.7823,600000,40629.1058,1,272638.7177],
+        ["act",30,"restoreAndVerifyArchive",null,108.6018,108.413,600000,40629.1058,1,278981.087],
+        ["act",31,"workspaceAfterRestore",null,6396.075,6395.8521,600000,40629.1058,1,272693.6479],
+        ["act",32,"writeManifest",null,17.1983,17.0228,600000,40629.1058,1,279072.4772]
+      ]
+    },
+    {
+      "revision": "34.0.0",
+      "fixture": "calibrate_set_bevel_pair",
+      "changeId": "c_01M9239NZ3M86T1SDQBBA4J54S",
+      "planHash": "1bdfe4178555718e084790ddeb4db623b4f7ff52f06f53759974c58fd9cb252c",
+      "workerGeneration": "SwAgent-worker-3e9738c125b44024809bc87ddface444",
+      "archive": "e3savesete91955242a1840/save-proofs",
+      "nativeReceiptEvidence": [
+        {
+          "member": "Bevel-20.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "641fa114b7eb78f99e4f73ff1e271473981d50fc3dfbafbfbbee1795e97a5efb",
+          "checkpointRebasedCurves": 4,
+          "reopenedRebasedCurves": 4
+        },
+        {
+          "member": "Bevel-35.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "07effb14acf09d09ddbeef69d1383bfac7c5104cbfc9ddde237226c11315fc99",
+          "checkpointRebasedCurves": 4,
+          "reopenedRebasedCurves": 4
+        }
+      ],
+      "measurementOverride": true,
+      "builtSaveMultiple": 16,
+      "phaseJobs": {
+        "preflight": {
+          "jobId": "j_01M9239P0QJXB8Q032ZGXXM11C",
+          "workerRunMs": 18044,
+          "bridgeExecutionMs": 18096,
+          "queueWaitMs": 18,
+          "streams": {
+            "diagnostics": {
+              "sha256": "8576b17ee4b4d5261cbae3a3a0c090b19329b8732c06a026cef46596f80504e1",
+              "path": "preflight-j_01M9239P0QJXB8Q032ZGXXM11C-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "4be2af776455af7c57af20e4e6fbb6c46cbbef72d117d163f7ae6e9801e1dbc4",
+              "path": "preflight-j_01M9239P0QJXB8Q032ZGXXM11C-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "b6d4d00b9e47b9cb1552fff013241aa0a0141ced5658342fdedec8fc0fc8dc8e",
+              "path": "preflight-j_01M9239P0QJXB8Q032ZGXXM11C-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "0bb42e9dc6b60c1774b2732349f8752dba6646652a5443c5aa7fb56e288b187a",
+              "path": "preflight-j_01M9239P0QJXB8Q032ZGXXM11C-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 4800000
+        },
+        "act": {
+          "jobId": "j_01M923ABKQFA1AGJEG0QSVPSJA",
+          "workerRunMs": 293868,
+          "bridgeExecutionMs": 293874,
+          "queueWaitMs": 43,
+          "streams": {
+            "diagnostics": {
+              "sha256": "f0db945402a5666719de1b7ffe0ae5a9976d68d1417acd90324e19f3c9140092",
+              "path": "act-j_01M923ABKQFA1AGJEG0QSVPSJA-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "1a54818bf1e6858a486d838180a34a17eafdd95b3bdc9e59e9ccb962b9922f46",
+              "path": "act-j_01M923ABKQFA1AGJEG0QSVPSJA-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "864db02fa0f42d33f281925a4877b5c859ff382201a1d644efb0127e6d6cc1bc",
+              "path": "act-j_01M923ABKQFA1AGJEG0QSVPSJA-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "0bb42e9dc6b60c1774b2732349f8752dba6646652a5443c5aa7fb56e288b187a",
+              "path": "act-j_01M923ABKQFA1AGJEG0QSVPSJA-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 19800000
+        }
+      },
+      "ledgerWallMs": 316074.232,
+      "origins": [
+        {
+          "member": "Bevel-20.sldprt",
+          "changeId": "c_01M9233RP6V0DBMBGHJ43K1AJM",
+          "artifactRef": "artifact:25845d29b74f46a3a2e1e9f3adfa20c4",
+          "documentRef": "document:16cc13e698e5483eb2166aa62af28ca2",
+          "captureCostMs": 9620.008399999999,
+          "receipt": "owned-origin-1.json",
+          "sha256": "b9ae3c006fd152b23f0c4fb475bbf3f3cd2ed66d3229c35a9684ecb7e53ff674",
+          "rawJournal": "../independent-calibration/j_01M9233RWGGXK5AE7YYY9YBH00-cleanup-timings.json",
+          "rawJournalSha256": "3e54bd7384435ff8cbcdec4079bb1785030ac4bb17616b662e66dfce352d6c2e",
+          "readContentMs": 9607.086,
+          "captureGeometryMs": 12.9224
+        },
+        {
+          "member": "Bevel-35.sldprt",
+          "changeId": "c_01M9236T9G0ZTDS529B5DJT2MJ",
+          "artifactRef": "artifact:3d5923348ff4414fa39509ea8c5ecebf",
+          "documentRef": "document:40fa75f13a9642d5bcf7b10516fbb245",
+          "captureCostMs": 7869.8309,
+          "receipt": "owned-origin-2.json",
+          "sha256": "474f2a2588d2bf4424cb2c947acffbb26bf657b242dd5cf1434eed624d67238b",
+          "rawJournal": "../independent-calibration/j_01M9236TBF93QFBAWJAP8CGCS0-cleanup-timings.json",
+          "rawJournalSha256": "ba1d530f60ff9adece622a9d940821db90e5468cf5fa0b1ed9e66923e7c94a24",
+          "readContentMs": 7856.6529,
+          "captureGeometryMs": 13.178
+        }
+      ],
+      "minimumMultiple": 12,
+      "archiveSha256": {
+        "owned-stage-proof.json": "6bbcf63c4aa359a3f344bd682857e1575949ccb53a9e89b33ae3cfe3ad49c89e",
+        "save-set-owner-receipt.json": "606798585bbe8a57c2c22558fe04a0869ca173f26a1808454bebc9fed0d59724",
+        "save-set-direct-receipt.json": "43f1822e1650b1f09b69a4dab33394838e650241875427ebaec0a574fd28c538",
+        "save-set-terminal-ledger.json": "76150defac67c8b590bb873ef9196b7e69a511f12287c3e06d6912e5e4d2f8f5",
+        "save-set-pending-plan.json": "6d9e5186c12d74a79abd7f1b60e129edd5ab8373c6e6376de007d573fe15f08f",
+        "save-set-approval.json": "dbc17fd44ca02c46f6f04889f2eab76118b8544e0b62d56f1f1c2781ba7fafc5",
+        "../build-sha256.json": "9eddf64c111d97779f3d4f86a1bae7ab0956fcac7a5a3d129ee68e8619736f4b",
+        "../source-sha256.json": "7ae9b94236e3668aab85cfde1dc12144ff1e63d43a5c4d1a1c78c4cf8a625c0d",
+        "../input-sha256.json": "2c26f8922e778ca96a01a2efb27887080c67b2428c9d8df10b1c1330ac01d8e1",
+        "../manifest.json": "e506198ee8db6f2b8a48bfd71092f3a56ab6e6195e7fc06149d7b1926ab8af85",
+        "../isolation.json": "0c66563167a426791628d08b453b92d656630e51c421c2f899a80ed796470274",
+        "../../generator-provenance.json": "6f552e0a80fa6836ad47d394612124824d17c710bcbcd858a84b2211764930bb",
+        "owned-stage-headroom.json": "58f77a6117d2842af546751ed8c9d5464c42405fcb81adbedf241d04be9ec4df",
+        "save-set-inventory.json": "98f3b99259d099adebda12c1a1ce5b197d5f0ea59f02a5d692023d3840ab42d9",
+        "owned-checkpoint-1.json": "57ff1db70316c4c0ddba20653e9313fdb31715720771386158b32c3f661eb2a5",
+        "owned-checkpoint-2.json": "3468bc10c20b4b78c6c2e22bf5d675835bfad52e0f2595941dbc0074cbaf696f"
+      },
+      "candidateCommit": "53f9343950c0aad3db8b82a7222b02dfef1d14e0",
+      "buildManifestSha256": "2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23",
+      "archiveRoot": "C:\\SwAgentBuild\\spec10-r3-native-calibration-53f9343",
+      "cadProcess": {
+        "pid": 57004,
+        "startTicks": "639320372173193584"
+      },
+      "productOutcome": {
+        "stage": "verified",
+        "outcome": "success",
+        "bystandersPreserved": true,
+        "savedPathsAndLiveRemapsVerified": true
+      },
+      "overlappingDiagnostics": [
+        {
+          "callSite": "prepass",
+          "milliseconds": 140130.4763,
+          "sequence": 8
+        },
+        {
+          "callSite": "finalVerification.integrityBeforeRestore.total",
+          "milliseconds": 2886.3243,
+          "sequence": 197
+        },
+        {
+          "callSite": "finalVerification.restoreActive",
+          "milliseconds": 50.0568,
+          "sequence": 208
+        },
+        {
+          "callSite": "finalVerification.verifyArchive",
+          "milliseconds": 0.8431,
+          "sequence": 209
+        },
+        {
+          "callSite": "finalVerification.integrityAfterRestore.total",
+          "milliseconds": 2930.5968,
+          "sequence": 210
+        }
+      ],
+      "stages": [
+        ["preflight",1,"setup",null,170.3882,177.2725,600000,17489.8393,1,119762.2275],
+        ["preflight",2,"inspectMember","target:1",8249.5411,8249.3358,600000,9620.0084,1,64471.1642],
+        ["preflight",3,"inspectMember","target:2",9302.7403,9302.5711,600000,7869.8309,1,52916.4289],
+        ["preflight",4,"inspectDestination","target:1",139.6154,139.4053,600000,9620.0084,1,72581.0947],
+        ["preflight",5,"inspectDestination","target:2",119.3058,119.0845,600000,7869.8309,1,62099.9155],
+        ["preflight",6,"writeManifest",null,112.894,112.6743,600000,17489.8393,1,119826.8257],
+        ["act",1,"setup",null,112.8947,115.4088,600000,17489.8393,1,119824.0912],
+        ["act",2,"recheck",null,557.4486,557.2452,600000,17489.8393,1,119382.2548],
+        ["act",3,"workspaceSetup",null,9525.4331,9525.2403,600000,17489.8393,1,110414.2597],
+        ["act",4,"prepass",null,5.8487,5.6398,600000,17489.8393,1,119933.8602],
+        ["act",5,"capture","document:16cc13e698e5483eb2166aa62af28ca2",61691.4127,61691.2218,600000,9620.0084,10,11029.2782],
+        ["act",6,"validate","document:16cc13e698e5483eb2166aa62af28ca2",11229.6762,11229.4765,600000,9620.0084,1,61491.0235],
+        ["act",7,"capture","document:40fa75f13a9642d5bcf7b10516fbb245",58686.5014,58686.1918,600000,7869.8309,12,3532.8082],
+        ["act",8,"validate","document:40fa75f13a9642d5bcf7b10516fbb245",8517.5483,8517.3591,600000,7869.8309,1,53701.6409],
+        ["act",9,"workspaceBeforeAct",null,4.187,3.9706,600000,17489.8393,1,119935.5294],
+        ["act",10,"actingBoundary",null,3.2843,3.0785,600000,17489.8393,1,119936.4215],
+        ["act",11,"snippet",null,2.8299,2.7219,600000,17489.8393,1,119936.7781],
+        ["act",12,"workspaceBeforeResolve",null,2869.5579,2869.4414,600000,17489.8393,1,117070.0586],
+        ["act",13,"prepareMember","document:16cc13e698e5483eb2166aa62af28ca2",575.658,575.4534,600000,9620.0084,1,72145.0466],
+        ["act",14,"workspaceBeforeSave",null,2626.7222,2626.4961,600000,17489.8393,1,117313.0039],
+        ["act",15,"checkBeforeSave","document:16cc13e698e5483eb2166aa62af28ca2",8797.5217,8797.2688,600000,9620.0084,1,63923.2312],
+        ["act",16,"save","document:16cc13e698e5483eb2166aa62af28ca2",469.3743,469.1956,600000,9620.0084,1,72251.3044],
+        ["act",17,"verify","document:16cc13e698e5483eb2166aa62af28ca2",48406.4307,48406.2191,600000,9620.0084,7,24314.2809],
+        ["act",18,"workspaceAfterSave",null,2645.9434,2645.7491,600000,17489.8393,1,117293.7509],
+        ["act",19,"snippetAfterMember",null,1.1389,0.9374,600000,17489.8393,1,119938.5626],
+        ["act",20,"workspaceBeforeResolve",null,2685.9573,2685.8164,600000,17489.8393,1,117253.6836],
+        ["act",21,"prepareMember","document:40fa75f13a9642d5bcf7b10516fbb245",586.5632,586.3629,600000,7869.8309,1,61632.6371],
+        ["act",22,"workspaceBeforeSave",null,2854.3939,2854.1121,600000,17489.8393,1,117085.3879],
+        ["act",23,"checkBeforeSave","document:40fa75f13a9642d5bcf7b10516fbb245",10115.13,10114.8748,600000,7869.8309,1,52104.1252],
+        ["act",24,"save","document:40fa75f13a9642d5bcf7b10516fbb245",512.3331,512.1446,600000,7869.8309,1,61706.8554],
+        ["act",25,"verify","document:40fa75f13a9642d5bcf7b10516fbb245",51637.8975,51637.7319,600000,7869.8309,10,10581.2681],
+        ["act",26,"workspaceAfterSave",null,2854.2324,2853.9755,600000,17489.8393,1,117085.5245],
+        ["act",27,"snippetAfterMember",null,0.5171,0.2895,600000,17489.8393,1,119939.2105],
+        ["act",28,"verifyingBoundary",null,4.831,4.6207,600000,17489.8393,1,119934.8793],
+        ["act",29,"workspaceBeforeRestore",null,2891.348,2891.1287,600000,17489.8393,1,117048.3713],
+        ["act",30,"restoreAndVerifyArchive",null,51.365,51.1759,600000,17489.8393,1,119888.3241],
+        ["act",31,"workspaceAfterRestore",null,2935.5533,2935.3559,600000,17489.8393,1,117004.1441],
+        ["act",32,"writeManifest",null,13.3296,13.1647,600000,17489.8393,1,119926.3353]
+      ]
+    },
+    {
+      "candidateCommit": "53f9343950c0aad3db8b82a7222b02dfef1d14e0",
+      "buildManifestSha256": "2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23",
+      "archiveRoot": "C:\\SwAgentBuild\\spec10-r3-native-calibration-53f9343",
+      "cadProcess": {
+        "pid": 67948,
+        "startTicks": "639320377823869670"
+      },
+      "productOutcome": {
+        "stage": "verified",
+        "outcome": "success",
+        "bystandersPreserved": true,
+        "savedPathsAndLiveRemapsVerified": true
+      },
+      "revision": "34.0.0",
+      "fixture": "calibrate_set_spline_parts",
+      "changeId": "c_01M923Q0GAT6VWG1RW1CBVZ4RY",
+      "planHash": "d588e0645e98c4353f710621bbde7255e7fa392f28bd136d632bfc734947ba36",
+      "workerGeneration": "SwAgent-worker-0e20a87e1c1240558e79b3b26e9f1ae9",
+      "archive": "e3savesetb310590ad30f41/save-proofs",
+      "nativeReceiptEvidence": [
+        {
+          "member": "Layout.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "4925a7d6dc46e3e1a2586f5f93e2f9c39fb873f1b490ea75f81b70ab427d0eba",
+          "checkpointRebasedCurves": 0,
+          "reopenedRebasedCurves": 0
+        },
+        {
+          "member": "Spur.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "6603f6edf55320988b5ef60656e7b8b2d68807e27577a96f93abc9b150ab1e95",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        },
+        {
+          "member": "Helical.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "fb48a4db0cfc7626ab965a4e759f3202a10d1764ddf732cc43a8ab4f39930e03",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        }
+      ],
+      "measurementOverride": true,
+      "builtSaveMultiple": 16,
+      "phaseJobs": {
+        "preflight": {
+          "jobId": "j_01M923Q0GW5KPKTCARVE1SWP9S",
+          "workerRunMs": 9624,
+          "bridgeExecutionMs": 9687,
+          "queueWaitMs": 6,
+          "streams": {
+            "diagnostics": {
+              "sha256": "18820a1c1a92a76aea2ede8136f9e4b5b63348e420e8fcf8767ea8e9ccc396d8",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "bd90baf13e603a1134166bc1d360b01b4bffd5864522848fdea1d103228c0b57",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "1592ec39c996c5c1e8e40d06bc072d8bbf6dedc85d9d28a9b8a5b7a71fba6799",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "bc32ef933af0daf9b3ee8ce25b260d1d71272e4392b7e1761b55b316773ed940",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 6600000
+        },
+        "act": {
+          "jobId": "j_01M923QBS64M3SQAFG2P1R7FNY",
+          "workerRunMs": 136653,
+          "bridgeExecutionMs": 136656,
+          "queueWaitMs": 7,
+          "streams": {
+            "diagnostics": {
+              "sha256": "9a9540c1f6bc44f62c922cb9a3d077e6d8aceec52c14d30d7505ace90b5ddc26",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "ffb50d809e2d56bd8fe8e754a7ae4cfcad2beb2430ca553eebc208714f8be3a4",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "fb5f599d7bde843c632676cce5a04a3a577977ed232f28acd910f6904c8d9cda",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "bc32ef933af0daf9b3ee8ce25b260d1d71272e4392b7e1761b55b316773ed940",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 25800000
+        }
+      },
+      "ledgerWallMs": 148219.033,
+      "origins": [
+        {
+          "member": "Layout.sldprt",
+          "changeId": "c_01M923MS6DA65EYYXKQGGJ6TXA",
+          "artifactRef": "artifact:6ea5a3a393b248708b689d2ba8953fb7",
+          "documentRef": "document:44dc133b39f5497abdb2df1b9916f717",
+          "captureCostMs": 283.3514,
+          "receipt": "owned-origin-1.json",
+          "sha256": "69924f9d6c6122cbf86bc2ce17837000ebea2683430a2b8b5e649d5136d3a8cd",
+          "rawJournal": "../independent-calibration/owned-origin-1-j_01M923MSCN3AZ9EG8X5V5VXZ5S-cleanup-timings.json",
+          "rawJournalSha256": "101ca457f4142e7cae3b81a59d6fa343c447e1209f748e9362aaa4ca8efb0377",
+          "readContentMs": 283.3514,
+          "captureGeometryMs": null
+        },
+        {
+          "member": "Spur.sldprt",
+          "changeId": "c_01M923N8GT2DFY753D7V4DJCWV",
+          "artifactRef": "artifact:e0929269d9a64dc4b0f8062395a4042d",
+          "documentRef": "document:8ee2920de99047adb5336bbd77fe6a19",
+          "captureCostMs": 3597.3372,
+          "receipt": "owned-origin-2.json",
+          "sha256": "132fac4862406ed86e9f4b95b016d0544bbb164a21baf92842f7b63f005a13e0",
+          "rawJournal": "../independent-calibration/owned-origin-2-j_01M923N8JXY1CEH0YZ002Q7ZKS-cleanup-timings.json",
+          "rawJournalSha256": "9a8955a361da73e469fda0d1b249f0c78c6afe789e173497fcad41fbe3ea107b",
+          "readContentMs": 3579.7358,
+          "captureGeometryMs": 17.6014
+        },
+        {
+          "member": "Helical.sldprt",
+          "changeId": "c_01M923NZMAFT6CYQ8614KG86F5",
+          "artifactRef": "artifact:bef42ff9d5534f0ebe4275746a2c7694",
+          "documentRef": "document:2658d75012d04a4c8ca64819dcfd0cd1",
+          "captureCostMs": 4308.902999999999,
+          "receipt": "owned-origin-3.json",
+          "sha256": "e7faefc2882550a0e305fb8b1ec2afd637e93e04a1b984f52040fe2b0321b20e",
+          "rawJournal": "../independent-calibration/owned-origin-3-j_01M923NZPTV7M9V905X72KJ2G2-cleanup-timings.json",
+          "rawJournalSha256": "b2c8ffbf06f411f2db97f0f6ffb49577d1a4314c2f0c939b47d5fff06485ba5a",
+          "readContentMs": 4290.2984,
+          "captureGeometryMs": 18.6046
+        }
+      ],
+      "minimumMultiple": 6,
+      "archiveSha256": {
+        "owned-stage-proof.json": "aef833baef4f6377835a8c82d3fabb50b28e4914717f13a8e535fadb04c285f2",
+        "save-set-owner-receipt.json": "7a098a721c4ff88ee1975cdaadf3179f9b984d47a3a9ba955a4b2ace036f37e3",
+        "save-set-direct-receipt.json": "21cd2a78859d7c8aa0b2d0accdb7c64872762b2469dbec53633422b33383d008",
+        "save-set-terminal-ledger.json": "1f60dd31e8069233abbd20fd9be28472f0ac797fb59774eb5e694fceae3dbf18",
+        "save-set-pending-plan.json": "8fd0d47771eb0add4d69147d705dda87e8a909b13974d7f28503adf9ea7227b9",
+        "save-set-approval.json": "5dd289e1f5c2135a138462de55f04d07d558142a1aeeb0c8c0bc3f92c038c292",
+        "../build-sha256.json": "9eddf64c111d97779f3d4f86a1bae7ab0956fcac7a5a3d129ee68e8619736f4b",
+        "../source-sha256.json": "7ae9b94236e3668aab85cfde1dc12144ff1e63d43a5c4d1a1c78c4cf8a625c0d",
+        "../input-sha256.json": "2c26f8922e778ca96a01a2efb27887080c67b2428c9d8df10b1c1330ac01d8e1",
+        "../manifest.json": "ae4063aba997e2d6bfd491d23d1e613c0527c9d8552765ea519cb8b814557493",
+        "../isolation.json": "058c0188713c45b69b67f82d10839545a7472d2ec65312d4496145daa6179ece",
+        "owned-stage-headroom.json": "0f9fc75204beeb8abbc45bd18a9f92847b83670bfebbe512544303935b4a8516",
+        "save-set-inventory.json": "775fa3091065f0d288ede1b16f8ccfdcb8c581da3106d4a53cd2d3d3d724c8a6",
+        "owned-checkpoint-1.json": "a604c25aba51d1ad83e479bd35e16226bf84cbf191b100aafbc31655662a518a",
+        "owned-checkpoint-2.json": "e2a4daee510ae91639ef38013c7ab110b8eb92e8a351c04c0bf0a34bf81dd393",
+        "owned-checkpoint-3.json": "091b7da53f85391627de584ded6737a453912646d634a4b840600b99c2451f7f",
+        "../../candidate-source.json": "4174596455b31c60213b58816e69fea573c7d34529c2f9e7662021ff8e254e52",
+        "../../generator-provenance.json": "6f552e0a80fa6836ad47d394612124824d17c710bcbcd858a84b2211764930bb"
+      },
+      "overlappingDiagnostics": [
+        {
+          "callSite": "prepass",
+          "milliseconds": 61429.4591,
+          "sequence": 10
+        },
+        {
+          "callSite": "finalVerification.integrityBeforeRestore.total",
+          "milliseconds": 1521.9916,
+          "sequence": 273
+        },
+        {
+          "callSite": "finalVerification.restoreActive",
+          "milliseconds": 50.2009,
+          "sequence": 286
+        },
+        {
+          "callSite": "finalVerification.verifyArchive",
+          "milliseconds": 0.7639,
+          "sequence": 287
+        },
+        {
+          "callSite": "finalVerification.integrityAfterRestore.total",
+          "milliseconds": 1598.2974,
+          "sequence": 288
+        }
+      ],
+      "stages": [
+        ["preflight",1,"setup",null,215.9034,224.4318,600000,8189.5916,1,39344.5682],
+        ["preflight",2,"inspectMember","target:1",601.745,601.5298,600000,283.3514,1,15248.9702],
+        ["preflight",3,"inspectMember","target:2",3793.3113,3793.0892,600000,3597.3372,1,21999.4108],
+        ["preflight",4,"inspectMember","target:3",4497.0503,4496.8412,600000,4308.903,1,23430.1588],
+        ["preflight",5,"inspectDestination","target:1",185.7664,185.6148,600000,283.3514,1,15664.8852],
+        ["preflight",6,"inspectDestination","target:2",146.2671,146.0793,600000,3597.3372,1,25646.4207],
+        ["preflight",7,"inspectDestination","target:3",188.3964,188.187,600000,4308.903,1,27738.813],
+        ["preflight",8,"writeManifest",null,57.3919,57.1044,600000,8189.5916,1,39511.8956],
+        ["act",1,"setup",null,73.8207,75.2602,600000,8189.5916,1,39493.7398],
+        ["act",2,"recheck",null,815.3752,815.1859,600000,8189.5916,1,38753.8141],
+        ["act",3,"workspaceSetup",null,1566.9638,1566.7434,600000,8189.5916,1,38002.2566],
+        ["act",4,"prepass",null,6.1822,5.97,600000,8189.5916,1,39563.03],
+        ["act",5,"capture","document:44dc133b39f5497abdb2df1b9916f717",2327.4055,2327.2438,600000,283.3514,1,13523.2562],
+        ["act",6,"validate","document:44dc133b39f5497abdb2df1b9916f717",489.9904,489.7466,600000,283.3514,1,15360.7534],
+        ["act",7,"capture","document:8ee2920de99047adb5336bbd77fe6a19",23616.0847,23615.8943,600000,3597.3372,5,2176.6057],
+        ["act",8,"validate","document:8ee2920de99047adb5336bbd77fe6a19",3325.5136,3325.2883,600000,3597.3372,1,22467.2117],
+        ["act",9,"capture","document:2658d75012d04a4c8ca64819dcfd0cd1",27766.5965,27766.3117,600000,4308.903,6,160.6883],
+        ["act",10,"validate","document:2658d75012d04a4c8ca64819dcfd0cd1",3898.0636,3897.817,600000,4308.903,1,24029.183],
+        ["act",11,"workspaceBeforeAct",null,4.7095,4.5157,600000,8189.5916,1,39564.4843],
+        ["act",12,"actingBoundary",null,2.8921,2.7231,600000,8189.5916,1,39566.2769],
+        ["act",13,"snippet",null,3.3839,3.3152,600000,8189.5916,1,39565.6848],
+        ["act",14,"workspaceBeforeResolve",null,1503.1632,1503.0469,600000,8189.5916,1,38065.9531],
+        ["act",15,"prepareMember","document:44dc133b39f5497abdb2df1b9916f717",532.212,531.9748,600000,283.3514,1,15318.5252],
+        ["act",16,"workspaceBeforeSave",null,1603.4097,1603.195,600000,8189.5916,1,37965.805],
+        ["act",17,"checkBeforeSave","document:44dc133b39f5497abdb2df1b9916f717",484.8641,484.6847,600000,283.3514,1,15365.8153],
+        ["act",18,"save","document:44dc133b39f5497abdb2df1b9916f717",495.3761,495.1651,600000,283.3514,1,15355.3349],
+        ["act",19,"verify","document:44dc133b39f5497abdb2df1b9916f717",1313.6998,1313.5247,600000,283.3514,1,14536.9753],
+        ["act",20,"workspaceAfterSave",null,1602.6732,1602.4712,600000,8189.5916,1,37966.5288],
+        ["act",21,"snippetAfterMember",null,1.1921,0.9923,600000,8189.5916,1,39568.0077],
+        ["act",22,"workspaceBeforeResolve",null,1550.5811,1550.4472,600000,8189.5916,1,38018.5528],
+        ["act",23,"prepareMember","document:8ee2920de99047adb5336bbd77fe6a19",618.2098,618.0485,600000,3597.3372,1,25174.4515],
+        ["act",24,"workspaceBeforeSave",null,1529.9519,1529.7452,600000,8189.5916,1,38039.2548],
+        ["act",25,"checkBeforeSave","document:8ee2920de99047adb5336bbd77fe6a19",3772.8004,3772.6098,600000,3597.3372,1,22019.8902],
+        ["act",26,"save","document:8ee2920de99047adb5336bbd77fe6a19",512.7487,512.4745,600000,3597.3372,1,25280.0255],
+        ["act",27,"verify","document:8ee2920de99047adb5336bbd77fe6a19",19013.4132,19013.2396,600000,3597.3372,3,6779.2604],
+        ["act",28,"workspaceAfterSave",null,1548.939,1548.7256,600000,8189.5916,1,38020.2744],
+        ["act",29,"snippetAfterMember",null,0.3883,0.1973,600000,8189.5916,1,39568.8027],
+        ["act",30,"workspaceBeforeResolve",null,1534.4833,1534.3974,600000,8189.5916,1,38034.6026],
+        ["act",31,"prepareMember","document:2658d75012d04a4c8ca64819dcfd0cd1",626.8246,626.6226,600000,4308.903,1,27300.3774],
+        ["act",32,"workspaceBeforeSave",null,1601.5148,1601.2775,600000,8189.5916,1,37967.7225],
+        ["act",33,"checkBeforeSave","document:2658d75012d04a4c8ca64819dcfd0cd1",4680.2829,4680.0514,600000,4308.903,1,23246.9486],
+        ["act",34,"save","document:2658d75012d04a4c8ca64819dcfd0cd1",536.2815,536.0992,600000,4308.903,1,27390.9008],
+        ["act",35,"verify","document:2658d75012d04a4c8ca64819dcfd0cd1",22846.6331,22846.4679,600000,4308.903,4,5080.5321],
+        ["act",36,"workspaceAfterSave",null,1641.0519,1640.8471,600000,8189.5916,1,37928.1529],
+        ["act",37,"snippetAfterMember",null,0.5235,0.321,600000,8189.5916,1,39568.679],
+        ["act",38,"verifyingBoundary",null,2.9928,2.8637,600000,8189.5916,1,39566.1363],
+        ["act",39,"workspaceBeforeRestore",null,1527.9192,1527.7225,600000,8189.5916,1,38041.2775],
+        ["act",40,"restoreAndVerifyArchive",null,51.4455,51.2496,600000,8189.5916,1,39517.7504],
+        ["act",41,"workspaceAfterRestore",null,1604.0485,1603.8233,600000,8189.5916,1,37965.1767],
+        ["act",42,"writeManifest",null,20.1783,20.0136,600000,8189.5916,1,39548.9864]
+      ]
+    },
+    {
+      "candidateCommit": "53f9343950c0aad3db8b82a7222b02dfef1d14e0",
+      "buildManifestSha256": "2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23",
+      "archiveRoot": "C:\\SwAgentBuild\\spec10-r3-native-calibration-53f9343",
+      "cadProcess": {
+        "pid": 64176,
+        "startTicks": "639320380651604361"
+      },
+      "productOutcome": {
+        "stage": "verified",
+        "outcome": "success",
+        "bystandersPreserved": true,
+        "savedPathsAndLiveRemapsVerified": true
+      },
+      "revision": "32.5.0",
+      "fixture": "calibrate_set_spline_parts",
+      "changeId": "c_01M923ZX8ABJV9CCGRZWZFMD7M",
+      "planHash": "cd4737b3e3b48de652de6e2f89a08ff95802d08860f3b999878025109d1cc2da",
+      "workerGeneration": "SwAgent-worker-79cca522a1c14f79a98e30eb9dfc5376",
+      "archive": "e3savesetcd57e018c70144/save-proofs",
+      "nativeReceiptEvidence": [
+        {
+          "member": "Layout.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "dccefb85524582f52c9deb8f14eed3e176b0678ada1f46139a26c568681fed12",
+          "checkpointRebasedCurves": 0,
+          "reopenedRebasedCurves": 0
+        },
+        {
+          "member": "Spur.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "5f2aef64d23e70a2342af1c1ec08259715b8f46029359db32bf4dfce4ae73f7e",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        },
+        {
+          "member": "Helical.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "6019301912ae4de007c23698a8283c6d9851617a1f96122f9589653f54dfd5ce",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        }
+      ],
+      "measurementOverride": true,
+      "builtSaveMultiple": 16,
+      "phaseJobs": {
+        "preflight": {
+          "jobId": "j_01M923ZX8WE34NDQX0NQXX6VP7",
+          "workerRunMs": 17626,
+          "bridgeExecutionMs": 17682,
+          "queueWaitMs": 5,
+          "streams": {
+            "diagnostics": {
+              "sha256": "b8f3f6a783e9dc190e17b8b525d50b4e3c10514d61ae984f68a8f03c0734bc06",
+              "path": "preflight-j_01M923ZX8WE34NDQX0NQXX6VP7-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "79ac1364edd52770cf2c022d1c81991d2831ca65acabb6ea3d2958ec3001bcd9",
+              "path": "preflight-j_01M923ZX8WE34NDQX0NQXX6VP7-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "1592ec39c996c5c1e8e40d06bc072d8bbf6dedc85d9d28a9b8a5b7a71fba6799",
+              "path": "preflight-j_01M923ZX8WE34NDQX0NQXX6VP7-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "aaed6c037f572a3f600e95f9184b7f79d9a849e9eeeb93a06bfff79506e1169b",
+              "path": "preflight-j_01M923ZX8WE34NDQX0NQXX6VP7-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 6600000
+        },
+        "act": {
+          "jobId": "j_01M9240GATW6AJTTMVTJQXPR9W",
+          "workerRunMs": 279204,
+          "bridgeExecutionMs": 279208,
+          "queueWaitMs": 5,
+          "streams": {
+            "diagnostics": {
+              "sha256": "3f986bb7fbf3c2084e3b10e0fe4e983e71809fd52e4f3800926819e81ba9739f",
+              "path": "act-j_01M9240GATW6AJTTMVTJQXPR9W-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "af40fcad2f3ec6c0947c725f583a7d5e5f6d354cfaa730ea99c74d8dcf0d779e",
+              "path": "act-j_01M9240GATW6AJTTMVTJQXPR9W-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "2878659375b36543607b697a1e282c24554737c35ddc56ca9b4cf66deb2500ec",
+              "path": "act-j_01M9240GATW6AJTTMVTJQXPR9W-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "aaed6c037f572a3f600e95f9184b7f79d9a849e9eeeb93a06bfff79506e1169b",
+              "path": "act-j_01M9240GATW6AJTTMVTJQXPR9W-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 25800000
+        }
+      },
+      "ledgerWallMs": 298757.92699999997,
+      "origins": [
+        {
+          "member": "Layout.sldprt",
+          "changeId": "c_01M923X87S7M8SKZVGR7FGCFN3",
+          "artifactRef": "artifact:b133b539706d4d289569bbd0bdfb65cc",
+          "documentRef": "document:002056905d554a2890f17d28f9d73c0c",
+          "captureCostMs": 552.0085,
+          "receipt": "owned-origin-1.json",
+          "sha256": "034a77420765a0702a776aad7fbeefa6ce0f500211f4453bab39c53730cfc806",
+          "rawJournal": "../independent-calibration/owned-origin-1-j_01M923X8E1GVEX7FHQ7GD5PAT4-cleanup-timings.json",
+          "rawJournalSha256": "5075f29288924bb668a74341757fc1c9f367f5a1d805aabafde52c29e301bfbc",
+          "readContentMs": 552.0085,
+          "captureGeometryMs": null
+        },
+        {
+          "member": "Spur.sldprt",
+          "changeId": "c_01M923XHPFXF07P03FSNFH7SWV",
+          "artifactRef": "artifact:5e4ce98599464f6ba5b4d15a6c15b3bd",
+          "documentRef": "document:e78c7ddbabc246318b1a440eda0af9e4",
+          "captureCostMs": 6422.7028,
+          "receipt": "owned-origin-2.json",
+          "sha256": "728409770a9c7b9a632c00e29fd3bf0d37dc4d88fb2352c8b32831581a08b088",
+          "rawJournal": "../independent-calibration/owned-origin-2-j_01M923XHS2YAJ0SJEKWYKQ7GR7-cleanup-timings.json",
+          "rawJournalSha256": "90ee2cfe867a21ed693f5affe399e873a7d2812439f9553e9e7d9d30387d6659",
+          "readContentMs": 6400.6658,
+          "captureGeometryMs": 22.037
+        },
+        {
+          "member": "Helical.sldprt",
+          "changeId": "c_01M923YGM1JKQ2PZMNFQSJ6N3E",
+          "artifactRef": "artifact:97306c69f9b54889a85cd6f5e3dfccbb",
+          "documentRef": "document:c6e32d3b0dd9452da475ec90b1a9773c",
+          "captureCostMs": 8094.0188,
+          "receipt": "owned-origin-3.json",
+          "sha256": "6d092d69d07736e997681eaf6bc32d1385dbba55459523823c7d2c58ef78e26a",
+          "rawJournal": "../independent-calibration/owned-origin-3-j_01M923YGRDKATP08NPB6WG25SC-cleanup-timings.json",
+          "rawJournalSha256": "a373396df1f50da556181733b67795e949f1f6e27670310602b0c285c7f6849e",
+          "readContentMs": 8074.5749,
+          "captureGeometryMs": 19.4439
+        }
+      ],
+      "minimumMultiple": 11,
+      "archiveSha256": {
+        "owned-stage-proof.json": "8f692a0232c612a9185a32ea71a4d56a2d6e0376fb9ebccc4bf510333bac5f44",
+        "save-set-owner-receipt.json": "f77ed42ed8e29f1a042f4eade8cad9ed670951e81767874a0b7ad3946514f360",
+        "save-set-direct-receipt.json": "4b576c63769b3a8ea48a2ed0c89542a8453ac65bce5ea6219dd214a873e6cf2c",
+        "save-set-terminal-ledger.json": "cefcd61236f1910eca90084fe87c1f7e0649fe164b19d49f0ebb8b046e4e6e11",
+        "save-set-pending-plan.json": "b5b80f33891619c3d268d2e6531d5d16c4dc8676dfc0ef0d7b033e57a1183ab2",
+        "save-set-approval.json": "0301b9a42caa406f84bde36d15051e366fcca6b42b019b4260cb34071cd8be6c",
+        "../build-sha256.json": "9eddf64c111d97779f3d4f86a1bae7ab0956fcac7a5a3d129ee68e8619736f4b",
+        "../source-sha256.json": "7ae9b94236e3668aab85cfde1dc12144ff1e63d43a5c4d1a1c78c4cf8a625c0d",
+        "../input-sha256.json": "2c26f8922e778ca96a01a2efb27887080c67b2428c9d8df10b1c1330ac01d8e1",
+        "../manifest.json": "d9610c26a4a564b5d072c025d24f936c1941dc95a9eea22f06c8a70ee692b72a",
+        "../isolation.json": "a5286870929cffdb9ac2f077edc98ef1d3ee9795b081f5ed38b9f3dc67e99e55",
+        "owned-stage-headroom.json": "8df8b815d480c705e7962c530e67733b72084e49fbfb2c94a688093514be178c",
+        "save-set-inventory.json": "7c037a34a2e58747622590794d2de893889145c91496ddbfc14db3eccb86780a",
+        "owned-checkpoint-1.json": "35152a709935d3d88c84daff66a8fc4d0795c16589e5931dec9c63c8a7a0df1b",
+        "owned-checkpoint-2.json": "682df7d78bf79361959d8f4b96625ba5f5811e84e4bfb9d6418b2c7860128a63",
+        "owned-checkpoint-3.json": "ba4ac8bf5d612463a0a45dc649f32902c3dc4ce45b72447648c5632fc4342f6e",
+        "../../candidate-source.json": "4174596455b31c60213b58816e69fea573c7d34529c2f9e7662021ff8e254e52",
+        "../../generator-provenance.json": "6f552e0a80fa6836ad47d394612124824d17c710bcbcd858a84b2211764930bb"
+      },
+      "overlappingDiagnostics": [
+        {
+          "callSite": "prepass",
+          "milliseconds": 124257.0157,
+          "sequence": 10
+        },
+        {
+          "callSite": "finalVerification.integrityBeforeRestore.total",
+          "milliseconds": 3277.8822,
+          "sequence": 273
+        },
+        {
+          "callSite": "finalVerification.restoreActive",
+          "milliseconds": 111.7182,
+          "sequence": 286
+        },
+        {
+          "callSite": "finalVerification.verifyArchive",
+          "milliseconds": 0.6139,
+          "sequence": 287
+        },
+        {
+          "callSite": "finalVerification.integrityAfterRestore.total",
+          "milliseconds": 3334.1685,
+          "sequence": 288
+        }
+      ],
+      "stages": [
+        ["preflight",1,"setup",null,293.953,303.7338,600000,15068.7301,1,97574.7662],
+        ["preflight",2,"inspectMember","target:1",1050.5849,1050.3841,600000,552.0085,1,16986.1159],
+        ["preflight",3,"inspectMember","target:2",7016.9975,7016.8012,600000,6422.7028,1,43308.1988],
+        ["preflight",4,"inspectMember","target:3",8434.6823,8434.4971,600000,8094.0188,1,51083.0029],
+        ["preflight",5,"inspectDestination","target:1",271.7968,271.5485,600000,552.0085,1,17764.9515],
+        ["preflight",6,"inspectDestination","target:2",246.118,245.9092,600000,6422.7028,1,50079.0908],
+        ["preflight",7,"inspectDestination","target:3",256.3933,256.2037,600000,8094.0188,1,59261.2963],
+        ["preflight",8,"writeManifest",null,110.1197,109.9379,600000,15068.7301,1,97768.5621],
+        ["act",1,"setup",null,143.4497,146.0079,600000,15068.7301,1,97732.4921],
+        ["act",2,"recheck",null,1277.3822,1277.191,600000,15068.7301,1,96601.309],
+        ["act",3,"workspaceSetup",null,3199.0652,3198.8527,600000,15068.7301,1,94679.6473],
+        ["act",4,"prepass",null,5.5564,5.3533,600000,15068.7301,1,97873.1467],
+        ["act",5,"capture","document:002056905d554a2890f17d28f9d73c0c",3945.1278,3944.9596,600000,552.0085,1,14091.5404],
+        ["act",6,"validate","document:002056905d554a2890f17d28f9d73c0c",1125.1177,1124.9076,600000,552.0085,1,16911.5924],
+        ["act",7,"capture","document:e78c7ddbabc246318b1a440eda0af9e4",47581.5889,47581.4003,600000,6422.7028,11,2743.5997],
+        ["act",8,"validate","document:e78c7ddbabc246318b1a440eda0af9e4",7514.7738,7514.5221,600000,6422.7028,1,42810.4779],
+        ["act",9,"capture","document:c6e32d3b0dd9452da475ec90b1a9773c",55873.3319,55873.1028,600000,8094.0188,11,3644.3972],
+        ["act",10,"validate","document:c6e32d3b0dd9452da475ec90b1a9773c",8211.9957,8211.7159,600000,8094.0188,1,51305.7841],
+        ["act",11,"workspaceBeforeAct",null,4.1897,3.9972,600000,15068.7301,1,97874.5028],
+        ["act",12,"actingBoundary",null,4.5555,4.3391,600000,15068.7301,1,97874.1609],
+        ["act",13,"snippet",null,3.5942,3.4985,600000,15068.7301,1,97875.0015],
+        ["act",14,"workspaceBeforeResolve",null,3321.545,3321.3378,600000,15068.7301,1,94557.1622],
+        ["act",15,"prepareMember","document:002056905d554a2890f17d28f9d73c0c",829.126,828.9298,600000,552.0085,1,17207.5702],
+        ["act",16,"workspaceBeforeSave",null,3340.2379,3340.067,600000,15068.7301,1,94538.433],
+        ["act",17,"checkBeforeSave","document:002056905d554a2890f17d28f9d73c0c",1039.4105,1039.1972,600000,552.0085,1,16997.3028],
+        ["act",18,"save","document:002056905d554a2890f17d28f9d73c0c",387.7407,387.5419,600000,552.0085,1,17648.9581],
+        ["act",19,"verify","document:002056905d554a2890f17d28f9d73c0c",2453.4125,2453.2355,600000,552.0085,1,15583.2645],
+        ["act",20,"workspaceAfterSave",null,3386.5433,3386.3496,600000,15068.7301,1,94492.1504],
+        ["act",21,"snippetAfterMember",null,1.3545,1.1146,600000,15068.7301,1,97877.3854],
+        ["act",22,"workspaceBeforeResolve",null,3222.8712,3222.7181,600000,15068.7301,1,94655.7819],
+        ["act",23,"prepareMember","document:e78c7ddbabc246318b1a440eda0af9e4",824.8448,824.6559,600000,6422.7028,1,49500.3441],
+        ["act",24,"workspaceBeforeSave",null,3291.3187,3291.189,600000,15068.7301,1,94587.311],
+        ["act",25,"checkBeforeSave","document:e78c7ddbabc246318b1a440eda0af9e4",7608.7772,7608.5934,600000,6422.7028,1,42716.4066],
+        ["act",26,"save","document:e78c7ddbabc246318b1a440eda0af9e4",408.0928,407.8353,600000,6422.7028,1,49917.1647],
+        ["act",27,"verify","document:e78c7ddbabc246318b1a440eda0af9e4",41250.6633,41250.4836,600000,6422.7028,9,9074.5164],
+        ["act",28,"workspaceAfterSave",null,3404.4716,3404.1817,600000,15068.7301,1,94474.3183],
+        ["act",29,"snippetAfterMember",null,0.5507,0.3515,600000,15068.7301,1,97878.1485],
+        ["act",30,"workspaceBeforeResolve",null,3252.6326,3252.4823,600000,15068.7301,1,94626.0177],
+        ["act",31,"prepareMember","document:c6e32d3b0dd9452da475ec90b1a9773c",716.0131,715.8329,600000,8094.0188,1,58801.6671],
+        ["act",32,"workspaceBeforeSave",null,3375.9937,3375.7785,600000,15068.7301,1,94502.7215],
+        ["act",33,"checkBeforeSave","document:c6e32d3b0dd9452da475ec90b1a9773c",9523.4274,9523.1675,600000,8094.0188,1,49994.3325],
+        ["act",34,"save","document:c6e32d3b0dd9452da475ec90b1a9773c",412.6405,412.4769,600000,8094.0188,1,59105.0231],
+        ["act",35,"verify","document:c6e32d3b0dd9452da475ec90b1a9773c",48109.9002,48109.6943,600000,8094.0188,9,11407.8057],
+        ["act",36,"workspaceAfterSave",null,3394.0885,3393.8811,600000,15068.7301,1,94484.6189],
+        ["act",37,"snippetAfterMember",null,0.4368,0.255,600000,15068.7301,1,97878.245],
+        ["act",38,"verifyingBoundary",null,3.9541,3.8647,600000,15068.7301,1,97874.6353],
+        ["act",39,"workspaceBeforeRestore",null,3283.304,3283.1267,600000,15068.7301,1,94595.3733],
+        ["act",40,"restoreAndVerifyArchive",null,112.8922,112.6567,600000,15068.7301,1,97765.8433],
+        ["act",41,"workspaceAfterRestore",null,3340.418,3340.2491,600000,15068.7301,1,94538.2509],
+        ["act",42,"writeManifest",null,16.7345,16.5388,600000,15068.7301,1,97861.9612]
+      ]
+    }
+  ]
+}

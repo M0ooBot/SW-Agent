@@ -13,8 +13,11 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
     string? OutputFolder, JsonObject Parameters, string? NewDocument, string Configuration, string RecoveryPolicy,
     int TimeoutMinutes,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorChangeId = null)
 {
+    // PriorChangeId (SPEC/11 §2.3 item 4): the change of this session that stopped before its first write with reason
+    // waiver-found-at-act. Its act waivers are carried into this preflight, so they are reviewed up front.
     public const string Contract = "agent-v1";
     public const string DescribeTool = "sw_describe_document";
     public const string CheckpointTool = "sw_checkpoint_document";
@@ -46,6 +49,20 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
             (create is not null || targets.Length != 1 || string.IsNullOrWhiteSpace(expectedState) || expectedState.Any(char.IsControl)))
             throw new ArgumentException("expectedState requires one explicit live target and a nonblank observation token.");
 
+        var parameters = NormalizeParameters(args);
+        AgentWriteRequest.ValidatePreferences(parameters, effect);
+        bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
+        AgentWriteRequest.ValidateBatch(batch, effect, create);
+        var prior = args.String("priorChangeId");
+        if (prior is not null && !WriteActRequest.IsChangeId(prior))
+            throw new ArgumentException("priorChangeId must be a change ID returned by SW-Agent.");
+        return new(code, purpose, effect, targets, folder, parameters, create, configuration,
+            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch, prior);
+    }
+
+    /// <summary>The call's params, normalized: sorted, reserved names refused, values limited to primitives and string arrays.</summary>
+    internal static JsonObject NormalizeParameters(ToolArguments args)
+    {
         var parameters = new JsonObject();
         foreach (var field in args.ObjectValue("params").EnumerateObject().OrderBy(field => field.Name, StringComparer.Ordinal))
         {
@@ -66,11 +83,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
                 _ => throw new ArgumentException($"Parameter '{field.Name}' must be a string, boolean, finite number, string array, or null."),
             });
         }
-        AgentWriteRequest.ValidatePreferences(parameters, effect);
-        bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
-        AgentWriteRequest.ValidateBatch(batch, effect, create);
-        return new(code, purpose, effect, targets, folder, parameters, create, configuration,
-            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch);
+        return parameters;
     }
 
     public static string Target(string target, CallerInfo caller)

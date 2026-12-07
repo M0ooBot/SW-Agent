@@ -32,11 +32,12 @@ internal sealed class StageTiming
 
     internal StageTiming At(string callSite) => new(_samples, _prefix + callSite + ".", _record, _started);
 
-    internal IDisposable? Measure(string stage)
+    // A caller can defer the timing sink after a native call while still sealing the elapsed time at disposal.
+    internal IDisposable? Measure(string stage, Action<Action>? deferRecord = null)
     {
         if (_samples.Count < MaxEntries)
         {
-            var sample = new Sample(_prefix + stage, _samples.Count + 1, _record);
+            var sample = new Sample(_prefix + stage, _samples.Count + 1, _record, deferRecord);
             _samples.Add(sample);
             sample.Start(_started);
             return sample;
@@ -45,7 +46,7 @@ internal sealed class StageTiming
         if (_samples.Count == MaxEntries)
         {
             // Reserve one extra row so both the snapshot and a durable journal show that timings were dropped.
-            var marker = new Sample(TruncationMarker, 0, _record);
+            var marker = new Sample(TruncationMarker, 0, _record, deferRecord);
             _samples.Add(marker);
             marker.Dispose();
         }
@@ -58,12 +59,18 @@ internal sealed class StageTiming
     internal Entry[] Snapshot()
     {
         var now = Stopwatch.GetTimestamp();
-        return [.. _samples.Select(sample => sample.Read(now))];
+        return [.. _samples
+            .Where(sample => sample.CallSite.StartsWith(_prefix, StringComparison.Ordinal) || sample.CallSite == TruncationMarker)
+            .Select(sample =>
+            {
+                var entry = sample.Read(now);
+                return entry.CallSite == TruncationMarker ? entry : entry with { CallSite = entry.CallSite[_prefix.Length..] };
+            })];
     }
 
     internal sealed record Entry(string CallSite, double Milliseconds, int Sequence = 0);
 
-    private sealed class Sample(string callSite, int sequence, Action<Entry>? record) : IDisposable
+    private sealed class Sample(string callSite, int sequence, Action<Entry>? record, Action<Action>? deferRecord) : IDisposable
     {
         internal string CallSite => callSite;
         private long? _start;
@@ -87,7 +94,21 @@ internal sealed class StageTiming
             if (_end.HasValue)
                 return;
             _end = Stopwatch.GetTimestamp();
-            try { record?.Invoke(Read(_end.Value)); }
+            if (record is null)
+                return;
+            try
+            {
+                if (deferRecord is null)
+                    Publish();
+                else
+                    deferRecord(Publish);
+            }
+            catch (Exception) { }
+        }
+
+        private void Publish()
+        {
+            try { record?.Invoke(Read(_end!.Value)); }
             catch (Exception) { }
         }
 #pragma warning restore CA1031

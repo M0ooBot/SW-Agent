@@ -66,6 +66,13 @@ internal sealed record QueryError(ErrorCode Code, string Message, ImmutableArray
         "A query may use Kit.Read, LINQ, the common collections, strings, Math and Regex (kit_help lists Kit.Read). " +
         "For a verified read that needs the full API, use sw_run_snippet with explicit targets.");
 
+    /// <summary>The script breaks a script contract rule that has a fix to suggest.</summary>
+    /// <param name="problems">Each place it does.</param>
+    /// <param name="hint">What to do instead.</param>
+    /// <returns>A <see cref="ErrorCode.CompileError"/>.</returns>
+    internal static QueryError Script(IEnumerable<QueryProblem> problems, string hint) =>
+        Create(ErrorCode.CompileError, Header(CompileContract.Script), problems, hint);
+
     private static string Header(CompileContract contract) => contract == CompileContract.Script
         ? "The script did not compile:"
         : "The query did not compile:";

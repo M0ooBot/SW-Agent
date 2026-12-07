@@ -13,6 +13,10 @@ namespace SwAgent.Bridge.Tray;
 
 internal sealed class ReleaseInputNotification : Window
 {
+    private const string HoldInstructions = "To release input, click Release input or switch to SolidWorks and press Esc twice.";
+    private const string StoppingInstructions = "Stopping… Waiting for the operation to cancel.\nSW-Agent will stop its worker automatically if the operation is still running after the stop wait.";
+    private const string DialogInstructions = "Stopping… Waiting for the SolidWorks dialog to close.\nSW-Agent will stop its worker automatically if the operation is still running after the stop wait.";
+
     private readonly Func<Task<bool>> _release;
     private readonly Button _button;
     private readonly Button _stopButton;
@@ -28,6 +32,7 @@ internal sealed class ReleaseInputNotification : Window
     private readonly TextBlock _countdown;
     private DateTimeOffset _deadline;
     private TimeSpan? _pausedRemaining;
+    private string? _stage;
 
     internal ReleaseInputNotification(string title, DateTimeOffset deadline, Func<Task<bool>> release, Func<Task<string?>> stop,
         Func<Task<string?>>? force = null)
@@ -50,12 +55,12 @@ internal sealed class ReleaseInputNotification : Window
         var panel = new StackPanel { Margin = new Thickness(16), Orientation = Orientation.Vertical };
         _instructions = new TextBlock
         {
-            Text = "Click SolidWorks, then press Esc twice, or click Release input.",
+            Text = HoldInstructions,
             TextWrapping = TextWrapping.Wrap,
         };
         AutomationProperties.SetLiveSetting(_instructions, AutomationLiveSetting.Polite);
         panel.Children.Add(_instructions);
-        _countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12) };
+        _countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12), TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(_countdown);
         _button = new Button
         {
@@ -106,19 +111,23 @@ internal sealed class ReleaseInputNotification : Window
         Top = work.Bottom - ActualHeight - 16;
     }
 
-    internal void UpdateStopping(bool stopping, bool canForceStop)
+    internal void UpdateStopping(bool stopping, bool canForceStop, bool waitingForDialog = false)
     {
         _canForceStop = canForceStop;
         _forceButton.IsEnabled = canForceStop && !_forceRequestPending;
+        var instructions = stopping
+            ? (waitingForDialog ? DialogInstructions : StoppingInstructions)
+            : HoldInstructions;
+        if (_instructions.Text != instructions)
+        {
+            _instructions.Text = instructions;
+            UIElementAutomationPeer.FromElement(_instructions)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
         if (stopping == _stopping)
             return;
         var hadKeyboardFocus = IsKeyboardFocusWithin;
         _stopping = stopping;
         var holdControls = stopping ? Visibility.Collapsed : Visibility.Visible;
-        _instructions.Text = stopping
-            ? "Stopping…"
-            : "Click SolidWorks, then press Esc twice, or click Release input.";
-        UIElementAutomationPeer.FromElement(_instructions)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         _countdown.Visibility = holdControls;
         _button.Visibility = holdControls;
         _stopButton.Visibility = holdControls;
@@ -136,19 +145,29 @@ internal sealed class ReleaseInputNotification : Window
         }
     }
 
-    internal void UpdateClock(DateTimeOffset deadline, TimeSpan? pausedRemaining)
+    internal void UpdateClock(DateTimeOffset deadline, TimeSpan? pausedRemaining, string? stage = null)
     {
         _deadline = deadline;
         _pausedRemaining = pausedRemaining;
+        _stage = stage;
         UpdateCountdown();
     }
 
     private void UpdateCountdown()
     {
         var remaining = _pausedRemaining ?? _deadline - DateTimeOffset.UtcNow;
-        _countdown.Text = string.Format(CultureInfo.CurrentCulture, _pausedRemaining is null
-            ? "Input hold time remaining: {0} s"
-            : "Input hold paused. Time remaining: {0} s", Math.Max(0, Math.Ceiling(remaining.TotalSeconds)));
+        var seconds = Math.Max(0, Math.Ceiling(remaining.TotalSeconds));
+        if (_stage is { } stage)
+        {
+            var label = Jobs.OwnedStageDisplay.Label(stage);
+            _countdown.Text = _pausedRemaining is null
+                ? string.Create(CultureInfo.CurrentCulture, $"{seconds:0} s remaining for {label}.\nSW-Agent stops its worker at zero.")
+                : string.Create(CultureInfo.CurrentCulture, $"The deadline for {label} is paused with {seconds:0} s remaining.");
+        }
+        else
+            _countdown.Text = _pausedRemaining is null
+                ? string.Create(CultureInfo.CurrentCulture, $"Input hold time remaining: {seconds:0} s")
+                : string.Create(CultureInfo.CurrentCulture, $"Input hold paused. Time remaining: {seconds:0} s");
     }
 
     internal void Dismiss()

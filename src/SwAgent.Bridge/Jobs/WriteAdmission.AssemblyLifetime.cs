@@ -36,9 +36,9 @@ internal sealed partial class WriteAdmission : IDisposable
             !File.Exists(Path.Combine(backupsDirectory, running.Id, AgentDocumentTools.AssemblyEditReceiptName)))
             _assemblyLeases.Forget(running.Id);
 
-        if (running.CleanupPlan is { AssemblyEditEvidence: not null } cleanup && ok &&
+        if (running.CleanupPlan is { AssemblyEditEvidence: not null, Request.PriorChangeId: { } origin } && ok &&
             receipt["retained"] is JsonArray { Count: 0 })
-            _assemblyLeases.Forget(cleanup.Request.PriorChangeId);
+            _assemblyLeases.Forget(origin);
     }
 }
 

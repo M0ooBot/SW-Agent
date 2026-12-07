@@ -58,6 +58,17 @@ internal static class MonitorRender
                 }
                 if (lines.Count < optionalLimit)
                     Line($"{status.Sessions.Count} sessions · {status.FlagCount} flags", Dim);
+                // SPEC/11 §9 item 4: today's direct-COM advisories beside the waived changes and observed reads, then their rules by id.
+                if (lines.Count < optionalLimit && status.Safety is { } counted)
+                {
+                    var safety = frame.Today is { } today && counted.Day != today ? MonitorSafety.Empty(today) : counted;
+                    Line($"Today · direct COM {safety.DirectCom} · waived {safety.WaivedChanges} · observed reads {safety.ObservedReads}",
+                        safety.DirectCom > 0 ? Amber : Dim);
+                    if (lines.Count < optionalLimit && safety.Waived.Count > 0)
+                        Line("  waived · " + RuleCounts(safety.Waived), Dim);
+                    if (lines.Count < optionalLimit && safety.Observed.Count > 0)
+                        Line("  observed · " + RuleCounts(safety.Observed), Dim);
+                }
                 if (lines.Count < optionalLimit && frame.Flags.FirstOrDefault(flag => flag.CallId is null) is { } flag)
                     Line($"Flag · {Friendly(flag.Code)} · {flag.Message ?? flag.Slot ?? "unattributed"}", Amber);
                 foreach (var session in status.Sessions.Take(Math.Min(4, Math.Max(0, optionalLimit - lines.Count))))
@@ -120,6 +131,9 @@ internal static class MonitorRender
             : width < 45 ? "↑↓ · Enter · Space · Q" : "↑↓ move · Enter detail · Space pause · Q quit", Dim);
         return new MonitorScreen(string.Join("\u001b[K\r\n", lines) + "\u001b[K", detailMax, detailPage);
     }
+
+    private static string RuleCounts(IEnumerable<MonitorRuleCount> rules) =>
+        string.Join(", ", rules.Select(rule => string.Create(CultureInfo.InvariantCulture, $"{rule.RuleId} {rule.Count}")));
 
     private static void Details(MonitorCall call, Action<string, string> line)
     {

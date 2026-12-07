@@ -15,6 +15,9 @@ Agent instructions live in this file, never in `CLAUDE.md`, which is only the li
   The bridge never touches SolidWorks COM. Never call the interop objects from the UI thread or a thread-pool
   thread.
 - Destructive operations always follow preflight → backup → act → verify → report.
+  In Ask and Auto mode (SPEC/11), proof, scope and backup checks can be waived with the user's mode setting,
+  backups can be weaker than verified, and the unrestricted snippet runs with best-effort copies only. The
+  change record states every waiver and the recovery level.
 
 General Instructions
 - The coordinator delegates implementation to Sol subagents and keeps its own edits minor.

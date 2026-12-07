@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SwAgent.Core.Extensions;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Core.Ipc;
 
@@ -16,8 +17,14 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExtensionBinding = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerSessionId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SafetyWaiver[]? CarriedWaivers = null)
 {
+    // Waivable (SPEC/11 §5.2 item 2): the rule classes the change's frozen mode lets the worker continue past where a relaxed
+    // path exists; null in Guarded. CarriedWaivers (SPEC/11 §2.3 item 4): the act waivers of an earlier change that stopped with
+    // reason waiver-found-at-act, which this preflight carries up front. Both are part of the plan hash through the plan's
+    // request, and neither is part of the request key, which the bridge binds to the public arguments.
     /// <summary>Worker handshake capability.</summary>
     public const string Capability = "agent-directed-writes-v1";
     /// <summary>Worker support for attaching a live document observation to queries and writes.</summary>
@@ -101,6 +108,10 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
         ValidatePreferences(Params, Effect);
         ValidateBatch(Batch, Effect, NewDocument);
+        if (!SafetyWaivers.IsValidSet(Waivable) ||
+            CarriedWaivers is not null && (Waivable is null || CarriedWaivers.Length is 0 or > SafetyWaiver.MaxCount ||
+                CarriedWaivers.Any(waiver => waiver is null || !waiver.IsValid() || !SafetyWaivers.Allows(Waivable, waiver.RuleId))))
+            throw new ArgumentException("Invalid waivable rule classes or carried waivers.");
     }
 }
 
@@ -109,8 +120,91 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     string RecoveryGuarantee,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Source,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Destination,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] JsonObject? Document, JsonObject Evidence)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] JsonObject? Document, JsonObject Evidence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SafetyWaiver[]? Waivers = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecoveryLevel = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VerificationLevel = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? SkippedComparisons = null)
 {
+    // Waivers (SPEC/11 §2.3 item 1): the relaxable rules the preflight continued past, merged per rule. They are in the plan
+    // hash, and the act-time recheck must reproduce them exactly.
+    // RecoveryLevel, VerificationLevel and SkippedComparisons (SPEC/11 §6.5): declared only when a waived backup rule leaves the
+    // route a weaker recovery than its verified checkpoint, or fewer comparisons. Null keeps the route's usual recovery and full
+    // verification, so a Guarded plan and its hash are unchanged. The bridge accepts only the declared level in the receipt.
+
+    /// <summary>The recovery guarantee of a live route that keeps its verified checkpoint.</summary>
+    public const string CheckedCopyGuarantee = "manual-checked-copy";
+
+    /// <summary>
+    /// The recovery guarantee a live route states (SPEC/11 §6.5): its declared weaker level, or <see cref="CheckedCopyGuarantee"/>
+    /// when it keeps the verified checkpoint. No plan claims a checked copy it does not take.
+    /// </summary>
+    [JsonIgnore]
+    public string LiveRecoveryGuarantee => RecoveryLevel ?? CheckedCopyGuarantee;
+
+    /// <summary>The recovery level the plan keeps: the declared weaker one, or the route's verified checkpoint.</summary>
+    [JsonIgnore]
+    public string EffectiveRecoveryLevel => RecoveryLevel ?? SwAgent.Core.Safety.RecoveryLevels.VerifiedCheckpoint;
+
+    /// <summary>Whether the plan keeps full verification.</summary>
+    [JsonIgnore]
+    public bool VerificationReduced => VerificationLevel == SwAgent.Core.Safety.RecoveryLevels.VerificationReduced;
+
+    /// <summary>
+    /// The plan's declared recovery must be one its route allows, justified by a waived backup rule, and reduced verification must
+    /// name what it skipped (SPEC/11 §6.5).
+    /// </summary>
+    /// <returns>Whether it is.</returns>
+    public bool HasValidRecovery()
+    {
+        if (RecoveryLevel is null)
+            return VerificationLevel is null && SkippedComparisons is null;
+        var waivedBackup = Waivers?.Any(waiver => SafetyRules.Find(waiver?.RuleId)?.Class == SafetyRuleClass.Backup) == true;
+        var allowed = Route switch
+        {
+            LiveEdit => RecoveryLevel is SwAgent.Core.Safety.RecoveryLevels.UnverifiedCopy ||
+                RecoveryLevel == SwAgent.Core.Safety.RecoveryLevels.DiskBackup && !string.IsNullOrEmpty(Source) ||
+                RecoveryLevel == SwAgent.Core.Safety.RecoveryLevels.None && string.IsNullOrEmpty(Source),
+            LiveSave => RecoveryLevel == SwAgent.Core.Safety.RecoveryLevels.DiskBackup,
+            FirstSave or FirstSaveSet => RecoveryLevel == SwAgent.Core.Safety.RecoveryLevels.UnverifiedCopy,
+            _ => false,
+        };
+        var reducible = Route is FirstSave or FirstSaveSet;
+        var verification = VerificationLevel switch
+        {
+            null => SkippedComparisons is null && !reducible,
+            SwAgent.Core.Safety.RecoveryLevels.VerificationReduced => reducible && SkippedComparisons is { Length: > 0 and <= 16 } skipped &&
+                skipped.All(item => item is { Length: > 0 and <= 96 }) && skipped.Distinct(StringComparer.Ordinal).Count() == skipped.Length,
+            _ => false,
+        };
+        return waivedBackup && allowed && verification && RecoveryGuarantee == RecoveryLevel;
+    }
+
+    /// <summary>Whether the preflight waived <paramref name="ruleId"/> for this plan.</summary>
+    /// <param name="ruleId">The rule.</param>
+    /// <returns>Whether the plan carries a waiver of it.</returns>
+    public bool Waives(string ruleId) => Waivers?.Any(waiver => waiver.RuleId == ruleId) == true;
+
+    /// <summary>
+    /// Whether the plan waives the rule for every one of these targets (SPEC/11 §2.3 item 4). An act that meets a rule passes on
+    /// the plan's waiver only where that waiver names the same targets; a waiver carried up front for one file does not cover another.
+    /// </summary>
+    /// <param name="ruleId">The rule.</param>
+    /// <param name="targets">What the act met it on.</param>
+    /// <returns>Whether one waiver of the rule names them all.</returns>
+    public bool Waives(string ruleId, IEnumerable<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        return Waivers?.FirstOrDefault(waiver => waiver.RuleId == ruleId) is { } waiver &&
+            targets.All(target => waiver.Targets.Contains(target, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The plan's waivers must be well formed and allowed by its request's waivable set.</summary>
+    /// <returns>Whether they are.</returns>
+    public bool HasValidWaivers() => Waivers is null || Waivers.Length is > 0 and <= SafetyWaiver.MaxCount &&
+        Waivers.All(waiver => waiver is not null && waiver.IsValid() && SafetyWaivers.Allows(Request.Waivable, waiver.RuleId)) &&
+        Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal).Count() == Waivers.Length;
+
     /// <summary>Closed native file edit.</summary>
     public const string ClosedEdit = "closed-native-edit";
     /// <summary>Live in-memory part edit.</summary>
@@ -127,6 +221,10 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     public const string FirstSave = "first-native-save";
     /// <summary>First native save of an owned document set.</summary>
     public const string FirstSaveSet = "first-native-save-set";
+    /// <summary>Worker support for guarded equation-curve proof during owned set first save.</summary>
+    public const string FirstSaveSetEquationCurves = "firstSaveSet.equationCurves";
+    /// <summary>Worker support for protecting equation curves during live assembly edit.</summary>
+    public const string LiveAssemblyEditEquationCurves = "liveAssemblyEdit.equationCurves";
     /// <summary>Guarded STEP publication.</summary>
     public const string Export = "export";
     /// <summary>Save to the current native path of a live part.</summary>
@@ -154,8 +252,12 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
 /// <summary>Dispatch for an exact approved agent write plan.</summary>
 public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId, string Nonce,
     string PlanHash, AgentWritePlan Plan,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ActWaivable = null)
 {
+    // ActWaivable (SPEC/11 §2.3 item 4): the classes the act may waive on its own when it meets a rule the preflight could not
+    // probe. Auto sends the waivable set; Ask sends none, so the act stops before its first write with reason
+    // waiver-found-at-act. It is outside the plan hash: act waivers are not part of the approved plan.
     /// <summary>Private worker dispatch tool.</summary>
     public const string Tool = "agent_write_act";
     /// <summary>Field containing the inspected plan.</summary>
@@ -180,6 +282,10 @@ public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId
             throw new ArgumentException("The extension payload does not match the approved plan.", nameof(payload));
         if (request.Plan.Request.OwnerSessionId is { } owner && owner != request.OwnerSessionId)
             throw new ArgumentException("The owner does not match the approved plan.");
+        if (!request.Plan.HasValidWaivers() || !request.Plan.HasValidRecovery() || !SafetyWaivers.IsValidSet(request.ActWaivable) ||
+            request.ActWaivable is not null && (request.Plan.Request.Waivable is not { } waivable ||
+                request.ActWaivable.Any(@class => !waivable.Contains(@class, StringComparer.Ordinal))))
+            throw new ArgumentException("The agent write dispatch has invalid waivers.", nameof(payload));
         if (!WriteActRequest.IsChangeId(request.ChangeId) || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
             !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))

@@ -15,6 +15,7 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window, low-level hooks, or both as the product will: `product`, the re-run's part D) |
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
+| `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); runs beside other SolidWorks sessions and touches only its own. Findings: `docs/spikes/11-*.md` |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
@@ -43,8 +44,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   SolidWorks 2026 that box is a task dialog, whose text no control holds: the spike reads it through UI Automation
   and presses OK with `TDM_CLICK_BUTTON`; a classic message box is read from its controls and gets `WM_COMMAND`.
 - At the end, and on Ctrl+C or a failure, it closes the SolidWorks it started: its own box first if one is up,
-  then its own documents without saving, then `ExitApp`; killed only if it has not exited a minute later and
-  has no foreign document open. A second Ctrl+C abandons the run at once, and then nothing more is printed: the
+  then its own documents without saving, then it ends that idle process by killing it, never `ExitApp` first (a
+  SolidWorks that exits saves its toolbar layout into your profile, and one killed while it saves leaves it
+  inconsistent; DESIGN.md §7.3). Graceful-only qualification runs call `ExitApp` from an empty inventory instead. A second Ctrl+C abandons the run at once, and then nothing more is printed: the
   SolidWorks it started may be left running (see the next point). Otherwise the last line in the terminal says
   whether a SolidWorks started by the run is still running, and its PID. Fixtures and logs stay in
   `C:\SwAgentSpikes\`.

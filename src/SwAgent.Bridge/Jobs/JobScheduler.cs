@@ -16,6 +16,12 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
 {
     /// <summary>The spec's values: 5 s, 1 hour, checked every 250 ms.</summary>
     public static SchedulerOptions Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(250));
+
+    /// <summary>
+    /// How long past a running observed read's own deadline a call queued behind it keeps waiting (SPEC/11 §6.1 item 6): the bridge's
+    /// deadline stop and worker kill end the read within it, so a hung read never holds the queue for longer.
+    /// </summary>
+    public TimeSpan ObservedReadMargin { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>The scheduler's queue at one moment (for <c>sw_status</c>).</summary>
@@ -75,6 +81,7 @@ internal sealed class JobScheduler : IDisposable
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _port.AvailabilityChanged += Pump;
         _port.PhaseReceived += OnPhase;
+        _port.StageReceived += OnOwnedStage;
         _port.RunStarted += OnRunStarted;
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
@@ -297,6 +304,7 @@ internal sealed class JobScheduler : IDisposable
         _deadlineTimer.Dispose();
         _port.AvailabilityChanged -= Pump;
         _port.PhaseReceived -= OnPhase;
+        _port.StageReceived -= OnOwnedStage;
         _port.RunStarted -= OnRunStarted;
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
@@ -306,7 +314,7 @@ internal sealed class JobScheduler : IDisposable
 
     // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
     private static ToolResult Refusal(WorkerAvailability availability) =>
-        availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery) : Busy(availability.What, availability.Since);
+        availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery, availability.DialogHoldsStart) : Busy(availability.What, availability.Since);
 
     private static ToolResult Busy(string what, DateTimeOffset since) =>
         ToolResult.Failure(ErrorCode.SwBusy, $"SW-Agent cannot take SolidWorks calls now: {what}. Wait and retry; knowledge tools still answer.",
@@ -424,17 +432,38 @@ internal sealed class JobScheduler : IDisposable
 
     private void QueueWaitExpired(Job job)
     {
-        ToolResult busy;
+        bool dispatchNow;
         lock (_gate)
         {
             if (!_waiting.Contains(job))
                 return;
             var now = _time.GetUtcNow();
-            var (what, since, holder) = Blocker(job, now);
-            _waiting.Remove(job);
-            busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
-            job.BlockedBy = holder;
-            job.Complete(busy, null, now);
+            // The running job just came off the worker (OnResult clears _running before it shapes the result and pumps): nothing
+            // holds this job any more, so it goes now instead of answering sw_busy in that window.
+            dispatchNow = !_disposed && _running is null && _finishing > 0 && ReferenceEquals(_waiting.First?.Value, job) && _port.Availability.Ready;
+            if (!dispatchNow && _running is { RunsObserved: true, IsDone: false, DispatchedAt: { } dispatched } observed &&
+                _port.Availability is not { Dialog: not null } &&
+                now < dispatched + TimeSpan.FromMilliseconds(observed.Request.Deadlines.ComputeMs) + _options.ObservedReadMargin)
+            {
+                // SPEC/11 §6.1 item 6: an observed read blocks no write. What queues behind it waits for it to end, at most until the
+                // read's own deadline plus a margin, instead of answering sw_busy.
+                _log.Event("job.waitsForObservedRead", $"{job.Id} {job.Request.Tool}: queued behind observed read {observed.Id}");
+                StartQueueWait(job);
+                return;
+            }
+            if (!dispatchNow)
+            {
+                var (what, since, holder) = Blocker(job, now);
+                _waiting.Remove(job);
+                var busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
+                job.BlockedBy = holder;
+                job.Complete(busy, null, now);
+            }
+        }
+        if (dispatchNow)
+        {
+            Pump();
+            return;
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
         RaiseChanged();
@@ -466,6 +495,8 @@ internal sealed class JobScheduler : IDisposable
             {
                 var running = _running!;
                 var now = _time.GetUtcNow();
+                if (message.Observed && running.Request.Kind == JobKind.Snippet)
+                    running.MarkObserved();
                 running.EnterPhase(message.Phase, now, message.CallbackError);
             }
         }
@@ -473,6 +504,25 @@ internal sealed class JobScheduler : IDisposable
             RaiseChanged();
         else
             _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+    }
+
+    private void OnOwnedStage(StageMessage message)
+    {
+        JobClockMessage? clock = null;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            if (!_disposed && _running is { } job && job.Id == message.JobId && job.TryEnterOwnedStage(message, now))
+                clock = job.ClockSnapshot(now);
+        }
+
+        if (clock is not null)
+        {
+            _port.UpdateJobClock(clock);
+            RaiseChanged();
+        }
+        else
+            _log.Event("job.stageRefused", $"{message.JobId} {message.Stage} #{message.Seq}: stage start refused");
     }
 
     private void OnRunStarted(RunStartedMessage message)
@@ -559,7 +609,7 @@ internal sealed class JobScheduler : IDisposable
             _running = null;
             if (job is not null && !job.IsDone)
             {
-                job.EndedWorkerGeneration = end.WorkerGeneration;
+                job.EndedWorker = end;
                 if (job.IsVerifying)
                     job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
                 job.Complete(JobResults.WithFindings(JobResults.WithExtension(job, JobResults.FromWorkerEnd(job, end)), job.Findings,

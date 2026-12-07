@@ -83,6 +83,66 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
         ["sourceId"] = flag.SourceId,
     });
 
+    /// <summary>
+    /// Appends a SPEC/11 measure (§9 item 4): a change whose act ran with waived rules, or an observed read, with the rules by id.
+    /// Metadata only, like every line here.
+    /// </summary>
+    /// <param name="time">When it finished.</param>
+    /// <param name="kind"><see cref="SafetyTally.WaivedChange"/> or <see cref="SafetyTally.ObservedRead"/>.</param>
+    /// <param name="id">The change or read id.</param>
+    /// <param name="ruleIds">The rules it relaxed.</param>
+    /// <param name="session">The session that asked, when known.</param>
+    /// <param name="outcome">The outcome: <c>ok</c> or the error code.</param>
+    public void WriteSafety(DateTimeOffset time, string kind, string id, IReadOnlyList<string> ruleIds, string? session, string? outcome) =>
+        Append(time, new JsonObject
+        {
+            ["kind"] = SafetyTally.Kind,
+            ["time"] = time,
+            ["event"] = kind,
+            ["id"] = id,
+            ["ruleIds"] = new JsonArray([.. ruleIds.Select(rule => (JsonNode?)rule)]),
+            ["session"] = session,
+            ["outcome"] = outcome,
+        });
+
+    /// <summary>
+    /// The lines of one day's log that pass <paramref name="keep"/>, read line by line beside the writer; none when the file is missing
+    /// or unreadable. Only the kept lines are held in memory.
+    /// </summary>
+    /// <param name="day">The local day.</param>
+    /// <param name="keep">Which lines to return.</param>
+    /// <returns>The kept lines.</returns>
+    public IReadOnlyList<string> ReadDay(DateOnly day, Func<string, bool> keep)
+    {
+        ArgumentNullException.ThrowIfNull(keep);
+        var lines = new List<string>();
+        try
+        {
+            lock (_gate)
+            {
+                var path = dataRoot.TimingLogPath(day);
+                if (!File.Exists(path))
+                    return lines;
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (keep(line))
+                        lines.Add(line);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Event("timing.readFailed", ex.Message);
+        }
+        return lines;
+    }
+
+    /// <summary>Records in the bridge log that a monitor measure could not be taken; the call it came from is unaffected.</summary>
+    /// <param name="what">What failed.</param>
+    public void Failed(string what) => log.Event("timing.measureFailed", what);
+
     private void Append(DateTimeOffset time, JsonObject line)
     {
         try

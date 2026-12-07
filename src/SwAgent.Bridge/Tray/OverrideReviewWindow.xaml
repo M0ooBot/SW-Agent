@@ -1,0 +1,96 @@
+<Window x:Class="SwAgent.Bridge.Tray.OverrideReviewWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SW-Agent · Allow skipped safety checks" Width="880" SizeToContent="Height" MinWidth="660" MinHeight="420"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="True" ShowActivated="False" Topmost="True"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+        FontFamily="{DynamicResource {x:Static SystemFonts.MessageFontFamilyKey}}"
+        FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}">
+    <Window.Resources>
+        <Style x:Key="SectionHeading" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,12,0,4" />
+        </Style>
+        <Style x:Key="Quiet" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+    </Window.Resources>
+    <Border Padding="20,16" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" MinHeight="140" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,6"
+                       TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="66" />
+            <TextBlock x:Name="OwnerLine" Grid.Row="1" Style="{StaticResource Quiet}" Margin="0,0,0,8" />
+            <Border Grid.Row="2" BorderThickness="0,1,0,1" Margin="0,0,0,12"
+                    BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
+                <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Focusable="False" Padding="0,0,8,12" ScrollChanged="DetailsScrolled">
+                    <StackPanel x:Name="DetailsPanel">
+                        <TextBlock x:Name="PurposeHeading" Text="What it does" Style="{StaticResource SectionHeading}" />
+                        <TextBlock x:Name="Purpose" TextWrapping="Wrap" />
+                        <TextBlock x:Name="QualificationNotice" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+                        <TextBlock x:Name="SkipsLine" TextWrapping="Wrap" Margin="0,6,0,0" />
+                        <TextBlock Text="Targets and destinations" Style="{StaticResource SectionHeading}" />
+                        <TextBlock x:Name="Targets" TextWrapping="Wrap" />
+                        <Expander x:Name="MoreTargets" Visibility="Collapsed" Margin="0,2,0,0" Focusable="False">
+                            <TextBlock x:Name="MoreTargetsText" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        </Expander>
+                        <TextBlock Text="Recovery and verification" Style="{StaticResource SectionHeading}" />
+                        <TextBlock x:Name="Recovery" TextWrapping="Wrap" />
+                        <TextBlock x:Name="Verification" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <StackPanel x:Name="CodePanel">
+                            <TextBlock Text="C# to run" Style="{StaticResource SectionHeading}" />
+                            <TextBox x:Name="Code" AutomationProperties.Name="Exact C# to run" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Cascadia Mono, Consolas" Padding="8,5" TextWrapping="Wrap" MaxHeight="96"
+                                     VerticalScrollBarVisibility="Auto" />
+                        </StackPanel>
+                        <TextBlock x:Name="WaiversHeading" Style="{StaticResource SectionHeading}" />
+                        <StackPanel x:Name="Waivers" AutomationProperties.Name="Safety checks skipped" />
+                        <StackPanel x:Name="WritePanel" Visibility="Collapsed">
+                            <TextBlock x:Name="WriteHeading" Text="File change details" Style="{StaticResource SectionHeading}" />
+                            <TextBlock x:Name="WriteDetails" TextWrapping="Wrap" AutomationProperties.Name="Resolved scope and backup" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <Border x:Name="UnrestrictedWarning" Grid.Row="3" Padding="10,7" Margin="0,0,0,12" Visibility="Collapsed"
+                    Background="{DynamicResource {x:Static SystemColors.InfoBrushKey}}" BorderThickness="1"
+                    BorderBrush="{DynamicResource {x:Static SystemColors.ControlDarkBrushKey}}">
+                <TextBlock x:Name="UnrestrictedText" TextWrapping="Wrap"
+                           Foreground="{DynamicResource {x:Static SystemColors.InfoTextBrushKey}}" />
+            </Border>
+            <Grid Grid.Row="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel x:Name="AllowancePanel" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <CheckBox x:Name="ForSession" Click="ForSessionChanged" AutomationProperties.AutomationId="OverrideForSession">
+                        <TextBlock Text="Allow these rules for this agent session" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <TextBlock x:Name="AllowanceRules" Style="{StaticResource Quiet}" FontSize="11" Margin="20,2,0,0" />
+                    <TextBlock x:Name="AllowanceTerm" Style="{StaticResource Quiet}" FontSize="11" Margin="20,1,0,0"
+                               Text="Ends after 8 hours, when this session ends, or when the safety mode changes." />
+                </StackPanel>
+                <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+                    <TextBlock x:Name="ReadToEnd" Style="{StaticResource Quiet}" FontSize="11" HorizontalAlignment="Right" Margin="0,0,0,4"
+                               Text="Scroll to the end of the review to allow it." Visibility="Collapsed" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="CancelButton" MinWidth="96" Padding="12,5" Margin="0,0,8,0" Click="CancelClick">Cancel</Button>
+                        <Button x:Name="AllowButton" MinWidth="150" Padding="12,5" Click="AllowClick"
+                                IsEnabled="False" IsDefault="False" Focusable="False"
+                                AutomationProperties.AutomationId="OverrideAllow">Allow once</Button>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

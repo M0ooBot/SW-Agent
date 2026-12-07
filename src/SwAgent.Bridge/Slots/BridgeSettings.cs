@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Safety;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 
@@ -24,9 +25,9 @@ internal sealed record RecycleThresholds(long PrivateBytes, int ScriptsLoaded)
 }
 
 /// <summary>
-/// <c>&lt;data root&gt;\settings.json</c> (DESIGN.md §5) as far as Phase B uses it: a slot's pinned instance
-/// (<c>slots.&lt;slot&gt;.pinned = {pid, start}</c>, SPEC/02 §9.2) and the recycle thresholds (<c>worker.recycle =
-/// {privateBytes, scriptsLoaded}</c>, §8). Everything else in the file is kept as it is when the pin is written
+/// <c>&lt;data root&gt;\settings.json</c> (DESIGN.md §5): a slot's pinned instance (<c>slots.&lt;slot&gt;.pinned = {pid,
+/// start}</c>, SPEC/02 §9.2), the recycle thresholds (<c>worker.recycle = {privateBytes, scriptsLoaded}</c>, §8), the
+/// developer extensions switch and the user's safety mode (SPEC/11 §5.1). Everything else in the file is kept as it is when the pin is written
 /// (temp file and move). A file that cannot be read is logged and taken as empty, and is never written over (that
 /// would lose what it holds): the pin is then not kept. The file is created only when it is missing. Writing never throws.
 /// </summary>
@@ -83,35 +84,18 @@ internal sealed class BridgeSettings
     /// <returns>False when the file could not be written, or exists and could not be read (logged; left as it is).</returns>
     public bool SetPinned(SlotId slot, InstanceRef? pinned)
     {
-        lock (_gate)
+        var key = slot.Value ?? throw new ArgumentException("The default SlotId is not a slot.", nameof(slot));
+        return Update($"the pin for {slot}", root =>
         {
-            var root = Read(out var missing);
-            if (root is null && !missing)
-            {
-                _log.Event("settings.notWritten", $"{_path}: the file cannot be read, so it is not written over (what else it holds would be lost); the pin for {slot} is not kept");
-                return false;
-            }
-            root ??= new JsonObject();
             if (root["slots"] is not JsonObject slots)
                 root["slots"] = slots = new JsonObject();
-            var key = slot.Value ?? throw new ArgumentException("The default SlotId is not a slot.", nameof(slot));
             if (slots[key] is not JsonObject entry)
                 slots[key] = entry = new JsonObject();
             if (pinned is null)
                 entry.Remove("pinned");
             else
                 entry["pinned"] = new JsonObject { ["pid"] = pinned.Pid, ["start"] = pinned.Start.ToString("O", CultureInfo.InvariantCulture) };
-            try
-            {
-                AtomicFile.Write(_path, Encoding.UTF8.GetBytes(root.ToJsonString(Indented)));
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _log.Event("settings.notWritten", $"{_path}: {ex.Message}");
-                return false;
-            }
-        }
+        }) is null;
     }
 
     internal bool DeveloperExtensions
@@ -123,24 +107,101 @@ internal sealed class BridgeSettings
         }
     }
 
-    internal bool SetDeveloperExtensions(bool enabled)
+    internal bool SetDeveloperExtensions(bool enabled) =>
+        Update("the developer extensions setting", root => root["developerExtensions"] = enabled) is null;
+
+    /// <summary>
+    /// The mode the bridge holds (<see cref="SafetyModeSetting"/>): every write of the file puts it back, so a pin or a switch saved
+    /// after an edit of the file never keeps the edit. Null for a host without the setting.
+    /// </summary>
+    internal Func<StoredSafetyMode>? HeldSafetyMode { get; set; }
+
+    /// <summary>
+    /// The safety mode as the file holds it (SPEC/11 §5.1): <c>safetyMode</c> (<c>guarded</c>, <c>ask</c> or <c>auto</c>),
+    /// <c>safetyModeSince</c> and <c>safetyModeAutoConfirmedVersion</c>. A missing, unknown or unreadable value is Guarded. A mode
+    /// without a readable time is dated by the file's last write, so a hand edit is not passed off as an old setting.
+    /// </summary>
+    /// <param name="unreadable">Whether the file is there but could not be read.</param>
+    /// <param name="written">The file's last write, when it exists.</param>
+    /// <returns>What the file says; Guarded, never set, when it says nothing usable.</returns>
+    internal StoredSafetyMode ReadSafetyMode(out bool unreadable, out DateTimeOffset? written)
+    {
+        lock (_gate)
+        {
+            var root = Read(out var missing);
+            unreadable = root is null && !missing;
+            written = null;
+            try
+            {
+                if (!missing)
+                    written = new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            if (root?["safetyMode"] is not { } value)
+                return StoredSafetyMode.Default;
+            var version = root["safetyModeAutoConfirmedVersion"] is JsonValue confirmed && confirmed.TryGetValue<int>(out var number) && number > 0 ? number : 0;
+            if (value is not JsonValue text || !text.TryGetValue<string>(out var name) || SafetyModeText.Parse(name) is not { } mode)
+            {
+                _log.Event("settings.safetyModeIgnored", $"{_path}: safetyMode is not \"guarded\", \"ask\" or \"auto\"; Guarded applies");
+                return StoredSafetyMode.Default with { AutoConfirmedVersion = version };
+            }
+            DateTimeOffset? since = root["safetyModeSince"] is JsonValue stamp && stamp.TryGetValue<string>(out var at) &&
+                DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed) ? parsed : null;
+            return new StoredSafetyMode(mode, since ?? written, version);
+        }
+    }
+
+    /// <summary>Writes the safety mode, keeping the rest of the file; never over a file it cannot read.</summary>
+    /// <param name="stored">The mode, when it was set, and which Auto window was confirmed.</param>
+    /// <returns>Null when written; otherwise why not, for the user (also logged).</returns>
+    internal string? SetSafetyMode(StoredSafetyMode stored)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        return Update("the safety mode", _ => { }, stored);
+    }
+
+    private static void WriteSafetyMode(JsonObject root, StoredSafetyMode stored)
+    {
+        root.Remove("safetyModeAutoConfirmed"); // the earlier yes/no form
+        if (stored == StoredSafetyMode.Default)
+        {
+            // Never set: no safety fields at all, whatever an edit of the file added.
+            root.Remove("safetyMode");
+            root.Remove("safetyModeSince");
+            root.Remove("safetyModeAutoConfirmedVersion");
+            return;
+        }
+        root["safetyMode"] = SafetyModeText.ToWire(stored.Mode);
+        root["safetyModeSince"] = stored.Since?.ToString("O", CultureInfo.InvariantCulture);
+        root["safetyModeAutoConfirmedVersion"] = stored.AutoConfirmedVersion;
+    }
+
+    // Reads the file, changes it and writes it back by temp file and move, with the safety mode the bridge holds (or the one
+    // being saved). A file that is there but cannot be read is never written over (what else it holds would be lost). Returns
+    // null when written, else why not (logged).
+    private string? Update(string what, Action<JsonObject> change, StoredSafetyMode? safety = null)
     {
         lock (_gate)
         {
             var root = Read(out var missing);
             if (root is null && !missing)
-                return false;
+            {
+                _log.Event("settings.notWritten", $"{_path}: the file cannot be read, so it is not written over (what else it holds would be lost); {what} is not kept");
+                return "SW-Agent cannot read settings.json, so it did not save the change. Repair or remove the file (Open data folder).";
+            }
             root ??= new JsonObject();
-            root["developerExtensions"] = enabled;
+            change(root);
+            if ((safety ?? HeldSafetyMode?.Invoke()) is { } held)
+                WriteSafetyMode(root, held);
             try
             {
                 AtomicFile.Write(_path, Encoding.UTF8.GetBytes(root.ToJsonString(Indented)));
-                return true;
+                return null;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 _log.Event("settings.notWritten", $"{_path}: {error.Message}");
-                return false;
+                return $"SW-Agent could not write settings.json, so it did not save the change: {error.Message}";
             }
         }
     }

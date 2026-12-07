@@ -121,14 +121,17 @@ internal static class Program
             WorkerGeneration = options.PipeName,
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
-                    AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWriteRequest.StatePreconditionCapability,
+                    AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentDiskRestoreRequest.Capability, AgentWriteRequest.StatePreconditionCapability,
+                    UnrestrictedSnippetRequest.Capability,
                     AgentWriteRequest.CreatedPartPreferencesCapability, AgentWriteRequest.CreatedPartBatchCapability,
                     AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,
+                    AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves,
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource, StudyCaptureRecoveryRequest.Capability,
+                    ReadVerifications.ObservedReadCapability,
                     StudyCaptureActRequest.Capability,
 #if !DEBUG || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     OpenPartVersionUpgrade.Capability,

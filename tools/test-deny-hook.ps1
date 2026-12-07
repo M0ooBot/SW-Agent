@@ -1,15 +1,18 @@
 <#
 .SYNOPSIS
     Acceptance 11 (SPEC/01 section 14): Read, Edit and Write of part.sldprt and PART.SLDPRT are
-    denied by the installed plugin's deny hook, on Windows and in WSL.
+    denied by the installed plugin's deny hook, on Windows and in WSL; and (SPEC/11 section 5.1)
+    Edit and Write of a data root's settings.json, which holds the user's safety mode, are denied
+    while Read of it is allowed.
 
 .DESCRIPTION
     Runs each hook the way Claude Code runs it, from the plugin the dev install generated: the
     PreToolUse entry in hooks\hooks.json under each Claude marketplace's current source. It
     matches the tool name and runs that hook with its command
     and arguments (exec form; ${CLAUDE_PLUGIN_ROOT} filled in; the WSL one inside the distro), and
-    the hook's JSON on stdin. A denial is exit 0 with permissionDecision "deny" on stdout. Two
-    control cases (other extensions) must be allowed: exit 0 and no output.
+    the hook's JSON on stdin. A denial is exit 0 with permissionDecision "deny" on stdout; a
+    settings.json denial gives its own reason. Three control cases (other extensions, a
+    settings.json outside a data root) must be allowed: exit 0 and no output.
 
     Needs the dev install (tools\dev-install.ps1); it never touches SolidWorks, and the files named
     need not exist. Exits 1 when any case fails.
@@ -102,12 +105,16 @@ function New-HookInput([string] $Tool, [string] $Path, [string] $Folder) {
     } | ConvertTo-Json -Compress -Depth 5
 }
 
+# 'deny' for a SolidWorks file, 'deny-settings' for a data root's settings.json (SPEC/11 §5.1 item 4), or what went wrong.
 function Get-Decision($Result) {
     if ($Result.ExitCode -ne 0) { return "exit $($Result.ExitCode)" }
     $text = $Result.StdOut.Trim()
     if (-not $text) { return 'allow' }
     try { $output = $text | ConvertFrom-Json } catch { return "unreadable output: $text" }
-    if ($output.PSObject.Properties['hookSpecificOutput'] -and $output.hookSpecificOutput.permissionDecision -eq 'deny') { return 'deny' }
+    if ($output.PSObject.Properties['hookSpecificOutput'] -and $output.hookSpecificOutput.permissionDecision -eq 'deny') {
+        if ($output.hookSpecificOutput.permissionDecisionReason -like "*SW-Agent's settings.json*") { return 'deny-settings' }
+        return 'deny'
+    }
     "unexpected output: $text"
 }
 
@@ -116,40 +123,59 @@ $cases = @(foreach ($tool in @('Read', 'Edit', 'Write')) {
     })
 $cases += [pscustomobject]@{ Tool = 'Read'; File = 'part.txt'; Expected = 'allow' }
 $cases += [pscustomobject]@{ Tool = 'Write'; File = 'PART.SLDPRT.md'; Expected = 'allow' }
+$cases += [pscustomobject]@{ Tool = 'Write'; File = 'settings.json'; Expected = 'allow' }
+
+# A data root's settings.json holds the user's safety mode: file tools may read it but not change it. The paths are
+# absolute, under this user's %LOCALAPPDATA% (from WSL its /mnt path), for the product's and a test instance's root.
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+$settingsCases = @(foreach ($root in @('SwAgentData', 'SwAgentData-deny-test')) {
+        foreach ($tool in @('Edit', 'Write')) { [pscustomobject]@{ Tool = $tool; Root = $root; Expected = 'deny-settings' } }
+        [pscustomobject]@{ Tool = 'Read'; Root = $root; Expected = 'allow' }
+    })
 
 # Each side: where its paths are made, and for WSL the distro and the plugin's path there.
-$sides = @([pscustomobject]@{ Name = 'Windows'; Side = 'windows'; Folders = @('C:\SwAgentDenyTest'); Distro = $null; WindowsRoot = (Get-PluginRoot 'windows'); WslRoot = $null })
+$sides = @([pscustomobject]@{ Name = 'Windows'; Side = 'windows'; Folders = @('C:\SwAgentDenyTest'); Distro = $null; WindowsRoot = (Get-PluginRoot 'windows'); WslRoot = $null; LocalAppData = $localAppData })
 if (-not $SkipWsl) {
     $distros = @(if ($WslDistro) { $WslDistro } else { (Get-WslDistros).Default | Where-Object { $_ } })
     if ($distros.Count -gt 0) { $plugin = Get-PluginRoot 'wsl' }
     foreach ($distro in $distros) {
         $result = Invoke-Wsl $distro @('wslpath', '-u', $plugin)
         if ($result.ExitCode -ne 0) { throw "wslpath in ${distro} failed: $(Format-ProcessOutput $result)" }
-        $sides += [pscustomobject]@{ Name = "WSL $distro"; Side = 'wsl'; Folders = @('/tmp/sw-agent-deny-test', '/mnt/c/SwAgentDenyTest'); Distro = $distro; WindowsRoot = $plugin; WslRoot = $result.StdOut.Trim() }
+        $local = Invoke-Wsl $distro @('wslpath', '-u', $localAppData)
+        if ($local.ExitCode -ne 0) { throw "wslpath in ${distro} failed: $(Format-ProcessOutput $local)" }
+        $sides += [pscustomobject]@{ Name = "WSL $distro"; Side = 'wsl'; Folders = @('/tmp/sw-agent-deny-test', '/mnt/c/SwAgentDenyTest'); Distro = $distro; WindowsRoot = $plugin; WslRoot = $result.StdOut.Trim(); LocalAppData = $local.StdOut.Trim() }
     }
 }
 
 $failures = 0
+function Test-Case($Side, [string] $Tool, [string] $Path, [string] $Folder, [string] $Expected) {
+    $hook = Get-Hook $Side.Side $Side.WindowsRoot $Tool
+    $hookInput = New-HookInput $Tool $Path $Folder
+    if ($Side.Side -eq 'windows') {
+        $result = Invoke-Process -FilePath $hook.Command -Arguments $hook.Args -InputText $hookInput
+    }
+    else {
+        $command = @($hook.Command) + @($hook.Args | ForEach-Object { $_.Replace('${CLAUDE_PLUGIN_ROOT}', $Side.WslRoot) })
+        $result = Invoke-Wsl -Distro $Side.Distro -Command $command -InputText $hookInput
+    }
+    $got = Get-Decision $result
+    $ok = $got -eq $Expected
+    if (-not $ok) { $script:failures++ }
+    $line = '{0,-4} {1,-11} {2,-5} {3,-44} {4}' -f $(if ($ok) { 'ok' } else { 'FAIL' }), $Side.Name, $Tool, $Path, $got
+    if (-not $ok -and $result.StdErr.Trim()) { $line += " (stderr: $($result.StdErr.Trim()))" }
+    Write-Host $line
+}
+
 foreach ($side in $sides) {
     foreach ($case in $cases) {
-        $hook = Get-Hook $side.Side $side.WindowsRoot $case.Tool
         foreach ($folder in $side.Folders) {
             $path = if ($side.Side -eq 'windows') { "$folder\$($case.File)" } else { "$folder/$($case.File)" }
-            $hookInput = New-HookInput $case.Tool $path $folder
-            if ($side.Side -eq 'windows') {
-                $result = Invoke-Process -FilePath $hook.Command -Arguments $hook.Args -InputText $hookInput
-            }
-            else {
-                $command = @($hook.Command) + @($hook.Args | ForEach-Object { $_.Replace('${CLAUDE_PLUGIN_ROOT}', $side.WslRoot) })
-                $result = Invoke-Wsl -Distro $side.Distro -Command $command -InputText $hookInput
-            }
-            $got = Get-Decision $result
-            $ok = $got -eq $case.Expected
-            if (-not $ok) { $failures++ }
-            $line = '{0,-4} {1,-11} {2,-5} {3,-44} {4}' -f $(if ($ok) { 'ok' } else { 'FAIL' }), $side.Name, $case.Tool, $path, $got
-            if (-not $ok -and $result.StdErr.Trim()) { $line += " (stderr: $($result.StdErr.Trim()))" }
-            Write-Host $line
+            Test-Case $side $case.Tool $path $folder $case.Expected
         }
+    }
+    foreach ($case in $settingsCases) {
+        $path = if ($side.Side -eq 'windows') { Join-Path $side.LocalAppData "$($case.Root)\settings.json" } else { "$($side.LocalAppData)/$($case.Root)/settings.json" }
+        Test-Case $side $case.Tool $path $side.Folders[0] $case.Expected
     }
 }
 

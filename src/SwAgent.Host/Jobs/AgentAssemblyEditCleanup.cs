@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 
@@ -29,7 +30,7 @@ internal static class AgentAssemblyEditCleanup
     }
 
     internal static bool HasReceipt(DataRoot data, AgentCleanupRequest request) =>
-        File.Exists(Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName));
+        request.PriorChangeId is { } prior && File.Exists(Path.Combine(data.BackupsDir, prior, AgentDocumentTools.AssemblyEditReceiptName));
 
     internal static AgentCleanupPlan Inspect(ISldWorks app, DataRoot data, AgentCleanupRequest request,
         string? workerGeneration, CancellationToken cancel)
@@ -224,10 +225,14 @@ internal static class AgentAssemblyEditCleanup
 
     private static (Receipt Receipt, string Hash) Read(DataRoot data, AgentCleanupRequest request)
     {
-        var path = Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName);
+        var path = Path.Combine(data.BackupsDir, request.PriorChangeId ?? throw new IOException("An assembly edit cleanup names its originating change."),
+            AgentDocumentTools.AssemblyEditReceiptName);
         byte[] bytes = File.ReadAllBytes(path);
         var receipt = JsonSerializer.Deserialize<Receipt>(bytes, Wire)
             ?? throw new IOException("The assembly edit cleanup receipt could not be read.");
+        if (request.ArtifactRefs.Length != 1)
+            throw SafetyRules.Attach(new IOException("The cleanup scope does not match the recorded assembly edit."),
+                SafetyRules.ScopeCleanupSingleArtifact);
         if (receipt.Instance != request.Instance || receipt.Artifact.ChangeId != request.PriorChangeId ||
             request.ArtifactRefs is not [var artifact] || artifact != receipt.Artifact.ArtifactRef)
             throw new IOException("The cleanup scope does not match the recorded assembly edit.");

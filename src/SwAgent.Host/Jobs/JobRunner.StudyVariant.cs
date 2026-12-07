@@ -29,7 +29,10 @@ internal sealed partial class JobRunner
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The approved hidden SolidWorks generation is absent."), 0);
 
             if (StepRevisionQualification.Refusal(app.RevisionNumber(), StudyVariantRequest.Capability) is { } refusal)
-                return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, refusal), 0);
+                return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, refusal)
+                {
+                    RuleId = StepRevisionQualification.RefusalRule(app.RevisionNumber(), StudyVariantRequest.Capability),
+                }, 0);
 
             var result = StudyVariantAct.Run(app, request, services.DataRoot,
                 phase => services.Send(new PhaseMessage(run.JobId, phase)), cancel);

@@ -1,10 +1,10 @@
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Core.Ipc;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
-using SwHiddenOpen;
 
 namespace SwAgent.Host.Documents;
 
@@ -167,16 +167,9 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     public ModelDoc2? BorrowLoadedComponent(SwPath path)
     {
         ModelDoc2? result = null;
-        string? lightweightHolder = null;
         try
         {
-            ReferencedByVisibleDocuments((component, holder) =>
-                {
-                    if (lightweightHolder is null && MatchesPath(component.GetPathName()) &&
-                        (swComponentSuppressionState_e)component.GetSuppression2() is
-                            swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight)
-                        lightweightHolder = holder;
-                },
+            ReferencedByVisibleDocuments(inspectUnloadedComponent: null,
                 assemblyComponentsOnly: true,
                 takeLoadedComponent: (component, model, modelPath) =>
                 {
@@ -187,8 +180,9 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
                     result = model;
                     return true;
                 });
-            if (result is null && lightweightHolder is not null)
-                throw new HiddenOpenBusyException($"'{path.WindowsPath}' is loaded lightweight in '{lightweightHolder}'. A query cannot read its loaded model in place.");
+            // Every open assembly counts, visible or not: a hidden one that holds the file lightweight is resolved by opening it too.
+            if (result is null && LightweightHolder([path.WindowsPath]) is { } lightweight)
+                throw SafetyRules.Attach(LightweightComponentException.For(lightweight.Path, lightweight.Holder), SafetyRules.ScopeReadLightweight);
             return result;
         }
         catch
@@ -201,6 +195,55 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
             candidate is not null && Path.IsPathFullyQualified(candidate) &&
             string.Equals(Path.GetFileName(candidate), path.Name, StringComparison.OrdinalIgnoreCase) &&
             KitPaths.FromSolidWorks(candidate) == path;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Asks each open assembly for its lightweight count first (one call), and walks the components of only those that hold any, at
+    /// every level: a lightweight sub-assembly has no document of its own, so its components appear only through its parents.
+    /// </remarks>
+    public (string Path, string Holder)? LightweightHolder(IReadOnlyCollection<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        if (paths.Count == 0)
+            return null;
+        var wanted = paths.Where(Path.IsPathFullyQualified).Select(path => KitPaths.FromSolidWorks(path)!).ToHashSet();
+        var names = wanted.Select(path => path.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var documents = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            foreach (var item in documents)
+            {
+                if (item is not AssemblyDoc assembly || item is not ModelDoc2 model || assembly.GetLightWeightComponentCount() == 0)
+                    continue;
+                var components = ComObjects.AsArray(assembly.GetComponents(false));
+                try
+                {
+                    foreach (var entry in components)
+                    {
+                        if (entry is not Component2 component ||
+                            (swComponentSuppressionState_e)component.GetSuppression2() is not
+                                (swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight))
+                            continue;
+                        var file = component.GetPathName();
+                        if (file is { Length: > 0 } && Path.IsPathFullyQualified(file) && names.Contains(Path.GetFileName(file)) &&
+                            wanted.Contains(KitPaths.FromSolidWorks(file)!))
+                            return (file, HolderName(model));
+                    }
+                }
+                finally
+                {
+                    foreach (var entry in components)
+                        ComObjects.Release(entry);
+                }
+            }
+        }
+        finally
+        {
+            foreach (var item in documents)
+                ComObjects.Release(item);
+        }
+        return null;
     }
 
     internal IReadOnlyList<string> LoadedAssemblyComponents(string path)

@@ -19,6 +19,7 @@ internal static partial class FileObservationNative
     internal const int FileStatBasicByNameInfo = 3;
     internal const uint FileDeviceDisk = 7;
     internal const uint FileRemoteDevice = 0x10;
+    internal const uint CacheRead = 1;
     internal const uint CacheReadAndHandle = 3;
     internal const uint OplockRequest = 1;
 

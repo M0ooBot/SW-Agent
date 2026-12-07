@@ -94,12 +94,15 @@ internal sealed class OwnSolidWorks : IDisposable
         try
         {
             var started = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+            // SPEC/11 §14: a known informational startup message is answered by the bridge's rule; any other one is named
+            // when the start times out.
+            using var dialogs = new SmokeStartupDialogs(process.Id, started, say);
             say($"started SolidWorks {install.Year}, PID {process.Id}, from {install.Exe}; waiting for it to register");
-            var (app, revision) = await AttachAsync(sta, process, clock, install.Major).ConfigureAwait(false);
+            var (app, revision) = await AttachAsync(sta, process, clock, install.Major, dialogs).ConfigureAwait(false);
             say($"SolidWorks {revision} answered after {clock.Elapsed.TotalSeconds:0} s; waiting for its start-up to complete");
             try
             {
-                await WaitForStartupAsync(sta, app, process, clock, say).ConfigureAwait(false);
+                await WaitForStartupAsync(sta, app, process, clock, dialogs).ConfigureAwait(false);
             }
             catch
             {
@@ -117,11 +120,12 @@ internal sealed class OwnSolidWorks : IDisposable
         }
     }
 
-    private static async Task<(ISldWorks App, string Revision)> AttachAsync(StaRunner sta, Process process, Stopwatch clock, int major)
+    private static async Task<(ISldWorks App, string Revision)> AttachAsync(StaRunner sta, Process process, Stopwatch clock, int major, SmokeStartupDialogs dialogs)
     {
         string problem = "not registered yet";
         while (clock.Elapsed < StartTimeout)
         {
+            dialogs.Look();
             if (process.HasExited)
                 throw new InvalidOperationException($"SolidWorks (PID {process.Id}) exited with code {process.ExitCode} while starting.");
             var attached = await sta.RunAsync(() => TryAttach(process.Id)).ConfigureAwait(false);
@@ -137,14 +141,18 @@ internal sealed class OwnSolidWorks : IDisposable
             problem = attached.Problem;
             await Task.Delay(500).ConfigureAwait(false);
         }
-        throw new TimeoutException($"SolidWorks (PID {process.Id}) did not answer within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");
+        throw new TimeoutException($"SolidWorks (PID {process.Id}) did not answer within {StartTimeout.TotalMinutes:0} min ({dialogs.Waiting ?? problem}). It is left running for you to look at and close.");
     }
 
-    private static async Task WaitForStartupAsync(StaRunner sta, ISldWorks app, Process process, Stopwatch clock, Action<string> say)
+    private static async Task WaitForStartupAsync(StaRunner sta, ISldWorks app, Process process, Stopwatch clock, SmokeStartupDialogs dialogs)
     {
         string problem = "StartupProcessCompleted is false";
         while (clock.Elapsed < StartTimeout)
         {
+            // A second SolidWorks 2026 on the machine says, once, that it cannot create its journal file and waits for OK
+            // before its start-up completes; SolidWorks 2026 may first say its toolbar layout is inconsistent. Both are
+            // known informational messages (KnownDialogs), answered by the bridge's rule; any other dialog is left alone.
+            dialogs.Look();
             if (process.HasExited)
                 throw new InvalidOperationException($"SolidWorks (PID {process.Id}) exited with code {process.ExitCode} while starting.");
             var (completed, why) = await sta.RunAsync(() =>
@@ -161,19 +169,9 @@ internal sealed class OwnSolidWorks : IDisposable
             if (completed)
                 return;
             problem = why;
-            // A second SolidWorks 2026 on the machine says, once, that it cannot create its journal file (the first
-            // instance holds it) and waits for OK before its start-up completes. Only in an instance Smoke started, only
-            // that box, read and answered by Win32 (SmokeDialogs).
-            if (SmokeDialogs.FindSecondSessionJournalBox(process.Id) is var box and not 0)
-            {
-                say($"SolidWorks PID {process.Id} shows its second-session box (\"{SmokeDialogs.SecondSessionJournalBox}\"); Smoke answers OK, as it started this instance");
-                if (!await SmokeDialogs.PressSecondSessionJournalOkAsync(process.Id, box, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
-                    throw new InvalidOperationException($"SolidWorks (PID {process.Id}) did not close its second-session journal box after verification and an OK attempt. It is left running for you to look at and close.");
-                continue;
-            }
             await Task.Delay(500).ConfigureAwait(false);
         }
-        throw new TimeoutException($"SolidWorks (PID {process.Id}) did not complete its start-up within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");
+        throw new TimeoutException($"SolidWorks (PID {process.Id}) did not complete its start-up within {StartTimeout.TotalMinutes:0} min ({dialogs.Waiting ?? problem}). It is left running for you to look at and close.");
     }
 
     /// <summary>Runs <paramref name="work"/> on the STA thread with this instance's application object.</summary>
@@ -181,9 +179,11 @@ internal sealed class OwnSolidWorks : IDisposable
         Sta.RunAsync(() => work(_app ?? throw new ObjectDisposedException(nameof(OwnSolidWorks))));
 
     /// <summary>
-    /// Closes the instance: if only <paramref name="isOwn"/> documents are open, closes them without
-    /// saving and exits SolidWorks; otherwise leaves it running and says so. Waits a minute for it
-    /// to exit, then ends the process only if it still shows nothing but Smoke's own documents.
+    /// Closes the instance: if only <paramref name="isOwn"/> documents are open, closes them without saving and then ends
+    /// the idle process; otherwise leaves it running and says so. Never <c>ExitApp</c> (DESIGN.md §7.3, process cleanup): a
+    /// SolidWorks that exits saves its toolbar layout into the user's profile, and one killed while it saves leaves the
+    /// layout inconsistent (the toolbar message at every later start), so a disposable SolidWorks is ended by killing it
+    /// while idle, before it starts to save anything.
     /// </summary>
     public async Task StopAsync(Func<string, bool> isOwn, Action<string> say)
     {
@@ -195,7 +195,6 @@ internal sealed class OwnSolidWorks : IDisposable
                 return others;
             foreach (var d in titles)
                 app.QuitDoc(d.Title);
-            app.ExitApp();
             return others;
         }).ConfigureAwait(false);
 
@@ -206,18 +205,9 @@ internal sealed class OwnSolidWorks : IDisposable
         }
 
         await Sta.RunAsync(ReleaseApp).ConfigureAwait(false);
-        using var wait = new CancellationTokenSource(TimeSpan.FromMinutes(1));
-        try
-        {
-            await _process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
-            say($"SolidWorks PID {Pid} exited");
-        }
-        catch (OperationCanceledException)
-        {
-            say($"SolidWorks PID {Pid} did not exit within a minute after ExitApp with only Smoke's documents open; ending it.");
-            _process.Kill(entireProcessTree: false);
-            await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        }
+        _process.Kill(entireProcessTree: false);
+        await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp)");
     }
 
     /// <summary>The open documents' paths and titles (every wrapper released).</summary>

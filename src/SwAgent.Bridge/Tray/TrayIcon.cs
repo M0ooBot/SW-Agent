@@ -1,16 +1,19 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows.Threading;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Updates;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Tray;
 
 /// <summary>
 /// The WinForms tray icon lives on the WPF dispatcher and shows the user slot, worker controls,
-/// knowledge and agent setup. Desktop warnings are retained as Windows notifications. Each Review
+/// knowledge, agent setup and the user's safety mode (SPEC/11 §5.1: a badge in Ask and Auto, the mode in the tooltip, a
+/// Safety mode submenu, and a notification when the bridge starts in Ask or Auto). Desktop warnings are retained as Windows notifications. Each Review
 /// action is bound to the pending package that caused it. The live hold-off window and tray menu
 /// expose Release input, Stop now and Force stop for the current job.
 /// </summary>
@@ -23,7 +26,10 @@ internal sealed partial class TrayIcon : IDisposable
     private readonly Action _quit;
     private readonly IBridgeLog _log;
     private readonly NotifyIcon _icon;
-    private readonly Icon _image;
+    private Icon _image;
+    private SafetyMode _shownMode;
+    private readonly ToolStripMenuItem _safetyMode;
+    private AutoModeWindow? _autoModeWindow;
     private readonly string _title;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _stopNow;
@@ -94,6 +100,11 @@ internal sealed partial class TrayIcon : IDisposable
         _instances.DropDownItems.Add(new ToolStripMenuItem("Automatic")); // filled when it opens
         _instances.DropDownOpening += (_, _) => FillInstances();
         _restart = new ToolStripMenuItem("Restart worker", null, (_, _) => RestartWorker()) { Visible = false };
+        // SPEC/11 §5.1 item 5: one radio item per mode, each with its one-line description.
+        _safetyMode = new ToolStripMenuItem("Safety mode");
+        foreach (var mode in SafetyModeText.All)
+            _safetyMode.DropDownItems.Add(new ToolStripMenuItem(SafetyModeItemText(mode), null, (_, _) => ChooseSafetyMode(mode)) { Tag = mode });
+        _safetyMode.DropDownOpening += (_, _) => FillAllowances();
         _knowledgeStatus = new ToolStripMenuItem("Knowledge…") { Enabled = false };
         _knowledgeReview = new ToolStripMenuItem("Review knowledge update…", null, (_, _) => _host.Knowledge.RequestReview()) { Visible = false };
         _knowledgeCheck = new ToolStripMenuItem("Check for knowledge updates", null, (_, _) => CheckKnowledge());
@@ -116,6 +127,8 @@ internal sealed partial class TrayIcon : IDisposable
         menu.Items.Add(_retry);
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_safetyMode);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_knowledgeStatus);
         menu.Items.Add(_knowledgeReview);
@@ -143,7 +156,8 @@ internal sealed partial class TrayIcon : IDisposable
         menu.Items.Add(_quitItem);
         // Test instances keep their name in the icon text (SPEC/02 §14), the status line after it.
         _title = instance is null ? "SW-Agent" : "SW-Agent (" + instance + ")";
-        _image = TrayIconImage.Load(SystemInformation.SmallIconSize);
+        _shownMode = _host.SafetyMode.Current;
+        _image = TrayIconImage.Load(SystemInformation.SmallIconSize, _shownMode);
         _dispatcher = Dispatcher.CurrentDispatcher;
         _notifications = new DesktopNotifications(instance, _title, _log, _dispatcher);
         _icon = new NotifyIcon
@@ -173,6 +187,7 @@ internal sealed partial class TrayIcon : IDisposable
         _host.QuitRequested += OnQuitRequested;
         _host.Knowledge.Changed += OnKnowledgeChanged;
         _host.Knowledge.Notice += OnKnowledgeNotice;
+        _host.SafetyMode.Changed += OnSafetyModeChanged;
         if (updater is not null)
         {
             updater.Changed += OnAppUpdateChanged;
@@ -181,6 +196,8 @@ internal sealed partial class TrayIcon : IDisposable
         }
         Refresh();
         RefreshKnowledge();
+        RefreshSafetyMode();
+        AnnounceSafetyModeAtStart();
         if (_host.QuitReportAtStart is { } quitReport)
             Notify(QuitBalloon(quitReport), ToolTipIcon.Warning);
         else if (_host.BridgeElevated)
@@ -200,7 +217,7 @@ internal sealed partial class TrayIcon : IDisposable
             _ = _agentSetup.Activate();
             return;
         }
-        var setup = new AgentSetupWindow(_instance, firstRun, remove);
+        var setup = new AgentSetupWindow(_instance, firstRun, remove, _host.SafetyMode.Current, ChooseSafetyMode);
         _agentSetup = setup;
         setup.Closed += (_, _) => _agentSetup = null;
         setup.Show();
@@ -250,6 +267,8 @@ internal sealed partial class TrayIcon : IDisposable
         _host.QuitRequested -= OnQuitRequested;
         _host.Knowledge.Changed -= OnKnowledgeChanged;
         _host.Knowledge.Notice -= OnKnowledgeNotice;
+        _host.SafetyMode.Changed -= OnSafetyModeChanged;
+        _autoModeWindow?.Close();
         _extensionsWindow?.Close();
         _waitingNotice.Stop();
         _recheck?.Stop();
@@ -274,6 +293,133 @@ internal sealed partial class TrayIcon : IDisposable
     }
 
     private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
+
+    private void OnSafetyModeChanged(SafetyModeChange change) => _dispatcher.BeginInvoke(RefreshSafetyMode);
+
+    // The submenu's check and title, the badge and the tooltip follow the mode the bridge holds.
+    private void RefreshSafetyMode()
+    {
+        var mode = _host.SafetyMode.Current;
+        _safetyMode.Text = "Safety mode: " + SafetyModeText.Name(mode);
+        foreach (var item in _safetyMode.DropDownItems.OfType<ToolStripMenuItem>())
+            item.Checked = item.Tag is SafetyMode choice && choice == mode;
+        if (mode != _shownMode)
+        {
+            var previous = _image;
+            _image = TrayIconImage.Load(SystemInformation.SmallIconSize, mode);
+            _icon.Icon = _image;
+            previous.Dispose();
+            _shownMode = mode;
+        }
+        _agentSetup?.ShowSafetyMode(mode);
+        Refresh();
+    }
+
+    /// <summary>
+    /// The user chose a safety mode in the tray menu, the setup window or a notification. Auto shows its window the first
+    /// time; a change that cannot be saved is reported and the mode stays as it was.
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    /// <returns>Whether that mode is now set.</returns>
+    internal bool ChooseSafetyMode(SafetyMode mode)
+    {
+        var current = _host.SafetyMode.Stored;
+        if (mode == current.Mode)
+            return true;
+        var confirmed = false;
+        if (mode == SafetyMode.Auto && !current.AutoConfirmed)
+        {
+            if (_autoModeWindow is { } open)
+            {
+                open.Activate();
+                return false;
+            }
+            var window = new AutoModeWindow();
+            if (_agentSetup is { IsVisible: true } setup)
+                window.Owner = setup;
+            _autoModeWindow = window;
+            try { window.ShowDialog(); }
+            finally { _autoModeWindow = null; }
+            if (!window.Confirmed)
+                return false;
+            confirmed = true;
+        }
+        if (_host.SetSafetyMode(mode, confirmed) is { } refused)
+        {
+            Notify(Fit($"The safety mode is still {SafetyModeText.Name(_host.SafetyMode.Current)}: {refused}", 250), ToolTipIcon.Warning);
+            RefreshSafetyMode();
+            return false;
+        }
+        RefreshSafetyMode();
+        return true;
+    }
+
+    // SPEC/11 §8.3: after the modes, the session allowances in force, each a Revoke item.
+    internal void FillAllowances()
+    {
+        var items = _safetyMode.DropDownItems;
+        while (items.Count > SafetyModeText.All.Count)
+        {
+            var old = items[^1];
+            items.Remove(old);
+            old.Dispose();
+        }
+        var allowances = _host.Allowances.Current();
+        if (allowances.Count == 0)
+            return;
+        items.Add(new ToolStripSeparator());
+        items.Add(new ToolStripMenuItem("Session allowances (click to revoke)") { Enabled = false });
+        foreach (var allowance in allowances)
+        {
+            var id = allowance.Id;
+            items.Add(new ToolStripMenuItem(AllowanceItemText(allowance), null, (_, _) => _host.Allowances.Revoke(id))
+            {
+                ToolTipText = $"Allowed for {allowance.Client} by the review of {allowance.GrantedFor}: " + string.Join(", ", allowance.RuleIds),
+            });
+        }
+    }
+
+    /// <summary>A session allowance's Revoke item: the agent, the rules and when it ends on its own.</summary>
+    /// <param name="allowance">The allowance.</param>
+    /// <returns>The item's text.</returns>
+    internal static string AllowanceItemText(SessionAllowance allowance) =>
+        Fit($"Revoke · {allowance.Client} ({Mcp.AgentSession.SessionRef(allowance.SessionId)}) · {string.Join(", ", allowance.RuleIds)} · until {allowance.ExpiresAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}", 140);
+
+    // The start-up notice: clicking its body does nothing but dismiss it; only its button changes the mode.
+    private void AnnounceSafetyMode(SafetyMode mode, bool changedOutsideTray) => _notifications.ShowActions(
+        $"SW-Agent is in {SafetyModeText.Name(mode)} mode",
+        (changedOutsideTray ? "The mode was changed outside the tray. " : "") + SafetyModePolicy.NoticeBody(mode),
+        static () => Task.FromResult(true),
+        new DesktopNoticeAction("Switch to Guarded", () => Task.FromResult(ChooseSafetyMode(SafetyMode.Guarded))));
+
+    // SPEC/11 §5.1 item 3: what the bridge found at start, said once.
+    private void AnnounceSafetyModeAtStart()
+    {
+        switch (_host.SafetyMode.StartNotice)
+        {
+            case SafetyModeStartNotice.SettingsUnreadable:
+                Notify(Fit(SettingsUnreadableNotice, 250), ToolTipIcon.Warning);
+                break;
+            case SafetyModeStartNotice.AutoNotConfirmed:
+                Notify(Fit(AutoNotConfirmedNotice, 250), ToolTipIcon.Warning);
+                break;
+        }
+        if (_shownMode != SafetyMode.Guarded)
+            AnnounceSafetyMode(_shownMode, _host.SafetyMode.StartNotice == SafetyModeStartNotice.ChangedOutsideTray);
+    }
+
+    internal const string SettingsUnreadableNotice =
+        "SW-Agent cannot read settings.json, so the safety mode is Guarded. Repair or remove the file (Open data folder).";
+
+    internal const string AutoNotConfirmedNotice =
+        "settings.json asks for Auto mode, which was not turned on in the SW-Agent tray, so SW-Agent started in Guarded. Choose Auto in the tray menu to turn it on.";
+
+    /// <summary>A safety mode's tray menu item: its name and its one-line description.</summary>
+    internal static string SafetyModeItemText(SafetyMode mode) => SafetyModeText.Name(mode) + " · " + SafetyModeText.Description(mode);
+
+    /// <summary>The icon's tooltip: the title, the safety mode and the status line, within the notification area's 127 characters.</summary>
+    internal static string TooltipText(string title, SafetyMode mode, string line) =>
+        Fit($"{title} · {SafetyModeText.Name(mode)} mode: {line}", 127);
 
     private void OnAppUpdateChanged() => _dispatcher.BeginInvoke(RefreshAppUpdates);
 
@@ -475,9 +621,18 @@ internal sealed partial class TrayIcon : IDisposable
 
         var confirmation = new ForceStopConfirmation(_title);
         _forceConfirmation = confirmation;
+#if DEBUG
+        _forceConfirmationJob = (jobId, generation);
+#endif
         bool approved;
         try { approved = confirmation.ShowDialog() == true; }
-        finally { _forceConfirmation = null; }
+        finally
+        {
+            _forceConfirmation = null;
+#if DEBUG
+            _forceConfirmationJob = null;
+#endif
+        }
         if (!approved)
             return null;
         if (!CanForceStop(_host.Supervisor.Snapshot(), _host.Quitting, jobId, generation))
@@ -529,7 +684,7 @@ internal sealed partial class TrayIcon : IDisposable
         ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
         _status.Text = Fit(_title == "SW-Agent" ? line : _title + ": " + line, 120);
-        _icon.Text = Fit(_title + ": " + line, 127);
+        _icon.Text = TooltipText(_title, _host.SafetyMode.Current, line);
         var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;
         _stopNow.Enabled = _jobMenu.Displayed is not null && StopNowEnabled(snapshot, quitting);
@@ -553,8 +708,8 @@ internal sealed partial class TrayIcon : IDisposable
         if (job == _notificationJob)
         {
             if (snapshot.HoldOffDeadline is { } currentDeadline)
-                _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining);
-            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop);
+                _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
+            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
             return;
         }
         _notificationJob = job;
@@ -567,8 +722,8 @@ internal sealed partial class TrayIcon : IDisposable
             () => RequestStopAsync(active.JobId, active.Generation),
             () => ConfirmForceStopAsync(active.JobId, active.Generation));
         _releaseNotification = notification;
-        notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining);
-        notification.UpdateStopping(pending, snapshot.CanForceStop);
+        notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
+        notification.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
         notification.Closed += (_, _) =>
         {
             if (ReferenceEquals(_releaseNotification, notification))
@@ -679,7 +834,9 @@ internal sealed partial class TrayIcon : IDisposable
         if (snapshot.Notice is { } notice)
             return notice;
         if (snapshot.ModalDialog is { } dialog)
-            return $"SolidWorks dialog waiting: “{dialog.Title}”";
+            return snapshot.Answer.Connection == Slots.SlotConnection.WaitingOnDialog
+                ? $"SolidWorks is waiting for an answer to “{dialog.Title}” before it can finish starting"
+                : $"SolidWorks dialog waiting: “{dialog.Title}”";
         if (snapshot.State != BridgeState.Ready || snapshot.PinWaitingFor is not null)
             return Capitalised(snapshot.What);
         if (snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached)

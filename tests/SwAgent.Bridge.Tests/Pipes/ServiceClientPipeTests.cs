@@ -11,6 +11,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Study;
 using SwAgent.Tests.Shared;
 using SwAgent.Win32.Files;
@@ -145,10 +146,12 @@ public sealed class ServiceClientPipeTests
     }
 
     [Theory]
+    [InlineData("32.5.0")]
+    [InlineData("33.3.0")]
     [InlineData("34.0.0")]
     [InlineData("34.1.2")]
     [InlineData("34.1.1")]
-    public async Task Capture_refuses_other_revisions_and_unqualified_native_shapes_before_approval(string revision)
+    public async Task Capture_refuses_other_majors_and_unqualified_native_shapes_before_approval(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -169,7 +172,8 @@ public sealed class ServiceClientPipeTests
         Assert.False(presenter.Shown.Task.IsCompleted);
         Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
             line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
-        if (revision != "34.1.1")
+        // The 2026 SP1.1 evidence covers every 2026 service pack; other majors are refused at admission.
+        if (StepRevisionQualification.Major(revision) != 34)
         {
             Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
             Assert.Contains("not yet verified", outcome.GetProperty("error").GetProperty("message").GetString());
@@ -514,7 +518,7 @@ public sealed class ServiceClientPipeTests
                 approval = approval with { PlanHash = approval.ComputePlanHash() };
                 var changes = new ChangeHistory(data.ChangesDir, TimeProvider.System);
                 Assert.True(changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), submission.Operation,
-                    "Interrupted capture", submission.Input, out _, reservedId: changeId));
+                    "Interrupted capture", submission.Input, out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: changeId));
                 changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
                 changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
                 changes.Advance(changeId, ChangeStage.Confirming, ChangeStage.Backup);
@@ -830,7 +834,7 @@ public sealed class ServiceClientPipeTests
             new ServiceJobAttribution(interrupted.ClientId, interrupted.InitiatingSessionId, interrupted.StudyId, id.Value), id);
         var instance = new ChangeInstance(interrupted.Instance.Pid, interrupted.Instance.Start);
         Assert.True(history.TryAdmit(owner, instance, ServiceProtocol.RebuildStudyVariant, "Interrupted variant", request.Input,
-            out _, reservedId: interrupted.ChangeId));
+            out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: interrupted.ChangeId));
         history.Advance(interrupted.ChangeId, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(interrupted.ChangeId, ChangeStage.Preflight, ChangeStage.Backup, interrupted.ToPayload());
         history.Advance(interrupted.ChangeId, ChangeStage.Backup, ChangeStage.Acting);
@@ -878,7 +882,7 @@ public sealed class ServiceClientPipeTests
 
         var history = new ChangeHistory(data.ChangesDir, TimeProvider.System);
         Assert.True(history.TryAdmit(captureOwner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.CaptureStudy,
-            "Verified capture", origin, out _, reservedId: captureChangeId));
+            "Verified capture", origin, out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: captureChangeId));
         history.Advance(captureChangeId, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(captureChangeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
         history.Advance(captureChangeId, ChangeStage.Confirming, ChangeStage.Backup);
@@ -1087,6 +1091,7 @@ public sealed class ServiceClientPipeTests
     [Theory]
     [InlineData(false, "34.1.1")]
     [InlineData(true, "34.1.1")]
+    [InlineData(true, "34.0.0")] // The 2026 SP1.1 service evidence covers every 2026 service pack.
     public async Task An_open_part_export_uses_one_durable_guarded_change_across_reconnects(bool approve, string revision)
     {
         using var temp = new TempFolder();
@@ -1110,6 +1115,8 @@ public sealed class ServiceClientPipeTests
         await using (var bridge = await BridgeUnderTest.StartAsync(setup))
         {
             await WaitForWriteWorker(bridge);
+            // The tray in Auto: a service client still runs Guarded (SPEC/11 §5.2 item 6).
+            Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto, confirmAuto: true));
             await using (var initiator = await bridge.ConnectAsync(submit.InitiatingSessionId))
             await using (var service = await ConnectAsync(bridge, registration))
             {
@@ -1154,6 +1161,8 @@ public sealed class ServiceClientPipeTests
                 Assert.Equal("cancelled", outcome.GetProperty("error").GetProperty("code").GetString());
             var history = bridge.Host.Changes.Find(change)!;
             Assert.Equal(job, history.Owner.ServiceJobId);
+            Assert.Equal("guarded", history.Policy!.Mode);
+            Assert.Equal("guarded", history.Request.GetProperty("safetyMode").GetString());
             var bound = WriteActRequest.Parse(history.Approval!.Value);
             Assert.Equal(new ServiceOpenStepProvenance(job, revision), bound.Plan.ServiceOpenStep);
             Assert.Equal(approval.PlanSha256, bound.PlanHash);
@@ -1209,10 +1218,10 @@ public sealed class ServiceClientPipeTests
             TimeSpan.FromSeconds(10), "the write-capable fake worker");
 
     [Theory]
-    [InlineData("34.0.0")]
-    [InlineData("34.1.0")]
-    [InlineData("34.1.2")]
-    public async Task A_service_export_does_not_qualify_an_ordinary_bridge_on_an_unapproved_revision(string revision)
+    [InlineData("32.5.0")]
+    [InlineData("33.3.0")]
+    [InlineData("35.0.0")]
+    public async Task A_service_export_is_refused_on_a_major_without_service_evidence(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -1360,7 +1369,19 @@ public sealed class ServiceClientPipeTests
         Assert.DoesNotContain(restart.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
         foreach (var path in Directory.EnumerateFiles(folder.Path, "*.json*", SearchOption.AllDirectories))
         {
-            var contents = File.ReadAllText(path);
+            // The running bridge still writes its status atomically: a temporary file can be open for writing, or renamed away,
+            // between the listing and the read (a sharing violation failed this test once). Sharing Delete keeps the read from
+            // blocking the bridge's rename.
+            string contents;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                contents = reader.ReadToEnd();
+            }
+            catch (FileNotFoundException) { continue; }
+            // AtomicFile writes its temporary file without sharing; the final file it is renamed to carries the same bytes.
+            catch (IOException) when (path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) { continue; }
             Assert.DoesNotContain(query.Grant!, contents, StringComparison.Ordinal);
             Assert.DoesNotContain(fresh, contents, StringComparison.Ordinal);
         }

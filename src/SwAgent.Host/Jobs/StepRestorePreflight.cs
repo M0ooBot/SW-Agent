@@ -13,7 +13,7 @@ internal static class StepRestorePreflight
     {
         if (target.ServiceRestorePriorChangeId is not null)
             throw new IOException("An interrupted linked restore can be recovered only through its own recorded change.");
-        StepRestoreAct.RequireServiceRevision(instance, target.ServiceOpenStep);
+        StepRestoreAct.RequireRevision(instance, target.ServiceOpenStep);
         ClosedStepAct.RecheckOwnership(target.Instance, [], target.OutputFolder, instance, data, verifyClosedDependencies: true, cancel);
         var previousPath = Path.Combine(data.BackupsDir, target.ChangeId);
         using var output = OutputDirectory.Pin(target.OutputFolder, ClosedStepAct.Identity(target.OutputIdentity));

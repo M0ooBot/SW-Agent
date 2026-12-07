@@ -20,6 +20,8 @@ param(
     [ValidateSet('assembly', 'drawing', 'part')][string]$DocumentKind,
     [string]$PriorChangeId,
     [string]$PriorProof,
+    [string]$AdditionalArtifactRefs,
+    [switch]$CleanupBatch,
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15,
     [switch]$AsJson,
     [switch]$AllowUnavailableInputDesktop,
@@ -33,9 +35,32 @@ $createdDocument = $PSBoundParameters.ContainsKey('DocumentKind')
 if ($InspectWrite -and (!$AsJson -or $createdDocument -or $ExpectedBridgeProcessId -le 0 -or !$ExpectedBridgeExecutable)) {
     throw 'Inspection requires JSON, a file destination and the expected bridge process and executable.'
 }
-$ownedArtifact = $DocumentKind -ceq 'part' -or
-    ($DocumentKind -ceq 'assembly' -and $PriorProof -clike 'artifact:*')
-if ($ownedArtifact) {
+$group = @()
+if ($CleanupBatch) {
+    # SPEC/11 section 6.6: a waived cleanup of owned untitled parts from several changes, named by every artifact in close order.
+    $group = @($PriorProof)
+    if ($AdditionalArtifactRefs) { $group += @($AdditionalArtifactRefs -csplit ',') }
+    if ($DocumentKind -cne 'part' -or $Action -cne 'Close' -or $PriorChangeId -or $group.Count -gt 32 -or
+        $Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
+        @($group | Select-Object -Unique).Count -ne $group.Count -or
+        @($group | Where-Object { $_ -cnotmatch '^artifact:[0-9a-f]{32}$' }).Count -ne 0) {
+        throw 'Supply the first part title and 1 to 32 distinct artifact references in close order, without a prior change.'
+    }
+} elseif ($AdditionalArtifactRefs) {
+    if ($DocumentKind -cne 'part' -or $Action -cne 'Close') {
+        throw 'Additional artifact references require an exact owned part close.'
+    }
+    $group = @($PriorProof) + @($AdditionalArtifactRefs -csplit ',')
+    if ($group.Count -ne 4 -or @($group | Select-Object -Unique).Count -ne 4 -or
+        @($group | Where-Object { $_ -cnotmatch '^artifact:[0-9a-f]{32}$' }).Count -ne 0) {
+        throw 'Supply exactly four distinct artifact references in disposable cleanup order.'
+    }
+}
+$ownedArtifact = !$CleanupBatch -and ($DocumentKind -ceq 'part' -or
+    ($DocumentKind -ceq 'assembly' -and $PriorProof -clike 'artifact:*'))
+if ($CleanupBatch) {
+    # Checked above.
+} elseif ($ownedArtifact) {
     if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
         $PriorChangeId -cnotmatch '^c_[A-Z0-9]{26}$' -or
         $PriorProof -cnotmatch '^artifact:[0-9a-f]{32}$' -or $Action -cne 'Close') {
@@ -211,20 +236,61 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         }
 
         $documentProof = ''
-        if ($ownedArtifact) {
+        if ($CleanupBatch) {
+            $plan = $record.approval.plan
+            $items = @($plan.artifact) + @($plan.additionalArtifacts | Where-Object { $_ })
+            if ($record.tool -cne 'sw_cleanup_change' -or $plan.request.priorChangeId -or $plan.retainedArtifacts -or !$plan.dispositions -or
+                $plan.artifact.document.title -cne $Destination -or
+                (@($items | ForEach-Object { $_.artifactRef }) -join ',') -cne ($group -join ',') -or
+                (@($plan.request.artifactRefs) -join ',') -cne ($group -join ',') -or
+                @($items | Where-Object { $_.document.type -ne 1 -or $_.document.path }).Count -ne 0) {
+                throw 'The waived cleanup plan does not match the requested disposable parts.'
+            }
+            foreach ($item in $items) {
+                $origin = Read-BridgeJson (Join-Path $data "changes\$($item.changeId).json")
+                $made = @($origin.report.artifacts | Where-Object { $_.artifactRef -ceq $item.artifactRef }) +
+                    @($origin.report.findings | Where-Object { $_.kind -ceq 'artifactRetained' -and $_.path -ceq $item.artifactRef })
+                if ($origin.id -cne $item.changeId -or $origin.stages[-1].stage -cne 'done' -or !$made.Count) {
+                    throw "Artifact $($item.artifactRef) is not one its change made."
+                }
+            }
+            $documentProof = " part batch $($group -join ',')"
+        } elseif ($ownedArtifact) {
             $expectedType = if ($DocumentKind -ceq 'assembly') { 2 } else { 1 }
             $plan = $record.approval.plan
             $prior = Read-BridgeJson (Join-Path $data "changes\$PriorChangeId.json")
             $owned = @($prior.report.artifacts | Where-Object { $_.artifactRef -ceq $PriorProof }) +
                 @($prior.report.findings | Where-Object { $_.kind -ceq 'artifactRetained' -and $_.path -ceq $PriorProof })
             if ($record.tool -cne 'sw_cleanup_change' -or $plan.artifact.document.title -cne $Destination -or
-                $plan.artifact.document.type -ne $expectedType -or $plan.additionalArtifacts -or
+                $plan.artifact.document.type -ne $expectedType -or (!$group.Count -and $plan.additionalArtifacts) -or
                 $plan.artifact.document.path -or $plan.request.priorChangeId -cne $PriorChangeId -or
                 $plan.artifact.changeId -cne $PriorChangeId -or $plan.artifact.artifactRef -cne $PriorProof -or
                 $prior.id -cne $PriorChangeId -or $prior.stages[-1].stage -cne 'done' -or !$owned.Count) {
                 throw 'The owned disposable document does not match the pending cleanup review.'
             }
-            $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
+            if ($group.Count) {
+                $items = @($plan.artifact) + @($plan.additionalArtifacts)
+                $members = @($items | ForEach-Object { $_.artifactRef })
+                $requested = @($plan.request.artifactRefs)
+                if ($plan.route -cne 'owned-untitled-document-close' -or $plan.retainedArtifacts -or
+                    ($members -join ',') -cne ($group -join ',') -or
+                    ($requested -join ',') -cne ($group -join ',') -or
+                    @($prior.report.artifacts).Count -ne 4 -or
+                    @($items | Where-Object { $_.changeId -cne $PriorChangeId -or $_.document.type -ne 1 -or
+                        $_.document.path -or $_.document.visible -ne $true }).Count -ne 0) {
+                    throw 'The exact four-member close plan did not match the disposable originating artifact group.'
+                }
+                foreach ($item in $items) {
+                    $source = @($prior.report.artifacts | Where-Object { $_.artifactRef -ceq $item.artifactRef })
+                    if ($source.Count -ne 1 -or ($source[0] | ConvertTo-Json -Compress -Depth 8) -cne
+                        ($item | ConvertTo-Json -Compress -Depth 8)) {
+                        throw 'A multi-part close member no longer matches its exact originating document proof.'
+                    }
+                }
+                $documentProof = " $DocumentKind $PriorChangeId $($group -join ',')"
+            } else {
+                $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
+            }
         } elseif ($createdDocument) {
             $plan = $record.approval.createdPartPlan
             $prior = Read-BridgeJson (Join-Path $data "changes\$PriorChangeId.json")

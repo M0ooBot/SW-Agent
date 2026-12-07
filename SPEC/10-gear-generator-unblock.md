@@ -150,7 +150,11 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 - #5 (legacy closed-part STEP on 32.5.0), #6 (guided-loft authoring), #2 (concurrent-client docs).
 - #7, #8 (field report: virtual and lightweight components, write scope, hook noise), #12 (health in `sw_status`,
   raw-COM guard), and style or 3D splines in user parts: see *After this spec*.
-- Any change to how a gear is built. Gear Generator's worker library stays as at `8a2558d`.
+- Any change to how a gear is built. The Session A driver and gear planning and geometry remain pinned to
+  `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. The development worker is pinned separately to
+  `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` for its assembly-local gear-mate equations. The Python
+  receipt verifier is pinned to `a2d9951a90a7574755722cc4f6c54a961f13a59e`. Only
+  `jobs/assembly_service.py` and `jobs/locators.py` differ from the original runtime source.
 
 ## U1. One integrated line on `main`
 
@@ -205,7 +209,7 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 ### Reproduce first
 
 On 32.5.0, through the installed path on the integrated build, run Gear Generator's Session A driver
-(`probe/csharp/m2_session_a.py`, pinned at the commit Gear Generator names when U2 starts). See #22's receipt. Then
+(`probe/csharp/m2_session_a.py`, pinned at `8a2558daf2c869eec87fa159926f3ada30a1d8c8`). See #22's receipt. Then
 build the SW-Agent fixtures below and see them fail the same way before changing code. Separately, run a live assembly
 edit over two saved gear parts and see it refuse with the same message.
 
@@ -236,7 +240,7 @@ One rule for every comparison of a part that may hold equation-driven splines:
    records each member's content SHA-256 and body count in the plan evidence, which the plan hash binds. It writes the
    full content to the change's private directory under the data root, keyed by change ID (the worker does not know the
    plan hash). This is a new preflight side effect: name it in DESIGN, and delete the file when the change is declined,
-   expires or ends. A set's preflight gets its own deadline under U3b.2's rule; its first measurement runs under U3a's
+   expires or ends. A set's preflight gets its own deadline under R3's per-stage rule (which replaces U3b.2's per-job sum); its first measurement runs under U3a's
    development-only measurement deadline.
 4. **The act's pre-pass**, before `Start()` and the snippet. For the set route, `Recheck()` compares everything except
    the per-member content evidence, so a changed member reaches the pre-pass and is named there, and owned-mode reads are
@@ -263,7 +267,7 @@ One rule for every comparison of a part that may hold equation-driven splines:
 6. **The receipt** keeps today's per-member dispositions (`not-saved`, `saved` + `unverified`, `saved` + `verified`).
    It adds `stoppedAt` (member, stage), `difference` (`CopyMismatchMessage` form), `rebasedCurves` per member, and
    per-stage milliseconds per member (content read, capture, validation, `SaveAs`, reopened-copy verification).
-7. **Time.** The set's preflight and act deadlines follow U3b.2's rule. The request's `timeoutMinutes` no longer sets
+7. **Time.** The set's preflight and act deadlines follow R3's per-stage hang guard. The request's `timeoutMinutes` no longer sets
    a set act's deadline.
 
 ### Contract: the live assembly edit
@@ -274,10 +278,10 @@ One rule for every comparison of a part that may hold equation-driven splines:
    accepts, except a part whose spline APIs fail, which then refuses by name.
 9. **Whose parts.** Exact applies to every protected component part, the user's included (user, 2026-12-01). The
    calls are read-only spline queries. Style and 3D splines keep refusing the edit, as today.
-10. **Stable under rebuild: measure and stop.** The edit allows unprotected child regeneration
-    (`AgentWriteAct.Assembly.cs:50`). Measure on both revisions that each protected gear's Exact content is unchanged
-    after a `ForceRebuild3` of the assembly and after a turn test's drive. If an equation curve's raw range moves (the
-    zero-origin effect of #21), stop and report: the `:398` comparison would falsely refuse `gear_mesh`.
+10. **Stable under rebuild.** The edit allows unprotected child regeneration (`AgentWriteAct.Assembly.cs:50`). The
+    measurement on both revisions found that a full-depth `ForceRebuild3(false)` moves a full-support equation curve's
+    raw range (the zero-origin effect of #21), so the `:398` comparison falsely refused an unchanged gear. R1 settles
+    this: such ranges compare as one canonical value.
 11. **Equation-curve capabilities** (`firstSaveSet.equationCurves`, `liveAssemblyEdit.equationCurves`, U4.3) are
     advertised in `writeCapabilities` as part of U2. U4 adds their evidence rows.
 
@@ -297,12 +301,12 @@ Installed MCP path, on 32.5.0 and 34.0.0.
 | `set_partial_reported` | A test hook changes the third member after two are published. Two `saved` + `verified`, one `not-saved`; `stoppedAt` names the stage. |
 | `set_worker_killed` | The worker is killed mid-set. The reconciled receipt reports partial, names every file's disposition, and says that the unsaved members' ownership is lost (neither the set route nor cleanup will take them). |
 | `set_release_input` | Release input between members: earlier members `saved` + `verified`, the rest `not-saved`; the receipt names how the hold ended; approved cleanup then closes the unsaved members. |
-| `edit_rebuild_stable` | U2.10's measurement on both revisions: each gear's Exact content is equal before and after the assembly rebuild and the turn test's drive. |
-| `set_refused_members_cleanable` | After `set_refuse_act` and `set_partial_reported`, approved cleanup closes every unsaved member. |
-| `set_bevel_pair` | A 20- and a 35-tooth bevel gear in one set: saved and verified. Per-stage times are recorded against the preflight and act deadlines. |
+| `edit_rebuild_stable` | Per R1, on both revisions: each gear's canonical Exact content is equal before and after the assembly's full-depth and top-only rebuilds and the turn test's drive. |
+| `set_refused_members_cleanable` | After both `set_refuse_act` and `set_partial_reported`, approved cleanup closes any untouched unsaved members. The edited gear remains open and unsaved. |
+| `set_bevel_pair` | A 20- and a 35-tooth bevel gear in one set: saved and verified. Per-stage times are recorded against their R3 stage allowances; three consecutive runs on 32.5.0 (R3). |
 | `set_assembly_only` | After the parts are saved, an assembly over them is saved in its own set (Session A step 8). |
 | `edit_with_spline_components` | An assembly of a layout and two saved gear parts. An `assembly.edit` adds a gear mate and runs the restoring scope (`expectNoNetChange`): passes. The same with a component holding a style spline: refused, naming the part and sketch. |
-| `gear_session_a` | Gear Generator's Session A driver, at its pinned commit, completes steps 4 to 8 on both revisions: three parts saved, assembly built, gears placed, gear mate with its turn test, assembly saved. |
+| `gear_session_a` | Gear Generator's pinned Session A driver and assembly worker complete steps 4 to 8 on both revisions: three parts saved, assembly built, gears placed, gear mate with its turn test, assembly saved. |
 
 Close #22 when this merges and `gear_session_a` has passed on both revisions.
 
@@ -330,7 +334,8 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
 2. **The deadline is a hang guard, not a cap on the user's input** (user, 2026-12-01). The user can end a hold at any
    time, so the hold lasts as long as the act and is not capped for the user's sake. One rule for every owned-document
    route: cleanup (its preflight included) and the save set (preflight and act).
-   - The deadline exists only to end a job that has stopped making progress (a hung native call). It is per job, from
+   - *Replaced by R3 (2026-12-04): the guard is per stage and restarts at each stage boundary. This bullet records the
+     first design, which was built.* The deadline exists only to end a job that has stopped making progress (a hung native call). It is per job, from
      the artifacts' own measured cost: each owned artifact records its creation-time capture cost; the preflight reports
      the sum for the job's members; the bridge sets the deadline to a stated multiple of that sum plus a fixed overhead,
      under a ceiling that serves only as the hang guard. U3a's fixtures calibrate the multiple and confirm it bounds the
@@ -346,7 +351,7 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
      save-set acts.
    - The cut of Contract 1 still lands. Shorter holds are better even when they are not capped.
 3. **Stop before the deadline** (user, 2026-12-01). Before each expensive stage (save-copy, reopen, content read, each
-   Boolean), cleanup compares the remaining budget with that stage's measured estimate. If the budget is short, it stops
+   Boolean), cleanup compares the current stage's remaining allowance (R3) with that stage's measured estimate. If the budget is short, it stops
    cooperatively: the part stays open and unchanged, the backup is complete and named or absent, and the summary says
    "not closed" with the stage. The worker survives, and so does the witness, so a repeated `sw_cleanup_change` can
    succeed. A hard kill (the native Boolean does not observe cancellation) loses the ownership proof of **every** owned
@@ -378,14 +383,14 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
 |---|---|
 | `cleanup_nine_kinds` | All nine fixtures, original and edited, close through ordinary approved cleanup on both revisions (36 closures), within the hang-guard deadline and with no cooperative stop. Other open documents keep their state. |
 | `cleanup_changed_stays` | A fixture changed after creation (tooth count) is refused, naming the differing evidence. |
-| `cleanup_budget_retry` | A test hook makes one stage's estimate exceed the remaining budget. The receipt says not closed and names the stage; the worker did not recycle; a second request without the hook closes the part. |
+| `cleanup_budget_retry` | A test hook makes one stage's estimate exceed its remaining stage allowance (R3). The receipt says not closed and names the stage; the worker did not recycle; a second request without the hook closes the part. |
 | `cleanup_preflight_bevel` | The cleanup preflight of the 35-tooth bevel and the 55-tooth crown passes on both revisions within its deadline. |
 | `cleanup_release_input` | During a bevel cleanup the test driver ends the hold with **Release input**. The receipt says not closed (input released) and names the stage; the witness is intact; a retry closes the part. The same with an edit after the release: the retry refuses, naming the change. |
 | `cleanup_stop_now` | **Stop now** during a cleanup: the job is cancelled cooperatively, the worker survives, the part stays open and owned, and a retry closes it. |
 | `cleanup_stop_timeout` | **Stop now** while a hook keeps a native call from returning: after the short wait the worker is killed, and the receipt lists every owned artifact whose proof was lost. |
 | `cleanup_force_stop` | **Force stop** during a cleanup, from the notification while stopping and from the tray menu: the confirmation names the cost, the worker is killed at once, and the receipt lists every owned artifact whose proof was lost. |
 | `set_stop_now` | **Stop now** between members of a save set: earlier members `saved` + `verified`, the rest `not-saved`, still owned, and cleanup then closes them. |
-| `cleanup_kill_reported` | With two owned parts open, a hook stalls a native call in one part's cleanup past the hard deadline. The receipt reconciled after the kill lists both parts as having lost their ownership proof and left open. |
+| `cleanup_kill_reported` | With two owned parts open, a hook stalls a native call in one part's cleanup past its stage allowance (R3). The receipt reconciled after the kill lists both parts as having lost their ownership proof and left open. |
 
 Close #21 when this merges and `cleanup_nine_kinds` has passed.
 
@@ -498,13 +503,209 @@ U2 and U3a both touch `CaptureCheckpoint`, `CompareCheckpointCopy` and `LiveStep
 lands first. Never more than one SolidWorks per revision at a time: four at once caused low-memory warnings in the X3
 runs.
 
-Stop and ask the user when: a check would have to be weakened to pass a gear; a release is ready to publish; U2.1's or
-U2.10's measurement shows an equation curve's range moving; the short Stop now wait proves too short for a stage that cannot observe cancellation.
+Stop and ask the user when: a check would have to be weakened to pass a gear; a release is ready to publish; an equation
+curve's range moves in a way R1's canonical value does not cover; the short Stop now wait proves too short for a stage that cannot observe cancellation.
+
+## Review follow-ups (2026-12-04)
+
+A review of the build at `main` `e9c96eb` and PR #42 `7f2c6ef` found the merged work (U1, U3a, U3b, U5.2) sound and
+U2 close but not done. The report is [docs/reviews/2026-12-04-spec10-build-review.md](../docs/reviews/2026-12-04-spec10-build-review.md).
+The user ruled R1–R3 on 2026-12-04. R1–R3 and F1–F11 are part of SPEC/10's acceptance: #22 closes and U5 builds its
+release candidate only after they pass. Line numbers are at `7f2c6ef`.
+
+### R1. One canonical value for a full-support curve range (replaces U2.10's "stop")
+
+**What was found.** After a full-depth `ForceRebuild3(false)` of a reopened assembly, the wheel's equation curves report
+their native range as `[k0, kN]` where they reported `[0, kN−k0]` before (on both revisions, to the bit, in four
+archived turn journals). Equation text, sketch end points, control-point hash and knot hash are unchanged, and the
+interval length is bit-equal. This is #21's zero-origin pattern: SolidWorks reports a part loaded from disk in
+zero-origin form, and a full regeneration restores the absolute support. The pinion does not move because its first knot
+is 0. Today the live assembly edit then refuses an unchanged gear at `AgentWriteAct.Assembly.cs:398-401` ("changed the
+protected document 'W.sldprt'"). It fails safe, but falsely.
+
+**Contract.** In every live-to-live Exact comparison (the save set's check points and the live assembly edit's
+protected-part reads), an equation-driven curve whose reported range spans its whole clamped knot support records that
+range as one canonical full-support value, whether SolidWorks reported `[0, kN−k0]` or `[k0, kN]`. Use the clamped-knot
+test that `LivePartStructure.FullSupportOrigin` already applies to reopened copies (`LivePartStructure.cs:489`). Share the
+code; do not write a second test. This changes how live reads are made:
+- **Every Exact read calls `FullSupportOrigin`.** That includes live-to-live reads (`ReadProtectedPart`, the save-set
+  content hash). It needs the curve's evaluated end points, which today come from `Trace(...)` only when evidence is
+  collected for the checkpoint copy (`:355-361`). Live reads therefore gain two `Evaluate2` calls per curve, at the
+  reported start and end.
+- **Both forms write the knot values `(k0, kN)`**, so they produce identical bits. Today only the zero-origin reading is
+  rebased, and an absolute reading stays raw through `Number()`'s 12-decimal rounding (`:667-669`), where two values one
+  ulp apart can round differently. Add this as a mode of `FullSupportOrigin`.
+- **The canonical value goes into the row itself.** Live and stored contents are compared as SHA-256 hashes and strings
+  (`AgentFirstSaveSet.cs:88`, `AgentWriteAct.Assembly.cs:399`), so substituting at comparison time would not work. Rows,
+  content hashes and plan evidence all carry the canonical row.
+- **Remove the "the live reading is never rewritten" invariant** (`:358`, `:564-566`). `rebasedCurves` still counts only
+  the reopened copy.
+- **Tilted sketch planes.** Keep the reported range raw in live Exact rows when the sketch's model-to-sketch
+  transform is nonidentity. This includes the bevel's heel and toe sections. For a reopened owned copy, retain
+  the existing zero-origin rule with its endpoint checks and the independent native length and 33-sample proof
+  (user ruling, 2026-12-04).
+- **Calibrate after R1.** The extra calls add read time, so R3's calibration is measured after R1 lands. Every other field is compared exactly as now: equation text, sketch end points,
+control points, knots. A range that does not span the full support is compared raw, so a real trim is still caught. When
+`k0 = 0` the two forms are the same value. This is exact equality on a canonical value, not a tolerance. Exact equality
+stays enforced everywhere else (user, 2026-12-04).
+
+**The refusal names the difference.** The live assembly edit's protected-part refusal names the part, sketch and field,
+using the existing `FirstContentDifference(..., includeSketchName: true)`.
+
+**Tests.** Keep `LivePartStructureTests.cs:223` as the trim-refuses case; its knots start at 0, so it still holds. Its
+fake curve must now support `Evaluate2`. Add unit cases:
+- zero-origin and absolute full-support ranges compare equal;
+- a trimmed range that differs still refuses;
+- a changed knot vector or equation text still refuses;
+- `k0 = 0` is unchanged.
+
+Before any native run, check which fields the four archived turn journals hold. If they hold whole content rows, replay
+them offline through the new comparison: the wheel compares equal, and a hand-edited copy with a moved trim does not. If
+they hold only range bits (the Debug recorder at `LivePartStructure.cs:603-651`), the offline replay checks
+canonicalisation on those bits, and the native rerun covers the rest.
+
+**Acceptance.** `edit_rebuild_stable` on 32.5.0 and 34.0.0: each gear's canonical Exact content is equal before and
+after the assembly's `ForceRebuild3(false)`, after its top-only rebuild, and after the turn test's drive. Then a live
+assembly edit that triggers a full-depth rebuild passes. `edit_with_spline_components` (F3) runs on this build.
+
+### R2. A refused set keeps the edited gear open (confirms decision 9)
+
+The decision recorded on 2026-12-04 stands. In plain terms: after a save set is refused because a member changed after
+SW-Agent made it, cleanup closes the members nobody touched. It does not discard the changed one, because that change
+may be the user's work; it leaves that part open and unsaved for the user. Add if it is missing: the cleanup receipt
+names each retained member, says what changed (sketch and field, as in R1), and says it is left open for the user to save
+or close. `set_refused_members_cleanable` checks that text.
+
+### R3. The hang guard runs per stage (replaces U3b.2's single per-job sum and its 600 s job ceiling)
+
+**What was found.** `OwnedDocumentBudget` (`WriteAdmission.OwnedBudget.cs:10-41`) prices a whole job as 16 × summed
+capture cost + 30 s, clamped to 600 s. It was calibrated on cleanup and is applied unchanged to save sets. On 32.5.0 the
+20/35 bevel set's formula gave 682–701 s, so the 600 s ceiling applied. One run was killed at 600.3 s, losing ownership of
+every owned part in the worker. The other finished at 569.7 s. A cleanup of several heavy 32.5.0 gears backs up every
+part before closing any (`AgentDocuments.Cleanup.cs:186` vs `:295`), so it hits the same ceiling on every retry. Decision 3 makes the
+deadline a hang guard only; a guard that kills work that is still progressing breaks that ruling.
+
+**Contract.**
+1. **Allowance per stage.** Each per-member stage (capture or backup, save, verify, close) gets its own allowance:
+   multiple × that member's measured capture cost + overhead, capped at a per-stage ceiling of 600 s. The bridge and the
+   worker use the same rule.
+2. **Job-wide stages** get their own allowance: multiple × the sum of member costs + overhead, capped at the per-stage
+   ceiling. These are the act's `Recheck()`, the workspace-integrity passes, the pre-pass, the snippet, writing the
+   manifest, and the acting and verifying boundaries. `JobDeadlines.ComputeMs` is the sum of every allowance, and must
+   stay positive (`Messages.cs:192`).
+3. **Unmeasured members.** A member with no measured cost gets the per-stage ceiling, in the bridge and the worker alike.
+   Today the worker counts it as 0 inside the preflight's scope sum (`src/SwAgent.Host/Jobs/AgentFirstSaveSet.cs:128-129`;
+   for cleanup, `AgentDocuments.Cleanup.cs:64-65`). Fix both. The development measurement mode (`measureOwnedDocuments`,
+   a flat 600 s at `OwnedBudget.cs:25-26`) also becomes per stage.
+4. **The deadline is a no-progress guard.** Once a stage's start row is written to the timing journal, the worker sends a
+   new `StageMessage(jobId, memberRef, stage, seq)`.
+   - The bridge works out the allowance from its own `_ownedCaptures` record; it never takes the allowance from the
+     worker.
+   - The bridge restarts the deadline the way `Job.HasStagedDeadline` already does for snippet routes (`Job.cs:327-339`,
+     `:490-508`).
+   - The bridge refuses any `(member, stage)` the plan does not list. That refusal bounds the job's total; a job has no
+     fixed total ceiling.
+   - `JobClockMessage` carries the stage deadline. `CleanupStageBudget` (`CleanupStageBudget.cs:19-48`) waits for the
+     refreshed clock before it checks, so a stage boundary never triggers a cooperative stop.
+   - The input hold and the tray countdown follow the bridge clock's stage deadline. Today the hold is sized as
+     `ComputeMs − elapsed` (`JobRunner.AgentWrites.cs:144-145`).
+5. **Separate multiples.** Calibrate the save-set multiple separately from cleanup, from per-stage save-set measurements
+   on both revisions, the bevel pair included. Choose it so the slowest measured stage uses at most half its allowance.
+   Keep cleanup's 16× unless its per-stage data says otherwise. Record both calibrations in
+   `docs/spikes/10-gear-cleanup-timing.md`. If any stage measures more than 300 s, stop and ask before raising the
+   ceiling: the half-allowance rule cannot hold under the 600 s cap.
+6. **Cooperative stop.** The cooperative budget stop (U3b.3) checks the current stage's allowance.
+7. **Interface.** `sw_status` and the receipts report the stage allowance in place of one job deadline.
+
+**Acceptance.**
+- `set_bevel_pair` on 32.5.0: three consecutive runs, each saved and verified, none stopped or killed, with per-stage
+  times recorded against their allowances. One run on 34.0.0.
+- `cleanup_many_heavy` on 32.5.0: one cleanup of four bevel and crown parts finishes. Its total time may exceed 600 s.
+- `stage_hang_killed`: a Debug hook stalls one stage. The worker is stopped at that stage's allowance, and the receipt
+  lists every artifact whose ownership proof was lost.
+
+### Fixes from the review
+
+- **F1. Advertise the live assembly flag.** The worker never advertises `liveAssemblyEdit.equationCurves`
+  (`src/SwAgent.Host/Program.cs:127` lists only `FirstSaveSetEquationCurves`). Add it. Add a test of the worker's real
+  capability list; today's tests use synthetic snapshots (`WriteAdmissionTests.cs:830-853`). Each flag turns true only
+  when its evidence row exists (U4.3).
+- **F2. Evidence rows (U4.2, U4.3).** In `StepRevisionQualification.Rows`:
+  - move the spline save-set receipts on 32.5.0 and 34.0.0 into `firstSaveSet.equationCurves`, which today has
+    `new(false, [], [])` while the receipts sit in the ordinary `FirstSaveSet` row;
+  - fill `liveAssemblyEdit.equationCurves` from `edit_with_spline_components` and `edit_rebuild_stable`;
+  - add the integrated 34.0.0 `CreatePart` change IDs;
+  - add `CreateAssembly`, `LiveAssemblyEdit` and `FirstSaveSet` 34.0.0 rows from U1's reruns
+    (`docs/spikes/10-extension-integration.md`).
+
+  With these rows in place, `sw_status` on 34.0.0 no longer reports `unverified-revision` for Session A's routes.
+- **F3. Native runs still owed.** On 32.5.0 and 34.0.0 unless one revision is named:
+  - `edit_with_spline_components`: the positive gear-mate edit on a build with the Exact reads. Every receipt so far
+    predates `44ba3fa`.
+  - `set_stop_now` on its own: Stop now ends the set within the wait, with no Force stop. Every run so far went on to
+    Force stop (`tools/e3-gear-spline-save-set.py:437`).
+  - `set_assembly_only`.
+  - `set_release_input` and `set_worker_killed` on 34.0.0.
+  - `cleanup_release_input`, `cleanup_stop_now`, `cleanup_stop_timeout` and `cleanup_force_stop` on 32.5.0.
+  - `set_symmetric_body` standalone, with the transform recorded.
+  - `gear_session_a`.
+- **F4. A kill during an owned preflight names what it lost.** Owned cleanup and save-set preflights are submitted as
+  plain jobs (`WriteAdmission.cs:1099-1101`). Reconciliation runs only after an act (`WriteAdmission.cs:2085`). Tray Stop now during preflight is an immediate kill (`WorkerSupervisor.cs:1405-1413`).
+  Give these preflights the owned-act stop mode: Stop now is cooperative, and any kill (Stop now timeout, Force stop,
+  stage allowance) reconciles from the preflight inventory and names every artifact.
+  Acceptance: `cleanup_preflight_stop` and `set_preflight_stop`.
+- **F5. Release input during checkpoint capture.** Release input or Esc Esc during checkpoint capture throws a plain error
+  (`AgentDocuments.Checkpoint.cs:121-125`, `AgentDocuments.AssemblyCheckpoint.cs:92`). The cleanup's handler does not catch it
+  (`AgentDocuments.Cleanup.cs:149-150`), so the receipt says `preflight_failed` with no stage. Return the same structured stop as
+  `RequireHold` elsewhere, with the stage and "input released". Acceptance: `cleanup_release_during_backup`.
+- **F6. Receipt wording.**
+  - A budget stop during an approved act reports the act's stage, not `preflight_failed`.
+  - Release input on a save set is not reported as `query_failed`.
+  - The live mismatch message (`AgentDocuments.Checkpoint.cs:287`) names the live document, not "the reopened native
+    checkpoint".
+  - Check that a transient SolidWorks busy error before the snippet (`AgentWriteAct.SaveSet.cs:665-675`) is not mapped
+    to `set_refused`.
+- **F7. Stop-control UI** (AGENTS.md's pixel standard). Recapture all screenshots in
+  `docs/assets/spec10-owned-stop/` at 96 and 144 DPI. Fix the following:
+  - render each DPI natively; the 144 DPI menu is an upscale today (`OwnedStopRenderTests.cs:138-152`);
+  - show the real tray menu, not a synthetic one;
+  - include window chrome;
+  - fix the orphaned "input." line;
+  - the **Stopping…** state says what it is waiting for and that SW-Agent will stop the worker by itself after the stop
+    wait;
+  - the hold countdown names the current stage and says what happens when it reaches zero.
+
+  Click the buttons through the approval driver, not from code.
+- **F8. Missing tests.** At unit or fake-worker level, cover:
+  - the `preferenceUnrestored` report (`AgentWriteAct.cs:481-486`);
+  - the batch-ownership refusals (`:496-499`);
+  - save-set private content deleted on decline, expiry and completion;
+  - the mapping to `set_refused`;
+  - `Recheck()` ignoring stamp and dirty changes for parts only;
+  - the accessor refusing a foreign owner;
+  - a pre-pass refusal leaving every destination untouched.
+- **F9. PR hygiene.**
+  - Close #29 and #34–#41 as superseded by #42.
+  - Split #42 into a product PR and an evidence PR.
+  - Each PR description lists failed, skipped and single-revision runs: the 32.5.0 bevel kill, #33's 34.0.0-only stop
+    cases, and the Debug edit fixture.
+  - Add a comment to closed #21 citing the 36/36 cleanup evidence.
+  - Merge this branch (`spec/10-review-followups`) into the U2 line before splitting.
+- **F10. Harness.**
+  - Move the seeded turn and rebuild study, the saved-pair fixture and its launcher, and the offline adjudication tooling
+    to an archive tag, as U1 did for `52d8981`.
+  - Keep the style-spline acceptance fixture, a slim population journal and the acceptance runners.
+  - Move Debug-only hooks out of production files into Debug-only partial files: the thread-static range recorders in
+    `LivePartStructure` and the magic-string hooks at `AgentWriteAct.cs:447`.
+- **F11. Docs.** `docs/DESIGN.md` records that live assembly edits read equation curves in user parts (decision 2), the
+  canonical full-support range (R1), and the per-stage hang guard (R3).
 
 ## After this spec
 
 Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 - user parts holding style or 3D splines, which refuse every live edit of their assembly;
+- live part edits of a part with equation-driven splines: the bevel's "Heel Section Sketch" refuses today
+  (`docs/spikes/10-owned-stop.md:27`), so Gear Generator cannot live-edit its own bevel;
 - #7 and the virtual- and lightweight-component parts of #8 (SPEC/09 X3 requires lightweight components resolved);
 - the rest of #8 (write scope, hook noise, `kit_help` for `ScriptContext`);
 - #12: health in `sw_status` (rollback-lock dialog, crash and hang events) and `0x80010105` inside a job treated as a
@@ -514,12 +715,12 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
   `Refused` (`AgentWriteAct.cs:64-71`, `AgentWriteAct.Files.cs:317`, `:453`), so a stranded gear cannot be saved there
   either.
 
-## Decided with the user (2026-12-01)
+## Decided with the user
 
 1. The 2026 target was originally 34.1.1. On 2026-12-02 the user requested the installed 34.0.0 for qualification (U4.1).
 2. Live assembly edits read equation curves in every protected component part, the user's included (U2.9).
 3. No cap on the input hold for the user's sake: the user has Esc Esc, **Release input** and **Stop now**. The deadline
-   only guards against hangs and is set from measurements (U3b.2). Release input stops an owned-document act at its
+   only guards against hangs and is set from measurements (U3b.2, replaced by R3's per-stage guard). Release input stops an owned-document act at its
    next check rather than letting it run on (U3b.4; this matches the code and is the safe reading).
 4. Cleanup stops cooperatively before its deadline; a hard kill leaves the parts for the user (U3b.3).
 5. X3.4 batch ownership adopts both checks (U1 row 3).
@@ -528,3 +729,12 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
    tool (U5.2).
 8. Stop now during cleanup or a save set is a cooperative stop that kills only after a short wait; an immediate
    **Force stop** stays available, with its cost stated (U3b.4; 2026-12-02).
+9. **Close untouched members and retain the edited gear** (2026-12-04). After both the pre-pass refusal
+   (`set_refuse_act`) and a partial save-set refusal (`set_partial_reported`), use approved owner cleanup to close
+   any untouched unsaved members. Leave the deliberately edited gear open and unsaved. Confirmed by the user in review
+   (R2).
+10. Full-support equation-curve ranges compare as one canonical value; exact equality stays enforced otherwise (R1;
+    2026-12-04).
+11. The hang guard runs per stage and restarts at each stage boundary; no fixed job ceiling (R3; 2026-12-04).
+12. Tilted sketch planes keep their raw live ranges. A reopened owned copy retains the existing checked-copy
+    rule (R1; 2026-12-04).

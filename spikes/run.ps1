@@ -29,7 +29,7 @@ param(
     # spike05 (spike 5, hidden documents and the user: needs the user), spike06 (spike 6, input hold-off: needs the
     # user), spike08 (spike 8, WSL filesystem paths: needs --wsl-root), fixtures (FixtureTool create), fixtures-2024
     # (FixtureTool older-part: starts SolidWorks 2024). Spike 7 has its own script, Spike07\spike07.ps1.
-    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'spike09', 'fixtures', 'fixtures-2024')]
+    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'spike09', 'spike11', 'spike51', 'fixtures', 'fixtures-2024')]
     [string] $Spike = 'spike01',
 
     # Copy and build only; start nothing.
@@ -78,6 +78,18 @@ Write-Host "Copying $source -> $destination"
 robocopy $source $destination /MIR /XD bin obj .vs /NFL /NDL /NJH /NJS /NP | Out-Host
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
 
+# The product files a spike compiles in unchanged (Spike51.EventSink: the worker's event sink). The mirror holds spikes/ alone, so
+# they are copied into its _product folder, which the spike's project prefers when it is there; /MIR above purged the last copy.
+$productFiles = @('SwAgent.Host\Interop\SolidWorksEvents.cs')
+$productSource = Join-Path (Split-Path -Parent $source) 'src'
+foreach ($relative in $productFiles) {
+    $from = Join-Path $productSource $relative
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "The product file $from that a spike compiles is missing." }
+    $to = Join-Path (Join-Path $destination '_product') $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+    Copy-Item -LiteralPath $from -Destination $to -Force
+}
+
 Write-Host "Building $destination\SwAgent.Spikes.slnx (Release)"
 dotnet build (Join-Path $destination 'SwAgent.Spikes.slnx') -c Release -nologo | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
@@ -94,6 +106,8 @@ switch ($Spike) {
     'spike06'       { $exe = Join-Path $destination "Spike06.HoldOff\$bin\Spike06.HoldOff.exe"; $fixed = @() }
     'spike08'       { $exe = Join-Path $destination "Spike08.WslPaths\$bin\Spike08.WslPaths.exe"; $fixed = @() }
     'spike09'       { $exe = Join-Path $destination "Spike09.Assembly\$bin\Spike09.Assembly.exe"; $fixed = @() }
+    'spike11'       { $exe = Join-Path $destination "Spike11.Safety\$bin\Spike11.Safety.exe"; $fixed = @() }
+    'spike51'       { $exe = Join-Path $destination "Spike51.EventSink\$bin\Spike51.EventSink.exe"; $fixed = @() }
     'fixtures'      { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('create') }
     'fixtures-2024' { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('older-part') }
 }

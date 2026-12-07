@@ -151,8 +151,17 @@ public sealed class DataRoot
     /// <summary><c>settings.json</c>: pinned instance and deadline settings.</summary>
     public string SettingsJsonPath => Path.Combine(Root, "settings.json");
 
+    /// <summary>
+    /// <c>safety-mode.json</c>: the bridge's own record of the last safety mode the tray saved to settings.json, so a mode written
+    /// to settings.json by anything else is recognised at the next start (SPEC/11 §5.1).
+    /// </summary>
+    public string SafetyModeRecordPath => Path.Combine(Root, "safety-mode.json");
+
     /// <summary><c>monitor.json</c>: monitor flag thresholds.</summary>
     public string MonitorJsonPath => Path.Combine(Root, "monitor.json");
+
+    /// <summary><c>observed-reads.json</c>: the recent observed reads (SPEC/11 §6.1 item 6).</summary>
+    public string ObservedReadsPath => Path.Combine(Root, "observed-reads.json");
 
     /// <summary>The data root of the current user: <c>%LOCALAPPDATA%\SwAgentData</c>, or <c>SwAgentData-&lt;instance&gt;</c>.</summary>
     /// <param name="instance">A test instance name, or null for the default instance.</param>

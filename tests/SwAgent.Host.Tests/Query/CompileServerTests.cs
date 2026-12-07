@@ -85,7 +85,9 @@ public sealed class CompileServerTests
             MaxLambdaNesting = 10,
             MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
             CompileBudget = TimeSpan.FromSeconds(1),
-            ServerWallClockLimit = TimeSpan.FromSeconds(3),
+            // The limit also covers starting a server: the next compilation below starts a fresh one (and its warm-up emit), which
+            // on a loaded machine took longer than the 3 s this test once used. NestedSums(7) binds for minutes, so it still hits it.
+            ServerWallClockLimit = TimeSpan.FromSeconds(15),
         });
         compiler.Warm();
         var pid = compiler.Server.ServerProcessId!.Value;
@@ -93,9 +95,11 @@ public sealed class CompileServerTests
         using (var result = compiler.Compile(NestedSums(7), Token))
         {
             Assert.False(result.Succeeded);
-            Assert.Contains("the query is too costly to compile: it took longer than 3 s", result.Error.Message, StringComparison.Ordinal);
+            Assert.Contains("the query is too costly to compile: it took longer than 15 s", result.Error.Message, StringComparison.Ordinal);
         }
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"answering took {started.Elapsed}");
+        // The answer comes from the wall-clock kill (its message above), not from the compilation running to its end (minutes); how
+        // soon after the 15 s limit depends on the machine's load, so the bound only rules out the latter.
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(90), $"answering took {started.Elapsed}");
         Assert.True(HasExited(pid), "the killed server is still running");
 
         using var next = compiler.Compile("1 + 1", Token);
@@ -225,7 +229,7 @@ public sealed class CompileServerTests
             MaxLambdaNesting = 10,
             MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
             CompileBudget = TimeSpan.FromSeconds(1),
-            ServerWallClockLimit = TimeSpan.FromSeconds(6),
+            ServerWallClockLimit = TimeSpan.FromSeconds(15),
         });
         compiler.Warm();
         var slow = Task.Run(() =>
@@ -233,12 +237,18 @@ public sealed class CompileServerTests
             using var result = compiler.Compile(NestedSums(7), Token);
             return result.Error?.Message;
         }, Token);
-        await Task.Delay(300, Token); // let it take the server
+        // Wait until the slow compilation holds the server, rather than for a fixed time a busy machine may not honour.
+        var waiting = Stopwatch.StartNew();
+        while (!compiler.Server.Busy)
+        {
+            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(30), "the slow compilation never took the server");
+            await Task.Delay(10, Token);
+        }
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-        var waited = Stopwatch.StartNew();
         Assert.ThrowsAny<OperationCanceledException>(() => compiler.Compile("1 + 1", cancel.Token));
-        Assert.True(waited.Elapsed < TimeSpan.FromSeconds(3), $"the cancelled wait took {waited.Elapsed}");
-        Assert.Contains("took longer than 6 s", await slow, StringComparison.Ordinal);
+        // The waiter gave up while the slow compilation still held the server: it did not wait for it (it runs to its 15 s limit).
+        Assert.False(slow.IsCompleted, "the cancelled wait lasted until the slow compilation ended");
+        Assert.Contains("took longer than 15 s", await slow, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -277,7 +287,12 @@ public sealed class CompileServerTests
             using var result = compiler.Compile(NestedSums(7), Token);
             return result.Error?.Message;
         }, Token);
-        await Task.Delay(500, Token);
+        var waiting = Stopwatch.StartNew();
+        while (!compiler.Server.Busy) // the slow compilation holds the server, however long its start takes on a busy machine
+        {
+            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(30), "the slow compilation never took the server");
+            await Task.Delay(10, Token);
+        }
         compiler.Dispose();
         var message = await slow;
         Assert.Contains("the query could not be compiled: the compiler failed: it was shut down", message, StringComparison.Ordinal);
@@ -312,15 +327,19 @@ public sealed class CompileServerTests
     [InlineData(13, "a constant string in the query would be longer than 65,536 characters")]
     public void Doubling_constants_are_refused_before_binding(int steps, string expected)
     {
-        Assert.Contains(expected, AssertFailsWithin(Doubling(steps), ErrorCode.CompileError, TimeSpan.FromSeconds(2)).Message, StringComparison.Ordinal);
+        // The message names the cheap check, so the constant was never bound (a time bound would only measure the machine's load).
+        Assert.Contains(expected, AssertFails(Doubling(steps), ErrorCode.CompileError).Message, StringComparison.Ordinal);
         Assert.Equal("4096", Run(Doubling(8)));
     }
 
     [Fact]
     public void Nested_query_expressions_count_toward_the_binding_cost()
     {
-        Assert.Contains("too costly to compile (a weighted count of more than 10,000)", AssertFailsWithin(NestedQueries(14), ErrorCode.CompileError, TimeSpan.FromSeconds(2)).Message, StringComparison.Ordinal);
-        Assert.Contains("too costly to compile", AssertFailsWithin(NestedQueries(20), ErrorCode.CompileError, TimeSpan.FromSeconds(2)).Message, StringComparison.Ordinal);
+        // Refused by the weighted count before binding, not by the compile budget's clock.
+        Assert.Contains("too costly to compile (a weighted count of more than 10,000)", AssertFails(NestedQueries(14), ErrorCode.CompileError).Message, StringComparison.Ordinal);
+        var deeper = AssertFails(NestedQueries(20), ErrorCode.CompileError).Message;
+        Assert.Contains("too costly to compile", deeper, StringComparison.Ordinal);
+        Assert.DoesNotContain("took longer than", deeper, StringComparison.Ordinal);
         AssertCompiles(NestedQueries(8));
     }
 

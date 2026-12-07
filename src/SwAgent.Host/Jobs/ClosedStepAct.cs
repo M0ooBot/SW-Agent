@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -6,6 +8,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -33,7 +36,7 @@ internal static class ClosedStepAct
             throw new IOException("The attached SolidWorks revision or change does not match the recorded service STEP provenance.");
         foreach (var capability in StepRevisionQualification.ExportCapabilities(plan))
             if (StepRevisionQualification.Refusal(revision, capability) is { } refusal)
-                throw new IOException(refusal);
+                throw SafetyRules.Attach(new IOException(refusal), StepRevisionQualification.RefusalRule(revision, capability)!);
         using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
 #if DEBUG && HOLD_OFF_PROBE
         OpenStepRecoveryProbe.PauseBeforeStaleBackup(request, instance, cancel);
@@ -59,7 +62,7 @@ internal static class ClosedStepAct
             ExistingState(plan.ExistingOutput), tree);
 
         using var ui = new UiDocumentScope();
-        var before = CaptureSession(app, ui, cancel);
+        var before = CaptureSession(app, ui, cancel, journal: journal);
         if (plan.ImportsPart)
             ClosedNeutralImport.RequireEmpty(app);
         RequireOriginal(snapshot, cancel);
@@ -234,7 +237,7 @@ internal static class ClosedStepAct
 
         void RequireSessionPreserved(CancellationToken token)
         {
-            RequireSession(app, ui, before, token);
+            RequireSession(app, ui, before, token, journal);
             live?.RequireUnchanged(app, token);
         }
     }
@@ -325,11 +328,13 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var request = new WritePreflightRequest(approved, targets, outputFolder, NeutralSource: neutralSource);
         var current = WritePreflight.Inspect(request, instance, data.Root, verifyClosedDependencies, cancel);
+        // The relaxed path of proof.export-ownership is the agent-v1 export's (SPEC/11 §6.3): these rechecks have none.
         if (current["unverifiedOwnership"] is not JsonArray unresolved)
-            throw new IOException("Write ownership has not been verified for the full scope.");
+            throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException("Write ownership has not been verified for the full scope."),
+                SafetyRules.ProofExportOwnership));
         if (unresolved.Count > 0)
-            throw new IOException("Write ownership has not been verified for the full scope: " +
-                string.Join("; ", unresolved.Select(item => item!.GetValue<string>())));
+            throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException("Write ownership has not been verified for the full scope: " +
+                string.Join("; ", unresolved.Select(item => item!.GetValue<string>()))), SafetyRules.ProofExportOwnership));
         if (!PathIdentity.Comparer.Equals(current["outputFolder"]?.GetValue<string>(), outputFolder))
             throw new IOException("The approved output root changed.");
     }
@@ -375,8 +380,15 @@ internal static class ClosedStepAct
         internal int Count => Models.Count;
     }
 
-    internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel, SessionState? expected = null)
+    internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
+        SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null,
+        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
+        var started = Stopwatch.GetTimestamp();
+        double modelMs = 0, selectionMs = 0;
+        var outcome = "failed";
+        // Every read below is the same with the flag set; only the cost of each call changes (#60).
+        using var reads = ReadBatchScope.Enter(new SldWorksSettings(app), journal);
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
@@ -387,8 +399,14 @@ internal static class ClosedStepAct
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 model)
                     throw new IOException("An open SolidWorks model could not be inspected.");
-                var selection = UiSelection.Capture(ui, model);
-                var current = new SessionModel(selection, model.Visible, ReadModelState.Capture(model, full: true, cancel));
+                var mark = Stopwatch.GetTimestamp();
+                var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
+                selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                var visible = model.Visible;
+                mark = Stopwatch.GetTimestamp();
+                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel));
+                modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                var current = new SessionModel(selection, visible, state);
                 if (expected is not null &&
                     (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
                     !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||
@@ -399,17 +417,28 @@ internal static class ClosedStepAct
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
+            outcome = expected is null ? "captured" : "compared";
             return new(active, models);
         }
         finally
         {
             foreach (var document in documents)
                 ComObjects.Release(document);
+            SessionTrace.Record("captureSession", Stopwatch.GetElapsedTime(started).TotalMilliseconds, new()
+            {
+                ["caller"] = $"{Path.GetFileName(callerFile)}:{callerLine}",
+                ["documents"] = documents.Length,
+                ["outcome"] = outcome,
+                ["readModelMs"] = Math.Round(modelMs, 1),
+                ["readSelectionMs"] = Math.Round(selectionMs, 1),
+                ["readBatch"] = reads is not null,
+            });
         }
     }
 
-    internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
-        _ = CaptureSession(app, ui, cancel, expected);
+    internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel,
+        WorkerJournal? journal = null, [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
+        _ = CaptureSession(app, ui, cancel, expected, journal: journal, callerFile: callerFile, callerLine: callerLine);
 
     private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
         ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, OutputDirectory work, WorkerJournal journal,
@@ -477,7 +506,8 @@ internal static class ClosedStepAct
                 live.RequireUnchanged(App, cancel);
             }
             if (host.Dependencies(privateSource).Count != 0)
-                throw new IOException("The private snapshot reports external file dependencies.");
+                throw SafetyRules.Attach(new IOException("The private snapshot reports external file dependencies."),
+                    SafetyRules.ScopeStepExternalReferences);
             hidden.With(privateSource, model =>
             {
                 RequireOriginal(snapshot, cancel);

@@ -19,11 +19,11 @@ internal static partial class DevWriteApprovalEvidence
         public bool Activated { get; set; }
     }
 
-    private static readonly ConditionalWeakTable<WriteApprovalWindow, ShowObservation> Observations = new();
+    private static readonly ConditionalWeakTable<Window, ShowObservation> Observations = new();
 
     internal static bool Requested => Environment.GetEnvironmentVariable("SW_AGENT_TEST_WRITE_EVIDENCE") == "1";
 
-    internal static void ObserveShow(WriteApprovalWindow window)
+    internal static void ObserveShow(Window window)
     {
         var observation = Observations.GetValue(window, _ => new ShowObservation());
         window.Activated += (_, _) => observation.Activated = true;
@@ -33,7 +33,26 @@ internal static partial class DevWriteApprovalEvidence
         observation.ForegroundPreserved = before == 0 || after == 0 ? null : before == after;
     }
 
-    internal static string? Capture(WriteApprovalWindow window, WriteApproval approval)
+    internal static string? Capture(WriteApprovalWindow window, WriteApproval approval) => CaptureFields(window, new()
+    {
+        ["changeId"] = approval.ChangeId,
+        ["planHash"] = approval.PlanSha256,
+        ["action"] = approval.Action,
+        ["destination"] = approval.Destination,
+    });
+
+    // SPEC/11 §8.1: the override review, identified by its id, what its answer binds to and its rules.
+    internal static string? CaptureOverride(OverrideReviewWindow window) => CaptureFields(window, new()
+    {
+        ["id"] = window.Review.Id,
+        ["kind"] = window.Review.Kind.ToString(),
+        ["hash"] = window.Review.Hash,
+        ["rules"] = window.Review.RuleList,
+        ["heading"] = OverrideReviewWindow.HeadingText(window.Review),
+    });
+
+    // The review's own identifying fields, then the capture's.
+    private static string? CaptureFields(Window window, Dictionary<string, object?> fields)
     {
         if (!Observations.TryGetValue(window, out var observation) ||
             window.Content is not FrameworkElement content || content.ActualWidth is <= 0 or > 1600 ||
@@ -47,22 +66,17 @@ internal static partial class DevWriteApprovalEvidence
         var png144 = Render(content, 144);
         if (png96 is null || png144 is null)
             return null;
-        return JsonSerializer.Serialize(new
-        {
-            changeId = approval.ChangeId,
-            planHash = approval.PlanSha256,
-            action = approval.Action,
-            destination = approval.Destination,
-            hwnd = handle.ToInt64(),
-            nativeDpi = VisualTreeHelper.GetDpi(content).PixelsPerInchX,
-            showActivated = window.ShowActivated,
-            foregroundPreservedAtShow = observation.ForegroundPreserved,
-            activatedBetweenShowAndCapture = observation.Activated,
-            foregroundAtCapture = foreground == 0 ? (bool?)null : foreground == handle,
-            capture = "live WPF client content rendered at output DPI",
-            png96,
-            png144,
-        });
+        fields["hwnd"] = handle.ToInt64();
+        fields["nativeDpi"] = VisualTreeHelper.GetDpi(content).PixelsPerInchX;
+        fields["showActivated"] = window.ShowActivated;
+        fields["topmost"] = window.Topmost;
+        fields["foregroundPreservedAtShow"] = observation.ForegroundPreserved;
+        fields["activatedBetweenShowAndCapture"] = observation.Activated;
+        fields["foregroundAtCapture"] = foreground == 0 ? null : foreground == handle;
+        fields["capture"] = "live WPF client content rendered at output DPI";
+        fields["png96"] = png96;
+        fields["png144"] = png144;
+        return JsonSerializer.Serialize(fields);
     }
 
     internal static string? Render(FrameworkElement content, int dpi)

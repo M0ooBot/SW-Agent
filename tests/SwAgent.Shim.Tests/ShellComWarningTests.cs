@@ -30,7 +30,7 @@ public sealed class ShellComWarningTests : IDisposable
 
     /// <summary>Runs one hook call and returns its additionalContext (null when silent) and the metadata records.</summary>
     private (string? Context, List<string> Records) Hook(string tool, string command, string client = "claude-code",
-        string? session = null, string? cwd = null, bool sessionState = true, string? wslRoot = null)
+        string? session = null, string? cwd = null, bool sessionState = true, string? wslRoot = null, string? safetyMode = null)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
         {
@@ -43,7 +43,7 @@ public sealed class ShellComWarningTests : IDisposable
         List<string> records = [];
         using var input = new MemoryStream(payload);
         using var output = new StringWriter();
-        var context = new ShellHookContext(client, sessionState ? Sessions : null, wslRoot);
+        var context = new ShellHookContext(client, sessionState ? Sessions : null, wslRoot, safetyMode);
         var status = client == "codex"
             ? CodexDenyCheck.Run(input, output, TextWriter.Null, context, records.Add)
             : ShellComWarning.Run(input, output, context, records.Add);
@@ -357,6 +357,62 @@ public sealed class ShellComWarningTests : IDisposable
         var posix = "/mnt/" + char.ToLowerInvariant(project[0]) + project[2..].Replace('\\', '/');
         AssertWriteWarning(Hook("Bash", $"python3 '{posix}/edit.py'", cwd: "/home/u", sessionState: false, wslRoot: @"\\wsl.localhost\Test\").Context);
         AssertWriteWarning(Hook("Bash", "python3 edit.py", cwd: posix, sessionState: false, wslRoot: @"\\wsl.localhost\Test\").Context);
+    }
+
+    [Theory]
+    [InlineData("auto", true)]
+    [InlineData("ask", false)]
+    [InlineData("guarded", false)]
+    [InlineData(null, false)]
+    public void In_Auto_the_raw_COM_advisories_name_the_unrestricted_snippet(string? mode, bool named)
+    {
+        // SPEC/11 §10 item 3: the write warning stays in every mode; Auto adds the SW-Agent route that does the same job.
+        var project = Project();
+        Script(project, "edit.py", "doc.EditSketch()\n");
+        var warning = AssertWriteWarning(Hook("Bash", "python edit.py", cwd: project, sessionState: false, safetyMode: mode).Context);
+        Assert.Equal(named, warning.Contains(ShellComWarning.AutoText, StringComparison.Ordinal));
+        var reminder = Hook("Bash", "python -c 'import win32com.client'", session: "auto-" + mode, safetyMode: mode).Context;
+        AssertReminder(reminder);
+        Assert.Equal(named, reminder!.Contains("effects \"unrestricted\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_hook_reads_the_mode_the_bridge_holds_from_status_json_and_tolerates_a_bad_file()
+    {
+        var root = new SwAgent.Core.DataRoot(_scratch.CreateSubdirectory("data").FullName);
+        var now = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+        string Status(string mode, DateTimeOffset asOf, string state = "ready") =>
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["schema"] = 1,
+                ["asOf"] = asOf.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                ["solidWorks"] = new System.Text.Json.Nodes.JsonObject { ["state"] = state },
+                ["safetyMode"] = new System.Text.Json.Nodes.JsonObject { ["mode"] = mode, ["since"] = null },
+            }.ToJsonString();
+        Assert.Null(ShellComWarning.ReadSafetyMode(null, now));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now.AddSeconds(-5)));
+        Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root, now));
+        // SPEC/11 S6 acceptance: settings.json asked for an Auto this build's tray had not confirmed, so the bridge held Guarded,
+        // and the hook told a Guarded session to use an unrestricted snippet. The status file holds the mode in effect.
+        File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "auto", "safetyModeAutoConfirmedVersion": 0}""");
+        File.WriteAllText(root.StatusJsonPath, Status("guarded", now));
+        Assert.Equal("guarded", ShellComWarning.ReadSafetyMode(root, now));
+        // A stopped bridge's last file, or a stale one (a crash, an update not yet started), says nothing about the next bridge.
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now, "stopped"));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now - ShellComWarning.StatusFreshness - TimeSpan.FromSeconds(1)));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now - ShellComWarning.StatusFreshness));
+        Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, """{"schema": 1, "safetyMode": {"mode": "auto"}}""");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "{\"schema\": 1, \"asOf\": \"" + now.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\"}");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "{ not json");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "[]");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
     }
 
     [Fact]

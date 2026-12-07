@@ -5,6 +5,7 @@ using System.Text.Json;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Status;
 using SwAgent.Bridge.Timing;
@@ -18,6 +19,7 @@ using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Processes;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge;
 
@@ -43,6 +45,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly MonitorFlagWatch _flagWatch;
     private readonly MonitorFlags _monitorFlags;
     private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
+    private readonly DialogAcknowledger _dialogAcknowledger; // one MTA thread answering known informational dialogs on the user's desktop (SPEC/11 §14)
     private readonly int _pid = Environment.ProcessId;
     private readonly DateTimeOffset _processStart = ProcessStart();
     private int _observeQueued;
@@ -76,8 +79,12 @@ internal sealed class BridgeHost : IAsyncDisposable
         BridgeElevated = config.BridgeElevated;
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
+        SafetyMode = new SafetyModeSetting(Settings, _dataRoot.SafetyModeRecordPath, _log, config.Time);
+        // The tray-held setting decides everywhere; only a test host substitutes a fixed mode.
+        ISafetyModeSource safetyModes = config.SafetyModeOverride ?? SafetyMode;
         _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
-        var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents);
+        _dialogAcknowledger = new DialogAcknowledger(config.DialogInspector, config.Time, _log);
+        var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents, _dialogAcknowledger);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
             slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
         foreach (var slot in Slots.All)
@@ -97,7 +104,8 @@ internal sealed class BridgeHost : IAsyncDisposable
                     var study = new SlotConfig(SlotId.Study, config.Supervisor with { Launch = launch },
                         AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
                     var slot = new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
-                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader, config.AppEvents));
+                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader, config.AppEvents,
+                            new DialogAcknowledger(config.DialogInspector, config.Time, _log, desktop), OwnsAcknowledger: true, OwnedInstance: instance));
                     slot.Scheduler.UpdateAdmission = _updateAdmission;
                     slot.Supervisor.Changed += ObserveChanged;
                     slot.Scheduler.Changed += ObserveChanged;
@@ -115,15 +123,22 @@ internal sealed class BridgeHost : IAsyncDisposable
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
         _monitorFlags = new MonitorFlags(monitorSettings);
-        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir) { Log = _log };
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
+        ObservedReads = new ObservedReadHistory(_dataRoot.ObservedReadsPath, _log, config.Time);
         _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };
         StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, _serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
             _dataRoot, _log, config.Time, config.IsRunning) { UpdateAdmission = _updateAdmission };
+        // SPEC/11 §8: Ask's override review, shown by the tray's presenter, with the session allowances it grants. In memory: a bridge
+        // restart ends every allowance and every open question.
+        Allowances = new SessionAllowances(config.Time);
+        OverrideReviews = new OverrideReviewGate(config.WriteApprovalPresenter as IOverrideReviewPresenter, Allowances, config.Time, _log,
+            config.WriteApprovalTimeout);
+        ReadReviews = new ReadReviews(OverrideReviews, config.Time, _log) { History = ObservedReads };
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
-        { UpdateAdmission = _updateAdmission };
+        { UpdateAdmission = _updateAdmission, SafetyModes = safetyModes, Reviews = OverrideReviews };
         Grants = new ServiceGrants(config.Time) { DeveloperEnabled = Settings.DeveloperExtensions };
         var extensionAuthority = new ExtensionServiceAuthority(Grants);
         Router = new ExtensionRouter(_dataRoot.Root, config.PipeName, Grants, extensionAuthority, cut, config.Drives, _log,
@@ -131,6 +146,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Router.Notice += notice => Notice?.Invoke(notice);
         Sessions.Expired += Grants.RevokeSession;
         Sessions.Expired += Writes.SessionExpired;
+        Sessions.Expired += Allowances.RevokeSession;
+        Sessions.Expired += ReadReviews.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         Supervisor.Changed += Writes.WorkerChanged;
         ExtensionManagement = new ExtensionManagement(_dataRoot.Root, RecycleForExtensionChangeAsync, config.ExtensionFeed, config.CurrentExtensionApi)
@@ -172,6 +189,9 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             Changes = Changes,
             ServiceJobs = _serviceLedger,
+            ObservedReads = ObservedReads,
+            ReadReviews = ReadReviews,
+            Allowances = Allowances,
             StudyChanges = StudyChanges,
             StudyStatus = () => StudyVariants.Status,
             Writes = Writes,
@@ -187,6 +207,8 @@ internal sealed class BridgeHost : IAsyncDisposable
             ObserveCompletion = _monitorFlags.OnCall,
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
+            SafetyMode = () => SafetyMode.Stored,
+            SafetyModes = safetyModes,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge, Grants, _extensionCatalog);
         var serviceClients = new ServicePipeSession(_serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
@@ -196,6 +218,10 @@ internal sealed class BridgeHost : IAsyncDisposable
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
         _flagWatch = new MonitorFlagWatch(Observations, monitorSettings, _dataRoot, config.Time);
         Observations.Changed += _status.Changed;
+        // SPEC/11 §9 item 4: the day's waived changes and observed reads, next to the direct-COM advisories the flag watch counts.
+        Observations.SeedSafety();
+        Changes.Finished += Observations.RecordFinishedChange;
+        ObservedReads.Ran += Observations.RecordObservedRead;
         Router.ActiveCallsChanged += ObserveChanged;
         Changes.StatusChanged += ObserveChanged;
         StudyChanges.StatusChanged += ObserveChanged;
@@ -217,6 +243,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         UserSlot.Scheduler.Changed += _status.Changed;
         Sessions.Changed += _status.Changed;
         Knowledge.Changed += _status.Changed;
+        SafetyMode.Changed += OnSafetyModeChanged;
+        SafetyMode.Tightened += OnSafetyModeTightened;
 #if DEBUG
         TestCommands = config.TestCommands ? NewTestCommands(config.WriteApprovalPresenter) : null;
         _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions)
@@ -252,7 +280,22 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>The settings (the pin, the recycle thresholds).</summary>
     public BridgeSettings Settings { get; }
 
+    /// <summary>The user's safety mode (SPEC/11 §5.1): read once at start, changed only through <see cref="SetSafetyMode"/>.</summary>
+    public SafetyModeSetting SafetyMode { get; }
+
     public ChangeHistory Changes { get; }
+
+    /// <summary>The recent observed reads (SPEC/11 §6.1 item 6).</summary>
+    public ObservedReadHistory ObservedReads { get; }
+
+    /// <summary>The session allowances (SPEC/11 §8.3), which the tray lists with Revoke.</summary>
+    public SessionAllowances Allowances { get; }
+
+    /// <summary>Ask mode's override review gate (SPEC/11 §8).</summary>
+    internal OverrideReviewGate OverrideReviews { get; }
+
+    /// <summary>The observed reads Ask asks about (SPEC/11 §6.1 item 7).</summary>
+    internal ReadReviews ReadReviews { get; }
 
     internal ChangeHistory StudyChanges { get; }
     internal StudyVariantAdmission StudyVariants { get; }
@@ -285,6 +328,26 @@ internal sealed class BridgeHost : IAsyncDisposable
         if (reason is not null && Supervisor.Snapshot().WorkerGeneration is not null)
             throw new IOException($"The worker could not recycle for extension '{id}'. {reason}");
     }
+
+    /// <summary>
+    /// Sets the user's safety mode (SPEC/11 §5.1 item 2): the tray's handler, which the Debug <c>safety-mode</c> command calls
+    /// too. Changes already admitted keep the mode they were admitted with.
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    /// <param name="confirmAuto">The user just confirmed Auto's first-time window.</param>
+    /// <returns>Null when set; otherwise why not, for the user. The mode is then unchanged.</returns>
+    internal string? SetSafetyMode(SafetyMode mode, bool confirmAuto = false) => SafetyMode.Set(mode, confirmAuto);
+
+    private void OnSafetyModeChanged(SafetyModeChange change)
+    {
+        // SPEC/11 §8.3: an allowance lasts until the mode changes, in either direction.
+        Allowances.RevokeAll();
+        _status.Changed();
+        ObserveChanged();
+    }
+
+    // SPEC/11 §5.2 item 5: a stricter mode withdraws every open Ask question; changes already admitted finish under their frozen mode.
+    private void OnSafetyModeTightened(SafetyModeChange change) => OverrideReviews.Tighten();
 
     internal bool SetDeveloperExtensions(bool enabled)
     {
@@ -577,6 +640,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Changed -= _status.Changed;
         Knowledge.Changed -= _status.Changed;
         Observations.Changed -= _status.Changed;
+        Changes.Finished -= Observations.RecordFinishedChange;
+        ObservedReads.Ran -= Observations.RecordObservedRead;
         Router.ActiveCallsChanged -= ObserveChanged;
         Changes.StatusChanged -= ObserveChanged;
         StudyChanges.StatusChanged -= ObserveChanged;
@@ -592,6 +657,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Supervisor.Changed -= ObserveChanged;
         UserSlot.Scheduler.Changed -= ObserveChanged;
         UserSlot.Scheduler.WorkerCompleted -= ObserveUserCompletion;
+        SafetyMode.Changed -= OnSafetyModeChanged;
+        SafetyMode.Tightened -= OnSafetyModeTightened;
         Sessions.Changed -= ObserveChanged;
         Sessions.Expired -= Observations.RetireSession;
         _status.Dispose();
@@ -604,13 +671,17 @@ internal sealed class BridgeHost : IAsyncDisposable
         await Slots.DisposeAsync().ConfigureAwait(false);
         await Writes.DrainAsync().ConfigureAwait(false);
         _dialogReader.Dispose();
+        _dialogAcknowledger.Dispose();
         _knowledge.Dispose();
         Sessions.Expired -= Writes.SessionExpired;
+        Sessions.Expired -= Allowances.RevokeSession;
+        Sessions.Expired -= ReadReviews.SessionExpired;
         Supervisor.CommitWriteBoundary = null;
         Supervisor.Changed -= Writes.WorkerChanged;
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();
+        SafetyMode.Dispose();
     }
 
 #if DEBUG
@@ -622,12 +693,30 @@ internal sealed class BridgeHost : IAsyncDisposable
             bool.TryParse(value, out var enabled)
                 ? (SetDeveloperExtensions(enabled) ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("could not write developer extension settings"))
                 : TestCommandOutcome.Fail("developer-extensions takes true or false")));
+        // SPEC/11 §5.1 item 8, test instances only: no argument answers the mode the bridge holds; a mode sets it as the tray does,
+        // without the tray's first-time Auto window, which is the tray's own.
+        if (_dataRoot.Instance is not null)
+        {
+            commands.Add("safety-mode", (args, _) => Task.FromResult(args switch
+            {
+                [] => TestCommandOutcome.Answer(SafetyModeText.ToWire(SafetyMode.Current)),
+                [var value] when SafetyModeText.Parse(value) is { } mode => SetSafetyMode(mode) is { } refused
+                    ? TestCommandOutcome.Fail("the safety mode was not changed: " + refused)
+                    : TestCommandOutcome.Ok(),
+                _ => TestCommandOutcome.Fail("safety-mode takes guarded, ask or auto"),
+            }));
+        }
         if (presenter is Tray.WriteApprovalPresenter { TestApprovalTarget: not null } approvals)
         {
             commands.Add("approve-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel));
             commands.Add("decline-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel, decline: true));
             if (Tray.DevWriteApprovalEvidence.Requested)
                 commands.Add("inspect-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel, inspect: true));
+            // SPEC/11 §8.2 item 5: the same, for Ask's override review.
+            commands.Add("approve-override", (args, cancel) => DevOverrideReviewCommand.RunAsync(approvals, args, DevOverrideReviewCommand.Verb.Approve, cancel));
+            commands.Add("decline-override", (args, cancel) => DevOverrideReviewCommand.RunAsync(approvals, args, DevOverrideReviewCommand.Verb.Decline, cancel));
+            if (Tray.DevWriteApprovalEvidence.Requested)
+                commands.Add("inspect-override", (args, cancel) => DevOverrideReviewCommand.RunAsync(approvals, args, DevOverrideReviewCommand.Verb.Inspect, cancel));
             commands.Add("inject-service-grant", (args, _) =>
             {
                 if (args is not [var sessionLabel, var service])
@@ -640,6 +729,10 @@ internal sealed class BridgeHost : IAsyncDisposable
                     TestCommandOutcome.Answer(token));
             });
         }
+        // SPEC/11 §8.3: the tray's Revoke for one session allowance, by the id sw_status.safetyMode.allowances names.
+        commands.Add("revoke-allowance", (args, _) => Task.FromResult(args is [var allowance]
+            ? Allowances.Revoke(allowance) ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("no such allowance is in force")
+            : TestCommandOutcome.Fail("revoke-allowance takes the allowance id")));
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
@@ -881,6 +974,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             WriteChange = Changes.SlotStatus,
             StudyWriteChange = StudyVariants.Status,
             Observation = observation,
+            SafetyMode = SafetyMode.Stored,
         };
     }
 
@@ -975,6 +1069,12 @@ internal sealed record BridgeConfig(
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
 
+    /// <summary>
+    /// Tests only: a fixed safety mode instead of the user's tray setting (SPEC/11 §5.1). Null, as the product leaves it, means
+    /// the setting the bridge reads from settings.json decides admissions, refusals and status alike.
+    /// </summary>
+    public ISafetyModeSource? SafetyModeOverride { get; init; }
+
     public StudyVariantExecutor? StudyExecutor { get; init; }
 
     /// <summary>An external study executor's worker when it supplies its own slot lifecycle.</summary>
@@ -1009,6 +1109,9 @@ internal sealed record BridgeConfig(
 
     /// <summary>What reads a dialog's text on the dialog reader thread (SPEC/02 §5.2); tests give a fake.</summary>
     public IDialogTextReader DialogText { get; init; } = new Win32DialogTextReader();
+
+    /// <summary>What reads a dialog's controls and presses its button on the acknowledger thread (SPEC/11 §14); tests give a fake.</summary>
+    public IDialogInspector DialogInspector { get; init; } = new Win32DialogInspector();
 
     /// <summary>Where the slots' watchdogs read SolidWorks crash and hang reports (issue #12); tests give recorded ones or none (null).</summary>
     public IAppEventSource? AppEvents { get; init; } = new WindowsAppEventSource();

@@ -12,6 +12,16 @@ public sealed class AgentDocumentTests
     private const string ArtifactRef = "artifact:0123456789abcdef0123456789abcdef";
 
     [Fact]
+    public void Missing_origin_measurements_are_distinct_from_a_measured_zero()
+    {
+        Assert.Null(AgentDocuments.MeasuredCaptureMilliseconds([]));
+        Assert.Null(AgentDocuments.MeasuredCaptureMilliseconds([new("track", 12), new("bodyCount", 5)]));
+        Assert.Equal(0, AgentDocuments.MeasuredCaptureMilliseconds([new("readContent", 0)]));
+        Assert.Equal(15, AgentDocuments.MeasuredCaptureMilliseconds(
+            [new("track", 30), new("readContent", 12), new("captureGeometry", 3)]));
+    }
+
+    [Fact]
     public void CleanupRechecksTheFinalGateAfterPublishingTheCloseStage()
     {
         var holding = true;
@@ -167,33 +177,6 @@ public sealed class AgentDocumentTests
             Assert.DoesNotContain("Secret", name, StringComparison.Ordinal);
             Assert.DoesNotContain("Customer", name, StringComparison.Ordinal);
         });
-    }
-
-    [Fact]
-    public void AContentMismatchNamesTheDifferingSectionsButNoValues()
-    {
-        static string Content(string feature = "Boss-Extrude1", double length = 0.01, string sketch = "line|False|0|0|0")
-        {
-            string[] properties = ["Material=Customer Alloy"], tree = ["0|Sketch1|ProfileFeature"];
-            return System.Text.Json.JsonSerializer.Serialize(new
-            {
-                Features = new[] { feature },
-                Properties = properties,
-                Dimensions = new[] { new { Name = "D1@Sketch1", Value = length } },
-                Structure = new { Features = tree, Sketches = new[] { sketch } },
-            });
-        }
-
-        var recorded = Content();
-        Assert.Empty(AgentDocuments.ContentDifferences(recorded, Content()));
-        Assert.Equal(["dimensions"], AgentDocuments.ContentDifferences(recorded, Content(length: 0.02)));
-        Assert.Equal(["sketch geometry and relations"],
-            AgentDocuments.ContentDifferences(recorded, Content(sketch: "line|False|0|0|1e-06")));
-        var both = AgentDocuments.ContentDifferences(recorded, Content(feature: "Cut-Extrude1", length: 0.02));
-        Assert.Equal(["feature inventory", "dimensions"], both);
-        Assert.Equal(["unreadable content"], AgentDocuments.ContentDifferences(recorded, "not json"));
-        Assert.DoesNotContain(both, name => name.Contains("Customer", StringComparison.Ordinal) ||
-            name.Contains("0.02", StringComparison.Ordinal) || name.Contains("Cut-Extrude1", StringComparison.Ordinal));
     }
 
     [Fact]

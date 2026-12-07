@@ -3,7 +3,7 @@
     {
       "name": "sw_status",
       "title": "SolidWorks status",
-      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection state (attached, no_solidworks, lost, unresponsive, modal_dialog) and the worker's state (ready, starting, recovering, recycling, …), the SolidWorks revision and PID, whether an instance is pinned and what it waits for, elevation problems, the active document, the open-document count, asOf (when the worker last reported), the connected agent sessions, this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions. Inspect writeCapabilities for the attached worker’s supported routes, contracts, recovery and approval conditions. health says whether SolidWorks should be restarted (a dialog known to leave it unusable, a call it failed inside, a crash Windows logged) or recently stopped responding; when it is restart_recommended and health.attached is true, make no further changes and tell the user (attached false: that SolidWorks has exited). detail \"full\" adds every SolidWorks process SW-Agent can see.",
+      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection state (attached, no_solidworks, lost, unresponsive, modal_dialog, or waiting_on_dialog: a starting SolidWorks waits for the user to answer dialog, so nothing can attach) and the worker's state (ready, starting, recovering, recycling, …), the SolidWorks revision and PID, whether an instance is pinned and what it waits for, elevation problems, the active document, the open-document count, asOf (when the worker last reported), the connected agent sessions, this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions. Inspect writeCapabilities for the attached worker’s supported routes, contracts, recovery and approval conditions. health says whether SolidWorks should be restarted (a dialog known to leave it unusable, a call it failed inside, a crash Windows logged) or recently stopped responding; when it is restart_recommended and health.attached is true, make no further changes and tell the user (attached false: that SolidWorks has exited). detail \"full\" adds every SolidWorks process SW-Agent can see.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -57,7 +57,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a guarded SolidWorks snippet",
-      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. When sw_status.safetyMode.unrestrictedSnippets is available, or ask (the user is asked in the tray first), and no route fits, effects unrestricted runs the C# with full ctx.Sw access in the write slot; SW-Agent copies unsaved documents first, refuses saves of other unsaved documents and overwrites of undeclared files, and reports what changed. Use it instead of raw COM. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -72,13 +72,14 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable.",
+            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable. unrestricted gives full SolidWorks access and runs in the user's Auto mode, or in Ask once the user allows it in the tray; ctx.Document is the first target or the active document, and Kit.Docs saves, exports, first saves and Kit.Batch work on the declared targets and outputFolder.",
             "type": "string",
             "enum": [
               "read-only",
               "edits-open-document",
               "writes-new-files",
-              "modifies-models"
+              "modifies-models",
+              "unrestricted"
             ]
           },
           "targets": {
@@ -90,7 +91,7 @@
             }
           },
           "outputFolder": {
-            "description": "Existing output folder for a guarded export. Omit for read-only snippets or native part edits.",
+            "description": "Existing output folder for a guarded export or an unrestricted snippet's new files. Omit for read-only snippets or native part edits.",
             "type": "string"
           },
           "params": {
@@ -127,8 +128,13 @@
             "type": "string",
             "maxLength": 256
           },
+          "priorChangeId": {
+            "description": "Optional for agent-v1: the change that stopped before its first write with reason waiver-found-at-act. Resubmit the same code, targets, effects, params and outputFolder with it, within 30 minutes, to carry that waiver into the preflight. Each stopped change can be carried once.",
+            "type": "string",
+            "maxLength": 64
+          },
           "requestKey": {
-            "description": "Optional durable key for agent-v1. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
+            "description": "Optional durable key for agent-v1 and unrestricted. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
             "type": "string",
             "maxLength": 128
           },
@@ -138,6 +144,15 @@
             "minimum": 1,
             "maximum": 120,
             "default": 10
+          },
+          "verification": {
+            "description": "Read-only snippets only. verified: the verified read. observed: before-and-after snapshots instead, when sw_status.safetyMode.observedReads is available, or ask (it waits for the user's tray answer under a read id that sw_change polls). auto: observed for assemblies, drawings, closed files and parts an open assembly loads when available, else verified.",
+            "type": "string",
+            "enum": [
+              "verified",
+              "observed",
+              "auto"
+            ]
           }
         },
         "required": [
@@ -180,14 +195,14 @@
     {
       "name": "sw_cleanup_change",
       "title": "Review cleanup of SolidWorks write artifacts",
-      "description": "Request a separately confirmed cleanup of explicitly selected artifacts whose current identity and ownership are proven. A stale or changed artifact is retained. Poll sw_change(id) if pending.",
+      "description": "Request a cleanup of explicitly selected artifacts whose current identity and ownership are proven. A stale or changed artifact is retained. Omit changeId to close artifacts from several of this session's changes in one call. In Ask or Auto, an artifact without proof closes after an unverified copy; the user is asked first when it has unsaved changes SW-Agent cannot attribute to its own jobs. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns the selected artifact." },
+          "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns every selected artifact. Omit it when they come from several changes of this session." },
           "artifactRefs": { "type": "array", "items": { "type": "string", "maxLength": 512 }, "maxItems": 32, "description": "Owned untitled assembly or part references from the change evidence." }
         },
-        "required": ["changeId", "artifactRefs"]
+        "required": ["artifactRefs"]
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": true }
     },
@@ -324,6 +339,11 @@
             "default": 10,
             "minimum": 1,
             "maximum": 100
+          },
+          "includeReads": {
+            "type": "boolean",
+            "description": "Also list recent observed reads (read-only snippets run without verification).",
+            "default": false
           }
         }
       },
@@ -334,13 +354,13 @@
     {
       "name": "sw_change",
       "title": "Read change status or wait for a pending call",
-      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
+      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID or an Ask-mode observed read with its r_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The durable change ID or job ID from the pending answer.",
+            "description": "The durable change ID, job ID or read ID from the pending answer.",
             "maxLength": 64
           },
           "waitSeconds": {
@@ -382,7 +402,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job or durable change ID from the pending answer.",
+            "description": "The job, durable change or read ID from the pending answer.",
             "maxLength": 64
           }
         },

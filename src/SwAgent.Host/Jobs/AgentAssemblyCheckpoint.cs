@@ -17,7 +17,7 @@ internal static class AgentAssemblyCheckpoint
 {
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
-        bool allowUnprotectedChildRegen = false, Action<string>? phase = null)
+        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused)
     {
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
             throw new IOException(blocker);
@@ -33,7 +33,7 @@ internal static class AgentAssemblyCheckpoint
         var sourceOwner = Path.GetFileNameWithoutExtension(source.Path.Length == 0 ? source.Title : source.Path);
         var virtualRoot = Path.Combine(Path.GetTempPath(), "swx" + instance.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "VC~~");
         using var embeddedIdentities = new UiDocumentScope();
-        using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, cancel);
+        using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, splines, cancel);
         requireHold();
         phase?.Invoke("saveAs.begin");
         var extension = live.Model.Extension;
@@ -65,10 +65,12 @@ internal static class AgentAssemblyCheckpoint
             var state = AgentAssemblySnapshot.Read(model, cancel);
             var nativeFeatures = Features(model, cancel);
             var copyOwner = Path.GetFileNameWithoutExtension(model.GetPathName());
-            using var embeddedCopy = AssemblyVirtualCheckpoint.ReadParts(model, state, embeddedIdentities, retainGeometry: false, cancel);
+            using var embeddedCopy = AssemblyVirtualCheckpoint.ReadParts(model, state, embeddedIdentities, retainGeometry: false, splines,
+                cancel, reopenedCopy: true);
             var normalized = AssemblyVirtualCheckpoint.NormalizeCopy(baseline, state, sourceOwner, copyOwner, virtualRoot,
-                embeddedSource.Parts, embeddedCopy.Parts);
-            AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedCopy, normalized.ReferenceNames, independentCopy: true);
+                embeddedSource.Parts, embeddedCopy.Parts, splines == SplineRecord.Exact ? VerifyReopenedContent : null);
+            AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedCopy, normalized.ReferenceNames,
+                independentCopy: true, allowBooleanProof: splines == SplineRecord.Exact);
             var normalizedFeatures = AssemblyVirtualCheckpoint.NormalizeReferenceFeatures(nativeFeatures, normalized.ReferenceNames);
             if (!baseline.EquivalentCopy(normalized.Snapshot, tolerance) || !assemblyFeatures.SequenceEqual(normalizedFeatures))
             {
@@ -80,6 +82,38 @@ internal static class AgentAssemblyCheckpoint
                     differences += $"; native top-level feature inventory {assemblyFeatures.Length} -> {nativeFeatures.Length}: {string.Join(", ", rows)}";
                 }
                 throw new IOException("The reopened assembly copy differs from the live source: " + differences);
+            }
+
+            void VerifyReopenedContent(AssemblyOccurrence original, AssemblyOccurrence reopened)
+            {
+                var sourceChild = embeddedSource.Children[original.Name];
+                var copyChild = embeddedCopy.Children[reopened.Name];
+                var sourceContent = embeddedSource.Parts[original.Name];
+                var copyContent = embeddedCopy.Parts[reopened.Name];
+                if (sourceChild.Identity == copyChild.Identity)
+                    throw new IOException($"The reopened embedded part '{reopened.Name}' shares its source model identity.");
+                var sourcePart = (ModelDoc2)sourceChild.Part;
+                var copyPart = (ModelDoc2)copyChild.Part;
+                string? mismatch;
+                try
+                {
+                    var firstMatch = AgentDocuments.MatchReopenedContent(sourceContent.NativeContent, copyContent.NativeContent,
+                        copyContent.Variants);
+                    if (firstMatch.Mismatch is not null)
+                        mismatch = firstMatch.Mismatch;
+                    else if (sourceContent.Variants.Raw is not { } rawSource || copyContent.Variants.Raw is not { } rawCopy)
+                        mismatch = "the raw native curve readings were unavailable";
+                    else
+                        (mismatch, _) = AgentDocuments.FullSupportIdentity(sourcePart, copyPart, original.Configuration,
+                            reopened.Configuration, sourceContent.NativeContent, rawSource, rawCopy, firstMatch.UseTiltedCopy,
+                            original.Name, timing: null, requireBudget: null, cancel);
+                }
+                catch (IOException error) when (error is not AgentDocuments.CheckpointLiveMismatch)
+                {
+                    throw new IOException($"The reopened embedded part of '{original.Name}' could not be verified. {error.Message}", error);
+                }
+                if (mismatch is not null)
+                    throw new IOException($"The reopened embedded part of '{original.Name}' has changed content. {mismatch}");
             }
 
             static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "…";
@@ -101,12 +135,14 @@ internal static class AgentAssemblyCheckpoint
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
         if (!sourceDifference.IsEmpty)
             throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
-        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, cancel);
+        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
         if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
-            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) || item.Value != verified))
+            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
+                item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))
             throw new IOException("The live embedded part content changed during checkpoint capture.");
         var embeddedNames = embeddedSource.Parts.Keys.ToDictionary(name => name, StringComparer.Ordinal);
-        AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedAfter, embeddedNames, independentCopy: false);
+        AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedAfter, embeddedNames,
+            independentCopy: false, allowBooleanProof: splines == SplineRecord.Exact);
         if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
             throw new IOException("The original saved assembly changed during checkpoint capture.");
         if (LivePartWritePreflight.ReadFile(path) != copy)

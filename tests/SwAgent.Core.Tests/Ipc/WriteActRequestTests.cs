@@ -10,7 +10,7 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
-    public void Sp5_preserves_guarded_step_variants_and_discloses_unverified_preferences()
+    public void Sp5_preserves_guarded_step_variants_and_verified_preferences()
     {
         const string revision = "32.5.0";
         Assert.True(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.ClosedStep));
@@ -26,7 +26,8 @@ public sealed class WriteActRequestTests
         Assert.True(StepRevisionQualification.AllowsExport(revision, plan));
         Assert.False(StepRevisionQualification.AllowsExport(revision, plan with { LiveSourceToken = new string('a', 64) }));
         Assert.True(StepRevisionQualification.AllowsExport(revision, plan with { Code = ClosedStepPlan.PreferenceCode }));
-        Assert.Equal("unverified-revision", StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStepPreferences).State);
+        // The AP214 variant passed on 32.5.0 (docs/spikes/sp11-standard-routes.md#3250-regression).
+        Assert.Equal("verified", StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStepPreferences).State);
     }
 
     [Fact]
@@ -129,11 +130,16 @@ public sealed class WriteActRequestTests
             (approved with { Plan = plan with { ServiceOpenStep = service with { Revision = "34.0.0" } } }).ToPayload()));
         var closed = plan with { LiveSourceToken = null };
         Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { Plan = closed, PlanHash = closed.ComputeHash() }).ToPayload()));
-        Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1.2" }).Validate());
+        // The recorded revision must be a readable API revision; the revision policy decides where the route runs.
+        (service with { Revision = "34.1.2" }).Validate();
+        Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1" }).Validate());
+        Assert.Throws<ArgumentException>(() => (service with { Revision = "future revision" }).Validate());
 
+        // The standard and service routes both run on every 2026 service pack; the service route needs 2026 evidence.
         Assert.True(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: true));
-        Assert.False(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: false));
-        Assert.False(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.True(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: false));
+        Assert.True(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.False(StepRevisionQualification.AllowsCapability("32.5.0", WriteCapabilities.ClosedStep, serviceOpenStep: true));
         Assert.True(StepRevisionQualification.AllowsCapability("34.0.0", WriteCapabilities.ClosedStep, serviceOpenStep: false));
     }
 

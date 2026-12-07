@@ -41,6 +41,7 @@ internal static partial class AgentAcceptanceFixture
             "importReference" when feature is null && sha256 is null =>
                 withHold(path, hold => ImportReference(app, state.Journal, path, hold, cancel)),
             "sampleOpen" when feature is null && sha256 is null => SampleOpen(app, path),
+            "observeSaveSetGearDrift" when feature is null && sha256 is null => ObserveSaveSetGearDrift(app, fixtureInstance, path),
             "showFixture" when feature is null && sha256 is null =>
                 withHold(path, hold => ShowFixture(app, path, hold)),
             "inspectLoft" when !string.IsNullOrWhiteSpace(feature) && sha256 is null => InspectLoft(app, hidden, path, feature, cancel),
@@ -48,8 +49,24 @@ internal static partial class AgentAcceptanceFixture
                 InspectCoordinate(app, hidden, path, feature, cancel),
             "reopenSavedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => ReopenSavedAssembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "stageU2AssemblyInputs" when feature is null && sha256 is null =>
+                withHold(path, hold => StageU2AssemblyInputs(app, fixtureInstance, path, hold, cancel)),
+            "populateU2Assembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => PopulateU2Assembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "prepareR3HeavyTemplates" when feature is { Length: > 0 } && sha256 is null =>
+                withHold(path, hold => PrepareR3HeavyTemplates(app, instance, fixtureInstance, path, feature, hold, cancel)),
+            "prepareU2StyleAssembly" when feature is null && sha256 is null =>
+                withHold(path, hold => PrepareU2StyleAssembly(app, fixtureInstance, path, pid, started, hold, cancel)),
+            "observeU2StyleAssembly" when feature is null && sha256 is null =>
+                withHold(path, hold => ObserveU2StyleAssembly(app, fixtureInstance, path, hold, cancel)),
+            "measureProtectedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => MeasureProtectedAssembly(app, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "observeProtectedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => MeasureProtectedAssembly(app, fixtureInstance, path, sha256, feature, hold, cancel, observeOnly: true)),
             "closeSaveSetPart" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSaveSetPart(app, fixtureInstance, path, sha256, hold)),
+            "measureOwnedSplineSave" when feature is { Length: > 0 } && sha256 is null =>
+                withHold(path, hold => MeasureOwnedSplineSave(app, fixtureInstance, feature, path, hold, cancel)),
             "closeSavedStudy" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSavedStudy(app, path, sha256, hold)),
             _ => throw new ArgumentException("Unknown Phase E acceptance fixture action or unexpected feature argument."),

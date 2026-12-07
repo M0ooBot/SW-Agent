@@ -57,6 +57,23 @@ public sealed class StatusFileTests : IDisposable
         }
     }
 
+    // Opens the file as a reader that blocks the next move. File.Exists turns true at the rename, while the writer's move may
+    // still hold the file with delete access for a moment; opening without delete sharing then fails, so it is tried again.
+    private FileStream HoldWithoutDeleteSharing()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(StatusPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (Exception ex) when (StatusJsonFile.IsBeingReplaced(ex) && attempt < 100)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
     [Fact]
     public void An_idle_bridge_refreshes_its_stamp_and_stopped_status_stays_stopped()
     {
@@ -132,7 +149,7 @@ public sealed class StatusFileTests : IDisposable
         await WaitForFileAsync();
 
         _slot = Snapshot(BridgeState.Recovering);
-        using (new FileStream(StatusPath, FileMode.Open, FileAccess.Read, FileShare.Read)) // a reader without delete sharing: the move fails
+        using (HoldWithoutDeleteSharing()) // a reader without delete sharing: the move fails
         {
             file.Changed();
             await FakeWorkers.Until(() => _log.Has("status.writeFailed"), TimeSpan.FromSeconds(10), "the blocked write");

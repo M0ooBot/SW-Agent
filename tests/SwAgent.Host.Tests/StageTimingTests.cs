@@ -30,6 +30,9 @@ public sealed class StageTimingTests
         Assert.Equal(
             ["artifact[0].beforeClose.content", "artifact[0].beforeClose.content", "artifact[0].proof", "artifact[1].content"],
             completed.Select(entry => entry.CallSite));
+        Assert.Equal(["proof", "beforeClose.content", "beforeClose.content"],
+            first.Snapshot().Select(entry => entry.CallSite));
+        Assert.Equal([1, 2, 3], first.Snapshot().Select(entry => entry.Sequence));
         Assert.All(completed, entry => Assert.True(entry.Milliseconds >= 0));
     }
 
@@ -63,6 +66,22 @@ public sealed class StageTimingTests
         Assert.Same(original, Assert.Throws<OperationCanceledException>(() => timing.Time("cut", () => throw original)));
         Assert.Equal(17, timing.Time("close", () => 17));
         Assert.Equal(["cut", "close"], completed.Select(entry => entry.CallSite));
+    }
+
+    [Fact]
+    public void DeferredCompletionSealsElapsedTimeBeforePublishing()
+    {
+        List<StageTiming.Entry> completed = [];
+        var timing = new StageTiming(completed.Add);
+        Action? publish = null;
+
+        using (timing.Measure("saveAs", callback => publish = callback))
+            Assert.Null(publish);
+
+        Assert.Empty(completed);
+        var sealedTiming = Assert.Single(timing.Snapshot());
+        Assert.IsType<Action>(publish).Invoke();
+        Assert.Equal(sealedTiming, Assert.Single(completed));
     }
 
     [Fact]

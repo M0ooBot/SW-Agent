@@ -95,7 +95,7 @@ public sealed class QueryCompilerLimitsTests
     public void Lambdas_nested_in_call_arguments_beyond_the_limit_are_refused_before_binding()
     {
         // Review 2 finding 1a: 5 deep ran past any budget (about 5 times slower per level).
-        var error = AssertFailsWithin(NestedSums(5), ErrorCode.CompileError, TimeSpan.FromSeconds(2));
+        var error = AssertFails(NestedSums(5), ErrorCode.CompileError); // the message names the syntax check: nothing was bound
         Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
         // Through parentheses and casts too.
         AssertFails(Nest("new[] { 1 }.Sum((Func<int, int>)(x => ", "1", "))", 5), ErrorCode.CompileError);
@@ -104,7 +104,7 @@ public sealed class QueryCompilerLimitsTests
     [Fact]
     public void Realistic_nested_lambdas_compile_quickly()
     {
-        AssertCompilesWithin("""
+        AssertCompiles("""
             OpenDocuments()
                 .Where(d => d.Type == DocType.Assembly)
                 .Select(d => new
@@ -113,7 +113,7 @@ public sealed class QueryCompilerLimitsTests
                     Heavy = References(d.Path!).Where(r => FeatureTree(r.Path).Count(f => f.Suppressed) > 10).Select(r => r.Path).ToList(),
                     Total = References(d.Path!).Sum(r => FeatureTree(r.Path).Sum(f => f.Depth)),
                 })
-            """, TimeSpan.FromSeconds(2));
+            """); // within the compile budget, or it would fail with its "took longer than" error
         AssertCompiles(NestedSums(4)); // the limit itself
     }
 
@@ -128,7 +128,7 @@ public sealed class QueryCompilerLimitsTests
     public void Wrapped_argument_lambdas_count_toward_the_limit(string code)
     {
         // Each took 4 to 5 s to bind past the old check (cond5, cond5both, sw5, chk5, bang5).
-        var error = AssertFailsWithin(code, ErrorCode.CompileError, TimeSpan.FromSeconds(2));
+        var error = AssertFails(code, ErrorCode.CompileError);
         Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
     }
 
@@ -160,7 +160,8 @@ public sealed class QueryCompilerLimitsTests
     public void A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(string pair, int steps)
     {
         // tuple22 emitted a 62 MB assembly; anon20 took 874 MB of memory (the reviewer's probes).
-        var error = AssertFailsWithin(Doubling(pair, steps), ErrorCode.CompileError, TimeSpan.FromSeconds(5));
+        // The type-size check runs on the syntax before any emit, and its message says so; how long it takes only measures the load.
+        var error = AssertFails(Doubling(pair, steps), ErrorCode.CompileError);
         Assert.Contains("has more than 1,000 parts", error.Message, StringComparison.Ordinal);
     }
 

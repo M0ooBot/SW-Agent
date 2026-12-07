@@ -89,14 +89,30 @@ public sealed class LoadedComponentReadTests
         Assert.Contains("in use by another SolidWorks hidden read", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void A_lightweight_component_is_refused_with_the_owning_assembly()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_lightweight_component_is_refused_with_the_owning_assembly_visible_or_not(bool visible)
     {
-        var owner = Assembly(Component(null, swComponentSuppressionState_e.swComponentLightweight));
+        // SPEC/11 S0d: opening the file would resolve the component, whichever open assembly holds it.
+        var owner = Assembly(Component(null, swComponentSuppressionState_e.swComponentLightweight), visible);
         var hidden = Hidden(Host(owner), out _);
-        var error = Assert.Throws<HiddenOpenBusyException>(() => hidden.TryWithLoadedComponent(Part, _ => 0, Cancel, out _));
+        var error = Assert.Throws<LightweightComponentException>(() => hidden.TryWithLoadedComponent(Part, _ => 0, Cancel, out _));
         Assert.Contains("loaded lightweight", error.Message, StringComparison.Ordinal);
         Assert.Contains(AssemblyPath, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("query", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(SwAgent.Core.Safety.SafetyRules.ScopeReadLightweight, SwAgent.Core.Safety.SafetyRules.RuleOf(error));
+        Assert.Equal(SwAgent.Core.Errors.ErrorCode.PreflightFailed, JobErrors.Classify(error, false, false).Code);
+    }
+
+    [Fact]
+    public void An_assembly_without_lightweight_components_is_not_walked()
+    {
+        var walked = false;
+        var owner = StandIn.Create<IAssemblyModel>(("get_Visible", _ => true), ("GetPathName", _ => AssemblyPath),
+            ("GetLightWeightComponentCount", _ => 0), ("GetComponents", _ => { walked = true; return Array.Empty<object>(); }));
+        Assert.Null(Host(owner).LightweightHolder([PartPath]));
+        Assert.False(walked);
     }
 
     [Theory]
@@ -132,7 +148,10 @@ public sealed class LoadedComponentReadTests
     private static ModelDoc2 Assembly(Component2 component, bool visible = true) => Assembly([component], visible);
 
     private static ModelDoc2 Assembly(Component2[] components, bool visible = true) => StandIn.Create<IAssemblyModel>(
-        ("get_Visible", _ => visible), ("GetPathName", _ => AssemblyPath), ("GetComponents", _ => components));
+        ("get_Visible", _ => visible), ("GetPathName", _ => AssemblyPath), ("GetComponents", _ => components),
+        ("GetLightWeightComponentCount", _ => components.Count(component =>
+            component.GetSuppression2() is (int)swComponentSuppressionState_e.swComponentLightweight or
+                (int)swComponentSuppressionState_e.swComponentFullyLightweight)));
 }
 
 internal interface IAssemblyModel : ModelDoc2, AssemblyDoc;
