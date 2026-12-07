@@ -4,7 +4,7 @@ namespace SwAgent.Monitor;
 
 internal sealed record MonitorFrame(
     string? Offline, string? HistoryBreak, MonitorState? Status,
-    MonitorCall[] Calls, MonitorFlag[] Flags, int Selection, bool Paused, bool Detail, int DetailOffset = 0);
+    MonitorCall[] Calls, MonitorFlag[] Flags, int Selection, bool Paused, bool Detail, int DetailOffset = 0, DateOnly? Today = null);
 
 internal sealed class MonitorView
 {
@@ -123,7 +123,8 @@ internal sealed class MonitorView
     public MonitorFrame Frame()
     {
         lock (_gate)
-            return new MonitorFrame(_offline, _historyBreak, _status, _paused ?? [.. _calls], [.. _flags], _selection, _paused is not null, _detail, _detailOffset);
+            return new MonitorFrame(_offline, _historyBreak, _status, _paused ?? [.. _calls], [.. _flags], _selection, _paused is not null, _detail, _detailOffset,
+                DateOnly.FromDateTime(DateTime.Now));
     }
 
     private static void Prepend<T>(List<T> list, T item)

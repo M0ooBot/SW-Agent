@@ -377,17 +377,42 @@ public sealed class ShellComWarningTests : IDisposable
     }
 
     [Fact]
-    public void The_hook_reads_the_mode_from_the_installed_data_roots_settings_and_tolerates_a_bad_file()
+    public void The_hook_reads_the_mode_the_bridge_holds_from_status_json_and_tolerates_a_bad_file()
     {
         var root = new SwAgent.Core.DataRoot(_scratch.CreateSubdirectory("data").FullName);
-        Assert.Null(ShellComWarning.ReadSafetyMode(null));
-        Assert.Null(ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "auto", "pinned": null}""");
-        Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, "{ not json");
-        Assert.Null(ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, "[]");
-        Assert.Null(ShellComWarning.ReadSafetyMode(root));
+        var now = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+        string Status(string mode, DateTimeOffset asOf, string state = "ready") =>
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["schema"] = 1,
+                ["asOf"] = asOf.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                ["solidWorks"] = new System.Text.Json.Nodes.JsonObject { ["state"] = state },
+                ["safetyMode"] = new System.Text.Json.Nodes.JsonObject { ["mode"] = mode, ["since"] = null },
+            }.ToJsonString();
+        Assert.Null(ShellComWarning.ReadSafetyMode(null, now));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now.AddSeconds(-5)));
+        Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root, now));
+        // SPEC/11 S6 acceptance: settings.json asked for an Auto this build's tray had not confirmed, so the bridge held Guarded,
+        // and the hook told a Guarded session to use an unrestricted snippet. The status file holds the mode in effect.
+        File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "auto", "safetyModeAutoConfirmedVersion": 0}""");
+        File.WriteAllText(root.StatusJsonPath, Status("guarded", now));
+        Assert.Equal("guarded", ShellComWarning.ReadSafetyMode(root, now));
+        // A stopped bridge's last file, or a stale one (a crash, an update not yet started), says nothing about the next bridge.
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now, "stopped"));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now - ShellComWarning.StatusFreshness - TimeSpan.FromSeconds(1)));
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, Status("auto", now - ShellComWarning.StatusFreshness));
+        Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, """{"schema": 1, "safetyMode": {"mode": "auto"}}""");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "{\"schema\": 1, \"asOf\": \"" + now.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\"}");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "{ not json");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
+        File.WriteAllText(root.StatusJsonPath, "[]");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root, now));
     }
 
     [Fact]

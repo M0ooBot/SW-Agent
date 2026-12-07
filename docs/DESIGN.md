@@ -2095,8 +2095,9 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
 
 - **`SwAgent.Monitor`**: a text UI in a WezTerm side pane, connected to the pipe with role
   `monitor` and subscribed to the event stream: connection state, current write, a rolling table
-  of recent calls with their timings and flags, and per-turn model vs tool time. Layout and keys
-  are in the Phase F spec.
+  of recent calls with their timings and flags, and per-turn model vs tool time. Below the session
+  and flag counts it shows the day's SPEC/11 measures (§13.3): direct-COM advisories, waived
+  changes and observed reads, with the relaxed rules by id. Layout and keys are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
   pending confirmation, current write, last-call time, flag count and the safety mode
@@ -2124,6 +2125,14 @@ Defaults; thresholds are configurable in `monitor.json` and will need tuning.
   turn per session.
 - Flags are saved with the timing log, so `--timing-report` lists the most frequent ones; that
   list drives which `Kit` functions, scripts and tool changes come next.
+- **Safety-mode measures (SPEC/11 §9 item 4).** The timing log also gets one `safety` line for
+  each change whose act ran with a waived rule (`waived_change`) and each observed read that ran
+  (`observed_read`), with the change or read id and the relaxed rule ids; metadata only. The
+  monitor counts the day's lines next to the day's direct-COM advisories, each change, read and
+  advisory once, and a bridge restart counts them again from the day's log. `--timing-report`
+  prints the same counts over all the logs, by rule id. A change refused, declined, or stopped
+  before its first write (`not_confirmed`) relaxed nothing and is not counted. A falling
+  direct-COM count after SPEC/11 is the measure of its success.
 
 ## 14. Knowledge package and agent setup
 

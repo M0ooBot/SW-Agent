@@ -13,7 +13,7 @@ namespace SwAgent;
 /// (<c>DPartDocEvents_Event</c> and the other <c>*Events_Event</c>), or names one in <c>typeof</c>, is refused at
 /// compile, because .NET answers that cast with <c>FindConnectionPoint</c>, which crashes SolidWorks when the
 /// document does not raise those events (#51). Subscribe through the document's own type (<c>PartDoc</c>, ...).
-/// In an unrestricted snippet (<c>sw_run_snippet</c> with <c>effects: "unrestricted"</c>, Auto mode only), <see cref="Sw"/> is the
+/// In an unrestricted snippet (<c>sw_run_snippet</c> with <c>effects: "unrestricted"</c>: in Auto, or in Ask once the user allowed it), <see cref="Sw"/> is the
 /// full <c>ISldWorks</c> with no allowlist, <see cref="Document"/> is the first declared target (or the active document when none
 /// is declared), <see cref="Params"/> holds <c>targets</c> and <c>output</c> as resolved Windows paths, and <c>Kit.Read</c> works.
 /// The Kit write boundaries work on the declared scope: <c>Kit.Docs.SaveNativePart</c> and <c>Kit.Docs.SaveOpenPart</c> save a

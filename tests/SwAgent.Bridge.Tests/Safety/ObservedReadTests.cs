@@ -3,6 +3,7 @@ using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
 using Xunit;
 
@@ -61,6 +62,13 @@ public sealed class ObservedReadTests
 
         var history = await History(bridge);
         Assert.Equal(("ok", "auto", 1, 1, false), (history.Outcome, history.Mode, history.Waivers, history.Findings, history.Withheld));
+        // SPEC/11 §9 item 4: the monitor counts the observed read by its rule, and nothing as a waived change.
+        Assert.Equal([SafetyRules.ModeObservedRead], history.RuleIds!);
+        MonitorSafety? counts = null;
+        await FakeWorkers.Until(() => (counts = bridge.Host.Observations.State.Safety) is { ObservedReads: 1 }, TimeSpan.FromSeconds(10),
+            "the observed read in the monitor's counts");
+        Assert.Equal((0L, 0L), (counts!.DirectCom, counts.WaivedChanges));
+        Assert.Equal(new MonitorRuleCount(SafetyRules.ModeObservedRead, 1), Assert.Single(counts.Observed));
 
         var (listed, _) = await client.CallAsync("sw_changes_list", new { includeReads = true });
         var columns = listed["columns"]!.AsArray().Select(column => column!.GetValue<string>()).ToArray();

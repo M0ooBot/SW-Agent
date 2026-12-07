@@ -10,7 +10,8 @@ public sealed record MonitorEnvelope(int Schema, string BridgeId, long Sequence,
 /// <summary>Current activity, with the user slot first and the study slot second.</summary>
 public sealed record MonitorState(IReadOnlyList<MonitorSession> Sessions, IReadOnlyList<MonitorSlot> Slots,
     IReadOnlyList<MonitorWrite> PendingConfirmations, long FlagCount, DateTimeOffset? LastCallAt,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExtensionRouteStatus>? ExtensionCalls = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExtensionRouteStatus>? ExtensionCalls = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitorSafety? Safety = null);
 
 /// <summary>One active front-end call. The session label is a display-only digest.</summary>
 public sealed record ExtensionRouteStatus(string Id, string ExtensionId, string Tool, string SessionLabel, string Client,

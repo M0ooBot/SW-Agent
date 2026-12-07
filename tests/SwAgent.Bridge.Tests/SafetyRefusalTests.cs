@@ -65,7 +65,10 @@ public sealed class SafetyRefusalTests
         Assert.Equal(ruleClass, error["ruleClass"]!.GetValue<string>());
         Assert.Equal(reason is null, error["overridable"]!.GetValue<bool>());
         Assert.Equal(reason, error["reason"]?.GetValue<string>());
-        Assert.Equal(rule == SafetyRules.RevisionUnverified ? SafetyRefusals.AgentV1Generic : null, error["nextStep"]?.GetValue<string>());
+        // A check Ask or Auto would waive gets the Guarded next step at the refusal (SPEC/11 S6 acceptance).
+        var guardedStep = mode == SafetyMode.Guarded && reason is null && ruleClass is "proof" or "scope" or "backup";
+        Assert.Equal(rule == SafetyRules.RevisionUnverified ? SafetyRefusals.AgentV1Generic : guardedStep ? SafetyRefusals.GuardedOverridable : null,
+            error["nextStep"]?.GetValue<string>());
         Assert.Equal(proceedsInAsk, result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
         // The change record keeps the refusal as the agent saw it.
         var saved = Assert.Single(bridge.Host.Changes.Recent(10)).Report!["error"]!;

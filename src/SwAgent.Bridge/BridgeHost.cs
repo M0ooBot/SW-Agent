@@ -123,7 +123,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
         _monitorFlags = new MonitorFlags(monitorSettings);
-        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir) { Log = _log };
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
         ObservedReads = new ObservedReadHistory(_dataRoot.ObservedReadsPath, _log, config.Time);
         _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
@@ -218,6 +218,10 @@ internal sealed class BridgeHost : IAsyncDisposable
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
         _flagWatch = new MonitorFlagWatch(Observations, monitorSettings, _dataRoot, config.Time);
         Observations.Changed += _status.Changed;
+        // SPEC/11 §9 item 4: the day's waived changes and observed reads, next to the direct-COM advisories the flag watch counts.
+        Observations.SeedSafety();
+        Changes.Finished += Observations.RecordFinishedChange;
+        ObservedReads.Ran += Observations.RecordObservedRead;
         Router.ActiveCallsChanged += ObserveChanged;
         Changes.StatusChanged += ObserveChanged;
         StudyChanges.StatusChanged += ObserveChanged;
@@ -636,6 +640,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Changed -= _status.Changed;
         Knowledge.Changed -= _status.Changed;
         Observations.Changed -= _status.Changed;
+        Changes.Finished -= Observations.RecordFinishedChange;
+        ObservedReads.Ran -= Observations.RecordObservedRead;
         Router.ActiveCallsChanged -= ObserveChanged;
         Changes.StatusChanged -= ObserveChanged;
         StudyChanges.StatusChanged -= ObserveChanged;

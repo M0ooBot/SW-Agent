@@ -10,7 +10,8 @@ namespace SwAgent.Smoke;
 /// <c>SwAgent.Smoke --timing-report</c> (SPEC/01 §12): reads the bridge's timing log
 /// (<c>&lt;data root&gt;\logs\timing-&lt;date&gt;.jsonl</c>, one JSON line per tool call) and prints, per tool,
 /// the number of calls, their outcomes and the median of each part of the time, then the slowest
-/// calls. Reads files only: no SolidWorks, no bridge.
+/// calls, the flags, and the SPEC/11 measures (§9 item 4): the direct-COM advisories next to the waived changes and observed
+/// reads, by rule id. Reads files only: no SolidWorks, no bridge.
 /// </summary>
 internal static class TimingReport
 {
@@ -69,8 +70,13 @@ internal static class TimingReport
         var calls = new List<Call>();
         var flagCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var advisoryIds = new HashSet<string>(StringComparer.Ordinal);
+        // SPEC/11 §9 item 4: waived changes and observed reads by rule id, next to the direct-COM advisories.
+        var safety = new SafetyTally();
         foreach (var advisory in advisories ?? [])
+        {
             CountFlag("direct_com", advisory.SourceId);
+            safety.AddDirectCom(advisory.SourceId);
+        }
         skipped = 0;
         foreach (var line in lines)
         {
@@ -83,8 +89,11 @@ internal static class TimingReport
                     CountFlag(code, null);
             }
             else if (standaloneFlag is not null)
+            {
                 CountFlag(standaloneFlag, sourceId);
-            else
+                safety.TryAddLine(line);
+            }
+            else if (!safety.TryAddLine(line))
                 skipped++;
         }
 
@@ -93,6 +102,7 @@ internal static class TimingReport
         {
             text.AppendLine("No calls in the timing log.");
             AppendFlagCounts();
+            text.AppendLine().Append(safety.Render());
             return text.ToString();
         }
 
@@ -132,6 +142,7 @@ internal static class TimingReport
             }
         }
         AppendFlagCounts();
+        text.AppendLine().Append(safety.Render());
         return text.ToString();
 
         void CountFlag(string code, string? sourceId)
