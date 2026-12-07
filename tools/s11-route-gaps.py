@@ -55,6 +55,44 @@ ctx.SetResult(((Dimension)doc.Parameter("D1@Boss-Extrude1")).SystemValue);
 STATE = ('var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]); '
          'ctx.SetResult(new { dirty = doc.GetSaveFlag(), visible = doc.Visible, stamp = doc.GetUpdateStamp() });')
 
+# Review finding 1: a change the content read does not cover. The material of a part the assembly loads, set through its model.
+MATERIAL_EDIT = r"""
+var asm = (AssemblyDoc)ctx.Document!;
+foreach (var item in (object[])asm.GetComponents(true))
+{
+    var c = (Component2)item;
+    if ((c.GetPathName() ?? "").EndsWith("\\" + ctx.Params.GetString("part"), StringComparison.OrdinalIgnoreCase))
+    {
+        ((PartDoc)c.GetModelDoc2()).SetMaterialPropertyName2("", "SOLIDWORKS Materials", "Brass");
+        break;
+    }
+}
+ctx.SetResult("set");
+"""
+
+# Review finding 1: a document setting the content read does not cover (the unit system), set on a loaded part through its model.
+UNITS_EDIT = r"""
+var asm = (AssemblyDoc)ctx.Document!;
+foreach (var item in (object[])asm.GetComponents(true))
+{
+    var c = (Component2)item;
+    if ((c.GetPathName() ?? "").EndsWith("\\" + ctx.Params.GetString("part"), StringComparison.OrdinalIgnoreCase))
+    {
+        ((ModelDoc2)c.GetModelDoc2()).Extension.SetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0,
+            (int)swUnitSystem_e.swUnitSystem_IPS);
+        break;
+    }
+}
+ctx.SetResult("set");
+"""
+
+UNITS = ('var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]); '
+         'ctx.SetResult(new { units = doc.Extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0), dirty = doc.GetSaveFlag() });')
+
+MATERIAL = ('var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]); '
+            'var name = ((PartDoc)doc).GetMaterialPropertyName2("", out var db); '
+            'ctx.SetResult(new { material = name, dirty = doc.GetSaveFlag() });')
+
 READ = ('var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]); '
         'var d = (Dimension)doc.Parameter("D1@Boss-Extrude1"); '
         'ctx.SetResult(new { mm = d.SystemValue * 1000, dirty = doc.GetSaveFlag(), visible = doc.Visible });')
@@ -221,8 +259,23 @@ def run(r, expect_fixed):
         dirtied = [p.casefold() for p in case["dirtiedReferencing"] or []]
         require(derived.casefold() in dirtied and holder.casefold() in dirtied, "derived and the assembly were not listed as dirtiedReferencing", case)
 
-    # The limit: pin had unsaved changes before the edit (the fixture set its depth to 45 mm), so no copy holds its state before the
-    # edit and a reload would discard those changes too. The refusal names it as not restored. Run last: it leaves pin changed.
+    # Review finding 1: twin (clean, loaded hidden) gets a material through its model. The content read does not cover material, but
+    # the part was clean and now has unsaved changes: refused, and reloaded from its saved file.
+    twin = f["twin"]
+    twin_before = r.read(twin, MATERIAL)
+    r.set_mode("guarded")
+    material = r.snippet("Guarded: the assembly route sets a loaded part's material", code=MATERIAL_EDIT, effects="edits-open-document",
+                         targets=[holder], params=dict(part=Path(twin.replace("\\", "/")).name), approve=("Edit", holder))
+    r.results["guarded_assembly_route_material"] = case = dict(case_of(material), twinBefore=twin_before, twinAfter=r.read(twin, MATERIAL))
+    r.record("case", name="guarded_assembly_route_material", **case)
+    if expect_fixed:
+        require(not case["ok"] and case["code"] == "verify_failed" and case["ruleId"] == "scope.assembly-edit-loaded-part" and
+                "Restored: 'twin.SLDPRT'" in (case["message"] or "") and case["twinAfter"] == twin_before,
+                "The material change was not refused and reverted", case)
+
+    # pin had unsaved changes before the edit (the fixture set its depth to 45 mm): no reload can bring back its state before the edit.
+    # The snippet reaches component documents, so preflight planned a live copy of pin and the act took it before the snippet ran; the
+    # refusal names pin as not restored and the copy. Run last: it leaves pin changed.
     pin = f["pin"]
     pin_before = r.read(pin)
     r.set_mode("guarded")
@@ -232,8 +285,78 @@ def run(r, expect_fixed):
     r.results["guarded_assembly_route_dirty_part"] = case = dict(case_of(dirty), pinBefore=pin_before, pinAfter=r.read(pin))
     r.record("case", name="guarded_assembly_route_dirty_part", **case)
     if expect_fixed:
-        require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and "Not restored: 'pin.SLDPRT'" in (case["message"] or ""),
-                "The dirty part was not reported as not restored", case)
+        require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and
+                "Not restored, still holding the change: 'pin.SLDPRT'" in (case["message"] or "") and "live copy" in (case["message"] or ""),
+                "The dirty part was not reported as not restored with its copy", case)
+        copies = [f for f in dirty.get("findings") or [] if f.get("kind") == "backupRetained" and "pin.SLDPRT" in (f.get("detail") or "")]
+        require(copies, "No live copy of pin was taken before the snippet", case)
+
+
+def run_standalone(r, expect_fixed):
+    """C: a Guarded live edit of a visible part with only a part derived from it open in its own window, no assembly."""
+    f = r.fixture
+    block, derived = f["block"], f["derived"]
+    r.start_bridge("auto")
+    r.results["revision"] = r.revision
+    before = r.results["block_before"] = r.read(block)
+    r.results["derived_before"] = r.read(derived, STATE)
+    r.set_mode("guarded")
+    # The fixture may hold the base run's edit already (40 mm): change it to a value it does not have.
+    target_mm = 45 if abs(before["mm"] - 40) < 1e-6 else 40
+    edit = r.snippet("Guarded: live edit of a visible part a derived part depends on", code=PART_ROUTE_EDIT, effects="edits-open-document",
+                     targets=[block], params=dict(metres=target_mm / 1000))
+    r.results["guarded_standalone_edit"] = case = dict(case_of(edit), result=edit.get("result"), dirtiedReferencing=edit.get("dirtiedReferencing"),
+        referencingRebuilt=edit.get("referencingRebuilt"), blockAfter=r.read(block), derivedAfter=r.read(derived, STATE))
+    r.record("case", name="guarded_standalone_edit", **case)
+    if expect_fixed:
+        require(edit.get("ok") and abs(case["blockAfter"]["mm"] - target_mm) < 1e-6 and not case["waivers"] and
+                derived.casefold() in [p.casefold() for p in case["referencingRebuilt"] or []],
+                "The Guarded standalone edit did not succeed with the derived part rebuilt", case)
+
+
+def run_gaps(r, expect_fixed):
+    """Review finding 9: the restore of a part open in its own window and loaded by two assemblies; then the §6.4 edit of it."""
+    f = r.fixture
+    holder, holder2, block, derived = f["holder"], f["holder2"], f["block"], f["derived"]
+    r.start_bridge("auto")
+    r.results["revision"] = r.revision
+    original = r.read(block)
+    r.results["block_before"] = original
+    require(original["visible"], "The fixture did not open block in its own window", original)
+    r.results["holder2_before"] = r.read(holder2, STATE)
+    r.set_mode("guarded")
+    asm = r.snippet("Guarded: the assembly route changes a part open in its own window and loaded by two assemblies", code=ASSEMBLY_ROUTE_EDIT,
+                    effects="edits-open-document", targets=[holder], params=dict(part=Path(block.replace("\\", "/")).name, metres=0.045),
+                    approve=("Edit", holder))
+    r.results["guarded_assembly_route_visible"] = case = dict(case_of(asm), blockAfter=r.read(block), holder2After=r.read(holder2, STATE))
+    r.record("case", name="guarded_assembly_route_visible", **case)
+    if expect_fixed:
+        require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and "Restored: 'block.SLDPRT'" in (case["message"] or "") and
+                "holder2.SLDASM" in (case["message"] or "") and abs(case["blockAfter"]["mm"] - original["mm"]) < 1e-6 and not case["blockAfter"]["dirty"],
+                "The visible part loaded by two assemblies was not restored and reported", case)
+    # Review finding 1: the unit system of 'other' (clean, loaded hidden by holder), which the content read does not cover.
+    other = f["other"]
+    units_before = r.read(other, UNITS)
+    units = r.snippet("Guarded: the assembly route changes a loaded part's unit system", code=UNITS_EDIT, effects="edits-open-document",
+                      targets=[holder], params=dict(part=Path(other.replace("\\", "/")).name), approve=("Edit", holder))
+    r.results["guarded_assembly_route_units"] = case = dict(case_of(units), reloadedComponents=units.get("reloadedComponents"),
+        warnings=units.get("warnings"), otherBefore=units_before, otherAfter=r.read(other, UNITS))
+    r.record("case", name="guarded_assembly_route_units", **case)
+    # A unit-system change leaves the save flag clear and the content read the same, so nothing detects it; the route reloads every
+    # clean part the assembly loads when the snippet can reach component documents, which discards it.
+    if expect_fixed:
+        require(case["ok"] and "other.SLDPRT" in (case["reloadedComponents"] or []) and case["otherAfter"] == units_before,
+                "The unit-system change was not discarded", case)
+    r.set_mode("auto")
+    edit = r.snippet("Auto: the loaded-part edit of a part two assemblies load and a part is derived from", code=PART_ROUTE_EDIT,
+                     effects="edits-open-document", targets=[block], params=dict(metres=0.040))
+    r.results["auto_loaded_part_edit_two_holders"] = case = dict(case_of(edit), dirtiedReferencing=edit.get("dirtiedReferencing"),
+        referencingRebuilt=edit.get("referencingRebuilt"), waivers=waiver_rules(edit), blockAfter=r.read(block))
+    r.record("case", name="auto_loaded_part_edit_two_holders", **case)
+    if expect_fixed:
+        rebuilt = [p.casefold() for p in case["referencingRebuilt"] or []]
+        require(edit.get("ok") and {derived.casefold(), holder.casefold(), holder2.casefold()} <= set(rebuilt) and
+                rebuilt.index(derived.casefold()) < rebuilt.index(holder.casefold()), "The two-holder edit did not rebuild in dependency order", case)
 
 
 def main():
@@ -243,12 +366,13 @@ def main():
     parser.add_argument("--approval-helper", required=True)
     parser.add_argument("--runs", required=True, help="a Windows folder for the run's evidence")
     parser.add_argument("--label", default="route-gaps")
+    parser.add_argument("--fixture", choices=["s4a", "standalone", "gaps"], default="s4a", help="the spike fixture the ready.json holds")
     parser.add_argument("--reproduce", action="store_true", help="record the cases without the fixed expectations (the bug reproduction)")
     parser.add_argument("--keep-fixture", action="store_true")
     args = parser.parse_args()
     r = Run(args)
     try:
-        run(r, expect_fixed=not args.reproduce)
+        dict(s4a=run, standalone=run_standalone, gaps=run_gaps)[args.fixture](r, expect_fixed=not args.reproduce)
         r.record("summary", results=r.results, passed=True)
     except Failed as error:
         r.record("summary", results=r.results, passed=False, error=str(error))
