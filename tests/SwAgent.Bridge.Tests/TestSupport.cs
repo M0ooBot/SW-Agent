@@ -63,7 +63,21 @@ internal sealed class TempFolder : IDisposable
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
-        if (Directory.Exists(Path))
-            Directory.Delete(Path, recursive: true);
+        // A process a test started from this folder (an extension front end, a fake worker) is reported exited before Windows lets
+        // go of its folder: its killed job's other processes and its working directory are released a moment later. Deleting the
+        // folder then fails with "being used by another process", so it is tried again for a few seconds.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(Path))
+                    Directory.Delete(Path, recursive: true);
+                return;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException && attempt < 50)
+            {
+                Thread.Sleep(100);
+            }
+        }
     }
 }
