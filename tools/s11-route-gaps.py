@@ -86,6 +86,24 @@ foreach (var item in (object[])asm.GetComponents(true))
 ctx.SetResult("set");
 """
 
+# Third review, finding A: a part loaded read-only, made writable in place (spike 5 D4), then changed.
+WRITABLE_UNITS_EDIT = r"""
+var asm = (AssemblyDoc)ctx.Document!;
+foreach (var item in (object[])asm.GetComponents(true))
+{
+    var c = (Component2)item;
+    if ((c.GetPathName() ?? "").EndsWith("\\" + ctx.Params.GetString("part"), StringComparison.OrdinalIgnoreCase))
+    {
+        var model = (ModelDoc2)c.GetModelDoc2();
+        if (!model.IsOpenedReadOnly() || model.SetReadOnlyState(false) != true || model.IsOpenedReadOnly())
+            throw new InvalidOperationException("The part was not made writable.");
+        model.Extension.SetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0, (int)swUnitSystem_e.swUnitSystem_IPS);
+        break;
+    }
+}
+ctx.SetResult("set");
+"""
+
 UNITS = ('var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]); '
          'ctx.SetResult(new { units = doc.Extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0), dirty = doc.GetSaveFlag() });')
 
@@ -286,7 +304,7 @@ def run(r, expect_fixed):
     r.record("case", name="guarded_assembly_route_dirty_part", **case)
     if expect_fixed:
         require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and
-                "Not restored, still holding the change: 'pin.SLDPRT'" in (case["message"] or "") and "live copy" in (case["message"] or ""),
+                "Still holding the change: 'pin.SLDPRT'" in (case["message"] or "") and "live copy" in (case["message"] or ""),
                 "The dirty part was not reported as not restored with its copy", case)
         copies = [f for f in dirty.get("findings") or [] if f.get("kind") == "backupRetained" and "pin.SLDPRT" in (f.get("detail") or "")]
         require(copies, "No live copy of pin was taken before the snippet", case)
@@ -308,11 +326,12 @@ def run_standalone(r, expect_fixed):
                      targets=[block], params=dict(metres=target_mm / 1000))
     r.results["guarded_standalone_edit"] = case = dict(case_of(edit), result=edit.get("result"), dirtiedReferencing=edit.get("dirtiedReferencing"),
         referencingRebuilt=edit.get("referencingRebuilt"), staleReferencing=edit.get("staleReferencing"), undoNote=edit.get("undoNote"),
-        blockAfter=r.read(block), derivedAfter=r.read(derived, STATE))
+        warnings=edit.get("warnings"), blockAfter=r.read(block), derivedAfter=r.read(derived, STATE))
     r.record("case", name="guarded_standalone_edit", **case)
     if expect_fixed:
         require(edit.get("ok") and abs(case["blockAfter"]["mm"] - target_mm) < 1e-6 and not case["waivers"] and not case["referencingRebuilt"] and
-                derived.casefold() in [p.casefold() for p in case["staleReferencing"] or []] and case["derivedAfter"] == derived_before,
+                derived.casefold() in [p.casefold() for p in case["staleReferencing"] or []] and case["derivedAfter"] == derived_before and
+                not case["dirtiedReferencing"] and not case["undoNote"] and any("not rebuilt" in w for w in case["warnings"] or []),
                 "The Guarded standalone edit did not leave the derived part as it was, reported stale", case)
         r.set_mode("auto")
         target_mm = 40 if target_mm == 45 else 45
@@ -345,29 +364,40 @@ def run_gaps(r, expect_fixed):
         require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and "Restored: 'block.SLDPRT'" in (case["message"] or "") and
                 "holder2.SLDASM" in (case["message"] or "") and abs(case["blockAfter"]["mm"] - original["mm"]) < 1e-6 and not case["blockAfter"]["dirty"],
                 "The visible part loaded by two assemblies was not restored and reported", case)
-    # Review finding 1: the unit system of 'other' (clean, loaded hidden by holder), which the content read does not cover.
+    # Third review: the unit system and the material of 'other' (clean, loaded hidden by holder). A unit-system change leaves the save
+    # flag clear and the old content read the same; the settings read sees it. Each is refused and reloaded, in Guarded and in Auto.
     other = f["other"]
+    other_name = Path(other.replace("\\", "/")).name
     units_before = r.read(other, UNITS)
-    units = r.snippet("Guarded: the assembly route changes a loaded part's unit system", code=UNITS_EDIT, effects="edits-open-document",
-                      targets=[holder], params=dict(part=Path(other.replace("\\", "/")).name), approve=("Edit", holder))
-    r.results["guarded_assembly_route_units"] = case = dict(case_of(units), reloadedComponents=units.get("reloadedComponents"),
-        warnings=units.get("warnings"), otherBefore=units_before, otherAfter=r.read(other, UNITS))
-    r.record("case", name="guarded_assembly_route_units", **case)
-    # A unit-system change leaves the save flag clear and the content read the same, so nothing detects it; the route reloads every
-    # clean part the assembly loads when the snippet can reach component documents, which discards it.
-    if expect_fixed:
-        require(case["ok"] and "other.SLDPRT" in (case["reloadedComponents"] or []) and case["otherAfter"] == units_before,
-                "The unit-system change was not discarded", case)
-    # Ask and Auto reload only parts with a detected change (owner's decision, SPEC/11 §6.4 item 6): the unit-system change stays.
+    material_before = r.read(other, MATERIAL)
+    for mode, label, code, reader, before in [
+        ("guarded", "units", UNITS_EDIT, UNITS, units_before), ("auto", "units", UNITS_EDIT, UNITS, units_before),
+        ("guarded", "material", MATERIAL_EDIT, MATERIAL, material_before), ("auto", "material", MATERIAL_EDIT, MATERIAL, material_before),
+    ]:
+        r.set_mode(mode)
+        run = r.snippet(f"{mode.capitalize()}: the assembly route changes a loaded part's {label}", code=code, effects="edits-open-document",
+                        targets=[holder], params=dict(part=other_name), approve=("Edit", holder))
+        name = f"{mode}_assembly_route_{label}"
+        r.results[name] = case = dict(case_of(run), otherBefore=before, otherAfter=r.read(other, reader))
+        r.record("case", name=name, **case)
+        if expect_fixed:
+            require(not case["ok"] and case["code"] == "verify_failed" and case["ruleId"] == "scope.assembly-edit-loaded-part" and
+                    f"Restored: '{other_name}'" in (case["message"] or "") and "undo history" in (case["message"] or "") and
+                    case["otherAfter"] == before, f"The {label} change was not refused and reloaded in {mode}", case)
+    # Third review, finding A: 'shared' was loaded read-only (a part from a shared folder) when the edit was planned, so SolidWorks did not
+    # hold its file against other writers; the snippet makes it writable and changes its unit system. Refused, and not reloaded: the file
+    # on disk may differ from the version loaded. Run after the other cases: it leaves 'shared' changed.
+    shared = f["shared"]
+    shared_before = r.read(shared, UNITS)
     r.set_mode("auto")
-    units_auto = r.snippet("Auto: the assembly route changes a loaded part's unit system", code=UNITS_EDIT, effects="edits-open-document",
-                           targets=[holder], params=dict(part=Path(other.replace("\\", "/")).name), approve=("Edit", holder))
-    r.results["auto_assembly_route_units"] = case = dict(case_of(units_auto), reloadedComponents=units_auto.get("reloadedComponents"),
-        otherAfter=r.read(other, UNITS))
-    r.record("case", name="auto_assembly_route_units", **case)
+    ro = r.snippet("Auto: the assembly route makes a read-only loaded part writable and changes its unit system", code=WRITABLE_UNITS_EDIT,
+                   effects="edits-open-document", targets=[holder], params=dict(part=Path(shared.replace("\\", "/")).name), approve=("Edit", holder))
+    r.results["auto_assembly_route_read_only_made_writable"] = case = dict(case_of(ro), sharedBefore=shared_before, sharedAfter=r.read(shared, UNITS))
+    r.record("case", name="auto_assembly_route_read_only_made_writable", **case)
     if expect_fixed:
-        require(case["ok"] and not case["reloadedComponents"] and case["otherAfter"] != units_before,
-                "Auto reloaded a part with no detected change", case)
+        require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and
+                "did not hold its saved file against other writers" in (case["message"] or "") and "Restored:" not in (case["message"] or "") and
+                "refuses it too" not in (case["message"] or "") and case["sharedAfter"]["units"] != shared_before["units"], "The part made writable was reloaded or not reported", case)
     edit = r.snippet("Auto: the loaded-part edit of a part two assemblies load and a part is derived from", code=PART_ROUTE_EDIT,
                      effects="edits-open-document", targets=[block], params=dict(metres=0.040))
     r.results["auto_loaded_part_edit_two_holders"] = case = dict(case_of(edit), dirtiedReferencing=edit.get("dirtiedReferencing"),

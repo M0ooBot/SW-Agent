@@ -115,12 +115,12 @@ internal static class AgentAssemblyEditPreflight
         }).ToArray();
         var unprotected = snapshot.Components.Where(component => component.DocumentDirty == true)
             .Select(component => component.Name).ToArray();
-        // SPEC/11 §6.4 item 6 (#64 review): a snippet that names a way to reach a component's document gets a live copy of every loaded
+        // SPEC/11 §6.4 item 6 (#64 reviews): a snippet that names a way to reach a component's document gets a live copy of every loaded
         // saved part with unsaved changes before it runs, in every mode: such a part cannot be reloaded to its state before the edit.
-        // The broad scan decides the copies; the narrow one (calls that hand back another document) decides Guarded's reload after the
-        // snippet. The plan binds each copied part's live state, which the act's copy checks before it saves.
+        // The same scan withdraws the in-context excuse at act. The plan binds each copied part's live state, which the act's copy checks
+        // before it saves.
         var reaching = ComponentDocumentAccess.Find(request.Code);
-        var dirtyPaths = ComponentDocumentAccess.FindBroad(request.Code).Length == 0 ? [] :
+        var dirtyPaths = reaching.Length == 0 ? [] :
             snapshot.Components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
                 .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
         AgentDocumentState[] copied = [.. AgentDocuments.Inventory(app).Where(document => dirtyPaths.Contains(document.Path))
@@ -133,6 +133,12 @@ internal static class AgentAssemblyEditPreflight
                 "live copies of the loaded parts with unsaved changes") is { } noRoom)
             throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
+        // Third review, finding A: the loaded parts whose saved file SolidWorks holds against other writers, the first proof that the file
+        // is the version loaded, which the act needs before it reloads a part to restore it (AgentWriteAct.RestoreBlocker).
+        string[] held = [.. snapshot.Components.Where(component => !component.Virtual && component.Path.Length != 0).Select(component => component.Path)
+            .Concat(componentInputs.Where(input => input.Live is not null).Select(input => input.Path))
+            .Where(openPaths.Contains).Distinct(PathIdentity.Comparer).Where(ProtectedPartReload.HoldsAgainstWriters).Order(PathIdentity.Comparer)];
+
         var wire = AgentWritePreflight.Wire;
         var evidence = new JsonObject
         {
@@ -144,6 +150,8 @@ internal static class AgentAssemblyEditPreflight
         };
         if (reaching.Length != 0)
             evidence[ComponentAccessEvidence] = JsonSerializer.SerializeToNode(reaching, wire);
+        if (held.Length != 0)
+            evidence[HeldComponentsEvidence] = JsonSerializer.SerializeToNode(held, wire);
         if (copied.Length != 0)
             evidence[ComponentCopiesEvidence] = JsonSerializer.SerializeToNode(copied, wire);
         if (request.ExpectedState is not null)
@@ -160,6 +168,9 @@ internal static class AgentAssemblyEditPreflight
 
     /// <summary>The plan evidence naming the calls through which the snippet can reach a component's document (SPEC/11 §6.4 item 6).</summary>
     internal const string ComponentAccessEvidence = "componentAccess";
+
+    /// <summary>The plan evidence naming the loaded parts whose saved file refused a deny-write open (SPEC/11 §6.4 item 6).</summary>
+    internal const string HeldComponentsEvidence = "heldComponents";
 
     internal static string? LightweightBlocker(AgentAssemblySnapshot snapshot) =>
         snapshot.HasLightweightOccurrences() ? ResolveLightweight : null;

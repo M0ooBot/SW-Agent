@@ -231,12 +231,13 @@ internal static class SafetyRefusals
     internal const string AssemblyComponentCopyStep =
         "Nothing was changed. The snippet names a call that can reach a part's own document (GetModelDoc2, GetDocuments, OpenDoc and the " +
         "like), so SW-Agent first keeps a live copy of each loaded part with unsaved changes, and one could not be saved; no safety mode " +
-        "skips that copy. Change the assembly without reaching its parts' documents, or tell the user the message's reason (disk space, " +
-        "the part) and ask them to save or close that part first.";
+        "skips that copy. If the message says the part changed after the edit was planned, submit the edit again. Otherwise change the " +
+        "assembly without reaching its parts' documents, or tell the user the reason the message gives (disk space, the part) and ask " +
+        "them to save that part first.";
 
     private const string AssemblyLoadedPartTail =
-        "If the message lists a part as not restored, tell the user that part still holds the change and name the live copy the message " +
-        "gives. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
+        "If the message lists a part as not reloaded, tell the user that part still holds the change, with the reason the message gives, " +
+        "and name the live copy if it gives one. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

@@ -212,24 +212,26 @@ public static class S4aFixtures
 
     /// <summary>
     /// <c>s6-gaps</c> (S6 follow-up, review finding 9): <c>block</c> open in its own window and loaded by two open assemblies,
-    /// <c>holder</c> (with <c>other</c> and <c>derived</c>, an inserted part of <c>block</c>) and <c>holder2</c>; every document clean.
+    /// <c>holder</c> (with <c>other</c>, <c>derived</c>, an inserted part of <c>block</c>, and <c>shared</c>, opened read-only first) and
+    /// <c>holder2</c>; every document clean. <c>shared</c> stands for a part loaded read-only from a shared folder (third review, finding A).
     /// </summary>
     public static async Task Gaps(Probe p, int holdMinutes)
     {
         string dir = Path.Combine(p.Folder, "s6-gaps");
         Directory.CreateDirectory(dir);
         string Part(string name) => Path.Combine(dir, name + ".SLDPRT");
-        string block = Part("block"), other = Part("other"), derived = Part("derived");
+        string block = Part("block"), other = Part("other"), derived = Part("derived"), shared = Part("shared");
         string holder = Path.Combine(dir, "holder.SLDASM"), holder2 = Path.Combine(dir, "holder2.SLDASM");
         await p.Run("s6.gaps.build", app =>
         {
             p.BoxPart(app, block, 10, 20, 30);
             p.CylinderPart(app, other, 5, 40);
+            p.CylinderPart(app, shared, 6, 30);
             var d = p.NewPart(app);
             Probe.Require(((PartDoc)d).InsertPart3(block, (int)swInsertPartOptions_e.swInsertPartImportSolids, "") is not null, "insert the base part");
             d.EditRebuild3();
             Probe.SaveAs(d, derived);
-            foreach (var (path, parts) in new[] { (holder, new[] { block, other, derived }), (holder2, new[] { block }) })
+            foreach (var (path, parts) in new[] { (holder, new[] { block, other, derived, shared }), (holder2, new[] { block }) })
             {
                 var a = p.NewAssembly(app);
                 double x = 0;
@@ -247,12 +249,13 @@ public static class S4aFixtures
         {
             // The part first: opened after an assembly loaded it, OpenDoc6 answers AlreadyOpen and opens no window (spike 3).
             Probe.Open(app, block);
+            Probe.Open(app, shared, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
             Probe.Open(app, holder2);
             var target = Probe.Open(app, holder);
             Probe.Activate(app, target);
             return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
         });
-        await Hold(p, "s6-gaps", holdMinutes, new { holder, holder2, block, other, derived, opened });
+        await Hold(p, "s6-gaps", holdMinutes, new { holder, holder2, block, other, derived, shared, opened });
     }
 
     private static async Task Hold(Probe p, string name, int holdMinutes, object fixture)

@@ -133,6 +133,17 @@ public sealed class LiveRouteGapTests
     }
 
     [Fact]
+    public async Task Guarded_s_receipt_that_reports_a_derived_part_it_leaves_as_it_was_as_dirtied_is_not_accepted()
+    {
+        // Third review: under loadedPart.leaveDependents SW-Agent neither rebuilds nor dirties the derived documents.
+        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only-dirtied", SafetyMode.Guarded));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-only-dirtied")));
+
+        Assert.Equal("verify_incomplete", Code(result));
+    }
+
+    [Fact]
     public async Task Auto_rebuilds_the_derived_part_of_a_visible_part_under_the_waiver_and_lists_it()
     {
         await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only", SafetyMode.Auto));

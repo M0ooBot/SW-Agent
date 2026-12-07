@@ -11,8 +11,8 @@ namespace SwAgent.Host.Tests.Jobs;
 /// <summary>
 /// The worker side of the two live-route gaps the SPEC/11 S6 acceptance found, and of their review:
 /// <list type="bullet">
-/// <item>Issue #64: a part the assembly loads that a live assembly edit changed is reloaded only when its state before the edit was its
-/// saved file; the refusal is a <c>verify_failed</c> carrying <c>scope.assembly-edit-loaded-part</c>, says what was restored (also after
+/// <item>Issue #64: a part the assembly loads that a live assembly edit changed is reloaded only when its saved file is provably the
+/// version loaded; the read covers document settings and materials; the refusal is a <c>verify_failed</c> carrying <c>scope.assembly-edit-loaded-part</c>, says what was restored (also after
 /// the assembly rebuild), what was not, what could not be checked and which other assemblies load a restored part, and has no relaxed
 /// path at this site where the mode waives scope rules or the part's own route refuses the part too. A control failure keeps its own
 /// classification. A snippet that names a way to reach a component's document is found before it runs.</item>
@@ -25,40 +25,69 @@ public sealed class LiveRouteGapTests
     private static readonly WriteFileState Saved = new(new(1, 2, 3), 100, new string('a', 64));
 
     [Fact]
-    public void Only_a_clean_part_loaded_writable_whose_saved_file_is_as_recorded_is_reloaded_while_SolidWorks_input_is_held()
+    public void Only_a_clean_writable_part_whose_file_was_held_is_unchanged_and_matches_its_save_time_is_reloaded_while_input_is_held()
     {
-        Assert.Null(AgentWriteAct.RestoreBlocker(dirtyBefore: false, loadedReadOnly: false, Saved, Saved, holding: true));
-        Assert.Contains("unsaved changes before the edit", AgentWriteAct.RestoreBlocker(true, false, Saved, Saved, true), StringComparison.Ordinal);
-        // A read-only load leaves the file writable by others (spike 3): its saved file may be a different version from the one loaded.
-        Assert.Contains("loaded read-only", AgentWriteAct.RestoreBlocker(false, true, Saved, Saved, true), StringComparison.Ordinal);
-        Assert.Contains("not recorded", AgentWriteAct.RestoreBlocker(false, false, null, null, true), StringComparison.Ordinal);
-        Assert.Contains("saved file changed", AgentWriteAct.RestoreBlocker(false, false, Saved, Saved with { Sha256 = new string('b', 64) }, true),
+        Assert.Null(AgentWriteAct.RestoreBlocker(dirtyBefore: false, loadedReadOnly: false, heldAtPlan: true, Saved, Saved, saveTime: null, holding: true));
+        Assert.Contains("unsaved changes before the edit", AgentWriteAct.RestoreBlocker(true, false, true, Saved, Saved, null, true), StringComparison.Ordinal);
+        // Third review, finding A: every way the file on disk may differ from the version loaded says so.
+        const string differ = "the file on disk may differ from the version loaded";
+        Assert.Contains("loaded read-only, so its saved file on disk may differ", AgentWriteAct.RestoreBlocker(false, true, true, Saved, Saved, null, true),
             StringComparison.Ordinal);
-        Assert.Contains("handed back to the user", AgentWriteAct.RestoreBlocker(false, false, Saved, Saved, false), StringComparison.Ordinal);
+        // A read-only load made writable later, a share that does not enforce file locks: the file was not held when the edit was planned.
+        Assert.Contains("did not hold its saved file against other writers", AgentWriteAct.RestoreBlocker(false, false, false, Saved, Saved, null, true),
+            StringComparison.Ordinal);
+        Assert.Contains(differ, AgentWriteAct.RestoreBlocker(false, false, false, Saved, Saved, null, true), StringComparison.Ordinal);
+        Assert.Contains("not recorded", AgentWriteAct.RestoreBlocker(false, false, true, null, null, null, true), StringComparison.Ordinal);
+        Assert.Contains("saved file changed", AgentWriteAct.RestoreBlocker(false, false, true, Saved, Saved with { Sha256 = new string('b', 64) }, null, true),
+            StringComparison.Ordinal);
+        Assert.Contains("does not match its saved file (y), so " + differ,
+            AgentWriteAct.RestoreBlocker(false, false, true, Saved, Saved, "the save time SolidWorks recorded for it (x) does not match its saved file (y)", true),
+            StringComparison.Ordinal);
+        Assert.Contains("handed back to the user", AgentWriteAct.RestoreBlocker(false, false, true, Saved, Saved, null, false), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void A_worker_opened_input_is_not_a_protected_part_and_an_input_the_user_had_open_is()
+    public void The_save_time_must_come_just_before_the_file_s_last_write()
     {
-        // Review finding 1: a declared input the worker opens (Live null) is closed again when the assembly does not keep it; as a
-        // protected part it would be "not checked" and turn the edit's real failure into this rule's refusal.
+        var saved = new DateTime(2026, 12, 6, 21, 33, 41, DateTimeKind.Local);
+        // Live 2026-12-06: SolidWorks stamped 9:33:41 PM, the file was last written at 9:33:42.05.
+        Assert.Null(ProtectedPartReload.SaveTimeMismatch(saved, saved.AddSeconds(1.05)));
+        Assert.Null(ProtectedPartReload.SaveTimeMismatch(saved, saved.AddSeconds(-1)));
+        Assert.Contains("does not match its saved file", ProtectedPartReload.SaveTimeMismatch(saved, saved.AddMinutes(10)), StringComparison.Ordinal);
+        Assert.Contains("(2026-12-06 21:33:41)", ProtectedPartReload.SaveTimeMismatch(saved, saved.AddMinutes(-5)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_declared_input_is_a_protected_part()
+    {
+        // Third review, finding B: a worker-opened input the assembly holds after the edit is protected too; one it does not keep is
+        // closed again and skipped at the check.
         var opened = new AgentAssemblyCreate.Input(@"C:\m\input.SLDPRT", Saved, Live: null);
         var userOpen = new AgentAssemblyCreate.Input(@"C:\m\open.SLDPRT", Saved, State(@"C:\m\open.SLDPRT", visible: true));
         var paths = AgentWriteAct.ProtectedPartPaths([@"C:\m\block.SLDPRT", ""], [opened, userOpen]);
-        Assert.Equal([@"C:\m\block.SLDPRT", @"C:\m\open.SLDPRT"], paths.Order(StringComparer.Ordinal));
+        Assert.Equal([@"C:\m\block.SLDPRT", @"C:\m\input.SLDPRT", @"C:\m\open.SLDPRT"], paths.Order(StringComparer.Ordinal));
     }
 
+    private static AgentWriteAct.PartRead Read(string content, string settings = "unit system=4\n") => new(content, settings);
+
     [Fact]
-    public void A_part_dirtied_with_its_content_unchanged_is_a_change_unless_it_has_in_context_references_to_the_assembly()
+    public void A_settings_change_or_a_part_dirtied_with_its_content_unchanged_is_a_change_unless_excused_as_an_in_context_update()
     {
-        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", dirtyBefore: false, dirtyNow: false, inContext: false));
-        Assert.Contains("SolidWorks marked it changed", AgentWriteAct.ProtectedPartDifference("a", "a", false, true, inContext: false), StringComparison.Ordinal);
-        // Review finding 5: a top-down part the edit dirtied by moving what its in-context references point at.
-        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", false, true, inContext: true));
+        Assert.Null(AgentWriteAct.ProtectedPartDifference(Read("a"), Read("a"), dirtyBefore: false, dirtyNow: false, excused: false));
+        Assert.Contains("SolidWorks marked it changed", AgentWriteAct.ProtectedPartDifference(Read("a"), Read("a"), false, true, excused: false),
+            StringComparison.Ordinal);
+        // Review finding 5 and the third review's finding C: an in-context part, with no way to reach part documents in the snippet.
+        Assert.Null(AgentWriteAct.ProtectedPartDifference(Read("a"), Read("a"), false, true, excused: true));
         // Already dirty before: the flag says nothing new.
-        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", true, true, inContext: false));
-        // A content change is a change, in-context references or not.
-        Assert.NotNull(AgentWriteAct.ProtectedPartDifference("a", "b", false, true, inContext: true));
+        Assert.Null(AgentWriteAct.ProtectedPartDifference(Read("a"), Read("a"), true, true, excused: false));
+        // A content change is a change, excused or not.
+        Assert.NotNull(AgentWriteAct.ProtectedPartDifference(Read("a"), Read("b"), false, true, excused: true));
+        // Live 2026-12-06: a unit-system change leaves the content and the save flag as they were; the settings read sees it.
+        Assert.Equal("document settings: unit system 4 to 3",
+            AgentWriteAct.ProtectedPartDifference(Read("a"), Read("a", "unit system=3\n"), false, false, excused: true));
+        Assert.Equal("document settings: material of 'Default' | to Brass|SolidWorks Materials",
+            ProtectedPartSettings.FirstDifference("material of 'Default'=|\n", "material of 'Default'=Brass|SolidWorks Materials\n"));
+        Assert.Null(ProtectedPartSettings.FirstDifference("unit system=4\n", "unit system=4\n"));
     }
 
     private static AgentWriteAct.ProtectedPartsOutcome Outcome(string[]? changed = null, string[]? restored = null, string[]? kept = null,
@@ -82,7 +111,8 @@ public sealed class LiveRouteGapTests
         Assert.Contains("also after the assembly rebuild", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("now has unsaved changes it did not have before the edit", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("Also loaded by 'holder2.SLDASM'", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("Not restored, still holding the change: 'pin.SLDPRT'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Still holding the change: 'pin.SLDPRT'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("discards the part's undo history and its display state", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("live copy 'C:\\b\\copy.sldprt'", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("Also: The live assembly edit did not preserve", refusal.Message, StringComparison.Ordinal);
     }
@@ -142,19 +172,22 @@ public sealed class LiveRouteGapTests
     }
 
     [Fact]
-    public void The_broad_scan_also_finds_walking_documents_a_window_s_document_and_part_edits_named_through_a_component()
+    public void The_scan_finds_walking_documents_a_window_s_document_part_edits_materials_and_features_named_through_a_component()
     {
-        // Review finding 8: what the narrow scan misses, the broad one (which decides the copies) finds.
-        Assert.Empty(ComponentDocumentAccess.Find("var d = (ModelDoc2)ctx.Document.GetNext(); var w = ctx.Sw.ActiveDoc;"));
-        Assert.Equal(["GetNext", "ActiveDoc"], ComponentDocumentAccess.FindBroad("var d = (ModelDoc2)ctx.Document.GetNext(); var w = ctx.Sw.ActiveDoc;"));
+        Assert.Equal(["GetNext", "ActiveDoc"], ComponentDocumentAccess.Find("var d = (ModelDoc2)ctx.Document.GetNext(); var w = ctx.Sw.ActiveDoc;"));
         Assert.Equal(["EnumDocuments2", "IGetFirstDocument2"], ComponentDocumentAccess.Find("ctx.Sw.EnumDocuments2(); ctx.Sw.IGetFirstDocument2();"));
-        Assert.Equal(["ModelDoc"], ComponentDocumentAccess.FindBroad("var m = window.ModelDoc;"));
-        Assert.Equal(["FeatureByName"], ComponentDocumentAccess.FindBroad("var f = (Feature)component.FeatureByName(\"Boss-Extrude1\");"));
-        Assert.Equal(["Parameter"], ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(\"D1@Boss-Extrude1@block-1.Part\");"));
-        Assert.Equal(["Parameter"], ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(name);"));
-        Assert.Empty(ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(\"D1@Distance1\");"));
-        Assert.Equal(["ModifyDefinition"], ComponentDocumentAccess.FindBroad("feature.ModifyDefinition(definition, ctx.Document, component);"));
-        Assert.Empty(ComponentDocumentAccess.FindBroad("feature.ModifyDefinition(definition, ctx.Document, null);"));
+        Assert.Equal(["ModelDoc"], ComponentDocumentAccess.Find("var m = window.ModelDoc;"));
+        Assert.Equal(["FeatureByName"], ComponentDocumentAccess.Find("var f = (Feature)component.FeatureByName(\"Boss-Extrude1\");"));
+        Assert.Equal(["Parameter"], ComponentDocumentAccess.Find("var d = (Dimension)ctx.Document.Parameter(\"D1@Boss-Extrude1@block-1.Part\");"));
+        Assert.Equal(["Parameter"], ComponentDocumentAccess.Find("var d = (Dimension)ctx.Document.Parameter(name);"));
+        Assert.Empty(ComponentDocumentAccess.Find("var d = (Dimension)ctx.Document.Parameter(\"D1@Distance1\");"));
+        Assert.Equal(["ModifyDefinition"], ComponentDocumentAccess.Find("feature.ModifyDefinition(definition, ctx.Document, component);"));
+        Assert.Empty(ComponentDocumentAccess.Find("feature.ModifyDefinition(definition, ctx.Document, null);"));
+        // Third review, finding E.
+        Assert.Equal(["EditPart2", "EditPart"], ComponentDocumentAccess.Find("assembly.EditPart2(true, false, ref info); assembly.EditPart();"));
+        Assert.Equal(["SetMaterialPropertyName2"], ComponentDocumentAccess.Find("component.SetMaterialPropertyName2(\"Default\", db, \"Brass\");"));
+        Assert.Equal(["FirstFeature", "GetSelectedObject6"], ComponentDocumentAccess.Find(
+            "var f = (Feature)component.FirstFeature(); var o = selection.GetSelectedObject6(1, -1);"));
     }
 
     private static AgentDocumentState State(string path, int type = 1, bool visible = false) =>

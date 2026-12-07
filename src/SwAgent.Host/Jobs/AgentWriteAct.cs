@@ -485,14 +485,21 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 _result["referencingRebuilt"] = new JsonArray([.. loadedPart.Rebuilt
                     .Select(parent => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(parent)))]);
                 _result["dirtiedReferencing"] = dirtied;
-                // SPEC/11 §6.4 item 7: Guarded leaves the documents derived from the part as they were; they show its old geometry until
-                // the user rebuilds them, and the undo does not rebuild the rebuilt ones either.
+                // SPEC/11 §6.4 item 7: Guarded leaves the documents derived from the part as they were: SW-Agent neither rebuilds nor
+                // dirties them, and they show the part's earlier geometry until the user rebuilds them (a warning, not an undo note).
                 if (loadedPart.LeaveDependents)
-                    _result["staleReferencing"] = new JsonArray([.. (loadedPart.Dependents ?? []).Select(document => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(document)))]);
-                if (loadedPart.Dependents is { Length: > 0 } derived)
-                    _result["undoNote"] = (loadedPart.LeaveDependents
-                        ? "These open documents derived from the part were not rebuilt and show its earlier geometry until rebuilt: "
-                        : "sw_undo_change restores the part only and does not rebuild the documents derived from it: ") +
+                {
+                    if (dirtied.Count != 0)
+                        throw new IOException("The edit changed documents derived from the part, which Guarded leaves as they are: " +
+                            string.Join(", ", dirtied.Select(item => item!.GetValue<string>())) + ".");
+                    var stale = (loadedPart.Dependents ?? []).Select(LoadedPartEdit.NameOf).ToArray();
+                    _result["staleReferencing"] = new JsonArray([.. stale.Select(name => (JsonNode?)JsonValue.Create(name))]);
+                    _warnings.Add("These open documents derived from the part were not rebuilt and show its earlier geometry until rebuilt: " +
+                        string.Join(", ", stale) + ".");
+                }
+                // The undo restores the part only; the documents derived from it that this edit rebuilt are not rebuilt again.
+                else if (loadedPart.Dependents is { Length: > 0 } derived)
+                    _result["undoNote"] = "sw_undo_change restores the part only and does not rebuild the documents derived from it: " +
                         string.Join(", ", derived.Select(LoadedPartEdit.NameOf)) + ".";
             }
             RequireBystanders();
