@@ -1369,7 +1369,19 @@ public sealed class ServiceClientPipeTests
         Assert.DoesNotContain(restart.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
         foreach (var path in Directory.EnumerateFiles(folder.Path, "*.json*", SearchOption.AllDirectories))
         {
-            var contents = File.ReadAllText(path);
+            // The running bridge still writes its status atomically: a temporary file can be open for writing, or renamed away,
+            // between the listing and the read (a sharing violation failed this test once). Sharing Delete keeps the read from
+            // blocking the bridge's rename.
+            string contents;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                contents = reader.ReadToEnd();
+            }
+            catch (FileNotFoundException) { continue; }
+            // AtomicFile writes its temporary file without sharing; the final file it is renamed to carries the same bytes.
+            catch (IOException) when (path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) { continue; }
             Assert.DoesNotContain(query.Grant!, contents, StringComparison.Ordinal);
             Assert.DoesNotContain(fresh, contents, StringComparison.Ordinal);
         }

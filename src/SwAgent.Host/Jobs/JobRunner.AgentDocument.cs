@@ -91,7 +91,8 @@ internal sealed partial class JobRunner
                                         services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
                                         CreateAgentCheckpointReader(process, findings.Add), cancel,
                                         finding => RecordCleanupFinding(findings, finding, journal), timing, budget, journal,
-                                        () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, stages);
+                                        () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, stages,
+                                        () => InteractivePrecheck.FindBusy((ISldWorks)process.App, process.Pid));
                             }, services.ReleaseInput, cancel, services.BridgeClock);
                     }
                     catch (OperationCanceledException) when (!cleanupEntered && cancel.IsCancellationRequested &&

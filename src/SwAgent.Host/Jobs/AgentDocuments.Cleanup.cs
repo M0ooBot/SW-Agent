@@ -132,6 +132,9 @@ internal static partial class AgentDocuments
         stages?.Start(recheck ? "finishRecheck" : "finishInspection");
         if (!inventory.ToHashSet().SetEquals(timing.Time("finalInventory", () => Inventory(app))))
             throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
+        // #66: a close that could only make SolidWorks activate and rebuild another open part refuses here, before anything closes.
+        timing.Time("closeRoutes", () => RequireClosableWithoutRebuild(ReadCloseWindows(app, incoming), ActiveDocumentRef(app),
+            [.. approved.Select(artifact => artifact.Document.DocumentRef)]));
         var captureCosts = candidates.Select(item => item.Witness is { } witness &&
             witness.Artifact.ChangeId == request.PriorChangeId ? (double?)witness.CaptureMilliseconds : null).ToArray();
         var waived = waivers.ToPlan();
@@ -231,9 +234,9 @@ internal static partial class AgentDocuments
     /// </summary>
     internal sealed class IncomingReferenceMap
     {
-        private readonly (string DocumentRef, string Title, Guid Identity, AgentAssemblyReferences.HolderReferences References)[] _holders;
+        private readonly (string DocumentRef, string Title, Guid Identity, UiDocument Document, AgentAssemblyReferences.HolderReferences References)[] _holders;
 
-        private IncomingReferenceMap((string, string, Guid, AgentAssemblyReferences.HolderReferences)[] holders) => _holders = holders;
+        private IncomingReferenceMap((string, string, Guid, UiDocument, AgentAssemblyReferences.HolderReferences)[] holders) => _holders = holders;
 
         /// <summary>Reads every open document's references.</summary>
         internal static IncomingReferenceMap Build(ISldWorks app, UiDocumentScope identities, CancellationToken cancel)
@@ -244,7 +247,8 @@ internal static partial class AgentDocuments
                 return new([.. docs.Select(doc =>
                 {
                     cancel.ThrowIfCancellationRequested();
-                    return (doc.State.DocumentRef, doc.State.Title, identities.Identify(doc.Model).Identity,
+                    var identity = identities.Identify(doc.Model);
+                    return (doc.State.DocumentRef, doc.State.Title, identity.Identity, identity,
                         AgentAssemblyReferences.ReadHolder(doc.Model, identities, cancel));
                 })]);
             }
@@ -268,6 +272,82 @@ internal static partial class AgentDocuments
                     continue;
                 if (holder.References.BlockerFor(target) is { } why)
                     throw new IOException($"'{target.Title}' was retained because '{holder.Title}' could depend on it: {why}.");
+            }
+        }
+
+        private Dictionary<string, HashSet<string>>? _dependents;
+        private HashSet<string>? _blocking;
+
+        /// <summary>
+        /// The open documents that could depend on the target (#66): those whose references name it by its loaded model, its path or
+        /// its title stem, exactly as <see cref="AgentAssemblyReferences.HolderReferences.BlockerFor"/> matches them. Holders with a
+        /// reference they could not read depend on everything (<see cref="DependsOnAnything"/>) and are not listed here. The reverse
+        /// edges are built once per map, in time linear in the references.
+        /// </summary>
+        internal IReadOnlyCollection<string> DependentsOf(string targetRef)
+        {
+            BuildEdges();
+            return _dependents!.TryGetValue(targetRef, out var holders) ? holders : [];
+        }
+
+        /// <summary>Whether a document could depend on any other: it has a reference it could not read, or the map did not read it.</summary>
+        internal bool DependsOnAnything(string documentRef)
+        {
+            BuildEdges();
+            return _blocking!.Contains(documentRef) || Array.TrueForAll(_holders, holder => holder.DocumentRef != documentRef);
+        }
+
+        private void BuildEdges()
+        {
+            if (_dependents is not null)
+                return;
+            var byIdentity = _holders.ToDictionary(holder => holder.Identity, holder => holder.DocumentRef);
+            var byPath = new Dictionary<string, List<string>>(PathIdentity.Comparer);
+            var byStem = new Dictionary<string, List<string>>(PathIdentity.Comparer);
+            foreach (var holder in _holders)
+            {
+                if (holder.Document.Path.Length != 0)
+                    Add(byPath, holder.Document.Path, holder.DocumentRef);
+                Add(byStem, Path.GetFileNameWithoutExtension(holder.Document.Title), holder.DocumentRef);
+            }
+            _dependents = new(StringComparer.Ordinal);
+            _blocking = new(StringComparer.Ordinal);
+            foreach (var holder in _holders)
+            {
+                foreach (var reference in holder.References.References)
+                {
+                    if (reference.Blocks)
+                    {
+                        _blocking.Add(holder.DocumentRef);
+                        continue;
+                    }
+                    if (reference.Model is { } model && byIdentity.TryGetValue(model, out var loaded))
+                        Depend(loaded, holder.DocumentRef);
+                    foreach (var name in reference.Names.Where(name => name.Length != 0))
+                    {
+                        var index = Path.IsPathFullyQualified(name) ? byPath : byStem;
+                        var key = Path.IsPathFullyQualified(name) ? name : Path.GetFileNameWithoutExtension(name);
+                        if (index.TryGetValue(key, out var targets))
+                            foreach (var target in targets)
+                                Depend(target, holder.DocumentRef);
+                    }
+                }
+            }
+
+            static void Add(Dictionary<string, List<string>> index, string key, string documentRef)
+            {
+                if (!index.TryGetValue(key, out var list))
+                    index[key] = list = [];
+                list.Add(documentRef);
+            }
+
+            void Depend(string target, string holder)
+            {
+                if (target == holder)
+                    return;
+                if (!_dependents!.TryGetValue(target, out var holders))
+                    _dependents[target] = holders = new(StringComparer.Ordinal);
+                holders.Add(holder);
             }
         }
     }
@@ -299,13 +379,14 @@ internal static partial class AgentDocuments
     internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, DataRoot data,
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
         Action<JobFinding>? report = null, StageTiming? timing = null, CleanupStageBudget? budget = null,
-        CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null, OwnedStageGuard? stages = null)
+        CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null, OwnedStageGuard? stages = null,
+        Func<string?>? findBusy = null)
     {
         var interruption = new CleanupInterruptionEvidence(request.Plan.OrderedArtifacts());
         try
         {
             return RunCleanup(app, request, data, isHolding, boundary, hidden, report, timing, budget,
-                ownershipJournal, interruption, wasInputReleased, stages, cancel);
+                ownershipJournal, interruption, wasInputReleased, stages, findBusy, cancel);
         }
         catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } ||
             error is OperationCanceledException && cancel.IsCancellationRequested)
@@ -321,7 +402,7 @@ internal static partial class AgentDocuments
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden,
         Action<JobFinding>? report, StageTiming? timing, CleanupStageBudget? budget,
         CleanupTimingJournal? ownershipJournal, CleanupInterruptionEvidence interruption, Func<bool>? wasInputReleased,
-        OwnedStageGuard? stages, CancellationToken cancel)
+        OwnedStageGuard? stages, Func<string?>? findBusy, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("cleanup");
         StartStage("recheck");
@@ -545,9 +626,10 @@ internal static partial class AgentDocuments
             var document = artifact.Document;
             var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            string[] later = [.. scope.Skip(index + 1).Select(item => item.Document.DocumentRef)];
             if (current.DispositionOf(artifact.ArtifactRef).Copy != AgentCleanupDisposition.Checked)
             {
-                CloseWaived(artifact, witness, artifactTiming);
+                CloseWaived(artifact, witness, artifactTiming, later);
                 return;
             }
             var checkedAt = checkedRefs.IndexOf(artifact.ArtifactRef);
@@ -575,39 +657,49 @@ internal static partial class AgentDocuments
                     checkpointContentSha256: isAssembly ? null : checkpoint.LiveContentSha256, requireBudget: requireBudget);
                 if (!isAssembly)
                     RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
-                CloseUnchangedArtifact(
-                    inspectReferences: () =>
-                    {
-                        artifactTiming.Time("inspectIncomingReferences", () =>
-                            incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
-                        pinned.RequirePublished(checkpoint);
-                    },
-                    requireUnchanged: () =>
-                    {
-                        if (isAssembly)
-                            witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"),
-                                requireBudget: requireBudget);
-                        RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
-                        RequireHold("beforeClose.requireUnchanged");
-                    },
-                    requireNoMutationNotices: () =>
-                    {
-                        ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
-                        RequireHold("beforeClose.closeAfterFinalChecks");
-                        witness.RequireNoMutationBeforeClose();
-                    },
-                    close: () =>
-                    {
-                        interruption.BeginClose(artifact.ArtifactRef);
-                        app.CloseDoc(document.Title);
-                    }, timing: artifactTiming);
+                CloseSteer? steer = null;
+                try
+                {
+                    CloseUnchangedArtifact(
+                        inspectReferences: () =>
+                        {
+                            artifactTiming.Time("inspectIncomingReferences", () =>
+                                incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
+                            pinned.RequirePublished(checkpoint);
+                        },
+                        requireUnchanged: () =>
+                        {
+                            // #66: bring the close's landing and the artifact forward first, so every check below and the final hold and
+                            // mutation gate run after the activations.
+                            steer = artifactTiming.Time("steerClose", () =>
+                                CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy,
+                                    () => RequireHold("beforeClose.steerClose"), InputHeld, report));
+                            if (isAssembly)
+                                witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"),
+                                    requireBudget: requireBudget);
+                            RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
+                            RequireHold("beforeClose.requireUnchanged");
+                        },
+                        requireNoMutationNotices: () =>
+                        {
+                            ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
+                            RequireHold("beforeClose.closeAfterFinalChecks");
+                            witness.RequireNoMutationBeforeClose();
+                        },
+                        close: () => steer!.Close(() => interruption.BeginClose(artifact.ArtifactRef)), timing: artifactTiming);
+                }
+                catch
+                {
+                    steer?.Restore();
+                    throw;
+                }
             }
             FinishClose(artifact, workerInputs, artifactTiming);
         }
 
         // SPEC/11 §6.6 item 1: an artifact whose proof was waived closes in the state the plan approved: the same identity, stamp and
         // save flag right before the close, still unreferenced, after its unverified copy (or, confirmed by the user, none).
-        void CloseWaived(AgentDocumentArtifact artifact, OwnedArtifact witness, StageTiming? artifactTiming)
+        void CloseWaived(AgentDocumentArtifact artifact, OwnedArtifact witness, StageTiming? artifactTiming, string[] later)
         {
             var document = artifact.Document;
             if (unverified.GetValueOrDefault(artifact.ArtifactRef) is { } copy &&
@@ -621,15 +713,28 @@ internal static partial class AgentDocuments
                 if (live.State != document)
                     throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
                 artifactTiming.Time("inspectIncomingReferences", () => incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
-                RequireHold("beforeClose.closeAfterFinalChecks");
-                if (Observe(app, live.Model) != document)
-                    throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
+                // #66: steer before the final hold and state checks, so they run after the activations.
+                var steer = artifactTiming.Time("steerClose", () =>
+                    CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy,
+                        () => RequireHold("beforeClose.steerClose"), InputHeld, report));
+                try
+                {
+                    RequireHold("beforeClose.closeAfterFinalChecks");
+                    if (Observe(app, live.Model) != document)
+                        throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
+                }
+                catch
+                {
+                    steer.Restore();
+                    throw;
+                }
                 ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
-                interruption.BeginClose(artifact.ArtifactRef);
-                app.CloseDoc(document.Title);
+                steer.Close(() => interruption.BeginClose(artifact.ArtifactRef));
             }
             FinishClose(artifact, witness.WorkerAssemblyInputs, artifactTiming);
         }
+
+        bool InputHeld() => isHolding() && wasInputReleased?.Invoke() != true;
 
         // The documents still open in this pass: holders that closed with an earlier artifact no longer hold anything.
         HashSet<string> OpenDocuments() => expectedInventory.Select(item => item.DocumentRef).ToHashSet(StringComparer.Ordinal);

@@ -112,6 +112,8 @@ public static partial class SafetyRules
     public const string FloorCloseUnowned = "floor.close-unowned";
     /// <summary>A save that would also write unsaved changes in documents outside the declared targets.</summary>
     public const string FloorSaveWritesBystanders = "floor.save-writes-bystanders";
+    /// <summary>A cleanup close that could only make SolidWorks activate and rebuild another open document (#66).</summary>
+    public const string FloorCleanupRebuildsBystander = "floor.cleanup-rebuilds-bystander";
     /// <summary>SolidWorks saved a document during a read.</summary>
     public const string FloorReadSaved = "floor.read-saved";
     /// <summary>A job that would discard unsaved user work.</summary>
@@ -254,6 +256,9 @@ public static partial class SafetyRules
             "Cleanup and restores never close a document SW-Agent did not open or create, so the user's own documents stay open."),
         Rule(FloorSaveWritesBystanders, SafetyRuleClass.Floor,
             "A save never also writes unsaved changes in documents outside the declared targets, which the user may not want saved."),
+        Rule(FloorCleanupRebuildsBystander, SafetyRuleClass.Floor,
+            "A cleanup never closes a document when SolidWorks would then activate and rebuild another open document that waits for a rebuild.",
+            issues: [66]),
         Rule(FloorReadSaved, SafetyRuleClass.Floor,
             "A read that coincided with a SolidWorks save withholds its value, because the saved state may not be what the read observed.",
             discoveredAt: RuleDiscovery.Act),
