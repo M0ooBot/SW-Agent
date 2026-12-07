@@ -293,25 +293,36 @@ def run(r, expect_fixed):
 
 
 def run_standalone(r, expect_fixed):
-    """C: a Guarded live edit of a visible part with only a part derived from it open in its own window, no assembly."""
+    """C: a live edit of a visible part with only a part derived from it open in its own window, no assembly. Guarded edits it and
+    leaves the derived part as it is (reported stale); Auto rebuilds the derived part under the waiver."""
     f = r.fixture
     block, derived = f["block"], f["derived"]
     r.start_bridge("auto")
     r.results["revision"] = r.revision
     before = r.results["block_before"] = r.read(block)
-    r.results["derived_before"] = r.read(derived, STATE)
+    derived_before = r.results["derived_before"] = r.read(derived, STATE)
     r.set_mode("guarded")
-    # The fixture may hold the base run's edit already (40 mm): change it to a value it does not have.
+    # The fixture may hold an earlier run's edit already (40 mm): change it to a value it does not have.
     target_mm = 45 if abs(before["mm"] - 40) < 1e-6 else 40
     edit = r.snippet("Guarded: live edit of a visible part a derived part depends on", code=PART_ROUTE_EDIT, effects="edits-open-document",
                      targets=[block], params=dict(metres=target_mm / 1000))
     r.results["guarded_standalone_edit"] = case = dict(case_of(edit), result=edit.get("result"), dirtiedReferencing=edit.get("dirtiedReferencing"),
-        referencingRebuilt=edit.get("referencingRebuilt"), blockAfter=r.read(block), derivedAfter=r.read(derived, STATE))
+        referencingRebuilt=edit.get("referencingRebuilt"), staleReferencing=edit.get("staleReferencing"), undoNote=edit.get("undoNote"),
+        blockAfter=r.read(block), derivedAfter=r.read(derived, STATE))
     r.record("case", name="guarded_standalone_edit", **case)
     if expect_fixed:
-        require(edit.get("ok") and abs(case["blockAfter"]["mm"] - target_mm) < 1e-6 and not case["waivers"] and
-                derived.casefold() in [p.casefold() for p in case["referencingRebuilt"] or []],
-                "The Guarded standalone edit did not succeed with the derived part rebuilt", case)
+        require(edit.get("ok") and abs(case["blockAfter"]["mm"] - target_mm) < 1e-6 and not case["waivers"] and not case["referencingRebuilt"] and
+                derived.casefold() in [p.casefold() for p in case["staleReferencing"] or []] and case["derivedAfter"] == derived_before,
+                "The Guarded standalone edit did not leave the derived part as it was, reported stale", case)
+        r.set_mode("auto")
+        target_mm = 40 if target_mm == 45 else 45
+        auto = r.snippet("Auto: live edit of a visible part a derived part depends on", code=PART_ROUTE_EDIT, effects="edits-open-document",
+                         targets=[block], params=dict(metres=target_mm / 1000))
+        r.results["auto_standalone_edit"] = case = dict(case_of(auto), waivers=waiver_rules(auto), dirtiedReferencing=auto.get("dirtiedReferencing"),
+            referencingRebuilt=auto.get("referencingRebuilt"), undoNote=auto.get("undoNote"), derivedAfter=r.read(derived, STATE))
+        r.record("case", name="auto_standalone_edit", **case)
+        require(auto.get("ok") and "proof.live-target-referenced" in case["waivers"] and
+                derived.casefold() in [p.casefold() for p in case["referencingRebuilt"] or []], "Auto did not rebuild the derived part under the waiver", case)
 
 
 def run_gaps(r, expect_fixed):
@@ -347,7 +358,16 @@ def run_gaps(r, expect_fixed):
     if expect_fixed:
         require(case["ok"] and "other.SLDPRT" in (case["reloadedComponents"] or []) and case["otherAfter"] == units_before,
                 "The unit-system change was not discarded", case)
+    # Ask and Auto reload only parts with a detected change (owner's decision, SPEC/11 §6.4 item 6): the unit-system change stays.
     r.set_mode("auto")
+    units_auto = r.snippet("Auto: the assembly route changes a loaded part's unit system", code=UNITS_EDIT, effects="edits-open-document",
+                           targets=[holder], params=dict(part=Path(other.replace("\\", "/")).name), approve=("Edit", holder))
+    r.results["auto_assembly_route_units"] = case = dict(case_of(units_auto), reloadedComponents=units_auto.get("reloadedComponents"),
+        otherAfter=r.read(other, UNITS))
+    r.record("case", name="auto_assembly_route_units", **case)
+    if expect_fixed:
+        require(case["ok"] and not case["reloadedComponents"] and case["otherAfter"] != units_before,
+                "Auto reloaded a part with no detected change", case)
     edit = r.snippet("Auto: the loaded-part edit of a part two assemblies load and a part is derived from", code=PART_ROUTE_EDIT,
                      effects="edits-open-document", targets=[block], params=dict(metres=0.040))
     r.results["auto_loaded_part_edit_two_holders"] = case = dict(case_of(edit), dirtiedReferencing=edit.get("dirtiedReferencing"),

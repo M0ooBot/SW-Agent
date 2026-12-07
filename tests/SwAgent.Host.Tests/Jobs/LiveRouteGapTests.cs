@@ -25,14 +25,40 @@ public sealed class LiveRouteGapTests
     private static readonly WriteFileState Saved = new(new(1, 2, 3), 100, new string('a', 64));
 
     [Fact]
-    public void Only_a_clean_part_whose_saved_file_is_as_recorded_is_reloaded_while_SolidWorks_input_is_held()
+    public void Only_a_clean_part_loaded_writable_whose_saved_file_is_as_recorded_is_reloaded_while_SolidWorks_input_is_held()
     {
-        Assert.Null(AgentWriteAct.RestoreBlocker(dirtyBefore: false, Saved, Saved, holding: true));
-        Assert.Contains("unsaved changes before the edit", AgentWriteAct.RestoreBlocker(true, Saved, Saved, true), StringComparison.Ordinal);
-        Assert.Contains("not recorded", AgentWriteAct.RestoreBlocker(false, null, null, true), StringComparison.Ordinal);
-        Assert.Contains("saved file changed", AgentWriteAct.RestoreBlocker(false, Saved, Saved with { Sha256 = new string('b', 64) }, true),
+        Assert.Null(AgentWriteAct.RestoreBlocker(dirtyBefore: false, loadedReadOnly: false, Saved, Saved, holding: true));
+        Assert.Contains("unsaved changes before the edit", AgentWriteAct.RestoreBlocker(true, false, Saved, Saved, true), StringComparison.Ordinal);
+        // A read-only load leaves the file writable by others (spike 3): its saved file may be a different version from the one loaded.
+        Assert.Contains("loaded read-only", AgentWriteAct.RestoreBlocker(false, true, Saved, Saved, true), StringComparison.Ordinal);
+        Assert.Contains("not recorded", AgentWriteAct.RestoreBlocker(false, false, null, null, true), StringComparison.Ordinal);
+        Assert.Contains("saved file changed", AgentWriteAct.RestoreBlocker(false, false, Saved, Saved with { Sha256 = new string('b', 64) }, true),
             StringComparison.Ordinal);
-        Assert.Contains("handed back to the user", AgentWriteAct.RestoreBlocker(false, Saved, Saved, false), StringComparison.Ordinal);
+        Assert.Contains("handed back to the user", AgentWriteAct.RestoreBlocker(false, false, Saved, Saved, false), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_worker_opened_input_is_not_a_protected_part_and_an_input_the_user_had_open_is()
+    {
+        // Review finding 1: a declared input the worker opens (Live null) is closed again when the assembly does not keep it; as a
+        // protected part it would be "not checked" and turn the edit's real failure into this rule's refusal.
+        var opened = new AgentAssemblyCreate.Input(@"C:\m\input.SLDPRT", Saved, Live: null);
+        var userOpen = new AgentAssemblyCreate.Input(@"C:\m\open.SLDPRT", Saved, State(@"C:\m\open.SLDPRT", visible: true));
+        var paths = AgentWriteAct.ProtectedPartPaths([@"C:\m\block.SLDPRT", ""], [opened, userOpen]);
+        Assert.Equal([@"C:\m\block.SLDPRT", @"C:\m\open.SLDPRT"], paths.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_part_dirtied_with_its_content_unchanged_is_a_change_unless_it_has_in_context_references_to_the_assembly()
+    {
+        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", dirtyBefore: false, dirtyNow: false, inContext: false));
+        Assert.Contains("SolidWorks marked it changed", AgentWriteAct.ProtectedPartDifference("a", "a", false, true, inContext: false), StringComparison.Ordinal);
+        // Review finding 5: a top-down part the edit dirtied by moving what its in-context references point at.
+        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", false, true, inContext: true));
+        // Already dirty before: the flag says nothing new.
+        Assert.Null(AgentWriteAct.ProtectedPartDifference("a", "a", true, true, inContext: false));
+        // A content change is a change, in-context references or not.
+        Assert.NotNull(AgentWriteAct.ProtectedPartDifference("a", "b", false, true, inContext: true));
     }
 
     private static AgentWriteAct.ProtectedPartsOutcome Outcome(string[]? changed = null, string[]? restored = null, string[]? kept = null,
@@ -115,6 +141,22 @@ public sealed class LiveRouteGapTests
         Assert.Empty(ComponentDocumentAccess.Find("using (Kit.Assembly.Restoring(ctx.Document!)) { } // GetModelDoc2 in a comment\nctx.SetResult(\"GetDocuments\");"));
     }
 
+    [Fact]
+    public void The_broad_scan_also_finds_walking_documents_a_window_s_document_and_part_edits_named_through_a_component()
+    {
+        // Review finding 8: what the narrow scan misses, the broad one (which decides the copies) finds.
+        Assert.Empty(ComponentDocumentAccess.Find("var d = (ModelDoc2)ctx.Document.GetNext(); var w = ctx.Sw.ActiveDoc;"));
+        Assert.Equal(["GetNext", "ActiveDoc"], ComponentDocumentAccess.FindBroad("var d = (ModelDoc2)ctx.Document.GetNext(); var w = ctx.Sw.ActiveDoc;"));
+        Assert.Equal(["EnumDocuments2", "IGetFirstDocument2"], ComponentDocumentAccess.Find("ctx.Sw.EnumDocuments2(); ctx.Sw.IGetFirstDocument2();"));
+        Assert.Equal(["ModelDoc"], ComponentDocumentAccess.FindBroad("var m = window.ModelDoc;"));
+        Assert.Equal(["FeatureByName"], ComponentDocumentAccess.FindBroad("var f = (Feature)component.FeatureByName(\"Boss-Extrude1\");"));
+        Assert.Equal(["Parameter"], ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(\"D1@Boss-Extrude1@block-1.Part\");"));
+        Assert.Equal(["Parameter"], ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(name);"));
+        Assert.Empty(ComponentDocumentAccess.FindBroad("var d = (Dimension)ctx.Document.Parameter(\"D1@Distance1\");"));
+        Assert.Equal(["ModifyDefinition"], ComponentDocumentAccess.FindBroad("feature.ModifyDefinition(definition, ctx.Document, component);"));
+        Assert.Empty(ComponentDocumentAccess.FindBroad("feature.ModifyDefinition(definition, ctx.Document, null);"));
+    }
+
     private static AgentDocumentState State(string path, int type = 1, bool visible = false) =>
         new("document:" + Guid.NewGuid().ToString("N"), path, Path.GetFileName(path), "Default", false, 3, type, visible);
 
@@ -186,6 +228,12 @@ public sealed class LiveRouteGapTests
         var without = JsonSerializer.SerializeToNode(new LoadedPartEdit([holder]), AgentWritePreflight.Wire)!.AsObject();
         Assert.False(without.ContainsKey("dependents"));
         Assert.False(without.ContainsKey("rebuildOrder"));
+        Assert.False(without.ContainsKey("leaveDependents"));
+        // Guarded leaves a derived part as it was (review finding 4): nothing is rebuilt, and the plan says so.
+        var stale = new LoadedPartEdit([], [derived], LeaveDependents: true);
+        Assert.Empty(stale.Rebuilt);
+        Assert.Equal([derived], stale.Referencing);
+        Assert.True(JsonSerializer.SerializeToNode(stale, AgentWritePreflight.Wire)!["leaveDependents"]!.GetValue<bool>());
         var with = JsonSerializer.SerializeToNode(edit, AgentWritePreflight.Wire)!;
         Assert.Equal(3, with["rebuildOrder"]!.AsArray().Count);
         Assert.Equal(edit.Rebuilt.Select(LoadedPartEdit.NameOf), with.Deserialize<LoadedPartEdit>(AgentWritePreflight.Wire)!.Rebuilt.Select(LoadedPartEdit.NameOf));

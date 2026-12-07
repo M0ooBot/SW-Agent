@@ -559,10 +559,18 @@ internal static class AgentWritePreflight
         var (dependents, rebuildOrder) = liveEdit is null || scope.State is not (DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded)
             ? ([], null) : LoadedPartEdit.FindDependents((ISldWorks)instance.App, path, parents, cancel);
         if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0)
-            // No assembly or drawing holds the part. A part derived from it is not a holder: Guarded edited such a part before (the
-            // S6 follow-up's base run), so in every mode the edit plans the dependents, rebuilds them once and lists them, without a
-            // waiver (SPEC/11 §6.4 item 7).
-            return (loaded, reparse, dependents.Length == 0 ? null : new LoadedPartEdit([], dependents, rebuildOrder));
+        {
+            // No assembly or drawing holds the part (SPEC/11 §6.4 item 7). Guarded edited such a part before and left its derived
+            // documents as they were (the S6 follow-up's base run), so it still does, and reports them as stale. Ask and Auto rebuild
+            // them under the waiver, as for a referencing assembly.
+            if (dependents.Length == 0)
+                return (loaded, reparse, null);
+            if (liveEdit!.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. dependents.Select(LoadedPartEdit.NameOf)],
+                    $"'{name}' has open documents derived from it: {string.Join(", ", dependents.Select(LoadedPartEdit.NameOf))}. Each is rebuilt " +
+                    "once after the edit and reported as dirtied, and its structure and health are compared before and after."))
+                return (loaded, reparse, new LoadedPartEdit([], dependents, rebuildOrder));
+            return (loaded, reparse, new LoadedPartEdit([], dependents, LeaveDependents: true));
+        }
         var derivedText = dependents.Length == 0 ? "" :
             $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
         var observed = $"The part must be independently owned. Observed {scope.Display}.{derivedText}";

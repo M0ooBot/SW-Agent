@@ -53,6 +53,23 @@ public sealed class LiveRouteGapTests
         Assert.Contains("edits-open-document", error["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(SafetyMode.Guarded)]
+    [InlineData(SafetyMode.Auto)]
+    public async Task A_failed_live_copy_is_a_backup_refusal_no_mode_overrides_with_its_own_next_step(SafetyMode mode)
+    {
+        await using var bridge = await Ready(AgentSetup("assembly-copy-failed", mode));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("copy-failed-" + mode)));
+
+        var error = result["error"]!;
+        Assert.Equal(SafetyRules.BackupAssemblyComponentCopy, error["ruleId"]!.GetValue<string>());
+        Assert.Equal("backup", error["ruleClass"]!.GetValue<string>());
+        Assert.False(error["overridable"]!.GetValue<bool>());
+        Assert.Equal(SafetyRefusalReasons.NoRelaxedPath, error["reason"]!.GetValue<string>());
+        Assert.Equal(SafetyRefusals.AssemblyComponentCopyStep, error["nextStep"]!.GetValue<string>());
+    }
+
     [Fact]
     public void The_assembly_route_rule_is_a_scope_rule_found_at_act_whose_relaxed_path_is_the_parts_own_route()
     {
@@ -100,18 +117,30 @@ public sealed class LiveRouteGapTests
         Assert.Equal("verify_incomplete", Code(result));
     }
 
-    [Theory]
-    [InlineData(SafetyMode.Guarded)]
-    [InlineData(SafetyMode.Auto)]
-    public async Task A_visible_part_with_only_a_derived_part_open_is_edited_in_every_mode_and_lists_it(SafetyMode mode)
+    [Fact]
+    public async Task Guarded_edits_a_visible_part_only_a_derived_part_depends_on_and_leaves_the_derived_part_stale()
     {
-        // Guarded edited such a part before (the S6 follow-up's base run): no waiver, no refusal.
-        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only", mode));
+        // Guarded edited such a part before and left the derived part as it was (the S6 follow-up's base run): no waiver, no
+        // rebuild, and the derived part is reported as stale (SPEC/11 §6.4 item 7).
+        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only", SafetyMode.Guarded));
         await using var client = await bridge.ConnectAsync();
-        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-only-" + mode)));
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-only-guarded")));
 
         Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
         Assert.Empty(result["policy"]?["waivers"]?.AsArray() ?? []);
+        Assert.Empty(result["referencingRebuilt"]!.AsArray());
+        Assert.Equal([@"C:\Work\derived.SLDPRT"], result["staleReferencing"]!.AsArray().Select(item => item!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task Auto_rebuilds_the_derived_part_of_a_visible_part_under_the_waiver_and_lists_it()
+    {
+        await using var bridge = await Ready(AgentSetup("loaded-part-dependents-only", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("derived-only-auto")));
+
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal(SafetyRules.ProofLiveTargetReferenced, Assert.Single(result["policy"]!["waivers"]!.AsArray())!["ruleId"]!.GetValue<string>());
         Assert.Equal([@"C:\Work\derived.SLDPRT"], result["dirtiedReferencing"]!.AsArray().Select(item => item!.GetValue<string>()));
         Assert.Equal([@"C:\Work\derived.SLDPRT"], result["referencingRebuilt"]!.AsArray().Select(item => item!.GetValue<string>()));
     }

@@ -172,6 +172,7 @@ internal static class SafetyRefusals
         },
         SafetyRules.ScopeReadLightweight => LightweightInPlace,
         SafetyRules.ScopeAssemblyEditLoadedPart => mode == SafetyMode.Guarded ? AssemblyLoadedPartGuarded : AssemblyLoadedPartRelaxed,
+        SafetyRules.BackupAssemblyComponentCopy => AssemblyComponentCopyStep,
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
@@ -225,6 +226,13 @@ internal static class SafetyRefusals
         "writeContract \"agent-v1\" and recoveryPolicy \"agent-managed\", changing ctx.Document inside Kit.Batch(ctx.Document). The " +
         "user's safety mode lets that route edit a part an open assembly loads, in place (in Ask, once the user answers its tray question). " +
         AssemblyLoadedPartTail;
+
+    // SPEC/11 §6.4 item 6: the copy is taken in every mode, so no mode change helps.
+    internal const string AssemblyComponentCopyStep =
+        "Nothing was changed. The snippet names a call that can reach a part's own document (GetModelDoc2, GetDocuments, OpenDoc and the " +
+        "like), so SW-Agent first keeps a live copy of each loaded part with unsaved changes, and one could not be saved; no safety mode " +
+        "skips that copy. Change the assembly without reaching its parts' documents, or tell the user the message's reason (disk space, " +
+        "the part) and ask them to save or close that part first.";
 
     private const string AssemblyLoadedPartTail =
         "If the message lists a part as not restored, tell the user that part still holds the change and name the live copy the message " +

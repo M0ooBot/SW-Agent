@@ -189,12 +189,14 @@ internal sealed partial class WriteAdmission
             };
         if (plan.VerificationReduced)
             recoverySummary += " Verification is reduced: " + string.Join(", ", plan.SkippedComparisons!) + " are not compared.";
-        if (LoadedPartReferencing(plan) is { Length: > 0 } holders)
+        if (!LeavesDependents(plan) && LoadedPartReferencing(plan) is { Length: > 0 } holders)
             recoverySummary += " The referencing documents are rebuilt once and turn dirty: " +
                 string.Join(", ", holders.Select(parent => parent.Path.Length != 0 ? parent.Path : parent.Title)) + ".";
         if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["componentCopies"] is JsonArray { Count: > 0 } copied)
             recoverySummary += " The snippet can reach the assembly's parts, so the loaded parts with unsaved changes get live copies before it runs: " +
-                string.Join(", ", copied.Select(path => Path.GetFileName(path!.GetValue<string>()))) + ".";
+                string.Join(", ", copied.OfType<JsonObject>().Select(part => ReceiptText(part, "title"))) + ".";
+        if (LeavesDependents(plan))
+            recoverySummary += " The documents derived from the part are left as they are and show its earlier geometry until rebuilt.";
         else if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
@@ -541,14 +543,17 @@ internal sealed partial class WriteAdmission
         var parents = plan.Evidence["loadedPart"]?["parents"] as JsonArray;
         var dependents = plan.Evidence["loadedPart"]?["dependents"];
         return (!hidden || plan.Waives(SafetyRules.ScopeLiveTargetHidden)) &&
-            // Only a referencing assembly needs the waiver: a visible part that open documents merely derive from is edited in every mode.
-            (!referenced || (parents is { Count: 0 } || plan.Waives(SafetyRules.ProofLiveTargetReferenced)) && parents is not null &&
+            // The waiver is needed to rebuild referencing documents; Guarded leaves the derived documents of a part no assembly holds
+            // as they are (leaveDependents), without one (SPEC/11 §6.4 item 7).
+            (!referenced || (LeavesDependents(plan) ? parents is { Count: 0 } : plan.Waives(SafetyRules.ProofLiveTargetReferenced)) && parents is not null &&
                 parents.All(parent => ParseEvidence<AgentDocumentState>(parent) is { Type: 2, Visible: true }) &&
                 (dependents is null || dependents is JsonArray { Count: > 0 } derived &&
                     derived.All(document => ParseEvidence<AgentDocumentState>(document) is { Type: 1 or 2 })) &&
                 LoadedPartReferencing(plan) is { Length: > 0 } && LoadedPartRebuildOrder(plan) is not null) &&
             (!hidden || referenced && parents is { Count: > 0 });
     }
+
+    private static bool LeavesDependents(AgentWritePlan plan) => Flag(plan.Evidence["loadedPart"] as JsonObject, "leaveDependents");
 
     // SPEC/11 §6.4 item 7: the order in which a loaded-part plan rebuilds its referencing documents. With dependents it is the plan's
     // dependency order, which must name every referencing document once; without, the referencing assemblies in their order. Null when
@@ -559,6 +564,8 @@ internal sealed partial class WriteAdmission
             return null;
         string[] named = [.. referencing.Select(document => document.Path.Length != 0 ? document.Path : "doc:" + document.Title)];
         var order = plan.Evidence["loadedPart"]!["rebuildOrder"];
+        if (LeavesDependents(plan))
+            return order is null && plan.Evidence["loadedPart"]!["dependents"] is JsonArray { Count: > 0 } ? [] : null;
         if (order is null)
             return plan.Evidence["loadedPart"]!["dependents"] is null ? named : null;
         return ParseEvidence<string[]>(order) is { } names && names.Length == named.Length &&
@@ -943,6 +950,10 @@ internal sealed partial class WriteAdmission
             return false;
         // The documents rebuilt once, in the plan's order (LoadedPartRebuildOrder). Any referencing document may turn dirty.
         var named = referencing.Select(document => document.Path.Length != 0 ? document.Path : "doc:" + document.Title).ToArray();
+        // Guarded's untouched dependents are reported as stale, every one of them (SPEC/11 §6.4 item 7).
+        if (LeavesDependents(plan) && !(ParseEvidence<string[]>(receipt["staleReferencing"]) is { } stale &&
+                stale.ToHashSet(PathIdentity.Comparer).SetEquals(named)))
+            return false;
         return Flag(checks, "healthPreserved") && LoadedPartRebuildOrder(plan) is { } order &&
             ParseEvidence<string[]>(receipt["referencingRebuilt"]) is { } rebuilt && rebuilt.SequenceEqual(order, PathIdentity.Comparer) &&
             ParseEvidence<string[]>(receipt["dirtiedReferencing"]) is { } dirtied && dirtied.All(item => named.Contains(item, PathIdentity.Comparer));

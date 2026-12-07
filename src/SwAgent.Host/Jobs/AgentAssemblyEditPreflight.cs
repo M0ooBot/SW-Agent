@@ -117,10 +117,21 @@ internal static class AgentAssemblyEditPreflight
             .Select(component => component.Name).ToArray();
         // SPEC/11 §6.4 item 6 (#64 review): a snippet that names a way to reach a component's document gets a live copy of every loaded
         // saved part with unsaved changes before it runs, in every mode: such a part cannot be reloaded to its state before the edit.
+        // The broad scan decides the copies; the narrow one (calls that hand back another document) decides Guarded's reload after the
+        // snippet. The plan binds each copied part's live state, which the act's copy checks before it saves.
         var reaching = ComponentDocumentAccess.Find(request.Code);
-        var copied = reaching.Length == 0 ? [] :
+        var dirtyPaths = ComponentDocumentAccess.FindBroad(request.Code).Length == 0 ? [] :
             snapshot.Components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
-                .Select(component => component.Path).Distinct(PathIdentity.Comparer).Order(PathIdentity.Comparer).ToArray();
+                .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
+        AgentDocumentState[] copied = [.. AgentDocuments.Inventory(app).Where(document => dirtyPaths.Contains(document.Path))
+            .OrderBy(document => document.Path, PathIdentity.Comparer)];
+        if (copied.Length != dirtyPaths.Count)
+            throw AgentWritePreflight.Block(route, "A loaded part with unsaved changes the snippet can reach is not in the open document inventory, " +
+                "so its live copy could not be planned.", SafetyRules.BackupAssemblyComponentCopy);
+        // Twice the expected size free on the backup volume, like the other backup routes.
+        if (copied.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copied.Sum(document => UnrestrictedSnippetAct.SizeOf(document.Path)),
+                "live copies of the loaded parts with unsaved changes") is { } noRoom)
+            throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
         var wire = AgentWritePreflight.Wire;
         var evidence = new JsonObject

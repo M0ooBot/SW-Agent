@@ -28,9 +28,14 @@ namespace SwAgent.Host.Jobs;
 /// With dependents, every referencing document by <see cref="NameOf"/>, in dependency order: each after every document it depends on
 /// (<see cref="Order"/>). Null without dependents, when the referencing assemblies are rebuilt in their own order.
 /// </param>
+/// <param name="LeaveDependents">
+/// True in Guarded for a visible part that only derived documents depend on (no referencing assembly): the dependents are left as
+/// they are, not rebuilt or dirtied, and reported as stale (SPEC/11 §6.4 item 7). Rebuilding them needs the waiver of Ask or Auto.
+/// </param>
 internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentState[]? Dependents = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? RebuildOrder = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? RebuildOrder = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool LeaveDependents = false)
 {
     /// <summary>Every referencing document the edit lets change: the dependents, then the referencing assemblies.</summary>
     internal AgentDocumentState[] Referencing => [.. Dependents ?? [], .. Parents];
@@ -39,7 +44,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// The documents the edit rebuilds once, in order: <see cref="RebuildOrder"/> when the plan has dependents, else the referencing
     /// assemblies. A name the plan's documents do not carry fails, which the bridge's plan check already refuses.
     /// </summary>
-    internal AgentDocumentState[] Rebuilt => RebuildOrder is null ? Parents :
+    internal AgentDocumentState[] Rebuilt => LeaveDependents || RebuildOrder is null ? Parents :
         [.. RebuildOrder.Select(name => Referencing.FirstOrDefault(document => PathIdentity.Comparer.Equals(NameOf(document), name)) ??
             throw new IOException($"The plan's rebuild order names '{name}', which is not one of its referencing documents."))];
 

@@ -485,6 +485,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 _result["referencingRebuilt"] = new JsonArray([.. loadedPart.Rebuilt
                     .Select(parent => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(parent)))]);
                 _result["dirtiedReferencing"] = dirtied;
+                // SPEC/11 §6.4 item 7: Guarded leaves the documents derived from the part as they were; they show its old geometry until
+                // the user rebuilds them, and the undo does not rebuild the rebuilt ones either.
+                if (loadedPart.LeaveDependents)
+                    _result["staleReferencing"] = new JsonArray([.. (loadedPart.Dependents ?? []).Select(document => (JsonNode?)JsonValue.Create(LoadedPartEdit.NameOf(document)))]);
+                if (loadedPart.Dependents is { Length: > 0 } derived)
+                    _result["undoNote"] = (loadedPart.LeaveDependents
+                        ? "These open documents derived from the part were not rebuilt and show its earlier geometry until rebuilt: "
+                        : "sw_undo_change restores the part only and does not rebuild the documents derived from it: ") +
+                        string.Join(", ", derived.Select(LoadedPartEdit.NameOf)) + ".";
             }
             RequireBystanders();
             var state = AgentDocuments.Observe(_app, live.Model);

@@ -43,40 +43,49 @@ internal sealed partial class AgentWriteAct
         using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
         observer?.CaptureBaseline(cancel);
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
-        var protectedPartPaths = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).Concat(declared)
-            .Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
+        var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
+        // SPEC/11 §6.4 item 6 (review finding 5): a part with in-context references to this assembly may turn dirty when the assembly
+        // edit moves or rebuilds what it refers to, without a change of its own content.
+        var inContextPaths = live.State.Path.Length == 0 ? new HashSet<string>(PathIdentity.Comparer) :
+            LoadedPartEdit.ReadDependencies(_app, cancel).Where(node => node.Dependencies.Contains(live.State.Path, PathIdentity.Comparer))
+                .Select(node => node.State.Path).Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
+        // The in-context parts the edit dirtied without changing their content, reported as dirtiedReferencing.
+        var dirtiedInContext = new List<string>();
+        // The restore pass runs once (review finding 6).
+        var settled = false;
+        ProtectedPartsOutcome? settledOutcome = null;
         var protectedContent = new Dictionary<Guid, ProtectedPart>();
         // The protected parts' content as the verification read it after the snippet, so the restore pass reads each part once.
         var postContent = new Dictionary<Guid, string>();
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
             throw new IOException("The live assembly state changed after approval.");
-        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
-        var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
-        // Review of #64, SPEC/11 §6.4 item 6: a snippet that names a way to reach a component's document, while a part the assembly
-        // loads has unsaved changes, gets a live copy of each such part before it runs (preflight listed them), in every mode. A part
-        // with unsaved changes cannot be reloaded to its state before the edit, so the copy is what the refusal names for recovery.
+        // SPEC/11 §6.4 item 6 (#64 reviews): a snippet the broad scan finds able to reach the parts' documents gets a live copy of every
+        // loaded part with unsaved changes before it runs, in every mode, taken before the checkpoint so a failed copy costs nothing. A
+        // part with unsaved changes cannot be reloaded to its state before the edit, so the copy is what the refusal names for recovery.
+        // The plan bound each part's live state, which the copy checks before it saves.
         var componentCopies = new Dictionary<string, AgentUnverifiedCopy>(PathIdentity.Comparer);
         var reachesComponents = _plan.Evidence[AgentAssemblyEditPreflight.ComponentAccessEvidence] is JsonArray { Count: > 0 };
-        foreach (var path in _plan.Evidence[AgentAssemblyEditPreflight.ComponentCopiesEvidence]?.Deserialize<string[]>(Wire) ?? [])
+        foreach (var planned in _plan.Evidence[AgentAssemblyEditPreflight.ComponentCopiesEvidence]?.Deserialize<AgentDocumentState[]>(Wire) ?? [])
         {
             try
             {
-                using var component = AgentDocuments.Resolve(_app, path);
-                var copy = UnverifiedLiveCopy.Save(_app, component.State, work.Path, RequireHolding);
-                componentCopies.Add(path, copy);
-                report(new("backupRetained", copy.CopyPath, $"A live copy of '{component.State.Title}', which has unsaved changes, before the snippet ran."));
+                var copy = UnverifiedLiveCopy.Save(_app, planned, work.Path, RequireHolding);
+                componentCopies.Add(planned.Path, copy);
+                report(new("backupRetained", copy.CopyPath, $"A live copy of '{planned.Title}', which has unsaved changes, before the snippet ran."));
             }
             catch (Exception failed) when (!IsControlFailure(failed))
             {
-                throw SafetyRules.Attach(new IOException($"The live assembly edit stopped before the snippet ran: the live copy of '{path}', " +
+                throw SafetyRules.Attach(new IOException($"The live assembly edit stopped before the snippet ran: the live copy of '{planned.Path}', " +
                     $"a loaded part with unsaved changes the snippet can reach, could not be saved ({failed.Message}). Nothing was changed.", failed),
-                    SafetyRules.ScopeAssemblyEditLoadedPart);
+                    SafetyRules.BackupAssemblyComponentCopy);
             }
         }
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values, Wire);
+        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
+            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
+        var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel);
         VerifyDisk();
         _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
@@ -196,23 +205,27 @@ internal sealed partial class AgentWriteAct
                 // even one the checks cannot see: each is reloaded from its saved file, then the assembly is rebuilt once and must
                 // still match what was verified.
                 string[] reloadedComponents = [];
-                if (reachesComponents && SettleProtectedParts() is { } settled)
+                if (reachesComponents && SettleProtectedParts() is { } pass)
                 {
-                    if (!settled.Quiet)
-                        throw LoadedPartRefusal(settled, new IOException("A part the assembly loads could not be reloaded after the edit."),
+                    if (!pass.Quiet)
+                        throw LoadedPartRefusal(pass, new IOException("A part the assembly loads changed when it was reloaded after the edit."),
                             _plan.Request.Waivable);
-                    reloadedComponents = settled.Reloaded;
+                    reloadedComponents = pass.Reloaded;
                     if (reloadedComponents.Length != 0)
                     {
                         // The restore pass rebuilt the assembly once after the reloads.
-                        if (settled.Rebuild?.Failure is { } rebuildFailure)
+                        if (pass.Rebuild?.Failure is { } rebuildFailure)
                             report(new("rebuildWarning", target.Path, "After its parts were reloaded, " + rebuildFailure + "."));
                         if (!verified.Compare(model, AgentAssemblySnapshot.Read(model, cancel), options.TransformTolerance).IsEmpty)
                             throw new AssemblyVerificationException("Reloading the parts the snippet could reach changed the verified assembly.");
                         current = AgentDocuments.Observe(_app, model);
                         _warnings.Add("The snippet can reach the documents of the parts the assembly loads, so SW-Agent reloaded the clean ones " +
-                            $"({string.Join(", ", reloadedComponents)}) from their saved files after it: the live assembly edit never keeps a change to them.");
+                            $"({string.Join(", ", reloadedComponents)}) from their saved files after it: the live assembly edit never keeps a change to them." +
+                            (pass.OtherHolders.Length == 0 ? "" : $" Also loaded by {string.Join(", ", pass.OtherHolders.Select(title => $"'{title}'"))}, which may need a rebuild."));
                     }
+                    if (pass.NotChecked.Length != 0)
+                        _warnings.Add("Not checked for changes the content read cannot see (Guarded reloads only a part provably loaded from its " +
+                            $"unchanged saved file): {string.Join("; ", pass.NotChecked)}.");
                 }
 
                 var receipt = JsonSerializer.SerializeToNode(new
@@ -236,6 +249,8 @@ internal sealed partial class AgentWriteAct
                     receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
                 if (reloadedComponents.Length != 0)
                     receipt["reloadedComponents"] = new JsonArray([.. reloadedComponents.Select(title => (JsonNode?)JsonValue.Create(title))]);
+                if (dirtiedInContext.Count != 0)
+                    receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
                 return receipt;
             }
             catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
@@ -314,22 +329,28 @@ internal sealed partial class AgentWriteAct
                 using var current = AgentDocuments.Resolve(_app, part.Path);
                 if (current.Model is PartDoc && !protectedContent.ContainsKey(part.Identity))
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty, current.Model.IsOpenedReadOnly(),
-                        ReadProtectedPart(current)));
+                        ReadProtectedPart(current), inContextPaths.Contains(part.Path)));
             }
         }
 
-        // Issue #64 and its review: the snippet reached a part the assembly loads (Component2.GetModelDoc2, say) and changed it. The
-        // route never keeps that change, in any mode. On every way out of the verification each protected part is checked: its content
-        // against the read before the snippet, and its save flag (a part that was clean and now has unsaved changes was changed, even
-        // where the content read cannot see it: material, appearance, document settings, other configurations). A changed part whose
-        // state before the edit was its saved file (clean before, saved file as preflight recorded it, input still held) is reloaded
-        // from that file, discarding the change, and proven by the same read. The assembly is then rebuilt once (EditRebuild3, gotcha
-        // 93) and the restored parts are read again, since the rebuild can change a part with in-context features. A part that had
-        // unsaved changes before the edit is not reloaded: its state before the edit is only in the live copy taken before the snippet,
-        // when there is one. Returns what it found, or null when every protected part is as it was.
+        // Issue #64 and its reviews (SPEC/11 §6.4 item 6): the snippet reached a part the assembly loads (Component2.GetModelDoc2, say)
+        // and changed it. The route never keeps that change, in any mode. On every way out of the verification each protected part is
+        // checked: its content against the read before the snippet, and its save flag (a part that was clean and now has unsaved changes
+        // was changed, even where the content read cannot see it), except a part with in-context references to this assembly, which an
+        // assembly edit may dirty without changing its content. A changed part is reloaded from its saved file only when that file is
+        // provably what SolidWorks has loaded (RestoreBlocker), proven by the same read, and read again after the one assembly rebuild.
+        // In Guarded, a snippet that names a call handing back another document also gets every clean part reloaded that way, for
+        // changes no check sees; in Ask and Auto only parts with a detected change are reloaded. Cancellation stops between parts: a
+        // part is either reloaded and checked, or not touched. It runs once (the success path's result is kept for the failure path).
+        // Returns what it found, or null when every protected part is as it was and nothing was reloaded.
         ProtectedPartsOutcome? SettleProtectedParts()
         {
-            var reloaded = new List<string>();
+            if (settled)
+                return settledOutcome;
+            settled = true;
+            var guarded = _plan.Request.Waivable is not { Length: > 0 };
+            var reloaded = new List<(ProtectedPart Part, string Name)>();
+            var notChecked = new List<string>();
             var changed = new List<string>();
             var restored = new List<(ProtectedPart Part, string Name)>();
             var kept = new List<string>();
@@ -342,9 +363,7 @@ internal sealed partial class AgentWriteAct
                 {
                     using var document = AgentDocuments.Resolve(_app, part.Path);
                     var now = postContent.TryGetValue(identity, out var read) ? read : ReadProtectedPart(document);
-                    difference = now != part.Content
-                        ? AgentDocuments.FirstContentDifference(part.Content, now, includeSketchName: true)
-                        : !part.Dirty && document.State.Dirty ? "SolidWorks marked it changed, in something the content read does not cover" : null;
+                    difference = ProtectedPartDifference(part.Content, now, part.Dirty, document.State.Dirty, part.InContext);
                 }
 #pragma warning disable CA1031 // A part that cannot be read after the act is named in the refusal; it never drops out.
                 catch (Exception unreadable)
@@ -356,24 +375,24 @@ internal sealed partial class AgentWriteAct
                 }
                 if (difference is null)
                 {
-                    // SPEC/11 §6.4 item 6: a snippet that can reach component documents may change a clean part in ways neither the
-                    // content read nor the save flag shows (a document setting such as the unit system leaves the flag clear). Such a
-                    // part's state before the edit is its saved file, so it is reloaded from it, whatever the checks show.
-                    if (!reachesComponents || part.Dirty)
+                    // Guarded, with a snippet that can reach component documents: a change no check sees (a document setting such as
+                    // the unit system leaves the content and the save flag as they were) is discarded by reloading the clean part.
+                    if (!guarded || !reachesComponents || part.Dirty || part.InContext)
                         continue;
-                    if (RestoreProtectedPart(part) is { } failed)
-                    {
-                        unread.Add($"'{part.Title}' (it could not be reloaded to discard changes the checks cannot see: {failed})");
-                        report(new("protectedPartUnverified", part.Path, failed));
-                    }
+                    var blocked = cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
+                    if (blocked is null)
+                        reloaded.Add((part, part.Title));
                     else
-                        reloaded.Add(part.Title);
+                    {
+                        notChecked.Add($"'{part.Title}' ({blocked})");
+                        report(new("protectedPartUnverified", part.Path, "Not checked for changes the content read cannot see: " + blocked + "."));
+                    }
                     continue;
                 }
                 changed.Add($"'{part.Title}' ({difference})");
                 // The part's own route refuses a read-only part with no relaxed path, so no mode makes this change possible there.
                 ownRouteRefuses |= part.ReadOnly;
-                var reason = RestoreProtectedPart(part);
+                var reason = cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
                 if (reason is null)
                     restored.Add((part, $"'{part.Title}'"));
                 else
@@ -383,8 +402,8 @@ internal sealed partial class AgentWriteAct
                     report(new("protectedPartChanged", part.Path, "Not restored: " + reason + "."));
                 }
             }
-            if (changed.Count == 0 && unread.Count == 0 && reloaded.Count == 0)
-                return null;
+            if (changed.Count == 0 && unread.Count == 0 && reloaded.Count == 0 && notChecked.Count == 0)
+                return settledOutcome = null;
             string? rebuild = null;
             if (restored.Count != 0 || reloaded.Count != 0)
             {
@@ -396,40 +415,53 @@ internal sealed partial class AgentWriteAct
                 }
                 catch (Exception failed) { rebuild = "the rebuild failed: " + failed.Message; }
 #pragma warning restore CA1031
-                // The rebuild can change a restored part again (in-context features): read each one once more.
+                // The rebuild can change a reloaded part again (in-context features): read each one once more.
                 foreach (var (part, name) in restored.ToArray())
-                {
-                    string? after;
-                    try
+                    if (AfterRebuild(part) is { } after)
                     {
-                        using var document = AgentDocuments.Resolve(_app, part.Path);
-                        var now = ReadProtectedPart(document);
-                        after = now != part.Content ? "the assembly rebuild changed it again: " +
-                            AgentDocuments.FirstContentDifference(part.Content, now, includeSketchName: true) :
-                            document.State.Dirty ? "the assembly rebuild left it with unsaved changes" : null;
+                        restored.Remove((part, name));
+                        kept.Add($"{name} ({after})");
+                        report(new("protectedPartChanged", part.Path, "Not restored: " + after + "."));
                     }
-#pragma warning disable CA1031 // A part that cannot be read after the rebuild is not claimed as restored.
-                    catch (Exception unreadable) { after = "it could not be read after the assembly rebuild: " + unreadable.Message; }
-#pragma warning restore CA1031
-                    if (after is null)
-                    {
+                    else
                         report(new("protectedPartRestored", part.Path,
                             "The part the assembly loads was reloaded from its unchanged saved file and matches its content before the edit."));
-                        continue;
+                foreach (var (part, name) in reloaded.ToArray())
+                    if (AfterRebuild(part) is { } after)
+                    {
+                        reloaded.Remove((part, name));
+                        changed.Add($"'{name}' ({after})");
+                        kept.Add($"'{name}' ({after})");
+                        report(new("protectedPartChanged", part.Path, "After the reload: " + after + "."));
                     }
-                    restored.Remove((part, name));
-                    kept.Add($"{name} ({after})");
-                    report(new("protectedPartChanged", part.Path, "Not restored: " + after + "."));
-                }
             }
             bool? assemblyDirtied = null;
 #pragma warning disable CA1031 // The assembly's own state is reported when it can be read.
             try { assemblyDirtied = !live.State.Dirty && AgentDocuments.Observe(_app, model).Dirty; }
             catch (Exception) { }
 #pragma warning restore CA1031
-            return new([.. changed], [.. restored.Select(item => item.Name)], [.. kept], [.. unread],
-                restored.Count == 0 && rebuild is null ? null : new(rebuild, assemblyDirtied == true),
-                OtherHolders([.. restored.Select(item => item.Part.Path)]), ownRouteRefuses) { Reloaded = [.. reloaded] };
+            return settledOutcome = new([.. changed], [.. restored.Select(item => item.Name)], [.. kept], [.. unread],
+                restored.Count == 0 && reloaded.Count == 0 && rebuild is null ? null : new(rebuild, assemblyDirtied == true),
+                OtherHolders([.. restored.Concat(reloaded).Select(item => item.Part.Path)]), ownRouteRefuses)
+            {
+                Reloaded = [.. reloaded.Select(item => item.Name)],
+                NotChecked = [.. notChecked],
+            };
+
+            string? AfterRebuild(ProtectedPart part)
+            {
+                try
+                {
+                    using var document = AgentDocuments.Resolve(_app, part.Path);
+                    var now = ReadProtectedPart(document);
+                    return now != part.Content ? "the assembly rebuild changed it again: " +
+                        AgentDocuments.FirstContentDifference(part.Content, now, includeSketchName: true) :
+                        document.State.Dirty ? "the assembly rebuild left it with unsaved changes" : null;
+                }
+#pragma warning disable CA1031 // A part that cannot be read after the rebuild is not claimed as restored.
+                catch (Exception unreadable) { return "it could not be read after the assembly rebuild: " + unreadable.Message; }
+#pragma warning restore CA1031
+            }
         }
 
         // Review finding 9: the open assemblies other than the target that load a restored part, which may need a rebuild of their own.
@@ -455,7 +487,8 @@ internal sealed partial class AgentWriteAct
             var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, part.Path));
             try
             {
-                if (RestoreBlocker(part.Dirty, saved?.State, saved is null ? null : LivePartWritePreflight.ReadFile(part.Path), hold.IsHolding) is { } blocker)
+                if (RestoreBlocker(part.Dirty, part.ReadOnly, saved?.State, saved is null ? null : LivePartWritePreflight.ReadFile(part.Path),
+                        hold.IsHolding) is { } blocker)
                     return blocker;
                 // Review finding 7: a worker killed during the reload leaves this mark of a part that may be half restored.
                 report(new("protectedPartRestoring", part.Path, "Reloading the part from its unchanged saved file to discard the edit's change."));
@@ -662,8 +695,15 @@ internal sealed partial class AgentWriteAct
                     // material, appearance, document settings or other configurations. A part that was clean and now has unsaved changes
                     // was changed, whatever the read shows.
                     if (!previous.State.Dirty && state.Dirty)
-                        throw SafetyRules.Attach(new IOException($"The live assembly edit left unsaved changes in the protected document '{doc.Title}'."),
-                            SafetyRules.ScopeAssemblyEditLoadedPart);
+                    {
+                        // Review finding 5: a part with in-context references to this assembly may turn dirty with its content unchanged
+                        // when the edit moves or rebuilds what it refers to; it is reported as dirtiedReferencing, not refused.
+                        if (!protectedPart.InContext)
+                            throw SafetyRules.Attach(new IOException($"The live assembly edit left unsaved changes in the protected document '{doc.Title}'."),
+                                SafetyRules.ScopeAssemblyEditLoadedPart);
+                        dirtiedInContext.Add(protectedPart.Path);
+                        state = state with { Dirty = false, Stamp = previous.State.Stamp };
+                    }
                 }
                 else if (dirtyLoadedParts.Contains(identity) && !previous.State.Dirty && state.Dirty)
                     state = state with { Dirty = false, Stamp = previous.State.Stamp };
@@ -675,19 +715,53 @@ internal sealed partial class AgentWriteAct
     }
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what RestoreChangedParts compares and restores.
-    private sealed record ProtectedPart(string Path, string Title, bool Dirty, bool ReadOnly, string Content);
+    private sealed record ProtectedPart(string Path, string Title, bool Dirty, bool ReadOnly, string Content, bool InContext);
+
+    /// <summary>
+    /// How a protected part changed through a live assembly edit, in words, or null when it did not (SPEC/11 §6.4 item 6): any change
+    /// of its content; or a part that was clean and now has unsaved changes, which the content read cannot always explain (material,
+    /// settings, other configurations), unless the part has in-context references to this assembly, which the edit may dirty by moving
+    /// or rebuilding what they refer to (review finding 5: top-down assemblies).
+    /// </summary>
+    /// <param name="before">Its content before the snippet.</param>
+    /// <param name="now">Its content now.</param>
+    /// <param name="dirtyBefore">Whether it had unsaved changes before the snippet.</param>
+    /// <param name="dirtyNow">Whether it has them now.</param>
+    /// <param name="inContext">Whether it has in-context references to the edited assembly.</param>
+    /// <returns>The change, or null.</returns>
+    internal static string? ProtectedPartDifference(string before, string now, bool dirtyBefore, bool dirtyNow, bool inContext) =>
+        now != before ? AgentDocuments.FirstContentDifference(before, now, includeSketchName: true)
+        : !dirtyBefore && dirtyNow && !inContext ? "SolidWorks marked it changed, in something the content read does not cover" : null;
+
+    /// <summary>
+    /// The saved parts a live assembly edit protects (issue #64): the assembly's saved components and the declared inputs that were
+    /// already open. A declared input the worker opens itself is not a user document: it is opened read-only and closed again when the
+    /// assembly does not keep it, so it is checked as a new occurrence, not as a protected part (review of PR #65, finding 1).
+    /// </summary>
+    /// <param name="components">The saved paths of the assembly's components before the edit.</param>
+    /// <param name="inputs">The declared component inputs.</param>
+    /// <returns>The protected paths.</returns>
+    internal static HashSet<string> ProtectedPartPaths(IEnumerable<string> components, IEnumerable<AgentAssemblyCreate.Input> inputs) =>
+        components.Concat(inputs.Where(input => input.Live is not null).Select(input => input.Path))
+            .Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
 
     /// <summary>
     /// Why a part the assembly loads, which the live assembly edit changed, cannot be reloaded to its state before the edit; null when
-    /// it can (issue #64). Only a part whose state before the edit was its saved file can: it was clean, and the file is as recorded.
+    /// it can (issue #64). Only a part whose state before the edit was its saved file can: it was clean, SolidWorks loaded it writable
+    /// (so the file is the version loaded: spike 3 found such a file refuses writes and deletes by other processes), and the file is as
+    /// preflight recorded it. A reload never replaces what the user has loaded with a different file (SPEC/11 §6.4 item 6).
     /// </summary>
     /// <param name="dirtyBefore">Whether the part had unsaved changes before the edit.</param>
+    /// <param name="loadedReadOnly">Whether SolidWorks has the part loaded read-only.</param>
     /// <param name="recorded">Its saved file as preflight recorded it, or null when none was recorded.</param>
     /// <param name="current">Its saved file now.</param>
     /// <param name="holding">Whether SW-Agent still holds SolidWorks input.</param>
     /// <returns>The reason, in words, or null.</returns>
-    internal static string? RestoreBlocker(bool dirtyBefore, WriteFileState? recorded, WriteFileState? current, bool holding) =>
-        dirtyBefore ? "it had unsaved changes before the edit, which no copy holds, and a reload would discard those too" :
+    internal static string? RestoreBlocker(bool dirtyBefore, bool loadedReadOnly, WriteFileState? recorded, WriteFileState? current, bool holding) =>
+        dirtyBefore ? "it had unsaved changes before the edit, which no saved file holds, and a reload would discard those too" :
+        // Spike 3: SolidWorks holds a part it loaded writable with a share mode that refuses writes and deletes, so its saved file is
+        // the version it loaded; a read-only load leaves the file writable by others, so the file may be a newer version.
+        loadedReadOnly ? "it is loaded read-only, so its saved file may be a different version from the one loaded, which SW-Agent does not replace" :
         recorded is null ? "its saved file was not recorded before the edit" :
         current != recorded ? "its saved file changed too, so it no longer holds the state before the edit" :
         !holding ? "SolidWorks input was handed back to the user before the part could be reloaded" :
@@ -707,7 +781,10 @@ internal sealed partial class AgentWriteAct
         /// <summary>The unchanged clean parts reloaded anyway because the snippet could reach component documents (SPEC/11 §6.4 item 6).</summary>
         internal string[] Reloaded { get; init; } = [];
 
-        /// <summary>Whether nothing was found: only unchanged parts were reloaded, which refuses nothing by itself.</summary>
+        /// <summary>The clean parts Guarded's reload left alone, each with the reason: a read-only load, a cancelled job, a failed reload.</summary>
+        internal string[] NotChecked { get; init; } = [];
+
+        /// <summary>Whether nothing was found: only unchanged parts were reloaded or left unchecked, which refuses nothing by itself.</summary>
         internal bool Quiet => Changed.Length == 0 && Unread.Length == 0 && Kept.Length == 0;
     }
 
@@ -753,6 +830,8 @@ internal sealed partial class AgentWriteAct
             message += $" Not restored, still holding the change: {string.Join("; ", outcome.Kept)}.";
         if (outcome.Unread.Length != 0)
             message += $" Could not be checked after the edit: {string.Join("; ", outcome.Unread)}.";
+        if (outcome.NotChecked.Length != 0)
+            message += $" Not checked for changes the content read cannot see: {string.Join("; ", outcome.NotChecked)}.";
         if (outcome.OwnRouteRefuses)
             message += " A changed part is open read-only, so the part's own live edit refuses it too.";
         if (SafetyRules.RuleOf(error) != SafetyRules.ScopeAssemblyEditLoadedPart)

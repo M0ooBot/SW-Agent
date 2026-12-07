@@ -138,7 +138,8 @@ internal static class WriteCapabilityStatus
             ["liveAssemblyEdit"] = Boundary(mode, assemblyEdit, false,
                 "Open visible writable assembly with one observed configuration and direct part occurrences, for edits of the assembly " +
                 "itself (components, mates, assembly features). It never keeps a change to a part the assembly loads: such an edit is refused and " +
-                "the part reloaded from its saved file (a part with unsaved changes keeps the change, with a live copy); edit the part with liveEdit. " +
+                "the part reloaded from its saved file where that file is provably the version loaded; a part with unsaved changes keeps the change " +
+                "(with a live copy only when the snippet names a call reaching part documents, which assembly snippets should avoid). Edit the part with liveEdit. " +
                 "Preflight checks an assembly copy and reports child coverage. Resolve lightweight occurrences before submitting an edit.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
