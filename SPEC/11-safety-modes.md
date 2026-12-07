@@ -365,7 +365,7 @@ An allowance for `mode.unrestricted` makes that session behave like Auto for sni
 
 1. **MCP instructions and tool descriptions** are compiled into the bridge and the shim (`src/Shared/mcp-instructions.md`, `src/Shared/mcp-tools.json`), so they can't carry the live mode. Make them mode-neutral: check `sw_status.safetyMode`; in Ask and Auto, a refusal with `overridable: true` can proceed; in Auto, use `effects: "unrestricted"` when no other route fits, never raw COM. Keep the 2,048-character limit (`ToolCatalog.cs:33-41`).
 2. **Skill.** `plugin/common/sw-agent/skills/sw-agent/SKILL.md` gets a section on modes and waivers. "Ask the user to do it by hand" becomes "report the `ruleId` and ask the user whether to allow it, or to switch mode".
-3. **Shell COM hook.** `ShellComWarning.cs` keeps its raw-COM write warning in every mode. In Auto, the reminder adds that `sw_run_snippet` with `effects: "unrestricted"` does the same job with SW-Agent's protections. The hook already finds the data root (`InstalledDataRoot`, `ShellComWarning.cs:348-356`) and can read the mode from it.
+3. **Shell COM hook.** `ShellComWarning.cs` keeps its raw-COM write warning in every mode. In Auto, the reminder adds that `sw_run_snippet` with `effects: "unrestricted"` does the same job with SW-Agent's protections. The hook already finds the data root (`InstalledDataRoot`, `ShellComWarning.cs:348-356`) and reads the mode the bridge holds from its `status.json` (S6: not `settings.json`, which can ask for an Auto the bridge does not apply).
 4. **`kit_help`.** Document `ScriptContext` (`ctx.Sw`, `ctx.Document`, `ctx.Params`, `ctx.SetResult`) for unrestricted snippets (#8 docs gap).
 
 ## 11. Documents to amend
@@ -451,6 +451,14 @@ Acceptance:
 Acceptance:
 - Fresh Claude Code and Codex sessions, in WSL and on Windows, given the #43 and #12 tasks in Auto, finish them through SW-Agent with no direct-COM advisory logged.
 - In Guarded, the same agents report the `ruleId` and ask the user, instead of falling back to raw COM.
+
+**Status: Claude Code accepted; Codex acceptance outstanding** (codex-cli 0.142.5 can't use the account's models; it needs a CLI update by the owner). S6 stays open until the Codex cases run in WSL, and on Windows once Codex is installed there.
+
+Results (2026-12-06, [docs/spikes/spec11-s6-acceptance.md](../docs/spikes/spec11-s6-acceptance.md)):
+- **Counts.** The bridge writes one `safety` line to the timing log per change whose act ran with a waived rule and per observed read, with the rule ids. The monitor shows the local day's counts beside the day's direct-COM advisories, seeded from the day's log at start; `--timing-report` prints the same counts over all logs. Refused, declined and `not_confirmed` changes are not counted.
+- **Claude Code**, WSL and Windows, 2026 SP1.1: in Auto, #43 (all 8 parts) and #12 (a loaded part's dimension) finished through SW-Agent with no raw-COM attempt and no direct-COM advisory; in Guarded, every session named the `ruleId`, offered Ask or Auto and stopped. The first rounds found an agent routing around a Guarded refusal through the assembly edit route. That was fixed in the text: Guarded refusals that a mode would waive carry `error.nextStep` (`SafetyRefusals.GuardedOverridable`), the capability scopes and the skill say the assembly route must not be used to edit a part the assembly loads, and the Kit text points agent-v1 live edits to `ctx.Document`.
+- **Codex** was not run: the installed CLI (0.142.5, WSL) cannot use any model this account offers, and Codex is not installed on Windows.
+- Open: the live assembly edit route keeps a change to a protected part when its verification fails, a way around a Guarded refusal that so far depends on the agent obeying the text (issue #64, `fix/s11-live-route-gaps`; a blocker for merging into `main`). The §6.4 loaded-part edit fails when a part derived from the target updates. Both are recorded in the acceptance document.
 
 ## 13. Decisions (2026-12-05)
 

@@ -155,7 +155,7 @@ public sealed class OverrideReviewRenderTests
             {
                 var allow = Assert.IsType<Button>(window.FindName("AllowButton"));
                 Arm(window, allow);
-                window.SetForSessionForTest(true);
+                TickForSession(window);
                 Assert.False(allow.IsEnabled);
                 Arm(window, allow);
                 Assert.True(window.TryAllow(true));
@@ -284,6 +284,14 @@ public sealed class OverrideReviewRenderTests
                 finally { window.Close(); }
             }
         });
+    }
+
+    /// <summary>Ticks "Allow these rules for this agent session" as a click does, in every build (the window's own hook is Debug-only).</summary>
+    internal static void TickForSession(OverrideReviewWindow window)
+    {
+        var box = Assert.IsType<CheckBox>(window.FindName("ForSession"));
+        box.IsChecked = true;
+        box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     }
 
     private static void Arm(OverrideReviewWindow window, Button allow)

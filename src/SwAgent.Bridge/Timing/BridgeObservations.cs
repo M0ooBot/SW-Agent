@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using SwAgent.Bridge.Jobs;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 
@@ -19,7 +20,9 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     private readonly Queue<MonitorFlag> _flags = new();
     private readonly Dictionary<string, Turn> _turns = new(StringComparer.Ordinal);
     private TaskCompletionSource _changed = NewSignal();
-    private MonitorState _state = new([], [], [], 0, null);
+    private DateOnly _safetyDay = Day(time.GetUtcNow());
+    private SafetyTally _safety = new();
+    private MonitorState _state = new([], [], [], 0, null, Safety: MonitorSafety.Empty(Day(time.GetUtcNow())));
     private long _sequence;
     private long _nextTurnKey;
     private long? _lastTurnPrune;
@@ -169,8 +172,106 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     {
         Retain(_flags, flag);
         _state = _state with { FlagCount = _state.FlagCount + 1 };
-        PublishLocked(NewEnvelope("flag") with { Flag = flag });
+        // A direct-COM advisory also counts toward the day's SPEC/11 measures: the flag carries the state, with both counts.
+        if (flag.Code == SafetyTally.DirectComFlag && CountsToday(flag.Time) && _safety.AddDirectCom(flag.SourceId))
+            _state = _state with { Safety = _safety.Snapshot(_safetyDay) };
+        PublishLocked(NewEnvelope("flag") with { Flag = flag, State = flag.Code == SafetyTally.DirectComFlag ? _state : null });
     }
+
+    /// <summary>
+    /// Counts the day's SPEC/11 measures (§9 item 4) the timing log already holds, once when the bridge starts, so a restart keeps
+    /// the day's direct-COM, waived-change and observed-read counts.
+    /// </summary>
+    public void SeedSafety()
+    {
+        var day = Day(time.GetUtcNow());
+        // Only the measure lines are kept: a busy day's log holds thousands of call lines.
+        var lines = log.ReadDay(day, line => line.Contains(SafetyTally.Kind, StringComparison.Ordinal) ||
+            line.Contains(SafetyTally.DirectComFlag, StringComparison.Ordinal));
+        lock (_gate)
+        {
+            CountsToday(time.GetUtcNow());
+            foreach (var line in lines)
+                _safety.TryAddLine(line);
+            _state = _state with { Safety = _safety.Snapshot(_safetyDay) };
+            PublishLocked(NewEnvelope("state") with { State = _state });
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Counts a finished change whose act ran with at least one waived rule (SPEC/11 §9 item 4), by rule id. A change that never
+    /// dispatched its act (refused, declined, expired) or stopped before its first write (<c>not_confirmed</c>) relaxed nothing.
+    /// </summary>
+    /// <param name="change">The finished record.</param>
+    public void RecordFinishedChange(ChangeRecord change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        if (change.Policy is not { Waivers.Length: > 0 } policy || change.Outcome is "not_confirmed" or "cancelled" ||
+            !change.Stages.Any(step => step.Stage == ChangeStage.Acting))
+            return;
+        Measure(() => RecordSafety(SafetyTally.WaivedChange, change.Stages[^1].At, change.Id,
+            [.. policy.Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal)], change.Owner.SessionId, change.Outcome));
+    }
+
+    /// <summary>Counts an observed read that ran (SPEC/11 §9 item 4), by the rules it relaxed.</summary>
+    /// <param name="read">The read's record.</param>
+    public void RecordObservedRead(ObservedReadRecord read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        Measure(() => RecordSafety(SafetyTally.ObservedRead, read.Finished, read.Id, read.RuleIds ?? [], read.SessionId, read.Outcome));
+    }
+
+    // A measure runs on the thread that finished the change or read: it must never fail that work.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "A monitor measure is best effort; an exception would surface from the change history's Finish after the record is written.")]
+    private void Measure(Action record)
+    {
+        try { record(); }
+        catch (Exception error)
+        {
+            log.Failed(error.Message);
+        }
+    }
+
+    private void RecordSafety(string kind, DateTimeOffset at, string id, IReadOnlyList<string> ruleIds, string? session, string? outcome)
+    {
+        bool counted, earlierDay;
+        lock (_gate)
+        {
+            var today = CountsToday(at);
+            earlierDay = !today;
+            counted = today && (kind == SafetyTally.WaivedChange ? _safety.AddWaivedChange(id, ruleIds) : _safety.AddObservedRead(id, ruleIds));
+            if (counted)
+            {
+                _state = _state with { Safety = _safety.Snapshot(_safetyDay) };
+                PublishLocked(NewEnvelope("state") with { State = _state });
+            }
+        }
+        // The log keeps every measure, so --timing-report has it: one from an earlier day (a change finished just before midnight,
+        // recorded after another event started the new day) goes to that day's file, though the monitor counts only today's.
+        // Only a repeat of one already counted today is dropped.
+        if (counted || earlierDay)
+            log.WriteSafety(at, kind, id, ruleIds, session, outcome);
+        if (counted)
+            Changed?.Invoke();
+    }
+
+    // The counts cover one local day, the day of the timing log they are written to: a later day starts them again, and an event
+    // from an earlier day (an advisory written while no bridge ran) is in its own day's log only.
+    private bool CountsToday(DateTimeOffset at)
+    {
+        var day = Day(at);
+        if (day > _safetyDay)
+        {
+            _safetyDay = day;
+            _safety = new SafetyTally();
+            _state = _state with { Safety = MonitorSafety.Empty(day) };
+        }
+        return day == _safetyDay;
+    }
+
+    private static DateOnly Day(DateTimeOffset at) => DateOnly.FromDateTime(at.LocalDateTime);
 
     public void RecordWorkerCompletion(string slot, Jobs.Job job, Func<CallObservation, ObservedCallFlags> observe)
     {
