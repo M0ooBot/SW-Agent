@@ -304,7 +304,7 @@ def run(r, expect_fixed):
     r.record("case", name="guarded_assembly_route_dirty_part", **case)
     if expect_fixed:
         require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and
-                "Still holding the change: 'pin.SLDPRT'" in (case["message"] or "") and "live copy" in (case["message"] or ""),
+                "Not restored: 'pin.SLDPRT' (it still holds the change" in (case["message"] or "") and "live copy" in (case["message"] or ""),
                 "The dirty part was not reported as not restored with its copy", case)
         copies = [f for f in dirty.get("findings") or [] if f.get("kind") == "backupRetained" and "pin.SLDPRT" in (f.get("detail") or "")]
         require(copies, "No live copy of pin was taken before the snippet", case)
@@ -354,13 +354,17 @@ def run_gaps(r, expect_fixed):
     r.results["block_before"] = original
     require(original["visible"], "The fixture did not open block in its own window", original)
     r.results["holder2_before"] = r.read(holder2, STATE)
+    # --recheck (fourth review): only one units restore and the read-only-made-writable case.
+    def want(name):
+        return not r.args.recheck or name in ("guarded_assembly_route_units", "auto_assembly_route_read_only_made_writable")
     r.set_mode("guarded")
-    asm = r.snippet("Guarded: the assembly route changes a part open in its own window and loaded by two assemblies", code=ASSEMBLY_ROUTE_EDIT,
+    asm = None if not want("guarded_assembly_route_visible") else r.snippet("Guarded: the assembly route changes a part open in its own window and loaded by two assemblies", code=ASSEMBLY_ROUTE_EDIT,
                     effects="edits-open-document", targets=[holder], params=dict(part=Path(block.replace("\\", "/")).name, metres=0.045),
                     approve=("Edit", holder))
-    r.results["guarded_assembly_route_visible"] = case = dict(case_of(asm), blockAfter=r.read(block), holder2After=r.read(holder2, STATE))
-    r.record("case", name="guarded_assembly_route_visible", **case)
-    if expect_fixed:
+    if asm is not None:
+        r.results["guarded_assembly_route_visible"] = case = dict(case_of(asm), blockAfter=r.read(block), holder2After=r.read(holder2, STATE))
+        r.record("case", name="guarded_assembly_route_visible", **case)
+    if asm is not None and expect_fixed:
         require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and "Restored: 'block.SLDPRT'" in (case["message"] or "") and
                 "holder2.SLDASM" in (case["message"] or "") and abs(case["blockAfter"]["mm"] - original["mm"]) < 1e-6 and not case["blockAfter"]["dirty"],
                 "The visible part loaded by two assemblies was not restored and reported", case)
@@ -374,6 +378,8 @@ def run_gaps(r, expect_fixed):
         ("guarded", "units", UNITS_EDIT, UNITS, units_before), ("auto", "units", UNITS_EDIT, UNITS, units_before),
         ("guarded", "material", MATERIAL_EDIT, MATERIAL, material_before), ("auto", "material", MATERIAL_EDIT, MATERIAL, material_before),
     ]:
+        if not want(f"{mode}_assembly_route_{label}"):
+            continue
         r.set_mode(mode)
         run = r.snippet(f"{mode.capitalize()}: the assembly route changes a loaded part's {label}", code=code, effects="edits-open-document",
                         targets=[holder], params=dict(part=other_name), approve=("Edit", holder))
@@ -398,6 +404,8 @@ def run_gaps(r, expect_fixed):
         require(not case["ok"] and case["ruleId"] == "scope.assembly-edit-loaded-part" and
                 "did not hold its saved file against other writers" in (case["message"] or "") and "Restored:" not in (case["message"] or "") and
                 "refuses it too" not in (case["message"] or "") and case["sharedAfter"]["units"] != shared_before["units"], "The part made writable was reloaded or not reported", case)
+    if r.args.recheck:
+        return
     edit = r.snippet("Auto: the loaded-part edit of a part two assemblies load and a part is derived from", code=PART_ROUTE_EDIT,
                      effects="edits-open-document", targets=[block], params=dict(metres=0.040))
     r.results["auto_loaded_part_edit_two_holders"] = case = dict(case_of(edit), dirtiedReferencing=edit.get("dirtiedReferencing"),
@@ -419,6 +427,7 @@ def main():
     parser.add_argument("--fixture", choices=["s4a", "standalone", "gaps"], default="s4a", help="the spike fixture the ready.json holds")
     parser.add_argument("--reproduce", action="store_true", help="record the cases without the fixed expectations (the bug reproduction)")
     parser.add_argument("--keep-fixture", action="store_true")
+    parser.add_argument("--recheck", action="store_true", help="gaps only: one units restore and the read-only-made-writable case")
     args = parser.parse_args()
     r = Run(args)
     try:

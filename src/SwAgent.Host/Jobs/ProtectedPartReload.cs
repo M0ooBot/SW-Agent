@@ -17,6 +17,18 @@ internal static class ProtectedPartReload
     private static readonly TimeSpan Rounding = TimeSpan.FromSeconds(2);
 
     /// <summary>
+    /// Whether a part SolidWorks has loaded writable has a saved file that refuses a deny-write open, recorded at preflight (fourth review,
+    /// finding 2). A part loaded read-only is never probed: a sharing violation would come from another holder (a colleague's SolidWorks,
+    /// a sync tool), not from this SolidWorks, and would prove nothing about the version loaded here.
+    /// </summary>
+    /// <param name="loadedReadOnly">Whether SolidWorks has the part loaded read-only.</param>
+    /// <param name="path">The saved file.</param>
+    /// <param name="probe">The probe; <see cref="HoldsAgainstWriters(string)"/> by default.</param>
+    /// <returns>Whether the part counts as held.</returns>
+    internal static bool HeldAtPlan(bool loadedReadOnly, string path, Func<string, bool>? probe = null) =>
+        !loadedReadOnly && (probe ?? HoldsAgainstWriters)(path);
+
+    /// <summary>
     /// Whether a part's saved file refuses a deny-write open, so whoever has it open (SolidWorks, for a part it loaded writable: spike 3)
     /// holds it against other writers. A read-only load, and a file share or drive that does not enforce share modes, open fine. The
     /// probe breaks a handle-caching oplock on the file (a sharing violation does: Win32 test
@@ -38,28 +50,31 @@ internal static class ProtectedPartReload
     }
 
     /// <summary>
-    /// Why the save time SolidWorks recorded for a loaded part does not match its saved file, or null when it does or when SolidWorks
-    /// exposes no save time it can read. A load made writable after another version of the file was saved (spike 5 D4) fails this.
-    /// SolidWorks stamps the save time in local time to the second just before it writes the file, so the file's last write must fall
-    /// in a short window after it.
+    /// Why the save time SolidWorks recorded for a loaded part does not show its saved file is the version loaded, or null when it does.
+    /// A load made writable after another version of the file was saved (spike 5 D4) fails this. SolidWorks stamps the save time in local
+    /// time to the second just before it writes the file, so the file's last write must fall in a short window after it. The save date
+    /// (<c>swSumInfoSaveDate</c>, "2026-12-06 9:33:41 PM" live) is read first, then its long form (<c>swSumInfoSaveDate2</c>, "December 6,
+    /// 2026 9:33:41 PM" live: also locale text, not a number). A save time neither parses as is a blocker (fourth review, finding 1).
     /// </summary>
     /// <param name="model">The loaded part.</param>
     /// <param name="path">Its saved file.</param>
-    /// <returns>The mismatch, in words, or null.</returns>
-    internal static string? SaveTimeMismatch(ModelDoc2 model, string path)
-    {
-        var recorded = model.SummaryInfo[(int)swSummInfoField_e.swSumInfoSaveDate];
-        if (!DateTime.TryParse(recorded, CultureInfo.CurrentCulture, DateTimeStyles.AssumeLocal, out var saved))
-            return null;
-        return SaveTimeMismatch(saved, File.GetLastWriteTime(path));
-    }
+    /// <returns>Why not, in words, or null.</returns>
+    internal static string? SaveTimeMismatch(ModelDoc2 model, string path) =>
+        SaveTimeMismatch([model.SummaryInfo[(int)swSummInfoField_e.swSumInfoSaveDate], model.SummaryInfo[(int)swSummInfoField_e.swSumInfoSaveDate2]],
+            File.GetLastWriteTime(path), CultureInfo.CurrentCulture);
 
     /// <summary>The comparison behind <see cref="SaveTimeMismatch(ModelDoc2, string)"/>.</summary>
-    /// <param name="saved">The save time SolidWorks recorded, local.</param>
+    /// <param name="recorded">The save time SolidWorks recorded, in the forms it gives, the first that parses used.</param>
     /// <param name="written">The file's last write, local.</param>
-    /// <returns>The mismatch, in words, or null.</returns>
-    internal static string? SaveTimeMismatch(DateTime saved, DateTime written) =>
-        written >= saved - Rounding && written <= saved + SaveWindow ? null :
-        string.Create(CultureInfo.InvariantCulture,
-            $"the save time SolidWorks recorded for it ({saved:yyyy-MM-dd HH:mm:ss}) does not match its saved file ({written:yyyy-MM-dd HH:mm:ss})");
+    /// <param name="culture">The culture SolidWorks formats dates in (the user's).</param>
+    /// <returns>Why not, in words, or null.</returns>
+    internal static string? SaveTimeMismatch(IReadOnlyList<string?> recorded, DateTime written, IFormatProvider culture)
+    {
+        foreach (var text in recorded)
+            if (!string.IsNullOrWhiteSpace(text) && DateTime.TryParse(text, culture, DateTimeStyles.AssumeLocal, out var saved))
+                return written >= saved - Rounding && written <= saved + SaveWindow ? null :
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"the save time SolidWorks recorded for it ({saved:yyyy-MM-dd HH:mm:ss}) does not match its saved file ({written:yyyy-MM-dd HH:mm:ss})");
+        return $"SolidWorks gave no save time SW-Agent can read for it ({string.Join(", ", recorded.Select(text => $"'{text}'"))})";
+    }
 }

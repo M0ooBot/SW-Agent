@@ -236,8 +236,8 @@ internal static class SafetyRefusals
         "them to save that part first.";
 
     private const string AssemblyLoadedPartTail =
-        "If the message lists a part as not reloaded, tell the user that part still holds the change, with the reason the message gives, " +
-        "and name the live copy if it gives one. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
+        "If the message lists a part as not restored, tell the user what it says that part now holds (still the change, or the version on " +
+        "disk), with the reason, and name the live copy if it gives one. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

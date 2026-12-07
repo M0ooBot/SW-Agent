@@ -134,10 +134,15 @@ internal static class AgentAssemblyEditPreflight
             throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
         // Third review, finding A: the loaded parts whose saved file SolidWorks holds against other writers, the first proof that the file
-        // is the version loaded, which the act needs before it reloads a part to restore it (AgentWriteAct.RestoreBlocker).
+        // is the version loaded, which the act needs before it reloads a part to restore it (AgentWriteAct.RestoreBlocker). Only a part this
+        // SolidWorks loaded writable is probed (fourth review, finding 2).
         string[] held = [.. snapshot.Components.Where(component => !component.Virtual && component.Path.Length != 0).Select(component => component.Path)
             .Concat(componentInputs.Where(input => input.Live is not null).Select(input => input.Path))
-            .Where(openPaths.Contains).Distinct(PathIdentity.Comparer).Where(ProtectedPartReload.HoldsAgainstWriters).Order(PathIdentity.Comparer)];
+            .Where(openPaths.Contains).Distinct(PathIdentity.Comparer).Where(path =>
+            {
+                using var part = AgentDocuments.Resolve(app, path);
+                return ProtectedPartReload.HeldAtPlan(part.Model.IsOpenedReadOnly(), path);
+            }).Order(PathIdentity.Comparer)];
 
         var wire = AgentWritePreflight.Wire;
         var evidence = new JsonObject

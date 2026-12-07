@@ -47,14 +47,37 @@ public sealed class LiveRouteGapTests
     }
 
     [Fact]
-    public void The_save_time_must_come_just_before_the_file_s_last_write()
+    public void The_save_time_must_parse_and_come_just_before_the_file_s_last_write()
     {
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
         var saved = new DateTime(2026, 12, 6, 21, 33, 41, DateTimeKind.Local);
-        // Live 2026-12-06: SolidWorks stamped 9:33:41 PM, the file was last written at 9:33:42.05.
-        Assert.Null(ProtectedPartReload.SaveTimeMismatch(saved, saved.AddSeconds(1.05)));
-        Assert.Null(ProtectedPartReload.SaveTimeMismatch(saved, saved.AddSeconds(-1)));
-        Assert.Contains("does not match its saved file", ProtectedPartReload.SaveTimeMismatch(saved, saved.AddMinutes(10)), StringComparison.Ordinal);
-        Assert.Contains("(2026-12-06 21:33:41)", ProtectedPartReload.SaveTimeMismatch(saved, saved.AddMinutes(-5)), StringComparison.Ordinal);
+        // Live 2026-12-06: SolidWorks stamped "2026-12-06 9:33:41 PM" (and "December 6, 2026 9:33:41 PM" in the long form); the file was
+        // last written at 9:33:42.05.
+        string?[] recorded = ["2026-12-06 9:33:41 PM", "December 6, 2026 9:33:41 PM"];
+        Assert.Null(ProtectedPartReload.SaveTimeMismatch(recorded, saved.AddSeconds(1.05), culture));
+        Assert.Null(ProtectedPartReload.SaveTimeMismatch(recorded, saved.AddSeconds(-1), culture));
+        Assert.Contains("does not match its saved file", ProtectedPartReload.SaveTimeMismatch(recorded, saved.AddMinutes(10), culture), StringComparison.Ordinal);
+        Assert.Contains("(2026-12-06 21:33:41)", ProtectedPartReload.SaveTimeMismatch(recorded, saved.AddMinutes(-5), culture), StringComparison.Ordinal);
+        // The long form is used when the short one does not parse.
+        Assert.Null(ProtectedPartReload.SaveTimeMismatch(["", "December 6, 2026 9:33:41 PM"], saved.AddSeconds(1), culture));
+        // Fourth review, finding 1: a save time that does not parse is a blocker, not a pass.
+        var unreadable = ProtectedPartReload.SaveTimeMismatch(["6.12.2026 kl. 21.33.41", null], saved.AddSeconds(1), culture);
+        Assert.Contains("no save time SW-Agent can read", unreadable, StringComparison.Ordinal);
+        Assert.Contains("the file on disk may differ from the version loaded",
+            AgentWriteAct.RestoreBlocker(false, false, true, Saved, Saved, unreadable, true), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_a_part_loaded_writable_is_probed_and_recorded_as_held()
+    {
+        // Fourth review, finding 2: a read-only load's sharing violation comes from another holder, never from this SolidWorks.
+        var probed = new List<string>();
+        bool Probe(string path) { probed.Add(path); return true; }
+        Assert.False(ProtectedPartReload.HeldAtPlan(loadedReadOnly: true, @"C:\m\shared.SLDPRT", Probe));
+        Assert.Empty(probed);
+        Assert.True(ProtectedPartReload.HeldAtPlan(loadedReadOnly: false, @"C:\m\block.SLDPRT", Probe));
+        Assert.False(ProtectedPartReload.HeldAtPlan(loadedReadOnly: false, @"C:\m\open.SLDPRT", _ => false));
+        Assert.Equal([@"C:\m\block.SLDPRT"], probed);
     }
 
     [Fact]
@@ -111,7 +134,7 @@ public sealed class LiveRouteGapTests
         Assert.Contains("also after the assembly rebuild", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("now has unsaved changes it did not have before the edit", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("Also loaded by 'holder2.SLDASM'", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("Still holding the change: 'pin.SLDPRT'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Not restored: 'pin.SLDPRT'", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("discards the part's undo history and its display state", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("live copy 'C:\\b\\copy.sldprt'", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("Also: The live assembly edit did not preserve", refusal.Message, StringComparison.Ordinal);
@@ -188,6 +211,9 @@ public sealed class LiveRouteGapTests
         Assert.Equal(["SetMaterialPropertyName2"], ComponentDocumentAccess.Find("component.SetMaterialPropertyName2(\"Default\", db, \"Brass\");"));
         Assert.Equal(["FirstFeature", "GetSelectedObject6"], ComponentDocumentAccess.Find(
             "var f = (Feature)component.FirstFeature(); var o = selection.GetSelectedObject6(1, -1);"));
+        // Fourth review, finding 4.
+        Assert.Equal(["GetSelectedObject5", "IGetSelectedObject6", "OpenCompFile"], ComponentDocumentAccess.Find(
+            "var a = selection.GetSelectedObject5(1); var b = selection.IGetSelectedObject6(1, -1); ((AssemblyDoc)ctx.Document).OpenCompFile();"));
     }
 
     private static AgentDocumentState State(string path, int type = 1, bool visible = false) =>

@@ -8,12 +8,12 @@ namespace SwAgent.Host.Jobs;
 /// <summary>
 /// The calls through which a live assembly edit's snippet can reach a component's own document or change a part from the assembly
 /// (issue #64 and its reviews, SPEC/11 §6.4 item 6): calls that hand back another document (a component's model, the open-document
-/// list, a document by name, walking the open documents, the active document, a model window's document, activating or opening one),
-/// editing a part in the assembly's context, setting a component's material, walking a component's features, a selected object (which
-/// can be a part's entity), a dimension or feature named through a component, and a feature definition modified in a component's
-/// context. A hit makes the act copy every loaded part with unsaved changes before the snippet, in every mode, and withdraws the
-/// in-context excuse for a part the edit dirtied. Like the other script contract checks it sees what the snippet names, not what
-/// reflection does; the checks after the act stay the backstop.
+/// list, a document by name, walking the open documents, the active document, a model window's document, activating or opening one,
+/// opening a component's file), editing a part in the assembly's context, setting a component's material, walking a component's
+/// features, a selected object (which can be a part's entity), a dimension or feature named through a component, and a feature
+/// definition modified in a component's context. A hit makes the act copy every loaded part with unsaved changes before the snippet,
+/// in every mode, and withdraws the in-context excuse for a part the edit dirtied. Like the other script contract checks it sees what
+/// the snippet names, not what reflection does; the checks after the act stay the backstop.
 /// </summary>
 internal static class ComponentDocumentAccess
 {
@@ -23,11 +23,11 @@ internal static class ComponentDocumentAccess
         "GetModelDoc", "GetModelDoc2", "IGetModelDoc", "GetDocuments", "IGetDocuments", "GetFirstDocument", "IGetFirstDocument2",
         "GetOpenDocumentByName", "GetOpenDocument", "EnumDocuments2", "GetNext", "ActiveDoc", "IActiveDoc", "IActiveDoc2", "ModelDoc",
         "IModelDoc", "FeatureByName", "IFeatureByName", "EditPart", "EditPart2", "SetMaterialPropertyName2", "FirstFeature",
-        "IFirstFeature", "GetSelectedObject6",
+        "IFirstFeature", "GetSelectedObject5", "GetSelectedObject6", "OpenCompFile",
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    /// <summary>The prefixes of member families that hand back another document: <c>ActivateDoc</c>, <c>ActivateDoc3</c>…, <c>OpenDoc6</c>….</summary>
-    internal static readonly string[] Prefixes = ["ActivateDoc", "OpenDoc"];
+    /// <summary>The prefixes of member families that hand back another document or one of its objects: <c>ActivateDoc3</c>…, <c>OpenDoc6</c>…, <c>IGetSelectedObject6</c>….</summary>
+    internal static readonly string[] Prefixes = ["ActivateDoc", "OpenDoc", "IGetSelectedObject"];
 
     /// <summary>
     /// The members a snippet names that reach or change another document: the <see cref="Members"/>, the <see cref="Prefixes"/>, a

@@ -376,7 +376,7 @@ internal sealed partial class AgentWriteAct
                 {
                     var copy = componentCopies.GetValueOrDefault(part.Path);
                     kept.Add($"'{part.Title}' ({reason}{(copy is null ? "" : $"; its state before the edit is in the live copy '{copy.CopyPath}'")})");
-                    report(new("protectedPartChanged", part.Path, "Still holding the change: " + reason + "."));
+                    report(new("protectedPartChanged", part.Path, "Not restored: " + reason + "."));
                 }
             }
             if (changed.Count == 0 && unread.Count == 0)
@@ -460,7 +460,7 @@ internal sealed partial class AgentWriteAct
                         saved is null ? null : LivePartWritePreflight.ReadFile(part.Path), ProtectedPartReload.SaveTimeMismatch(document.Model, part.Path),
                         hold.IsHolding);
                 if (blocker is not null)
-                    return "not reloaded because " + blocker;
+                    return "it still holds the change: not reloaded because " + blocker;
                 // Review finding 7: a worker killed during the reload leaves this mark of a part that may be half restored.
                 report(new("protectedPartRestoring", part.Path, "Reloading the part from its unchanged saved file to discard the edit's change."));
                 int code;
@@ -473,20 +473,23 @@ internal sealed partial class AgentWriteAct
                     finally { ComObjects.Release(extension); }
                 }
                 if (code != (int)swComponentReloadError_e.swReloadOkay)
-                    return $"SolidWorks did not reload it (swComponentReloadError_e {code})";
+                    return $"it still holds the change: SolidWorks did not reload it (swComponentReloadError_e {code})";
                 // A reload may hand back a new document object: resolve it again by its path.
                 using var reloaded = AgentDocuments.Resolve(_app, part.Path);
                 if (ProtectedPartDifference(part.Read, ReadProtectedPart(reloaded), dirtyBefore: false, reloaded.State.Dirty, excused: false) is { } still)
-                    return "it was reloaded but still differs: " + still;
+                    // Fourth review, finding 3: the part now holds its saved version; a setting the user had changed without marking the part
+                    // changed (a unit system, say) is gone with the edit's change.
+                    return "it was reloaded and now holds the version on disk, which still differs from its state before the edit (" + still +
+                        "); any unsaved setting that had not marked it changed was discarded";
                 if (LivePartWritePreflight.ReadFile(part.Path) != saved!.State)
-                    return "its saved file changed during the reload";
+                    return "it was reloaded, but its saved file changed during the reload, so it may hold a different version";
                 return null;
             }
 #pragma warning disable CA1031 // A failed restore is reported in the refusal; it never hides the change.
             catch (Exception failed)
 #pragma warning restore CA1031
             {
-                return "restoring it failed: " + failed.Message;
+                return "restoring it failed, so it may still hold the change: " + failed.Message;
             }
         }
 
@@ -715,16 +718,16 @@ internal sealed partial class AgentWriteAct
 
     /// <summary>
     /// Why a part the assembly loads, which the live assembly edit changed, is not reloaded to its state before the edit; null when it
-    /// is (issue #64, third review, finding A). A reload replaces what SolidWorks has loaded with the saved file, so it is done only
-    /// where SW-Agent can show the file is the version loaded: the part was clean; it is loaded writable; when the edit was planned, its
-    /// saved file refused a deny-write open, so SolidWorks held it against other writers (spike 3; a read-only load, a file share or
-    /// drive that does not enforce share modes fail this); the file is still as preflight recorded it; and the save time SolidWorks
-    /// recorded for the part matches the file, where SolidWorks exposes one (a load made writable after another version was saved
-    /// fails this). It never replaces what the user has loaded with a different file (SPEC/11 §6.4 item 6).
+    /// is (issue #64, third and fourth reviews). A reload replaces what SolidWorks has loaded with the saved file, so it is done only
+    /// where SW-Agent can show the file is the version loaded: the part was clean; it is loaded writable; when the edit was planned, it
+    /// was loaded writable and its saved file refused a deny-write open, so this SolidWorks held it against other writers (spike 3; a
+    /// read-only load, a file share or drive that does not enforce share modes fail this); the file is still as preflight recorded it;
+    /// and the save time SolidWorks recorded for the part parses and matches the file (a load made writable after another version was
+    /// saved fails this). It never replaces what the user has loaded with a different file (SPEC/11 §6.4 item 6).
     /// </summary>
     /// <param name="dirtyBefore">Whether the part had unsaved changes before the edit.</param>
     /// <param name="loadedReadOnly">Whether SolidWorks has the part loaded read-only now.</param>
-    /// <param name="heldAtPlan">Whether its saved file refused a deny-write open when the edit was planned.</param>
+    /// <param name="heldAtPlan">Whether, when the edit was planned, it was loaded writable and its saved file refused a deny-write open.</param>
     /// <param name="recorded">Its saved file as preflight recorded it, or null when none was recorded.</param>
     /// <param name="current">Its saved file now.</param>
     /// <param name="saveTime">Why the recorded save time does not match the file, or null when it does or SolidWorks exposes none.</param>
@@ -800,7 +803,7 @@ internal sealed partial class AgentWriteAct
         if (outcome.OtherHolders.Length != 0)
             message += $" Also loaded by {string.Join(", ", outcome.OtherHolders.Select(title => $"'{title}'"))}, which may need a rebuild.";
         if (outcome.Kept.Length != 0)
-            message += $" Still holding the change: {string.Join("; ", outcome.Kept)}.";
+            message += $" Not restored: {string.Join("; ", outcome.Kept)}.";
         if (outcome.Unread.Length != 0)
             message += $" Could not be checked after the edit: {string.Join("; ", outcome.Unread)}.";
         if (outcome.NotChecked.Length != 0)
