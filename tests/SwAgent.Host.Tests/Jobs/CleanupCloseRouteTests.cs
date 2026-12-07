@@ -1,3 +1,4 @@
+using SwAgent.Core.Safety;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -9,8 +10,8 @@ namespace SwAgent.Host.Tests.Jobs;
 /// </summary>
 public sealed class CleanupCloseRouteTests
 {
-    private static CloseWindow Window(string name, bool pending = false, bool visible = true, string path = "") =>
-        new("document:" + name, name, path, visible, pending);
+    private static CloseWindow Window(string name, bool pending = false, bool visible = true, bool? landable = null) =>
+        new("document:" + name, name, visible, pending, landable ?? (visible && !pending));
 
     [Fact]
     public void With_nothing_waiting_for_a_rebuild_the_close_is_direct()
@@ -48,14 +49,37 @@ public sealed class CleanupCloseRouteTests
     }
 
     [Fact]
-    public void A_landing_needs_a_title_nothing_else_open_shares()
+    public void Only_a_landable_window_takes_the_focus()
     {
-        CloseWindow[] windows = [Window("Part1"), Window("Part1.SLDPRT", path: @"C:\work\Part1.SLDPRT"), Window("Pending", pending: true),
-            Window("Closing")];
+        // An assembly, a drawing, a part with external references or a shared activation name is not landable, even with nothing
+        // pending of its own: the active assembly here is passed over.
+        CloseWindow[] windows = [Window("Assembly", landable: false), Window("Pending", pending: true), Window("Closing")];
 
-        var refused = Assert.IsType<CloseRoute.Refused>(AgentDocuments.PlanClose(windows, "document:Closing", "document:Closing", []));
-
+        var refused = Assert.IsType<CloseRoute.Refused>(AgentDocuments.PlanClose(windows, "document:Assembly", "document:Closing", []));
         Assert.Contains("'Pending'", refused.Reason, StringComparison.Ordinal);
+
+        var steered = Assert.IsType<CloseRoute.Steered>(AgentDocuments.PlanClose([.. windows, Window("Part9")], "document:Assembly",
+            "document:Closing", []));
+        Assert.Equal("document:Part9", steered.Landing.DocumentRef);
+    }
+
+    [Fact]
+    public void A_document_that_could_depend_on_a_pending_one_is_pending_too_to_the_end_of_the_chain()
+    {
+        // TopAssembly holds SubAssembly, which holds the hidden part that waits for a rebuild; Drawing shows TopAssembly. Unknown pairs
+        // (a document opened after the references were read) count as depending.
+        string[] documents = ["Hidden", "SubAssembly", "TopAssembly", "Drawing", "Free", "Unread"];
+        bool? Depends(string holder, string target) => (holder, target) switch
+        {
+            ("SubAssembly", "Hidden") or ("TopAssembly", "SubAssembly") or ("Drawing", "TopAssembly") => true,
+            ("Unread", _) => null,
+            _ => false,
+        };
+
+        var pending = AgentDocuments.PendingClosure(documents, ["Hidden"], Depends);
+
+        Assert.Equal(["Drawing", "Hidden", "SubAssembly", "TopAssembly", "Unread"], pending.Order(StringComparer.Ordinal));
+        Assert.Empty(AgentDocuments.PendingClosure(documents, [], Depends));
     }
 
     [Theory]
@@ -74,7 +98,7 @@ public sealed class CleanupCloseRouteTests
     }
 
     [Fact]
-    public void A_batch_is_refused_before_its_first_close_when_a_later_close_could_only_rebuild_another_part()
+    public void A_batch_is_refused_under_its_floor_rule_before_its_first_close_when_a_later_close_could_only_rebuild_another_part()
     {
         CloseWindow[] windows = [Window("Pending", pending: true), Window("First"), Window("Second")];
 
@@ -83,11 +107,209 @@ public sealed class CleanupCloseRouteTests
             ["document:First", "document:Second"]));
         Assert.Contains("Nothing was closed", error.Message, StringComparison.Ordinal);
         Assert.Contains("'Second'", error.Message, StringComparison.Ordinal);
+        Assert.Equal(SafetyRules.FloorCleanupRebuildsBystander, SafetyRules.RuleOf(error));
 
         AgentDocuments.RequireClosableWithoutRebuild([.. windows, Window("Kept")], "document:Second", ["document:First", "document:Second"]);
         AgentDocuments.RequireClosableWithoutRebuild([Window("First"), Window("Second")], "document:Second", ["document:First", "document:Second"]);
         // Closing the only other window leaves SolidWorks nothing but the pending part to activate.
         Assert.Throws<IOException>(() => AgentDocuments.RequireClosableWithoutRebuild([Window("Pending", pending: true), Window("Only")],
             "document:Only", ["document:Only"]));
+    }
+}
+
+/// <summary>#66: the steered close against a stand-in SolidWorks that activates the window below a closed one and rebuilds a pending part it activates.</summary>
+public sealed class CleanupCloseSteerTests
+{
+    [Fact]
+    public Task A_steered_close_lands_on_a_kept_part_and_leaves_the_pending_active_part_unbuilt() => OnSta(() =>
+    {
+        var session = new FakeSolidWorks("Kept", "Closing", "Pending");
+        session.Part("Pending").Pending = true;
+        var findings = new List<SwAgent.Core.Ipc.JobFinding>();
+        var (document, expected, references) = session.Prepare("Closing");
+
+        var steer = AgentDocuments.CloseSteer.Prepare(session.App, document, [], references, expected, () => null, findings.Add);
+        Assert.Equal("Closing", session.Active);
+        steer.Close(() => session.Log.Add("beginClose"));
+
+        Assert.Equal("Kept", session.Active);
+        Assert.Equal(106, session.Part("Pending").Stamp);
+        Assert.True(session.Part("Pending").Pending);
+        Assert.Equal(["activate Kept", "activate Closing", "beginClose", "close Closing"], session.Log);
+        Assert.Equal("cleanupFocusMoved", Assert.Single(findings).Kind);
+    });
+
+    [Fact]
+    public Task Without_a_steer_the_same_close_activates_and_rebuilds_the_pending_part() => OnSta(() =>
+    {
+        // The stand-in reproduces #66: a plain close of the active part activates the window below it.
+        var session = new FakeSolidWorks("Kept", "Pending", "Closing");
+        session.Part("Pending").Pending = true;
+        session.App.CloseDoc("Closing");
+        Assert.Equal("Pending", session.Active);
+        Assert.Equal(108, session.Part("Pending").Stamp);
+    });
+
+    [Fact]
+    public Task With_nothing_pending_the_close_is_direct_and_activates_nothing() => OnSta(() =>
+    {
+        var session = new FakeSolidWorks("Kept", "Closing", "Other");
+        var (document, expected, references) = session.Prepare("Closing");
+        var busyAsked = false;
+
+        AgentDocuments.CloseSteer.Prepare(session.App, document, [], references, expected, () => { busyAsked = true; return "Extrude"; }, null)
+            .Close(() => { });
+
+        Assert.False(busyAsked);
+        Assert.Equal(["close Closing"], session.Log);
+    });
+
+    [Fact]
+    public Task A_busy_SolidWorks_is_not_steered_and_the_refusal_names_its_rule_when_no_landing_exists() => OnSta(() =>
+    {
+        var session = new FakeSolidWorks("Kept", "Closing", "Pending");
+        session.Part("Pending").Pending = true;
+        var (document, expected, references) = session.Prepare("Closing");
+        Assert.Throws<IOException>(() => AgentDocuments.CloseSteer.Prepare(session.App, document, [], references, expected,
+            () => "Boss-Extrude (swCommands_Extrude, 1)", null));
+        Assert.Empty(session.Log);
+
+        var alone = new FakeSolidWorks("Pending", "Closing");
+        alone.Part("Pending").Pending = true;
+        var (only, onlyExpected, onlyReferences) = alone.Prepare("Closing");
+        var refused = Assert.Throws<IOException>(() => AgentDocuments.CloseSteer.Prepare(alone.App, only, [], onlyReferences, onlyExpected,
+            () => null, null));
+        Assert.Equal(SwAgent.Core.Safety.SafetyRules.FloorCleanupRebuildsBystander, SwAgent.Core.Safety.SafetyRules.RuleOf(refused));
+        Assert.Empty(alone.Log);
+    });
+
+    [Fact]
+    public Task A_failed_activation_gives_the_focus_back_to_the_users_window() => OnSta(() =>
+    {
+        var session = new FakeSolidWorks("Closing", "Pending", "Kept");
+        session.Part("Pending").Pending = true;
+        session.RefuseActivation = "Closing";
+        var findings = new List<SwAgent.Core.Ipc.JobFinding>();
+        var (document, expected, references) = session.Prepare("Closing");
+
+        Assert.Throws<IOException>(() => AgentDocuments.CloseSteer.Prepare(session.App, document, [], references, expected, () => null,
+            findings.Add));
+
+        Assert.Equal("Kept", session.Active);
+        Assert.Equal(106, session.Part("Pending").Stamp);
+        Assert.Empty(findings);
+    });
+
+    private static async Task OnSta(Action action)
+    {
+        var outcome = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+                outcome.SetResult();
+            }
+            catch (Exception error) { outcome.SetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await outcome.Task.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Parts in z-order, the last one active. Closing a window activates the one below it; activating a pending part rebuilds it.</summary>
+    private sealed class FakeSolidWorks
+    {
+        private readonly List<FakePart> _order;
+
+        internal FakeSolidWorks(params string[] titles)
+        {
+            _order = [.. titles.Select(title => new FakePart(title))];
+            App = SwAgent.Host.Tests.Support.StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+                ("GetDocuments", _ => _order.Select(part => (object)part.Model).ToArray()),
+                ("get_ActiveDoc", _ => _order.Count == 0 ? null : _order[^1].Model),
+                ("ActivateDoc3", args =>
+                {
+                    var title = (string)args[0]!;
+                    Log.Add("activate " + title);
+                    if (title == RefuseActivation)
+                    {
+                        args[3] = 1;
+                        return null;
+                    }
+                    var part = Part(title);
+                    _order.Remove(part);
+                    _order.Add(part);
+                    part.Activated();
+                    args[3] = 0;
+                    return part.Model;
+                }),
+                ("CloseDoc", args =>
+                {
+                    var part = Part((string)args[0]!);
+                    Log.Add("close " + part.Title);
+                    var index = _order.IndexOf(part);
+                    _order.Remove(part);
+                    // The window below the closed one takes the focus.
+                    if (_order.Count != 0)
+                    {
+                        var next = _order[Math.Max(0, index - 1)];
+                        _order.Remove(next);
+                        _order.Add(next);
+                        next.Activated();
+                    }
+                    return null;
+                }));
+        }
+
+        internal SolidWorks.Interop.sldworks.ISldWorks App { get; }
+        internal List<string> Log { get; } = [];
+        internal string? RefuseActivation { get; set; }
+        internal string? Active => _order.Count == 0 ? null : _order[^1].Title;
+
+        internal FakePart Part(string title) => _order.Single(part => part.Title == title);
+
+        internal (SwAgent.Core.Ipc.AgentDocumentState Document, IReadOnlySet<SwAgent.Core.Ipc.AgentDocumentState> Expected,
+            AgentDocuments.IncomingReferenceMap References) Prepare(string artifact)
+        {
+            var inventory = AgentDocuments.Inventory(App);
+            var references = AgentDocuments.IncomingReferenceMap.Build(App, new SwAgent.Host.Documents.UiDocumentScope(), CancellationToken.None);
+            return (inventory.Single(state => state.Title == artifact), inventory.ToHashSet(), references);
+        }
+    }
+
+    private sealed class FakePart
+    {
+        internal FakePart(string title)
+        {
+            Title = title;
+            Model = SwAgent.Host.Tests.Support.StandIn.Create<SolidWorks.Interop.sldworks.ModelDoc2>(
+                ("GetTitle", _ => Title),
+                ("GetPathName", _ => ""),
+                ("GetType", _ => 1),
+                ("get_Visible", _ => true),
+                ("GetSaveFlag", _ => true),
+                ("GetUpdateStamp", _ => Stamp),
+                ("get_ConfigurationManager", _ => SwAgent.Host.Tests.Support.StandIn.Create<SolidWorks.Interop.sldworks.ConfigurationManager>(
+                    ("get_ActiveConfiguration", _ => SwAgent.Host.Tests.Support.StandIn.Create<SolidWorks.Interop.sldworks.Configuration>(
+                        ("get_Name", _ => "Default"))))),
+                ("get_Extension", _ => SwAgent.Host.Tests.Support.StandIn.Create<SolidWorks.Interop.sldworks.ModelDocExtension>(
+                    ("get_NeedsRebuild2", _ => Pending ? 1 : 0),
+                    ("ListExternalFileReferencesCount", _ => 0),
+                    ("GetDependencies", _ => Array.Empty<string>()))));
+        }
+
+        internal string Title { get; }
+        internal SolidWorks.Interop.sldworks.ModelDoc2 Model { get; }
+        internal int Stamp { get; set; } = 106;
+        internal bool Pending { get; set; }
+
+        internal void Activated()
+        {
+            if (!Pending)
+                return;
+            Pending = false;
+            Stamp += 2;
+        }
     }
 }

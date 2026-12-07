@@ -100,6 +100,7 @@ These rules refuse in every mode. The list is deliberately short. Adding to it n
 | `floor.same-name-document` | SolidWorks holds one document per file name; a same-named open document is never replaced | `KitReader.cs:264-269` |
 | `floor.close-unowned` | Cleanup and restores never close a document SW-Agent didn't open or create | cleanup ownership in `AgentDocuments.Cleanup.cs:57-75` |
 | `floor.save-writes-bystanders` | A save that would also write unsaved changes in documents outside the declared targets | `DocumentWritePreflight.cs:194-216`; `WritePreflight.cs:392` |
+| `floor.cleanup-rebuilds-bystander` | A cleanup close that could only make SolidWorks activate and rebuild another open document that waits for a rebuild (#66) | `AgentDocuments.CloseLanding.cs` (`RequireClosableWithoutRebuild` in cleanup inspection, `CloseSteer.Prepare` at each close) |
 
 **Floor-ask** rules ask in every mode, because they discard unsaved user work. The user can still say yes. A session allowance (§8.3) never covers them.
 

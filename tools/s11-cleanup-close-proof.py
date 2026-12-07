@@ -31,37 +31,58 @@ STATES = r"""
 string States() {
   var rows = new System.Collections.Generic.List<string>();
   var active = (ctx.Sw.ActiveDoc as ModelDoc2)?.GetTitle();
-  foreach (var o in (object[])ctx.Sw.GetDocuments())
-    if (o is ModelDoc2 m) rows.Add($"{m.GetTitle()} stamp={m.GetUpdateStamp()} dirty={m.GetSaveFlag()} visible={m.Visible}{(m.GetTitle() == active ? " active" : "")}");
+  foreach (var o in (object[])ctx.Sw.GetDocuments() ?? new object[0])
+    if (o is ModelDoc2 m) rows.Add($"{m.GetTitle()} stamp={m.GetUpdateStamp()} dirty={m.GetSaveFlag()} pending={m.Extension.NeedsRebuild2 != 0}{(m.GetTitle() == active ? " active" : "")}");
   return string.Join("; ", rows);
 }
 """
 
+# The probe matrix behind #66, each case on four new box parts (the last one active), one of them with a dimension set and not
+# rebuilt: which window a close activates, and whether the pending part is rebuilt (its stamp moves 106 -> 108).
 PROBE = STATES + r"""
-var template = ctx.Sw.GetUserPreferenceStringValue(8);
-var titles = new System.Collections.Generic.List<string>();
-for (var i = 0; i < 4; i++) {
-  var doc = (ModelDoc2)ctx.Sw.NewDocument(template, 0, 0, 0);
-  doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-  doc.SketchManager.InsertSketch(true);
-  doc.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
-  doc.SketchManager.InsertSketch(true);
-  doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true, 0, 0, false);
-  doc.ClearSelection2(true);
-  titles.Add(doc.GetTitle());
+ModelDoc2 Doc(string t) => ((object[])ctx.Sw.GetDocuments() ?? new object[0]).OfType<ModelDoc2>().First(m => m.GetTitle() == t);
+string[] Make() {
+  var template = ctx.Sw.GetUserPreferenceStringValue(8);
+  var titles = new string[4];
+  for (var i = 0; i < 4; i++) {
+    var doc = (ModelDoc2)ctx.Sw.NewDocument(template, 0, 0, 0);
+    doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    doc.SketchManager.InsertSketch(true);
+    doc.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
+    doc.SketchManager.InsertSketch(true);
+    doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true, 0, 0, false);
+    doc.ClearSelection2(true);
+    titles[i] = doc.GetTitle();
+  }
+  return titles;
 }
-var log = new System.Collections.Generic.List<string> { "made: " + States() };
-if (ctx.Params.GetString("unrebuilt") == "yes") {
-  var victim = (ModelDoc2)((object[])ctx.Sw.GetDocuments()).OfType<ModelDoc2>().First(m => m.GetTitle() == titles[1]);
-  var d = (Dimension)victim.Parameter("D1@Boss-Extrude1");
-  d.SetSystemValue3(d.SystemValue * 1.1, 1, null);
-  log.Add("unrebuilt " + titles[1] + ": " + States());
+void Unbuild(string t) { var d = (Dimension)Doc(t).Parameter("D1@Boss-Extrude1"); d.SetSystemValue3(d.SystemValue * 1.1, 1, null); }
+void Quit(string[] ts) { foreach (var t in ts) if (((object[])ctx.Sw.GetDocuments() ?? new object[0]).OfType<ModelDoc2>().Any(m => m.GetTitle() == t)) ctx.Sw.QuitDoc(t); }
+int err = 0;
+void Activate(string t) => ctx.Sw.ActivateDoc3(t, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref err);
+var log = new System.Collections.Generic.List<string>();
+var pref = (int)swUserPreferenceIntegerValue_e.swRebuildOnActivation;
+var old = ctx.Sw.GetUserPreferenceIntegerValue(pref);
+void Case(string name, int pending, bool preference, System.Action<string[]> close) {
+  if (preference) ctx.Sw.SetUserPreferenceIntegerValue(pref, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc);
+  try {
+    var t = Make(); Unbuild(t[pending]);
+    var before = States();
+    close(t);
+    log.Add($"{name} | pending {t[pending]} | before: {before} | after: {States()}");
+    Quit(t);
+  } finally { ctx.Sw.SetUserPreferenceIntegerValue(pref, old); }
 }
-ctx.Sw.CloseDoc(titles[2]);
-log.Add("closed " + titles[2] + " (inactive): " + States());
-ctx.Sw.CloseDoc(titles[3]);
-log.Add("closed " + titles[3] + " (active): " + States());
-foreach (var t in new[] { titles[0], titles[1] }) ctx.Sw.QuitDoc(t);
+foreach (var preference in new[] { false, true }) {
+  var tag = preference ? " (swRebuildOnActivation = swDontRebuildActiveDoc)" : "";
+  Case("QuitDoc of an inactive part" + tag, 1, preference, t => ctx.Sw.QuitDoc(t[2]));
+  Case("CloseDoc of the active part" + tag, 2, preference, t => ctx.Sw.CloseDoc(t[3]));
+  Case("ActivateDoc3 of the pending part" + tag, 1, preference, t => Activate(t[1]));
+}
+Case("ActivateDoc3(target), CloseDoc(target)", 1, false, t => { Activate(t[2]); ctx.Sw.CloseDoc(t[2]); });
+Case("ActivateDoc3(target), CloseDoc(target), the previously active part pending", 3, false, t => { Activate(t[1]); ctx.Sw.CloseDoc(t[1]); });
+Case("the active part closing: ActivateDoc3(landing), ActivateDoc3(target), CloseDoc(target)", 2, false,
+  t => { Activate(t[0]); Activate(t[3]); ctx.Sw.CloseDoc(t[3]); });
 ctx.SetResult(log);
 """
 
@@ -77,6 +98,13 @@ throw new InvalidOperationException("The fixture's creation fails after changing
 
 
 READ_STATES = STATES + "ctx.SetResult(States());"
+
+# A live edit of the active part that sets a dimension without a rebuild and then fails: the part stays open, active and pending.
+LIVE_TAMPER = r"""
+var dimension = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
+dimension.SetSystemValue3(dimension.SystemValue * 1.1, 1, null);
+throw new InvalidOperationException("The fixture's live edit fails after changing the part.");
+"""
 QUIT_ALL = r"""
 var closed = new System.Collections.Generic.List<string>();
 foreach (var o in (object[])ctx.Sw.GetDocuments()) if (o is ModelDoc2 m) { var t = m.GetTitle(); ctx.Sw.QuitDoc(t); closed.Add(t); }
@@ -100,7 +128,7 @@ class Run:
         self.bridge = self.client = None
 
     def record(self, event, **fields):
-        line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), **fields), ensure_ascii=False, default=str)
+        line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), build=self.args.build, **fields), ensure_ascii=False, default=str)
         self.evidence.write(line + "\n")
         self.evidence.flush()
         print(line[:1500], flush=True)
@@ -166,13 +194,11 @@ class Run:
 
 
 def states(r, titles):
-    """Each part's stamp and save flag through sw_describe_document, which saves nothing."""
-    out = {}
-    for title in titles:
-        answer = r.client.call("sw_describe_document", target=f"doc:{title}")
-        document = answer.get("document") or answer
-        out[title] = dict(stamp=document.get("stamp"), dirty=document.get("dirty")) if document.get("documentRef") else answer.get("error")
-    return out
+    """Every open document's stamp, save flag, pending rebuild and the active one, through an observed read, which saves nothing
+    (an unrestricted snippet saves copies first, which rebuilds a pending part)."""
+    answer = r.wait(r.client.call("sw_run_snippet", purpose="Cleanup close proof: read the open documents.", effects="read-only",
+                                  verification="observed", code=READ_STATES))
+    return answer.get("result") if answer.get("ok") else answer.get("error")
 
 
 def create(r, index):
@@ -183,7 +209,8 @@ def create(r, index):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["probe", "repro", "control"])
+    parser.add_argument("mode", choices=["probe", "repro", "control", "active-pending"])
+    parser.add_argument("--build", default="", help="the installed build's commit, recorded on every row")
     parser.add_argument("--ready", required=True)
     parser.add_argument("--instance", default="closeproof")
     parser.add_argument("--parts", type=int, default=5)
@@ -195,12 +222,30 @@ def main():
     try:
         r.start()
         if args.mode == "probe":
-            r.unrestricted("probe without an unrebuilt part", PROBE, unrebuilt="no")
-            r.unrestricted("probe with an unrebuilt part", PROBE, unrebuilt="yes")
+            r.unrestricted("probe matrix", PROBE)
+            return
+        if args.mode == "active-pending":
+            # The user's active part waits for a rebuild (a live edit that set a dimension and failed), so a close must land on another
+            # open window: part 4, which the cleanup keeps. Parts 2 and 3 close.
+            parts = [create(r, index + 1) for index in range(5)]
+            edit = r.agent("leave the active part with an unrebuilt dimension", code=LIVE_TAMPER, effects="edits-open-document",
+                           targets=[f"doc:{parts[4]['title']}"])
+            r.record("liveTamper", ok=edit.get("ok"), error=edit.get("error"))
+            titles = [p["title"] for p in parts]
+            r.record("states", label="before the cleanup", states=states(r, titles))
+            batch = parts[1:3]
+            cleanup = r.wait(r.client.call("sw_cleanup_change", artifactRefs=[p["artifactRef"] for p in batch]),
+                             approve=s4b.batch_approval(batch))
+            r.record("cleanup", ok=cleanup.get("ok"), outcome=cleanup.get("outcome"), error=cleanup.get("error"),
+                     closed=[a.get("document", {}).get("title") for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"],
+                     changeId=cleanup.get("changeId"), findings=[f for f in cleanup.get("findings") or [] if f.get("kind") != "cleanupTiming"][:40])
+            r.record("states", label="after the cleanup", states=states(r, titles))
+            r.unrestricted("close what is left", QUIT_ALL)
+            r.record("summary", mode=args.mode, cleanupOk=cleanup.get("ok"))
             return
         # A failed creation leaves part 1 changed by its snippet: with a dimension set and not rebuilt (repro) or a custom property
         # (control, nothing to rebuild). Its retained part opens on top of part 1, and the batch closes it first, so a plain close of
-        # it activates part 1. States are read through sw_query: an unrestricted snippet saves copies first, which rebuilds part 1.
+        # it activates part 1.
         first = create(r, 1)
         tampered = r.agent("change part 1 from a failing creation", code=TAMPER, effects="edits-open-document", newDocument="part",
                            params=dict(victim=first["title"], kind="dimension" if args.mode == "repro" else "property"))

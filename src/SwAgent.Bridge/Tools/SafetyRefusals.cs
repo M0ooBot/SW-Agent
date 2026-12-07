@@ -169,6 +169,7 @@ internal static class SafetyRefusals
             _ => ObservedReadAuto,
         },
         SafetyRules.ScopeReadLightweight => LightweightInPlace,
+        SafetyRules.FloorCleanupRebuildsBystander => CleanupRebuildsBystander,
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
@@ -195,6 +196,10 @@ internal static class SafetyRefusals
     internal const string ObservedReadAuto =
         "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": instead of verifying the read it compares " +
         "the open documents before and after, and reports what changed as findings.";
+
+    internal const string CleanupRebuildsBystander =
+        "Ask the user to rebuild the documents the message names in SolidWorks (Ctrl+B), or to keep another part without pending " +
+        "changes open, then call sw_cleanup_change again.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +
