@@ -18,10 +18,11 @@ the reproduction on the unfixed build and the fixed behaviour, all through the i
   the unit system. Through the part's own route, `ctx.Document` is changed inside `Kit.Batch`.
 - **Runs** (2026-12-06):
   - The unfixed reproduction on `spec11/integration` at `5f9f968`: `spec11-s6-route-gaps-reproduction.jsonl`.
-  - The Guarded standalone question (review answer 4) on `spec11/integration` at `572faba`, then on the fix:
-    `spec11-s6-route-gaps-standalone.jsonl`.
-  - The fixed cases after the review on `fix/s11-live-route-gaps` at `08df622`: `spec11-s6-route-gaps-evidence.jsonl` (`s4a-export`)
-    and `spec11-s6-route-gaps-visible.jsonl` (`s6-gaps`).
+  - The Guarded standalone question on `spec11/integration` at `572faba` (`spec11-s6-route-gaps-standalone.jsonl`, its first
+    run; its second is the first round's fix, superseded).
+  - The fixed cases after the second review on `fix/s11-live-route-gaps` at `c82f4fa`: `spec11-s6-route-gaps-evidence.jsonl`
+    (`s4a-export`), `spec11-s6-route-gaps-visible.jsonl` (`s6-gaps`) and `spec11-s6-route-gaps-standalone-fixed.jsonl`
+    (`s6-standalone`).
 
 ## Reproduction (unfixed, `s4a-export`)
 
@@ -31,61 +32,53 @@ the reproduction on the unfixed build and the fixed behaviour, all through the i
 | Assembly route changes `block` again | Auto | `preflight_failed`, `unclassified`: "The live assembly update stamp changed during checkpoint capture (126 to 127)", after the change the case before kept (`c_01M96W6J2M1XEW7HNWS9B58MCK`) |
 | §6.4 edit of `block`, `derived` inserts it | Auto | `verify_failed`: "A pre-existing SolidWorks document changed during the negotiated write" (`c_01M96W72KQ08WJHH2Y5ZH1HW5P`); the edit stayed too |
 
-## Fixed (`08df622`)
+## Fixed (`c82f4fa`, after the second review)
 
 | Case | Fixture | Mode | Result |
 |---|---|---|---|
-| The part's own live edit of `block` (loaded hidden) | s4a | Guarded | `preflight_failed`, `scope.live-target-hidden`, overridable, as before (`c_01M9725RJR9ZRN2RP8ZQZ37DQP`) |
-| Assembly route changes `block` | s4a | Guarded | `verify_failed`, `scope.assembly-edit-loaded-part`, `overridable: true`; "Restored: 'block.SLDPRT' … also after the assembly rebuild. The assembly was rebuilt once; it now has unsaved changes it did not have before the edit." `block` read back at 30 mm, clean (`c_01M9725RV0ZDERBD1QMM3Q9495`) |
-| Assembly route changes `block` | s4a | Auto | `verify_failed`, same rule, `overridable: false`, `reason: "no-relaxed-path"`, next step names the part's own live edit; `block` restored (`c_01M97278Q77QDKDWQM0V5SHGPS`) |
-| §6.4 edit of `block` to 40 mm | s4a | Auto | `ok`; `derived.SLDPRT`, `holder.SLDASM` rebuilt in that order and dirtied; health preserved (`c_01M9728EHG4RX1NPF2PFCRKD4B`) |
-| Assembly route sets `twin`'s material (review finding 1) | s4a | Guarded | `verify_failed`, same rule; the material node changed the feature inventory; "Restored: 'twin.SLDPRT'"; `twin` back to no material, clean (`c_01M9728WSWBJSW9Q4VJJTMMEBE`) |
-| Assembly route changes `pin`, dirty before (review question 3) | s4a | Guarded | `verify_failed`, same rule; "Not restored, still holding the change: 'pin.SLDPRT' (… its state before the edit is in the live copy '…')": the copy was saved before the snippet ran (`c_01M9729T4SDA1D3BGG6F3X05RK`) |
-| Assembly route changes `block`, open in its own window, also loaded by `holder2` (review finding 9) | gaps | Guarded | `verify_failed`, same rule; restored with no dialog; "Also loaded by 'holder2.SLDASM', which may need a rebuild"; `block` 30 mm, clean (`c_01M971APZT9DPCQMJRY21VFD9W`) |
-| Assembly route changes `other`'s unit system (review finding 1) | gaps | Guarded | `ok`: the unit system leaves the save flag clear and the content read the same, so nothing detects it. Because the snippet can reach component documents, every clean loaded part was reloaded from its saved file after it (`reloadedComponents`: `block`, `other`, `derived`; a warning says so); `other`'s unit system read back as before (`c_01M971BRHMJANSXHESAS6MB2FC`) |
-| §6.4 edit of `block` with two holders and `derived` | gaps | Auto | `ok`; `derived`, `holder`, `holder2` rebuilt in dependency order and dirtied (`c_01M971CSSBW5SGNBNRVSVMHTFJ`) |
+| The part's own live edit of `block` (loaded hidden) | s4a | Guarded | `preflight_failed`, `scope.live-target-hidden`, overridable, as before (`c_01M973SPY2AFCHQQBV1SQGKCX0`) |
+| Assembly route changes `block` | s4a | Guarded | `verify_failed`, `scope.assembly-edit-loaded-part`, `overridable: true`; "Restored: 'block.SLDPRT' … also after the assembly rebuild"; `block` read back at 30 mm, clean. The other clean, writable-loaded parts were reloaded too (the snippet names `GetModelDoc2`), and `pin`, dirty, got a live copy first (`c_01M973SQAD8YG2VSXN99VV1AR6`) |
+| Assembly route changes `block` | s4a | Auto | `verify_failed`, same rule, `overridable: false`, `reason: "no-relaxed-path"`, next step names the part's own live edit; only `block`, the part with a detected change, reloaded (`c_01M973V4TX975WC20RT6XPYCB2`) |
+| §6.4 edit of `block` to 40 mm | s4a | Auto | `ok`; `derived.SLDPRT`, `holder.SLDASM` rebuilt in that order and dirtied; `undoNote` (`c_01M973W680JYT8TW0E6B1S7T7A`) |
+| Assembly route sets `twin`'s material (finding 1) | s4a | Guarded | `verify_failed`, same rule; "Restored: 'twin.SLDPRT'"; `twin` back to no material, clean (`c_01M973WM6QN261ATF3F050T013`) |
+| Assembly route changes `pin`, dirty before | s4a | Guarded | `verify_failed`, same rule; "Not restored, still holding the change: 'pin.SLDPRT' (… its state before the edit is in the live copy '…')" (`c_01M973Y054JG4CA9Q6HH41HH9N`) |
+| Assembly route changes `block`, open in its own window, also loaded by `holder2` | gaps | Guarded | `verify_failed`, same rule; restored with no dialog; "Also loaded by 'holder2.SLDASM', which may need a rebuild"; `block` 30 mm, clean (`c_01M9742KRG12587MK2MKPZ5W5T`) |
+| Assembly route changes `other`'s unit system | gaps | Guarded | `ok`: no check sees it; the clean, writable-loaded parts were reloaded after the snippet (`reloadedComponents`), and `other`'s unit system read back as before (`c_01M9743GY5BHGGF0HTVM7CPQB6`) |
+| The same unit-system change | gaps | Auto | `ok`, nothing reloaded: Ask and Auto reload only parts with a detected change, so the change stays (the owner's decision) (`c_01M9744DHNWG7PX1H81G0BA1CT`) |
+| §6.4 edit of `block` with two holders and `derived` | gaps | Auto | `ok`; `derived`, `holder`, `holder2` rebuilt in dependency order and dirtied (`c_01M9745056319RX69QAFQ95KA9`) |
+| Live edit of visible `block`, only `derived` open (no assembly) | standalone | Guarded | `ok`, no waiver, nothing rebuilt; `derived` listed in `staleReferencing`, left clean at stamp 104 as on the base branch; `undoNote` names it (`c_01M973KW7XW7XBK2JDEWNGHY6C`) |
+| The same edit | standalone | Auto | `ok` under `proof.live-target-referenced`; `derived` rebuilt once and dirtied (stamp 106) (`c_01M973MDVRWYWA5ZNVZV52VCCN`) |
 
-The Guarded standalone question: a Guarded live edit of a visible `block` with only `derived` open in its own window, no assembly.
+The Guarded standalone question, settled: on `spec11/integration` `572faba` the Guarded edit succeeded and left `derived` clean and
+stale (`c_01M96ZYEKXV046T1MNPDGF1FZH`). Guarded keeps that behaviour and now reports the derived part as stale (SPEC/11 §6.4 item 7).
 
-| Build | Result |
-|---|---|
-| `spec11/integration` `572faba` | `ok` (`c_01M96ZYEKXV046T1MNPDGF1FZH`); `derived` stayed clean at stamp 104, not rebuilt, so it showed the old geometry |
-| fix | `ok`, no waiver (`c_01M9702PFC6SQADN8PQXNX7J87`); `derived` rebuilt once and listed in `referencingRebuilt` and `dirtiedReferencing` |
-
-Guarded therefore does not refuse a part that only derived documents depend on (SPEC/11 §6.4 item 7).
+Not run live: a top-down part with in-context references to the assembly (review finding 5). The decision and its tests are in the
+Host suite (`ProtectedPartDifference`); building such a part needs an in-context edit in the fixture, which this round left out.
 
 ## What the fix does
 
-- **#64, the assembly route** (SPEC/11 §6.4 item 6). On every way out of the act's verification, each part the assembly loads is
-  checked against its content before the snippet and its save flag. A part that was clean and now has unsaved changes counts as
-  changed, and a part that cannot be read is named as not checked. A changed part whose state before the edit was its saved file is
-  reloaded in place (`ReloadOrReplace`, a `protectedPartRestoring` event before each), proven by the same read, the assembly is
-  rebuilt once, and the restored parts are read again after that rebuild.
-  - **Copies.** When the snippet names a call that reaches another document (`ComponentDocumentAccess`: `GetModelDoc2`,
-    `GetDocuments`, `GetOpenDocumentByName`, `ActivateDoc*`, `OpenDoc*`…), preflight plans a live copy of every loaded part with
-    unsaved changes, and the act saves the copies before the snippet runs; a failed copy stops the change with the rule.
-  - **Reload after the snippet.** With such a snippet, the act also reloads every clean loaded part from its saved file after the
-    snippet, on success too, then rebuilds the assembly once and checks it still matches what was verified. This discards changes no
-    check sees, such as the unit system.
-  - **Classification.** The failure is an `AssemblyVerificationException` (`verify_failed`) carrying `scope.assembly-edit-loaded-part`.
-    A control failure (cancelled, interrupted, input released, SolidWorks lost) keeps its own classification.
-  - **Modes.** In Ask and Auto, or when a changed part is open read-only (so the part's own route refuses it too), the refusal has
-    no relaxed path at this site.
-- **Finding 2, derived documents** (SPEC/11 §6.4 item 7). Preflight reads every open part's and assembly's immediate dependencies in
-  one pass (`LoadedPartEdit.ReadDependencies`). It finds the documents that depend on the part or on a referencing assembly,
-  transitively, and plans them with a dependency order for the rebuild (`rebuildOrder`, Kahn's algorithm, a reference cycle broken
-  in plan order). The act rebuilds them in that order, compares their structure and health, and lists them. The bridge accepts only
-  the planned documents, in the planned order.
+See SPEC/11 §6.4 items 6 and 7 for the full rules, decisions included. In short:
+
+- **The assembly route** never keeps a change to a protected part (a saved component, or a declared input the user had open). A part
+  counts as changed when its content changed, or when it was clean and has unsaved changes, unless it has in-context references to
+  the assembly. A part is reloaded from its saved file only when that file is provably the version loaded: clean before, loaded
+  writable (spike 3: such a file refuses writes by other processes) and as preflight recorded it. It is read again after one
+  assembly rebuild, and each reload is marked by a `protectedPartRestoring` event. The failure is `verify_failed` with
+  `scope.assembly-edit-loaded-part`; control failures keep their own classification, and the restore pass runs once.
+  - **Copies.** A broad syntax scan decides the live copies of the loaded parts with unsaved changes, taken before the checkpoint.
+    A failed copy refuses with `backup.assembly-component-copy`, which has no relaxed path in any mode.
+  - **Guarded's reload.** In Guarded, a narrow scan also decides the reload of every clean part after the snippet.
+- **The loaded-part edit** finds the documents derived from the part in one dependency pass and rebuilds them in dependency order
+  under the waiver. Guarded leaves the derived documents of a part no assembly holds as they are, and reports them as stale.
 
 ## Limits
 
-- A loaded part that had unsaved changes before the edit cannot be put back in place: its state before the edit is only in the live
-  copy, and only when the snippet names a call the scan sees. A change to such a part that neither the content read nor the save
-  flag shows (it is already dirty) is not detected; its copy is the recovery.
-- A change made through reflection, which the syntax scan does not see, to something no check covers (a document setting of a clean
-  part) is not discarded: with no call in the scan, the clean parts are not reloaded.
-- The restore and the reload after the snippet slow a refused assembly edit (the Guarded `block` case's act took 42 s against 32 s
-  unfixed) and an accepted one whose snippet can reach component documents (the unit-system case: 31 s with three reloads and a rebuild).
-- The restore and the reload leave a previously clean assembly with unsaved changes after its one rebuild (`holder` 126 to 127);
-  the refusal says so.
-- A dependent sub-assembly is rebuilt with `EditRebuild3` like a dependent part; this run had none (the fixture's derived part is a part).
+- A loaded part that had unsaved changes before the edit cannot be put back in place; its live copy is the recovery, and there is
+  one only when the broad scan sees a reaching call.
+- In Ask and Auto, a change no check sees (a document setting such as the unit system) stays: only parts with a detected change are
+  reloaded. In Guarded, it stays when the snippet reaches the part without a call the narrow scan sees (reflection), or when the part
+  is loaded read-only (reported as not checked).
+- The reload costs the parts' undo history and selections and about two content reads per part. The Guarded `block` refusal's act,
+  with 7 clean parts reloaded, took about 42 s, against 32 s unfixed.
+- A refused edit leaves a previously clean assembly with unsaved changes after its one rebuild; the refusal says so.
+- A dependent sub-assembly is rebuilt with `EditRebuild3` like a dependent part; no fixture here has one.
