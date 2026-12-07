@@ -275,17 +275,80 @@ internal static partial class AgentDocuments
             }
         }
 
+        private Dictionary<string, HashSet<string>>? _dependents;
+        private HashSet<string>? _blocking;
+
         /// <summary>
-        /// Whether the holder could depend on the target (it references it, or it has a reference it could not read); null when either
-        /// was not open when the map was read (#66: such a holder counts as pending).
+        /// The open documents that could depend on the target (#66): those whose references name it by its loaded model, its path or
+        /// its title stem, exactly as <see cref="AgentAssemblyReferences.HolderReferences.BlockerFor"/> matches them. Holders with a
+        /// reference they could not read depend on everything (<see cref="DependsOnAnything"/>) and are not listed here. The reverse
+        /// edges are built once per map, in time linear in the references.
         /// </summary>
-        internal bool? CouldDependOn(string holderRef, string targetRef)
+        internal IReadOnlyCollection<string> DependentsOf(string targetRef)
         {
-            var holder = Array.FindIndex(_holders, item => item.DocumentRef == holderRef);
-            var target = Array.FindIndex(_holders, item => item.DocumentRef == targetRef);
-            if (holder < 0 || target < 0)
-                return null;
-            return holder != target && _holders[holder].References.BlockerFor(_holders[target].Document) is not null;
+            BuildEdges();
+            return _dependents!.TryGetValue(targetRef, out var holders) ? holders : [];
+        }
+
+        /// <summary>Whether a document could depend on any other: it has a reference it could not read, or the map did not read it.</summary>
+        internal bool DependsOnAnything(string documentRef)
+        {
+            BuildEdges();
+            return _blocking!.Contains(documentRef) || Array.TrueForAll(_holders, holder => holder.DocumentRef != documentRef);
+        }
+
+        private void BuildEdges()
+        {
+            if (_dependents is not null)
+                return;
+            var byIdentity = _holders.ToDictionary(holder => holder.Identity, holder => holder.DocumentRef);
+            var byPath = new Dictionary<string, List<string>>(PathIdentity.Comparer);
+            var byStem = new Dictionary<string, List<string>>(PathIdentity.Comparer);
+            foreach (var holder in _holders)
+            {
+                if (holder.Document.Path.Length != 0)
+                    Add(byPath, holder.Document.Path, holder.DocumentRef);
+                Add(byStem, Path.GetFileNameWithoutExtension(holder.Document.Title), holder.DocumentRef);
+            }
+            _dependents = new(StringComparer.Ordinal);
+            _blocking = new(StringComparer.Ordinal);
+            foreach (var holder in _holders)
+            {
+                foreach (var reference in holder.References.References)
+                {
+                    if (reference.Blocks)
+                    {
+                        _blocking.Add(holder.DocumentRef);
+                        continue;
+                    }
+                    if (reference.Model is { } model && byIdentity.TryGetValue(model, out var loaded))
+                        Depend(loaded, holder.DocumentRef);
+                    foreach (var name in reference.Names.Where(name => name.Length != 0))
+                    {
+                        var index = Path.IsPathFullyQualified(name) ? byPath : byStem;
+                        var key = Path.IsPathFullyQualified(name) ? name : Path.GetFileNameWithoutExtension(name);
+                        if (index.TryGetValue(key, out var targets))
+                            foreach (var target in targets)
+                                Depend(target, holder.DocumentRef);
+                    }
+                }
+            }
+
+            static void Add(Dictionary<string, List<string>> index, string key, string documentRef)
+            {
+                if (!index.TryGetValue(key, out var list))
+                    index[key] = list = [];
+                list.Add(documentRef);
+            }
+
+            void Depend(string target, string holder)
+            {
+                if (target == holder)
+                    return;
+                if (!_dependents!.TryGetValue(target, out var holders))
+                    _dependents[target] = holders = new(StringComparer.Ordinal);
+                holders.Add(holder);
+            }
         }
     }
 
@@ -609,7 +672,8 @@ internal static partial class AgentDocuments
                             // #66: bring the close's landing and the artifact forward first, so every check below and the final hold and
                             // mutation gate run after the activations.
                             steer = artifactTiming.Time("steerClose", () =>
-                                CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy, report));
+                                CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy,
+                                    () => RequireHold("beforeClose.steerClose"), InputHeld, report));
                             if (isAssembly)
                                 witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"),
                                     requireBudget: requireBudget);
@@ -651,7 +715,8 @@ internal static partial class AgentDocuments
                 artifactTiming.Time("inspectIncomingReferences", () => incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
                 // #66: steer before the final hold and state checks, so they run after the activations.
                 var steer = artifactTiming.Time("steerClose", () =>
-                    CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy, report));
+                    CloseSteer.Prepare(app, document, later, incoming, expectedInventory, findBusy,
+                        () => RequireHold("beforeClose.steerClose"), InputHeld, report));
                 try
                 {
                     RequireHold("beforeClose.closeAfterFinalChecks");
@@ -668,6 +733,8 @@ internal static partial class AgentDocuments
             }
             FinishClose(artifact, witness.WorkerAssemblyInputs, artifactTiming);
         }
+
+        bool InputHeld() => isHolding() && wasInputReleased?.Invoke() != true;
 
         // The documents still open in this pass: holders that closed with an earlier artifact no longer hold anything.
         HashSet<string> OpenDocuments() => expectedInventory.Select(item => item.DocumentRef).ToHashSet(StringComparer.Ordinal);

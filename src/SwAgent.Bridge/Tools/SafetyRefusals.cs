@@ -198,8 +198,8 @@ internal static class SafetyRefusals
         "the open documents before and after, and reports what changed as findings.";
 
     internal const string CleanupRebuildsBystander =
-        "Ask the user to rebuild the documents the message names in SolidWorks (Ctrl+B), or to keep another part without pending " +
-        "changes open, then call sw_cleanup_change again.";
+        "Ask the user to rebuild the documents the message names in SolidWorks (Ctrl+B), or to keep another part open that has no " +
+        "pending changes, no external references and a name no other open document shares, then call sw_cleanup_change again.";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

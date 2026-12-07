@@ -1370,7 +1370,8 @@ public sealed class ServiceClientPipeTests
         foreach (var path in Directory.EnumerateFiles(folder.Path, "*.json*", SearchOption.AllDirectories))
         {
             // The running bridge still writes its status atomically: a temporary file can be open for writing, or renamed away,
-            // between the listing and the read (a sharing violation failed this test once).
+            // between the listing and the read (a sharing violation failed this test once). Sharing Delete keeps the read from
+            // blocking the bridge's rename.
             string contents;
             try
             {
@@ -1379,6 +1380,8 @@ public sealed class ServiceClientPipeTests
                 contents = reader.ReadToEnd();
             }
             catch (FileNotFoundException) { continue; }
+            // AtomicFile writes its temporary file without sharing; the final file it is renamed to carries the same bytes.
+            catch (IOException) when (path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) { continue; }
             Assert.DoesNotContain(query.Grant!, contents, StringComparison.Ordinal);
             Assert.DoesNotContain(fresh, contents, StringComparison.Ordinal);
         }

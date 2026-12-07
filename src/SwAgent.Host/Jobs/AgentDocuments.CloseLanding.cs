@@ -11,9 +11,11 @@ namespace SwAgent.Host.Jobs;
 /// An open window as a cleanup close sees it (#66). <paramref name="PendingRebuild"/>: SolidWorks would rebuild something if a close
 /// activated it, because it or an open document it could depend on waits for a rebuild. <paramref name="Landable"/>: it may take the
 /// focus instead: a visible part with nothing pending, no external references and an activation name no other open document shares.
-/// Assemblies and drawings are never landings until one is probed live.
+/// Assemblies and drawings are never landings until one is probed live. <paramref name="UniqueName"/>: no other open document answers
+/// to its activation name (the user's own window is activated again only then).
 /// </summary>
-internal sealed record CloseWindow(string DocumentRef, string Title, bool Visible, bool PendingRebuild, bool Landable);
+internal sealed record CloseWindow(string DocumentRef, string Title, bool Visible, bool PendingRebuild, bool Landable,
+    bool UniqueName = true);
 
 /// <summary>How one artifact closes without SolidWorks rebuilding another open document (#66).</summary>
 internal abstract record CloseRoute
@@ -92,11 +94,16 @@ internal static partial class AgentDocuments
             var rows = candidates.Select(candidate => (candidate.State, OwnPending: NeedsRebuild(candidate.Model),
                 External: candidate.State.Type == (int)swDocumentTypes_e.swDocPART ? ExternalReferences(candidate.Model) : -1)).ToArray();
             var pending = PendingClosure([.. rows.Select(row => row.State.DocumentRef)],
-                rows.Where(row => row.OwnPending).Select(row => row.State.DocumentRef), references.CouldDependOn);
-            return [.. rows.Select(row => new CloseWindow(row.State.DocumentRef, row.State.Title, row.State.Visible,
-                pending.Contains(row.State.DocumentRef),
-                row.State.Visible && row.External == 0 && !pending.Contains(row.State.DocumentRef) &&
-                rows.Count(other => UiCleanup.MatchesActivationName(row.State.Title, new(other.State.Path, other.State.Title, Guid.Empty))) == 1))];
+                rows.Where(row => row.OwnPending).Select(row => row.State.DocumentRef), references.DependentsOf, references.DependsOnAnything);
+            return [.. rows.Select(row =>
+            {
+                // Only visible windows are ever activated, so only they need the name check.
+                var unique = row.State.Visible &&
+                    rows.Count(other => UiCleanup.MatchesActivationName(row.State.Title, new(other.State.Path, other.State.Title, Guid.Empty))) == 1;
+                var waiting = pending.Contains(row.State.DocumentRef);
+                return new CloseWindow(row.State.DocumentRef, row.State.Title, row.State.Visible, waiting,
+                    unique && row.External == 0 && !waiting, unique);
+            })];
         }
         finally
         {
@@ -107,19 +114,27 @@ internal static partial class AgentDocuments
 
     /// <summary>
     /// The documents a close must not activate: those that wait for a rebuild themselves and every one that could depend on one of
-    /// them, followed to the end. <paramref name="couldDependOn"/> answers null for a pair it cannot tell, which counts as depending.
+    /// them, followed to the end (a breadth-first search over the reverse reference edges). A document that could depend on anything
+    /// (an unreadable reference, or one the references do not cover) is pending as soon as anything is.
     /// </summary>
     internal static HashSet<string> PendingClosure(IReadOnlyList<string> documents, IEnumerable<string> ownPending,
-        Func<string, string, bool?> couldDependOn)
+        Func<string, IReadOnlyCollection<string>> dependentsOf, Func<string, bool> dependsOnAnything)
     {
         var pending = ownPending.ToHashSet(StringComparer.Ordinal);
-        for (var grew = pending.Count != 0; grew;)
+        if (pending.Count == 0)
+            return pending;
+        var queue = new Queue<string>(pending);
+        foreach (var document in documents.Where(document => !pending.Contains(document) && dependsOnAnything(document)))
         {
-            grew = false;
-            foreach (var document in documents.Where(document => !pending.Contains(document)).ToArray())
+            pending.Add(document);
+            queue.Enqueue(document);
+        }
+        while (queue.TryDequeue(out var target))
+        {
+            foreach (var holder in dependentsOf(target))
             {
-                if (pending.Any(target => couldDependOn(document, target) != false))
-                    grew = pending.Add(document) || grew;
+                if (pending.Add(holder))
+                    queue.Enqueue(holder);
             }
         }
         return pending;
@@ -135,7 +150,8 @@ internal static partial class AgentDocuments
     private static bool NeedsRebuild(ModelDoc2 model)
     {
         var extension = model.Extension;
-        try { return extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt; }
+        // Only features that rebuild count: a frozen feature's pending rebuild is not done by an activation (or by Ctrl+B).
+        try { return (extension.NeedsRebuild2 & (int)swModelRebuildStatus_e.swModelRebuildStatus_NonFrozenFeatureNeedsRebuild) != 0; }
         finally { ComObjects.Release(extension); }
     }
 
@@ -156,19 +172,25 @@ internal static partial class AgentDocuments
         private readonly AgentDocumentState _document;
         private readonly CloseRoute _route;
         private readonly string? _originalActive;
-        private readonly CloseWindow? _original;
+        private readonly string? _originalTitle;
+        private readonly IncomingReferenceMap _references;
+        private readonly Func<string?>? _busy;
+        private readonly Func<bool> _inputHeld;
         private readonly Action<JobFinding>? _report;
         private bool _activated;
         private bool _closed;
 
-        private CloseSteer(ISldWorks app, AgentDocumentState document, CloseRoute route, string? originalActive, CloseWindow? original,
-            Action<JobFinding>? report)
+        private CloseSteer(ISldWorks app, AgentDocumentState document, CloseRoute route, string? originalActive, string? originalTitle,
+            IncomingReferenceMap references, Func<string?>? busy, Func<bool> inputHeld, Action<JobFinding>? report)
         {
             _app = app;
             _document = document;
             _route = route;
             _originalActive = originalActive;
-            _original = original;
+            _originalTitle = originalTitle;
+            _references = references;
+            _busy = busy;
+            _inputHeld = inputHeld;
             _report = report;
         }
 
@@ -179,20 +201,25 @@ internal static partial class AgentDocuments
         /// <param name="references">The open documents' references, read once for the pass.</param>
         /// <param name="expected">The open inventory before the close; the activations must leave it as it is.</param>
         /// <param name="busy">SolidWorks' running command or modal window, if any (<see cref="InteractivePrecheck.FindBusy"/>).</param>
+        /// <param name="requireHold">Throws when the user's input is no longer held; checked right before the activations.</param>
+        /// <param name="inputHeld">Whether the user's input is still held; a focus restore never runs without it.</param>
         /// <param name="report">Receives a finding when the user's window cannot keep the focus.</param>
         internal static CloseSteer Prepare(ISldWorks app, AgentDocumentState document, IReadOnlyCollection<string> laterArtifacts,
-            IncomingReferenceMap references, IReadOnlySet<AgentDocumentState> expected, Func<string?>? busy, Action<JobFinding>? report)
+            IncomingReferenceMap references, IReadOnlySet<AgentDocumentState> expected, Func<string?>? busy, Action? requireHold,
+            Func<bool> inputHeld, Action<JobFinding>? report)
         {
             var windows = ReadCloseWindows(app, references);
             var active = ActiveDocumentRef(app);
             var route = PlanClose(windows, active, document.DocumentRef, laterArtifacts);
-            var steer = new CloseSteer(app, document, route, active, windows.FirstOrDefault(window => window.DocumentRef == active), report);
+            var original = windows.FirstOrDefault(window => window.DocumentRef == active);
+            var steer = new CloseSteer(app, document, route, active, original?.Title, references, busy, inputHeld, report);
             if (route is CloseRoute.Refused refused)
                 throw RebuildRefusal(refused.Reason + " Remaining artifacts were kept.");
             if (route is not CloseRoute.Steered steered)
                 return steer;
             if (busy?.Invoke() is { } command)
                 throw new IOException($"SolidWorks is busy ({command}), so '{document.Title}' was not brought forward to close. Remaining artifacts were kept.");
+            requireHold?.Invoke();
             try
             {
                 if (active != steered.Landing.DocumentRef)
@@ -211,9 +238,12 @@ internal static partial class AgentDocuments
                 steer.Restore();
                 throw;
             }
-            if (steer._original is { PendingRebuild: true } waiting && waiting.DocumentRef != document.DocumentRef)
-                report?.Invoke(new("cleanupFocusMoved", waiting.Title,
-                    $"'{waiting.Title}' waits for a rebuild, so the cleanup left '{steered.Landing.Title}' active instead of activating it again."));
+            // The user's window loses the focus for good whenever it is not the landing (and is not the artifact itself).
+            if (original is not null && original.DocumentRef != document.DocumentRef && original.DocumentRef != steered.Landing.DocumentRef)
+                report?.Invoke(new("cleanupFocusMoved", original.Title, original.PendingRebuild
+                    ? $"'{original.Title}' waits for a rebuild, so the cleanup left '{steered.Landing.Title}' active instead of activating it again."
+                    : $"'{original.Title}' cannot take the focus back without a proven-safe activation (only a part without pending changes, " +
+                      $"external references or a shared name can), so the cleanup left '{steered.Landing.Title}' active."));
             return steer;
         }
 
@@ -228,26 +258,40 @@ internal static partial class AgentDocuments
                     $"SolidWorks did not return to '{steered.Landing.Title}' after closing '{_document.Title}'."));
         }
 
-        /// <summary>After a failure before the close, activates the user's window again when that rebuilds nothing.</summary>
+        /// <summary>
+        /// After a failure before the close, activates the user's window again, but only while their input is still held, SolidWorks is
+        /// not busy, and a fresh read shows the window has nothing pending and an activation name nothing else shares.
+        /// </summary>
         internal void Restore()
         {
             if (!_activated || _closed || _originalActive is null)
                 return;
+            string why;
 #pragma warning disable CA1031 // Best effort while a close failure unwinds: the failure stays the one reported.
             try
             {
                 if (ActiveDocumentRef(_app) == _originalActive)
                     return;
-                if (_original is { PendingRebuild: false, Visible: true })
+                if (!_inputHeld())
+                    why = "the user's input was released";
+                else if (_busy?.Invoke() is { } command)
+                    why = $"SolidWorks is busy ({command})";
+                else if (ReadCloseWindows(_app, _references).FirstOrDefault(window => window.DocumentRef == _originalActive) is not
+                    { Visible: true, PendingRebuild: false, UniqueName: true } original)
+                    why = "activating it again could rebuild it or reach another document of the same name";
+                else
                 {
-                    Activate(_app, _original.Title, _original.DocumentRef);
+                    Activate(_app, original.Title, original.DocumentRef);
                     return;
                 }
             }
-            catch (Exception) { }
+            catch (Exception error)
+            {
+                why = error.Message;
+            }
 #pragma warning restore CA1031
-            _report?.Invoke(new("cleanupFocusMoved", _original?.Title ?? _originalActive,
-                $"The cleanup stopped after bringing '{_document.Title}' forward and could not activate the previously active window again."));
+            _report?.Invoke(new("cleanupFocusMoved", _originalTitle ?? _originalActive,
+                $"The cleanup stopped after bringing '{_document.Title}' forward and did not activate the previously active window again: {why}."));
         }
 
         private static HashSet<string> PendingSet(IEnumerable<CloseWindow> windows) =>
