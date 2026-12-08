@@ -52,6 +52,20 @@ public sealed class ToolCatalogTests
     }
 
     [Fact]
+    public void Startup_guidance_points_to_enabled_extensions_first()
+    {
+        var startup = ToolCatalog.Instructions.Split('\n', 2)[0];
+        var status = ToolCatalog.Shared().Find("sw_status")!.Description!;
+        foreach (var guidance in new[] { startup, status })
+        {
+            Assert.Contains("extension_tools() if available", guidance, StringComparison.Ordinal);
+            Assert.Contains("extension_open(name)", guidance, StringComparison.Ordinal);
+        }
+        Assert.Contains("extension_tools(name)", startup, StringComparison.Ordinal);
+        Assert.Contains("extension_call(name, tool, args)", startup, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Test_sleep_is_listed_only_when_asked()
     {
         Assert.Null(ToolCatalog.Shared().Find(ToolCatalog.TestSleepTool));

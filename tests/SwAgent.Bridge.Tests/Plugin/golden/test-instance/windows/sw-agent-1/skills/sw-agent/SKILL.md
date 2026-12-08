@@ -12,6 +12,10 @@ Knowledge package: SW-Macro-Database 2.0.0.
 
 - **Start with `sw_status`.** It answers at once: whether SolidWorks is attached, its version, the
   active and open documents, and whether a call is running.
+- **Check for an extension before writing a CAD snippet.** If available, call `extension_tools()`
+  to see which extensions are enabled. Use `extension_open(name)` with a matching extension's ID
+  to read its skill and expose its tools. If the client keeps its initial tool list,
+  use `extension_tools(name)` for descriptions and schemas, then `extension_call(name, tool, args)`.
 - **Never touch SolidWorks files or COM yourself.** `.sldprt`, `.sldasm` and `.slddrw` are binary:
   file tools on them are denied. Check that one exists with Glob or `ls`/`Test-Path`, and read its
   references with `sw_references`. Do not drive SolidWorks COM from a shell or script; go through
@@ -127,11 +131,9 @@ others, by API member or by topic.
   `sw_changes_list` to find the original change before retrying. An eligible file change has a
   backup undo route through `sw_undo_change`, with a separate confirmation.
 - **Manage extensions from the tray.** Ask the user to open **SW-Agent → Extensions** to install,
-  enable, update or remove an extension. Find enabled extensions in the `extension_open`
-  description and open one by id for its tools and skill. If the client keeps its initial list,
-  use `extension_tools(name)` for descriptions and schemas, then `extension_call(name, tool, args)`.
-  The fallback bypasses agent rules keyed to individual tool names. SolidWorks approvals still
-  apply. To use per-tool rules, deny `extension_call` in your agent and open the extension's tools.
+  enable, update or remove an extension. The `extension_call` fallback bypasses agent rules keyed
+  to individual tool names. SolidWorks approvals still apply. To use per-tool rules, deny
+  `extension_call` in your agent and open the extension's tools.
 - **Heed `sw_status.health`.** `restart_recommended` means SolidWorks showed a dialog known to leave it
   unusable, failed inside a call (`sw_faulted`) or crashed: make no further changes and tell the user to
   save their work and restart it. Before reporting a change finished, run `Health()` in `sw_query` for

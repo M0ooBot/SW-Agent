@@ -58,7 +58,7 @@ public sealed class LocalServerTests
         Assert.Equal("0.1.0", result.GetProperty("serverInfo").GetProperty("version").GetString());
         // Never a "not running" note: the session may well get a bridge (SPEC/02 §10.2).
         Assert.Equal(ShimCatalog.EmbeddedInstructions, result.GetProperty("instructions").GetString());
-        Assert.StartsWith("SW-Agent connects you to the SolidWorks", ShimCatalog.EmbeddedInstructions, StringComparison.Ordinal);
+        Assert.StartsWith("Start with sw_status.", ShimCatalog.EmbeddedInstructions, StringComparison.Ordinal);
     }
 
     [Fact]
