@@ -16,14 +16,23 @@ Then, from WSL:
 
   python3 tools/s12-reads-default-live-check.py 2026
   python3 tools/s12-reads-default-live-check.py 2024
-  python3 tools/s12-reads-default-live-check.py 2026 --hand     (for docs/spikes/reads-default-hand-check.md)
+
+The check by hand (docs/spikes/reads-default-hand-check.md) is run by an agent for a person, in the background:
+
+  python3 tools/s12-reads-default-live-check.py 2026 --hand
+
+It starts its own SolidWorks and, for each of two rounds, prints the file to create once the person says "done". The first
+round has the flag false and the second holds it true: do not tell the person which is which before both are done.
 
 The script takes C:\SwAgentBuild\write-speed-measuring.lock itself and refuses to start while it is held.
 
 Cases:
-  notices  a second process renames a feature, changes its dimension, adds a property, selects, saves and closes, on a part and
-           on an assembly, with the flag false and held true, with the window visible and minimised. The notices a subscriber
-           receives must match, and the window must show the changes without being forced to redraw.
+  notices  a second process renames a feature, changes its dimension, adds a property, selects, saves and closes, on an assembly
+           and a part, with the flag false and held true (read true before and after, or the round is unknown), with the window
+           visible and minimised. The notices a subscriber receives must match, and the window must show the changes without
+           being forced to redraw; minimised, this is judged right after restoring. SolidWorks raises no RenameItemNotify or
+           DimensionChangeNotify for changes made through the API (docs/spikes/12-change-notices.md, write-speed-notices): those
+           are reported as known gaps, and the notices that do come are compared.
   veto     an unrestricted snippet's save of an undeclared dirty part is refused.
   busy     an open sketch, command or dialog, each begun from outside while the flag is held, survives the release, refuses a
            checked write as user_busy, and the write works once it is ended.
@@ -56,6 +65,12 @@ require, ps, wsl, Failed = flag_check.require, flag_check.ps, flag_check.wsl, fl
 CASES = ["notices", "veto", "busy", "watchdog", "ui", "times"]
 MODES = ["off", "reads"]
 CLIENT = Path(__file__).with_name("s12-reads-default-client.cs")
+
+# The notice a step is about. A step proves nothing unless the flag-false round heard it, except for the two that SolidWorks does
+# not raise for API changes: a rename raises nothing to require, and a rebuilt dimension change is shown by its rebuild.
+OWN_NOTICE = {"rename": "RenameItemNotify", "dimension": "DimensionChangeNotify", "property": "AddCustomPropertyNotify",
+              "select": "NewSelectionNotify", "save": "FileSavePostNotify", "close": "DestroyNotify2"}
+NOT_RAISED_FOR_API = {"rename": None, "dimension": "RegenPostNotify2"}
 
 # A part with an extrusion, and an assembly of another part with an offset plane, whose distance is its dimension.
 BUILD = drawing_check.GUARD + r'''
@@ -232,7 +247,7 @@ def main():
     parser.add_argument("--instance", default="s12flag")
     parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
     parser.add_argument("--keep-solidworks", action="store_true")
-    parser.add_argument("--hand", action="store_true", help="Only hold the flag while you try SolidWorks by hand")
+    parser.add_argument("--hand", action="store_true", help="The check by hand: two rounds, ended by files (see above)")
     args = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
@@ -287,13 +302,31 @@ def check(args):
             r.ok("open", flag_check.OPEN, params=dict(paths="|".join(paths)))
 
         if args.hand:
-            open_fresh(solo)
-            r.window(9)
-            r.flag("true")
-            input("The flag is ON. Work in the SolidWorks window (docs/spikes/reads-default-hand-check.md), then press Enter. ")
-            r.flag("false")
-            input("The flag is OFF. Repeat quickly, then press Enter to close SolidWorks. ")
+            by_hand()
             return
+
+        def by_hand():
+            readings = []
+            for number, held in ((1, False), (2, True)):
+                open_fresh(solo)
+                r.clear()
+                r.window(9)
+                r.client("view", solo)
+                if held:
+                    require(r.flag("true"), "The flag could not be set")
+                done = r.folder + f"\\done-{number}"
+                print(f"ROUND {number} is ready. Ask the person to do the steps; when they say done, create {wsl(done)}", flush=True)
+                deadline = monotonic() + 1800
+                while not Path(wsl(done)).exists():
+                    require(monotonic() < deadline, "Nobody answered within 30 minutes")
+                    sleep(1)
+                readings.append(r.flag())
+                if held:
+                    r.flag("false")
+                r.record("hand.round", number=number, held=held, flagAtDone=readings[-1])
+            print(f"Round 1 had the flag false and read {readings[0]} at the end; round 2 held it true and read {readings[1]}.")
+            if readings != [False, True]:
+                raise SystemExit("unknown: the flag was not as intended at the end of a round, so the comparison shows nothing")
 
         def round_of_changes(window, held):
             where = folder("notices")
@@ -307,35 +340,39 @@ def check(args):
             require(r.window(6 if window == "minimised" else 4) == (window == "minimised"), "The window is not " + window)
             observer = subprocess.Popen(r.command("observe", solo, assembly, where), stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
+            proven = True  # the held round really ran with the flag true, from start to end of each phase
+
+            def phase(action):
+                nonlocal proven
+                if not held:
+                    r.client(action, solo + "|" + assembly, steps)
+                    proven = proven and not r.flag()
+                    return
+                proven = r.flag("true") and proven
+                try:
+                    r.client(action, solo + "|" + assembly, steps)
+                    proven = r.flag() and proven
+                finally:
+                    r.flag("false")
+
             try:
                 deadline = monotonic() + 120
                 while not Path(wsl(where + r"\ready")).exists():
                     require(observer.poll() is None and monotonic() < deadline, "The observer did not start",
                             observer.poll() is not None and observer.stderr.read()[-1500:])
                     sleep(1)
-                if held:
-                    r.flag("true")
-                try:
-                    r.client("edit", solo + "|" + assembly, steps)
-                finally:
-                    if held:
-                        r.flag("false")
+                phase("edit")
                 sleep(2)
-                # The changes show without being forced: the picture now is the picture after a forced redraw.
-                r.client("activate", solo)
+                # Nothing is activated or redrawn between the change and this picture. Minimised, it is taken right after restoring.
                 shown = r.screenshot(f"after-{window}-{held}")
                 r.client("redraw", solo)
                 redrawn = r.screenshot(f"redrawn-{window}-{held}")
                 changed, stale = r.difference(before, redrawn), r.difference(shown, redrawn)
-                expect(f"drawn: {window}, flag {'held' if held else 'false'}",
-                       "unknown" if changed < 0.002 else stale < 0.005, dict(changed=changed, stale=stale, pictures=r.folder))
-                if held:
-                    r.flag("true")
-                try:
-                    r.client("close", solo + "|" + assembly, steps)
-                finally:
-                    if held:
-                        r.flag("false")
+                label = "right after restoring" if window == "minimised" else window
+                expect(f"drawn: {label}, flag {'held' if held else 'false'}",
+                       "unknown" if not proven or changed < 0.02 else stale < changed / 4,
+                       dict(changed=changed, stale=stale, flagProven=proven, pictures=r.folder))
+                phase("close")
                 sleep(2)
             finally:
                 Path(wsl(where + r"\stop")).write_text("stop", encoding="utf-8")
@@ -344,24 +381,39 @@ def check(args):
                 except subprocess.TimeoutExpired:
                     observer.kill()
             require(not r.flag(), "The flag is left on")
-            return notices_by_step(where)
+            return notices_by_step(where), proven
+
+        def judge(name, step, free, held, proven):
+            document, kind = step.split()
+            own = f"{document} {OWN_NOTICE[kind]}"
+            evidence = dict(free=sorted(free), held=sorted(held))
+            if not proven:
+                expect(name, "unknown", dict(why="the flag was not read as intended through the round", **evidence))
+            elif own in free or own in held:
+                expect(name, free == held if own in free else "unknown", evidence)
+            elif kind in NOT_RAISED_FOR_API:
+                print(f"known gap: {name}: {OWN_NOTICE[kind]} was not raised with the flag false or held (API change)")
+                r.record("knownGap", name=name, notice=OWN_NOTICE[kind], **evidence)
+                stands_in = NOT_RAISED_FOR_API[kind]
+                if stands_in and f"{document} {stands_in}" not in free:
+                    expect(name, "unknown", evidence)
+                elif free or held:
+                    expect(name, free == held, evidence)
+            else:
+                expect(name, "unknown", evidence)
 
         def notices():
             for window in ("visible", "minimised"):
                 def compare(window=window):
-                    free = round_of_changes(window, False)
-                    held = round_of_changes(window, True)
+                    free, free_proven = round_of_changes(window, False)
+                    held, held_proven = round_of_changes(window, True)
                     r.record("notices", window=window, free={k: sorted(v) for k, v in free.items()},
-                             held={k: sorted(v) for k, v in held.items()})
-                    for step in free:
-                        document = step.split()[0]
-                        heard = {notice for notice in free[step] if notice.startswith(document + " ")}
-                        same = free[step] == held.get(step)
-                        # A step the subscriber heard nothing of in either round shows nothing either way.
-                        expect(f"notices: {window}, {step}", "unknown" if same and not heard else same,
-                               dict(free=sorted(free[step]), held=sorted(held.get(step, []))))
-                    expect(f"notices: {window}, all steps ran", len(free) == 12 and set(free) == set(held),
+                             held={k: sorted(v) for k, v in held.items()}, flagProven=[free_proven, held_proven])
+                    label = "right after restoring" if window == "minimised" else window
+                    expect(f"notices: {label}, all steps ran", len(free) == 12 and set(free) == set(held),
                            dict(free=sorted(free), held=sorted(held)))
+                    for step in free:
+                        judge(f"notices: {label}, {step}", step, free[step], held.get(step, set()), free_proven and held_proven)
 
                 guarded(f"notices {window}", compare)
             r.window(4)

@@ -51,7 +51,7 @@ public static class Client
     static void Hook(object source, Type events, string name, string log, string document)
     {
         var info = events.GetEvent(name);
-        if (info == null) return;
+        if (info == null) throw new InvalidOperationException(events.Name + " has no event " + name + ".");
         var invoke = info.EventHandlerType.GetMethod("Invoke");
         var parameters = invoke.GetParameters().Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
         Expression note = Expression.Call(typeof(Client).GetMethod("Note"), Expression.Constant(log), Expression.Constant(document + " " + name));
@@ -131,8 +131,9 @@ public static class Client
         if (action == "edit")
         {
             var parts = a.Split('|');
-            Edit(sw, parts[0], "Boss-Extrude1", "Renamed", b);
+            // The assembly first and the part last: the part is then on screen with no activation after its change.
             Edit(sw, parts[1], "Plane1", "Datum", b);
+            Edit(sw, parts[0], "Boss-Extrude1", "Renamed", b);
             return "done";
         }
         if (action == "close")
