@@ -388,7 +388,7 @@ internal static class ClosedStepAct
         double modelMs = 0, selectionMs = 0;
         var outcome = "failed";
         // Every read below is the same with the flag set; only the cost of each call changes (#60).
-        using var reads = ReadBatchScope.Enter(new SldWorksSettings(app), journal);
+        using var reads = CommandInProgressScope.Enter(new SldWorksSettings(app), journal);
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         try

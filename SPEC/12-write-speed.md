@@ -52,3 +52,24 @@ All writes, heavy jobs included. Seconds, median / p90.
    log. Build a fixed set of test writes modelled on real ones, and take the baseline.
 2. **Cut the largest cost,** measure again, repeat.
 3. **Report** against the target, with the evidence for anything that misses it.
+
+## CommandInProgress
+
+Built; not yet measured or proven against SolidWorks.
+
+- **Reads** (on by default): `CommandInProgress` is held, journaled, over each worker job's own reads: preflight (after its user-busy
+  check), the act outside the snippet (including the checkpoint's copy and hidden reopen, and the other SolidWorks calls SW-Agent
+  makes there), a checked first save's checkpoint validation, cleanup and its preflight, and `sw_checkpoint_document`. Restores,
+  splits and package dry runs are not covered.
+- **Snippet** (off by default): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes.
+- A flag that was already on is left alone. A flag SW-Agent found off is off again after the job, also when the snippet set it and
+  left it on. A killed worker's journal entry sets it back.
+- Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the job ends.
+  Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
+  (spike 6).
+- **Development setting** for the live A/B: the file `command-in-progress.txt` in the worker's data root, holding `off`, `reads` or
+  `reads+snippet`, read at the start of each job and logged as `job.commandInProgress`. `off` is the behaviour before this change
+  (the open-session capture's own scope of #60 stays).
+
+The snippet part becomes the default only after a live test shows the same results with it, and that the save veto, the change
+notices, the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.

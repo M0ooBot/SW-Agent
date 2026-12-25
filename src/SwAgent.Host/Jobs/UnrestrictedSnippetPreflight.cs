@@ -15,13 +15,14 @@ namespace SwAgent.Host.Jobs;
 internal static class UnrestrictedSnippetPreflight
 {
     internal static UnrestrictedSnippetPlan Inspect(UnrestrictedSnippetRequest request, AttachedInstance instance, DataRoot data,
-        CancellationToken cancel)
+        CancellationToken cancel, Action? busyChecked = null)
     {
         var app = (ISldWorks)instance.App;
         if (request.Instance != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The SolidWorks instance changed. Discover the new attachment first.");
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        busyChecked?.Invoke();
         cancel.ThrowIfCancellationRequested();
         var revision = app.RevisionNumber();
         var dataRoot = WritePreflight.Resolve(data.Root);

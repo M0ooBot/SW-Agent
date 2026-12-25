@@ -20,7 +20,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, IWriteInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
+    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null, JobCommandScope? command = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;

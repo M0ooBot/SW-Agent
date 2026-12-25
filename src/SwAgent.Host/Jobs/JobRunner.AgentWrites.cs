@@ -8,6 +8,7 @@ using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Host.Query;
 
 namespace SwAgent.Host.Jobs;
@@ -111,8 +112,9 @@ internal sealed partial class JobRunner
             var stepScope = new HiddenStepScopeProbe(new HiddenDoc<ModelDoc2>(
                 new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started), hiddenState.Journal, hiddenState.Leftovers,
                 hiddenState.Unrestored, services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add)));
+            using var command = CommandScope(run, instance);
             var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId, saveSetTiming: timing,
-                saveSetStages: stages, stepScope: stepScope);
+                saveSetStages: stages, stepScope: stepScope, busyChecked: command.HoldReads);
             var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
             var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
             if (qualification.State == "unverified-revision")
@@ -161,14 +163,17 @@ internal sealed partial class JobRunner
                 services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
             var caller = CallerContext.FromCallerInfo(run.Caller);
             var remaining = OwnedHoldDuration(run, total);
+            JobCommandScope? command = null;
             return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Source ?? request.Plan.Route, run, remaining,
                 services.Send, findings.Add, hold =>
                 {
                     stages?.BindHold(hold);
+                    using var held = command = CommandScope(run, instance);
+                    held.HoldReads();
                     return new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal, stages).Run();
+                        captureJournal, stages, held).Run();
                 },
                 services.ReleaseInput, cancel, services.BridgeClock);
 
@@ -190,7 +195,7 @@ internal sealed partial class JobRunner
                 }, _ => { }, distinguishFileClaims: true);
                 var context = new ScriptContext(app, parameters, dryRun: false, model, reporter,
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                execute(runtime, context);
+                command!.RunSnippet(() => execute(runtime, context));
                 if (failure is not null)
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;

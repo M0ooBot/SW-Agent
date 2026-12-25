@@ -57,7 +57,9 @@ internal sealed class JournaledPartBatch : IDisposable
         CancellationToken cancel, bool hasTreeWindow = true, bool suppressGraphics = true)
     {
         // A read scope's entry whose restore did not take is this worker's own: set it back first (#60).
-        if (!ReadBatchScope.RecoverAbandoned(settings, journal) || journal.Entries.OfType<CommandInProgressEntry>().Any())
+        // The job's live scope may be holding the flag (SPEC/12): the batch nests in it. Any other entry is unrestored.
+        if (!CommandInProgressScope.RecoverAbandoned(settings, journal) ||
+            journal.Entries.OfType<CommandInProgressEntry>().Any(entry => !CommandInProgressScope.Holds(journal, entry.Id)))
             throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try

@@ -20,7 +20,7 @@ internal static class AgentWritePreflight
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
         Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null,
-        IStepScopeProbe? stepScope = null)
+        IStepScopeProbe? stepScope = null, Action? busyChecked = null)
     {
         // SPEC/11 §2.3 item 1: where a check can continue past a relaxable rule that the request's waivable set allows, it records
         // a waiver here instead of throwing. The plan carries them, in its hash.
@@ -32,6 +32,7 @@ internal static class AgentWritePreflight
         var revision = app.RevisionNumber();
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        busyChecked?.Invoke();
         cancel.ThrowIfCancellationRequested();
         var evidence = new JsonObject();
         if (request.NewDocument is { } kind)

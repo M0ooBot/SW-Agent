@@ -435,6 +435,7 @@ internal sealed partial class AgentWriteAct
             RequireHolding();
             if (witness.Entered || title != live.State.Title || !PathIdentity.Comparer.Equals(destination, path.WindowsPath))
                 throw runtime.Reject("First save requires the exact approved untitled title and native destination.");
+            using var reads = command?.OwnReads();
             if (checkpoint is not null)
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
