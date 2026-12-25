@@ -119,9 +119,11 @@ internal sealed class QueryCompiler : IDisposable
     /// references and the rewriter. The worker does this in the background after ready: a script that arrives meanwhile waits
     /// for this one compilation at most.
     /// </summary>
-    internal void WarmScripts() =>
+    /// <param name="cancellationToken">The worker's stop: cancels the wait, and ends a compile server that hangs.</param>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    internal void WarmScripts(CancellationToken cancellationToken) =>
         Compile(QueryEmitter.WarmUpScript, KeyFor(QueryEmitter.WarmUpScript, CompileContract.Script), CompileContract.Script,
-            CancellationToken.None).Dispose();
+            cancellationToken).Dispose();
 
     /// <summary>Compiles a query whose key the caller already computed.</summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>

@@ -1014,8 +1014,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
-            if (reportBackupDirectory && Directory.Exists(backup))
-                findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
+            if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
+                findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
 #if DEBUG
             // Development builds keep where the failure came from; the message alone often names a Win32 status only.
@@ -1027,6 +1027,23 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 entered, run.Tool, classifySaveSetFailure);
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
+    }
+
+    // A change refused before its first backup leaves an empty folder, which retains nothing. This runs while another failure is
+    // being reported, so a folder that cannot be read is reported as retained instead of replacing that failure.
+    internal static JobFinding? RetainedBackupFinding(string backup)
+    {
+        using var phase = JobMeasurements.Phase("report");
+        try
+        {
+            if (!Directory.Exists(backup) || !Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories).Any())
+                return null;
+        }
+        catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException)
+        {
+            return new("backupRetained", backup, "The folder could not be read, so it is treated as retaining the work for this change.");
+        }
+        return new("backupRetained", backup, "The work and manifest are retained for this change.");
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,

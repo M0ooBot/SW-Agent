@@ -234,7 +234,7 @@ internal sealed class WorkerHost
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
             // After ready, which it must not delay: a plain read, or a worker restarted after a kill, gains nothing from it.
-            var scripts = WarmScriptsAsync(warm);
+            var scripts = WarmScriptsAsync(warm, stop.Token);
             scanner?.Start();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
@@ -315,25 +315,26 @@ internal sealed class WorkerHost
     }
 
     // The script and call-timing path (DESIGN.md §13.1), after the query warm-up, off the STA thread like it.
-    private async Task WarmScriptsAsync(Task queryWarm)
+    // A stopping worker gives both waits up: shutdown detaches from SolidWorks after this task, inside the bridge's limit.
+    private async Task WarmScriptsAsync(Task queryWarm, CancellationToken stop)
     {
         if (_services.Queries is not { } queries)
             return;
-        await queryWarm.ConfigureAwait(false);
+        await queryWarm.WaitAsync(stop).ConfigureAwait(false);
         await Task.Run(() =>
         {
             try
             {
-                queries.Compiler.WarmScripts();
+                queries.Compiler.WarmScripts(stop);
                 _services.Log.Event("script.warm", "the script compiler is warm");
             }
 #pragma warning disable CA1031 // As for queries: each script then reports its own compile failure.
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
 #pragma warning restore CA1031
             {
                 _services.Log.Event("script.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
             }
-        }).ConfigureAwait(false);
+        }, stop).ConfigureAwait(false);
     }
 
     private async Task WaitForWarmAsync(Task warm)

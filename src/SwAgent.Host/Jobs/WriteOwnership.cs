@@ -37,8 +37,13 @@ internal sealed class WriteOwnership
     /// <summary>The process of each of <see cref="Problems"/>: another SolidWorks process whose documents could not be inspected.</summary>
     internal int[] ProblemPids { get; }
 
+    /// <remarks>
+    /// Pass <c>classifying</c> only when the result is used for nothing but <c>DocumentWritePreflight.Classify</c> of these targets:
+    /// the attached session's component walk is then skipped if every target is open visibly, and that inventory's references and
+    /// unloaded references are empty.
+    /// </remarks>
     internal static WriteOwnership Capture(AttachedInstance attached, CancellationToken cancel, bool includeAttached = true,
-        bool observeUntitledParts = false)
+        bool observeUntitledParts = false, IReadOnlyList<string>? classifying = null)
     {
         var selection = attached.Selection?.Current ?? InstanceSelection.None;
         var scopePath = attached.Selection?.StudyPeerScopePath;
@@ -56,7 +61,7 @@ internal sealed class WriteOwnership
             if (peer.Pid == attached.Pid)
             {
                 if (includeAttached)
-                    inventories.Add(Read((ISldWorks)attached.App, attached.Pid, attached.Started, observeUntitledParts));
+                    inventories.Add(Read((ISldWorks)attached.App, attached.Pid, attached.Started, observeUntitledParts, classifying));
                 continue;
             }
             if (scope is not null && IsScopedPeer(peer, selection, scope.Instance))
@@ -144,7 +149,8 @@ internal sealed class WriteOwnership
         return new(scope.Instance.Pid, scope.Instance.Start, documents, [], [], [], StudyScoped: true);
     }
 
-    private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started, bool observeUntitledParts = false)
+    internal static Inventory Read(ISldWorks app, int pid, DateTimeOffset started, bool observeUntitledParts = false,
+        IReadOnlyList<string>? classifying = null)
     {
         using var reads = JobCommandScope.Reads();
         var host = new SldWorksHiddenDocHost(app, pid, started);
@@ -169,7 +175,8 @@ internal sealed class WriteOwnership
                 }
             }).OrderBy(row => row.Path, StringComparer.Ordinal)
             .ThenBy(row => row.Title, StringComparer.Ordinal).ThenBy(row => row.Visible).ToArray();
-        var references = host.ReferencedByVisibleDocuments((component, holder) =>
+        var walk = observeUntitledParts || classifying is null || DocumentWritePreflight.NeedsReferences(classifying, documents);
+        var references = !walk ? [] : host.ReferencedByVisibleDocuments((component, holder) =>
             {
                 var state = (swComponentSuppressionState_e)component.GetSuppression2() switch
                 {

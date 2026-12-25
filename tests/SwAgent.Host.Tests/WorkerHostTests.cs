@@ -262,6 +262,43 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Shutdown_does_not_wait_for_a_script_warm_up_behind_a_compilation_that_hangs()
+    {
+        using var compiler = new QueryCompiler(new QueryLimits
+        {
+            MaxLambdaNesting = 10,
+            MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
+            CompileBudget = TimeSpan.FromSeconds(1),
+            ServerWallClockLimit = TimeSpan.FromSeconds(15),
+        });
+        using var queries = new QueryCache(compiler);
+        Task<string?>? slow = null;
+        var log = new TestLog(name =>
+        {
+            if (name != "query.warm")
+                return;
+            // Hold the compile server, as a compilation that hangs would, before the script warm-up asks for it.
+            slow = Task.Run(() =>
+            {
+                using var result = compiler.Compile(Query.CompileServerTests.NestedSums(7), Ct);
+                return result.Error?.Message;
+            }, Ct);
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            while (!compiler.Server.Busy && waiting.Elapsed < Generous)
+                Thread.Sleep(10);
+        });
+        await StartAsync(queries: queries, configure: services => services with { Log = log });
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+
+        await ShutdownAsync();
+
+        Assert.False(slow!.IsCompleted, "the worker's exit lasted as long as the compilation holding the server");
+        Assert.False(log.Has("script.warm"), string.Join("\n", log.Lines));
+        Assert.False(log.Has("script.warmFailed"), string.Join("\n", log.Lines));
+        await slow;
+    }
+
+    [Fact]
     public async Task A_warm_up_that_fails_is_logged_and_ready_is_still_sent()
     {
         using var compiler = new QueryCompiler(serverExecutable: Path.Combine(_root, "no-such-compile-server.exe"));

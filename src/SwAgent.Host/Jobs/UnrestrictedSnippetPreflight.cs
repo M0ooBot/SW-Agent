@@ -77,7 +77,7 @@ internal static class UnrestrictedSnippetPreflight
         // A target another SolidWorks session holds, or an invisible document nothing visible owns, is never handed to the snippet.
         if (owned.Count != 0)
         {
-            var ownership = WriteOwnership.Capture(instance, cancel);
+            var ownership = WriteOwnership.Capture(instance, cancel, classifying: owned);
             foreach (var target in DocumentWritePreflight.Classify(owned, instance.Pid, ownership.Instances, ownership.Problems))
             {
                 if (target.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
