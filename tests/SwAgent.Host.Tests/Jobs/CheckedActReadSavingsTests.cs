@@ -355,6 +355,60 @@ public sealed partial class CheckedActRecheckTests
         Assert.All(act.Batch, item => Assert.False(File.Exists(item.Destination)));
     });
 
+    [Theory]
+    [InlineData("live-edit", true)]
+    [InlineData("live-save", true)]
+    [InlineData("first-save", true)]
+    [InlineData("first-save-unverified", false)]
+    [InlineData("live-edit-disk-backup", false)]
+    [InlineData("create-part", false)]
+    public Task The_repeated_preflight_is_told_only_of_a_verified_checkpoint(string route, bool verified) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+
+        act.Run(stopAtRecheck: true);
+
+        Assert.Equal(verified, act.Checkpointed is not null);
+        if (verified)
+            Assert.Equal(act.Part.Title, act.Checkpointed!.Title);
+    });
+
+    [Theory]
+    [InlineData("none", 1)]
+    [InlineData("same", 0)]
+    [InlineData("changed-since", 1)]
+    public Task The_content_probe_is_skipped_only_for_the_checkpointed_state(string held, int reads) => OnSta(() =>
+    {
+        var part = new Part();
+        var app = App(part);
+        var state = AgentDocuments.Inventory(app).Single();
+        var checkpointed = held == "none" ? null : state;
+        if (held == "changed-since")
+            part.Drift("stamp");
+        using var resolved = AgentDocuments.Resolve(app, state.DocumentRef);
+        var before = part.ContentReads;
+
+        Assert.False(AgentWritePreflight.ProbeCheckpointContent(resolved, new WaiverCollector(["backup"]), checkpointed,
+            CancellationToken.None));
+
+        // The probe is one content read, which walks the features twice.
+        Assert.Equal(reads * 2, part.ContentReads - before);
+    });
+
+    [Theory]
+    [InlineData("property")]
+    [InlineData("stamp")]
+    public Task A_target_changed_during_the_repeated_preflight_is_refused_before_acting(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit");
+        act.Rechecking = () => Tamper(act.Part, change);
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains(act.Part.Title, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")

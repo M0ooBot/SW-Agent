@@ -31,7 +31,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private long? _noticeMark;
 
     // Test seams for the order of the act's checks: the whole-preflight recheck and the busy precheck need a running SolidWorks.
-    internal Action? RecheckWith { get; init; }
+    internal Action<AgentDocumentState?>? RecheckWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
     // The same for the ownership walk before a publication, which asks every running SolidWorks.
     internal Action<string>? OutputClosedWith { get; init; }
@@ -200,7 +200,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
             report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
         }
-        Recheck();
+        Recheck(checkpointed: checkpoint?.Document);
         ClosedStepAct.RequireSession(_app, ui, session, cancel, journal);
         RequireDiskUnchanged();
         var runtime = new Runtime(_app, caller, cancel);
@@ -769,16 +769,18 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
     // preflight waivers; a new one is scope drift.
-    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
+    // checkpointed: the document this act holds a verified checkpoint of, in the state the checkpoint was taken.
+    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null,
+        AgentDocumentState? checkpointed = null)
     {
         using var phase = JobMeasurements.Phase("recheck");
         if (RecheckWith is { } replaced)
         {
-            replaced();
+            replaced(checkpointed);
             return;
         }
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
-            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
+            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw ScopeDrift();
     }

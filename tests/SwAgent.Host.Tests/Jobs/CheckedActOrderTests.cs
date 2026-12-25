@@ -352,6 +352,8 @@ public sealed partial class CheckedActRecheckTests
         internal Action? Snippet { get; set; }
         /// <summary>What happens during the repeated preflight.</summary>
         internal Action? Rechecking { get; set; }
+        /// <summary>The checkpointed document the last repeated preflight was told of.</summary>
+        internal AgentDocumentState? Checkpointed { get; private set; }
         internal Action<ChangeBoundary>? Boundary { get; set; }
         internal List<JobFinding> Findings { get; } = [];
         internal JsonObject? Result { get; private set; }
@@ -395,8 +397,9 @@ public sealed partial class CheckedActRecheckTests
             {
                 BusyWith = () => null,
                 OutputClosedWith = _ => Publishing?.Invoke(),
-                RecheckWith = () =>
+                RecheckWith = checkpointed =>
                 {
+                    Checkpointed = checkpointed;
                     Events.Add($"recheck [{Backups()}]");
                     Rechecking?.Invoke();
                     if (stopAtRecheck)
