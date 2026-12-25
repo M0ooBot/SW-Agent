@@ -216,7 +216,10 @@ internal static class FakeExtension
             case "echo_job_cancel":
             case "echo_job_crash":
                 var job = Submit(service!, meta["grant"]!.GetValue<string>(), query: true).GetAwaiter().GetResult();
-                File.WriteAllText(Path.Combine(data, "job-id"), job.GetProperty("id").GetString());
+                // Appear whole: the test reads the file as soon as it exists.
+                var jobIdFile = Path.Combine(data, "job-id");
+                File.WriteAllText(jobIdFile + ".new", job.GetProperty("id").GetString());
+                File.Move(jobIdFile + ".new", jobIdFile);
                 if (input["name"]!.GetValue<string>() == "echo_job_crash")
                     Environment.Exit(70);
                 return;

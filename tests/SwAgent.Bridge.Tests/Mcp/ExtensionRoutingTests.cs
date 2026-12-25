@@ -472,6 +472,11 @@ public sealed class ExtensionRoutingTests
         var router = bridge.Host.Router;
         Assert.Null(await router.OpenAsync("echo", Ct));
         var routed = await router.CallAsync(Owner, "echo", tool, Empty, Ct);
+        // The inline wait can end before the front end has submitted its job, and a call cancelled that early
+        // has its grant revoked before there is any job to cancel. Wait for the submission first.
+        var marker = Marker(temp.Path, "job-id");
+        await FakeWorkers.Until(() => File.Exists(marker), TimeSpan.FromSeconds(5), "frontend submitted a job");
+        var jobId = Assert.Single(MarkerLines(marker));
         if (routed.Has("pending"))
         {
             var id = AssertPending(routed);
@@ -480,10 +485,7 @@ public sealed class ExtensionRoutingTests
                 var (_, error) = await agent.CallAsync("sw_cancel", new { id });
                 Assert.False(error);
             }
-            // A long poll also returns at a stage change (the cancellation reaching the job), so poll until it ends.
-            var (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
-            for (var poll = 0; poll < 5 && !isError && done["pending"] is not null; poll++)
-                (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            var (done, isError) = await PollToEndAsync(id);
             Assert.True(isError, done.ToJsonString());
             Assert.Equal(routedError, done["error"]?["code"]?.GetValue<string>());
         }
@@ -492,13 +494,9 @@ public sealed class ExtensionRoutingTests
             Assert.False(routed.Ok);
             Assert.Equal(routedError, routed.Error?.ToWire());
         }
-        var marker = Marker(temp.Path, "job-id");
-        await FakeWorkers.Until(() => File.Exists(marker) && new FileInfo(marker).Length > 0,
-            TimeSpan.FromSeconds(5), "frontend submitted a job");
-        var jobId = File.ReadAllText(marker);
         if (tool == "echo_job_crash")
             await ReleaseHeldJobAsync(bridge, jobId);
-        var (job, jobError) = await agent.CallAsync("sw_change", new { id = jobId, waitSeconds = 5 });
+        var (job, jobError) = await PollToEndAsync(jobId);
         if (tool == "echo_job_crash")
         {
             Assert.False(jobError, job.ToJsonString());
@@ -508,6 +506,15 @@ public sealed class ExtensionRoutingTests
         {
             Assert.True(jobError, job.ToJsonString());
             Assert.Equal("cancelled", job["error"]?["code"]?.GetValue<string>());
+        }
+
+        // A long poll also returns at a stage change (the cancellation reaching the job), so poll until it ends.
+        async Task<(JsonObject Result, bool IsError)> PollToEndAsync(string id)
+        {
+            var (result, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            for (var poll = 0; poll < 5 && !isError && result["pending"] is not null; poll++)
+                (result, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            return (result, isError);
         }
     }
 
