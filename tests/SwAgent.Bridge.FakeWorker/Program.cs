@@ -32,6 +32,7 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
+/// <item><c>--fake-loaded-restore</c>: restores a native batch of closed parts in place under a loaded assembly.</item>
 /// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|recovery</c>: a negotiated write act (at acting, also an owned
 /// cleanup act and a paired write) stays at that stage for two minutes, or waits at acting for the cancel and then exits the
 /// process; <c>recovery</c> holds a recovery until it is cancelled.</item>
@@ -113,6 +114,7 @@ internal static class Program
     private static string? _documentRefusal;
     private static bool _livePartEdit;
     private static bool _pairedEdit;
+    private static bool _loadedRestore;
     private static bool _loadedChildEdit;
     private static string? _loadedBackups;
     private static string? _loadedReceipt;
@@ -216,6 +218,7 @@ internal static class Program
                 case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-paired-edit": _pairedEdit = true; break;
+                case "--fake-loaded-restore": _loadedRestore = _nativeClosedPart = true; break;
                 case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
                 case "--fake-loaded-backups": _loadedBackups = args[++i]; break;
                 case "--fake-loaded-receipt": _loadedReceipt = args[++i]; break;
@@ -419,6 +422,8 @@ internal static class Program
                     capabilities.Add(LivePartWriteScope.LoadedChildCapability);
                 if (_pairedEdit)
                     capabilities.Add(PairedStandaloneScope.Capability);
+                if (_loadedRestore)
+                    capabilities.AddRange([WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.LoadedAssemblyRestore]);
                 if (_livePartSave)
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
@@ -1297,6 +1302,10 @@ internal static class Program
                     scriptId = PackageWriteBinding.SupportedId, packageVersion = packageAct.Plan.Package.PackageVersion,
                     manifestSha256 = packageAct.Plan.Package.ManifestSha256, scriptSha256 = packageAct.Plan.Package.ScriptSha256,
                     parameters = packageAct.Plan.Package.Parameters, planHash = packageAct.PlanHash });
+            case WriteRecoveryRequest.RestorePreviewTool when _loadedRestore:
+                return FakeLoadedRestorePreview(run, WriteRecoveryRequest.Parse(run.Payload));
+            case WriteRestoreRequest.Tool when _loadedRestore:
+                return FakeLoadedRestoreAct(run, WriteRestoreRequest.Parse(run.Payload), cancel);
             case WriteRecoveryRequest.RestorePreviewTool:
                 var previous = WriteRecoveryRequest.Parse(run.Payload);
                 var review = FakeRestoreInputs(previous).ToJson();
@@ -1949,6 +1958,62 @@ internal static class Program
         if (_hangWrite == "acting")
             Thread.Sleep(120_000);
         return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The paired edit stopped."), JobTiming.Zero);
+    }
+
+    // "--fake-loaded-restore": the two parts of the approved batch, loaded by one assembly. A retry of an interrupted restore
+    // gets back the binding of the earlier parts it was asked with.
+    private static ResultMessage FakeLoadedRestorePreview(RunMessage run, WriteRecoveryRequest target)
+    {
+        var batch = target.NativeBatch!;
+        var files = batch.Files.Select((scope, index) => new WriteNativeRestoreFile(scope,
+            new(new(scope.OutputIdentity.Volume, 20 + (ulong)index, 0), 500, new string('d', 64)),
+            new(new(scope.OutputIdentity.Volume, 30 + (ulong)index, 0), 400, new string('e', 64)))).ToArray();
+        var member = new WriteLoadedAssemblyMember(.022, new string('b', 64), 10, .020, new string('c', 64));
+        var parent = new WriteLoadedAssembly(Path.Combine(target.OutputFolder, "parent.SLDASM"),
+            new(new(target.OutputIdentity.Volume, 40, 0), 900, new string('a', 64)), new string('f', 64), 55, false,
+            new string('9', 64), member, member, Guid.NewGuid());
+        var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
+            target.FileName, files[0].Current, files[0].Archived, NativePart: true,
+            NativeBatch: new(batch.PlanHash, files), LoadedAssembly: parent, LoadedPrior: target.LoadedPrior);
+        var archives = files.Select(file => Path.Combine(_agentBackups!, target.ChangeId, file.Scope.FileName)).ToArray();
+        return Value(run, new
+        {
+            summary = "Inspected the loaded assembly and its retained backups.",
+            stepRestoreInputs = new StepRestoreInputs(plan, archives[0], CurrentChanged: false).ToJson(),
+            nativeRestoreItems = files.Select((file, index) => new
+            {
+                destination = file.Scope.Destination,
+                hasLaterWrite = false,
+                archive = archives[index],
+            }).ToArray(),
+        });
+    }
+
+    // The in-place intent is on disk before anything changes; with "--fake-hang-write acting" SolidWorks then stalls.
+    private static ResultMessage FakeLoadedRestoreAct(RunMessage run, WriteRestoreRequest restore, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, restore.ChangeId, restore.OwnerSessionId, restore.Plan.Instance,
+            Guid.ParseExact(restore.Nonce, "N"), restore.PlanHash);
+        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup,
+            WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+        if (!SendBoundary(transition, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+        var folder = Directory.CreateDirectory(Path.Combine(_agentBackups!, restore.ChangeId)).FullName;
+        File.WriteAllText(Path.Combine(folder, "in-place-intent.json"), "{}");
+        if (_hangWrite == "acting")
+            Thread.Sleep(120_000);
+        if (!SendBoundary(transition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+            Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+        return Value(run, new
+        {
+            summary = "Restored both loaded parts.",
+            stage = "verified",
+            changeId = restore.ChangeId,
+            planHash = restore.PlanHash,
+            parent = restore.Plan.LoadedAssembly!.Path,
+            items = restore.Plan.NativeBatch!.Files.Select(file => new { destination = file.Scope.Destination, stage = "verified" }).ToArray(),
+        });
     }
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
