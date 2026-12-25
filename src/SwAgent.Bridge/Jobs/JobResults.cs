@@ -235,6 +235,9 @@ internal static class JobResults
             return ToolResult.Failure(ErrorCode.VerifyIncomplete,
                 $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
         }
+        if (end.Quitting)
+            return ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status and the model before retrying.");
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
             return ToolResult.Failure(ErrorCode.Timeout,

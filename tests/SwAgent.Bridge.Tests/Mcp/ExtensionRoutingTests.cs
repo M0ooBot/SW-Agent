@@ -404,14 +404,18 @@ public sealed class ExtensionRoutingTests
         using var drained = await router.WaitForIdleAsync("echo", Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
     }
 
-    [Fact]
-    public async Task Bridge_stop_drains_the_ledger_after_ending_delegated_work()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bridge_stop_drains_the_ledger_after_ending_delegated_work(bool ignoresCancel)
     {
         using var temp = new TempFolder();
         Install(temp.Path, "service");
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             ExistingDataRoot = new(temp.Path), InstallPackage = false,
+            WorkerArgs = ignoresCancel ? ["--fake-ignore-cancel"] : [], KillEnabled = ignoresCancel,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
         });
         var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service_read", Empty, Ct);
         Assert.True(routed.Ok, routed.ToJsonString());

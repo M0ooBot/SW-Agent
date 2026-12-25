@@ -1346,6 +1346,27 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_stop_the_loop_has_not_taken_reports_the_job_in_flight_lost()
+    {
+        // The loop sits in a tray Stop now, waiting far past the pickup limit for a job that ignores cancel.
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(60),
+            StopPickupWait = TimeSpan.FromSeconds(1),
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        _ = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.True(_log.Has("worker.stopTimedOut"));
+        Assert.Equal(ErrorCode.BridgeUnavailable, (await Done(job)).Result!.Error);
+    }
+
+    [Fact]
     public async Task Every_caller_of_stop_gets_the_same_stop_and_a_Stop_now_after_it_is_answered_at_once()
     {
         var supervisor = Start("--fake-attached", "4242");

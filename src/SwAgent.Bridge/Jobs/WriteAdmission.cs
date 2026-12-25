@@ -386,6 +386,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     Durable: new(record.Id, record.Tool), Origin: new(record.Owner.Client, null)));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
+            if (job.EndedWorker is { Quitting: true })
+                return; // the record keeps its stage, for the next start to recover
             var result = recovery.ToJson();
             var state = ReceiptText(result, "stage");
             if (UsesAgentFileRestore(record) && recovery.Ok &&
@@ -500,6 +502,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 Origin: new(record.Owner.Client, null)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
+        if (job.EndedWorker is { Quitting: true })
+            return; // the record keeps its stage, for the next start to recover
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
         {
             changes.RecordRecoveryAttempt(record.Id, recovered);

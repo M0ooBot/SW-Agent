@@ -32,6 +32,8 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
+/// <item><c>--fake-hang-write acting|verifying|exit-on-cancel</c>: a negotiated write act stays at that stage for two minutes, or
+/// waits at acting for the cancel and then exits the process.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
 /// <item><c>--fake-shutdown-job-wait &lt;ms&gt;</c>: as the real worker (<c>WorkerHost.ShutdownJobWait</c>), a shutdown or a
 /// closed pipe cancels the running job and waits for it at most this long, then the worker exits 0 by itself, with the
@@ -84,6 +86,7 @@ internal static class Program
     private static TaskCompletionSource? _releaseInput;
     private static int _heartbeats = int.MaxValue;
     private static bool _ignoreCancel;
+    private static string? _hangWrite;
     private static int? _attached;
     private static List<int> _seen = [];
     private static HashSet<int> _unusable = [];
@@ -258,6 +261,7 @@ internal static class Program
                 case "--fake-step-recover": _stepRecovery = args[++i]; break;
                 case "--fake-job-clock": _supportsJobClock = true; break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
+                case "--fake-hang-write": _hangWrite = args[++i]; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = _ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-no-connect": noConnect = true; break;
@@ -1109,10 +1113,19 @@ internal static class Program
                         RuleId = SafetyRules.ScopeAssemblyEditLoadedPart,
                         NoRelaxedPath = SafetyWaivers.Allows(agentAct.Plan.Request.Waivable, SafetyRules.ScopeAssemblyEditLoadedPart) ? true : null,
                     }, JobTiming.Zero);
+                if (_hangWrite == "exit-on-cancel")
+                {
+                    cancel.WaitHandle.WaitOne();
+                    Environment.Exit(3);
+                }
+                if (_hangWrite == "acting")
+                    Thread.Sleep(120_000);
                 Sleep(_agentWriteMode == "ack-loss" ? 1600 : 600, cancel);
                 if (!SendBoundary(agentTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                     Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+                if (_hangWrite == "verifying")
+                    Thread.Sleep(120_000);
                 if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest" || _agentWriteMode.StartsWith("closed-waive:", StringComparison.Ordinal))
                     return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
                 if (agentAct.Plan.Route == AgentWritePlan.CreatePart)

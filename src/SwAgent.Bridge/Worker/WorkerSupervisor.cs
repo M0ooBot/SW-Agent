@@ -828,6 +828,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             }
             if (taken)
                 await loop.ConfigureAwait(false);
+            else
+            {
+                // The loop will not judge the job in flight in time: report it lost, or the quit would wait for it for ever.
+                WorkerProcess? worker;
+                lock (_gate)
+                    worker = _worker;
+                if (worker is not null && LostAtQuit(worker) is { } end)
+                    WorkerEnded?.Invoke(end);
+            }
         }
         await _stop.CancelAsync().ConfigureAwait(false);
     }
@@ -1404,13 +1413,44 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     var outcome = await HandleCommandAsync(worker, next).ConfigureAwait(false);
                     if (outcome is not null)
-                        return outcome;
+                        return outcome.Kind == OutcomeKind.Stopped ? await AtQuitAsync(worker, reader, outcome).ConfigureAwait(false) : outcome;
                 }
             }
 
             if (_stop.IsCancellationRequested)
-                return new Outcome(OutcomeKind.Stopped);
+                return await AtQuitAsync(worker, reader, new Outcome(OutcomeKind.Stopped)).ConfigureAwait(false);
         }
+    }
+
+    // A quit can end this loop with the job still unanswered: the worker killed, exited, or left running. Nothing reads its result
+    // after this, so the job is reported lost here; the quit waits for it (a change records what its stage allows, as after a crash).
+    private async Task<Outcome> AtQuitAsync(WorkerProcess worker, Task reader, Outcome outcome)
+    {
+        if (worker.Exited.IsCompleted)
+            await Task.WhenAny(reader, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false); // its result may still be in the pipe
+        return outcome with { End = LostAtQuit(worker) };
+    }
+
+    private WorkerEnd? LostAtQuit(WorkerProcess worker)
+    {
+        int? exitCode = worker.Exited.IsCompletedSuccessfully ? worker.Exited.Result : null;
+        JobId job;
+        bool inputHeld;
+        InstanceRef? ranOn;
+        lock (_gate)
+        {
+            if (_jobInFlight is not { } inFlight)
+                return null;
+            job = inFlight;
+            inputHeld = _killingActJob is not null && _inputHeldAtActKill;
+            ranOn = FaultedInstance(_jobRanOn, job, _connection, _lastAttached);
+        }
+        var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
+        var (kind, why) = _killedAtStop ? (WorkerEndKind.Stopped, "its worker was stopped by force")
+            : exitCode is not null ? (WorkerEndKind.Exited, "its worker exited")
+            : (WorkerEndKind.Stopped, "its worker had not finished");
+        _log.Event("worker.jobLostAtQuit", $"pid={worker.Pid} job={job}: {why}");
+        return new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName) { Quitting = true };
     }
 
     private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command)
@@ -1945,7 +1985,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             ranOn = _jobInFlight is { } job ? FaultedInstance(_jobRanOn, job, _connection, _lastAttached) : null;
         }
         var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
-        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName);
+        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName)
+        {
+            Quitting = _stopRequested && kind == WorkerEndKind.Exited,
+        };
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
         _log.Event("worker.ended", text);
