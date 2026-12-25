@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Jobs;
 using SwAgent.Core;
@@ -18,7 +17,7 @@ public sealed class BridgeUnderTestTests
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             WorkerArgs = ["--fake-ignore-cancel"],
-            Time = new FakeTimeProvider(DateTimeOffset.UtcNow),
+            Time = new PooledFakeClock(DateTimeOffset.UtcNow),
             KillEnabled = true,
         });
         var supervisor = bridge.Host.Supervisor;
@@ -39,7 +38,7 @@ public sealed class BridgeUnderTestTests
         using var folder = new TempFolder();
         var setup = QuitWithWriteRunningTests.Setup(new DataRoot(folder.Path), killEnabled: true,
             ["--fake-ignore-cancel", "--fake-hang-write", "acting"]);
-        var bridge = await BridgeUnderTest.StartAsync(fakeClock ? setup with { Time = new FakeTimeProvider(DateTimeOffset.UtcNow) } : setup);
+        var bridge = await BridgeUnderTest.StartAsync(fakeClock ? setup with { Time = new PooledFakeClock(DateTimeOffset.UtcNow) } : setup);
         var supervisor = bridge.Host.Supervisor;
         await FakeWorkers.Until(() => supervisor.Snapshot() is { State: SwAgent.Bridge.Worker.BridgeState.Ready, Attached: not null },
             TimeSpan.FromSeconds(15), "the fake instance");

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
@@ -1429,7 +1428,7 @@ public sealed class WriteAdmissionTests
     {
         using var attached = System.Diagnostics.Process.GetCurrentProcess();
         var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
-        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var time = new PooledFakeClock(DateTimeOffset.UtcNow);
         var afterSnapshot = stop is "stop-timeout" or "stage-deadline";
         var args = new List<string> { "--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0" };

@@ -1346,6 +1346,37 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_stop_wait_ending_within_a_millisecond_does_not_spin()
+    {
+        // The plain fake clock, stepped exactly: its timers run on the stepping thread, so a wait that is over as soon as
+        // it begins keeps that thread in the supervisor's loop and the clock never reaches the end of the wait.
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromMilliseconds(1000.5),
+        }, time);
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        var stopping = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the loop arms its first wait
+
+        var stepping = Task.Run(async () =>
+        {
+            for (var step = 0; step < 40; step++)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(50));
+                await Task.Delay(20);
+            }
+        });
+        await stepping.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).IsDone);
+    }
+
+    [Fact]
     public async Task A_stop_the_loop_has_not_taken_reports_the_job_in_flight_lost()
     {
         // The loop sits in a tray Stop now, waiting far past the pickup limit for a job that ignores cancel.

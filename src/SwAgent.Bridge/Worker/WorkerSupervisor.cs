@@ -234,6 +234,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private long _clockRevision;
 
     private static readonly TimeSpan ClockRenewal = TimeSpan.FromSeconds(2);
+
+    // Task.Delay drops fractions of a millisecond: a shorter wait is over before it begins, and a loop that waits for a moment
+    // still ahead would turn without ever yielding.
+    private static readonly TimeSpan ShortestWait = TimeSpan.FromMilliseconds(1);
     private IReadOnlyList<string>? _writeCapabilities;
     private bool _ready;
     private DateTimeOffset? _readyAt;
@@ -1351,7 +1355,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 readyWait = _readyAt is not null ? Task.Delay(Timeout.Infinite, pass.Token) : _readyReceived.Task;
                 var now = _time.GetUtcNow();
                 var remaining = _ready ? null : _startClock!.Remaining(now, _options.ReadyTimeout);
-                readyTimeout = remaining is { } r ? Task.Delay(r, _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
+                readyTimeout = remaining is { } r
+                    ? Task.Delay(Max(r, ShortestWait), _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
                 // A start that reports nothing (not recovering) and is not ready 20 s in: SolidWorks is
                 // not answering its attach (SPEC/01 §5.4). A start the bridge made recovering is never
                 // one: its worker says waiting before it binds, however late its process gets there.
@@ -1895,7 +1900,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     return false;
                 changed = _holdChanged.Task;
             }
-            var step = until - now;
+            var step = Max(until - now, ShortestWait);
             if (step > TimeSpan.FromMilliseconds(250))
                 step = TimeSpan.FromMilliseconds(250);
             await Task.WhenAny(worker.Exited, changed, Task.Delay(step, _time)).ConfigureAwait(false);

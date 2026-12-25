@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Microsoft.Extensions.Time.Testing;
 
 namespace SwAgent.Bridge.Tests.Support;
 
@@ -12,7 +11,7 @@ internal sealed class RunningClock : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _running;
 
-    public RunningClock(FakeTimeProvider clock) => _running = Task.Run(async () =>
+    public RunningClock(PooledFakeClock clock) => _running = Task.Run(async () =>
     {
         var real = Stopwatch.StartNew();
         var advanced = TimeSpan.Zero;
