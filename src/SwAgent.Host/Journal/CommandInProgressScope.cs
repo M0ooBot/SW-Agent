@@ -18,22 +18,29 @@ namespace SwAgent.Host.Journal;
 /// without it, and a restore that does not take never fails the work under it.
 /// </summary>
 /// <remarks>
-/// The flag is journaled like <see cref="Jobs.JournaledPartBatch"/>'s, so a worker killed during the reads leaves an entry the next
-/// worker's replay sets back. An entry a scope of this worker left behind (its restore did not take) is restored by the next scope
-/// or part batch on this STA (<see cref="RecoverAbandoned"/>), so it never holds the flag or blocks a batch for the rest of the
-/// worker's life; when that restore read the flag back true and it still reads true, the entry is dropped without touching the flag,
-/// which another holder may have set. A flag already true (a Kit batch, an add-in) and any other unrestored entry are left alone.
-/// Each leftover entry, recovery and drop is logged.
+/// <para>SolidWorks <b>counts</b> the flag (SPEC/12 "The flag is counted", confirmed on 2026 and 2024): every <c>true</c> set needs its own <c>false</c>, and it
+/// reads true until the last one, also after the process that set it has ended. So the rule for everything SW-Agent does with it:
+/// set <c>true</c> only while it reads false; give back exactly one <c>false</c> for that; never set <c>false</c> for anything
+/// else. A <c>true</c> set over a <c>true</c> is one SW-Agent would never give back, and a second <c>false</c> takes away another
+/// holder's.</para>
+/// <para>The journal entry is the debt: written before the <c>true</c>, removed once the <c>false</c> is given or the flag reads
+/// false. A call that fails leaves it, and it is paid later: at the next scope or part batch, at the start and end of a job, while
+/// the worker is idle (for <see cref="IdleRetryFor"/>), or by the next worker's replay, which knows the SolidWorks process and
+/// start time it belongs to. A <c>false</c> that returns is paid, whatever the flag reads afterwards: if it still reads true,
+/// someone else holds it.</para>
 /// </remarks>
 internal sealed class CommandInProgressScope : IDisposable
 {
-    // Per journal (one per attached instance): the live scope and the entries this worker's scopes wrote and could not yet restore.
+    // Per journal (one per attached instance): the live scope, and the entries whose `false` is still to be given.
     // Scopes run on the worker STA, one at a time.
     private static readonly ConditionalWeakTable<WorkerJournal, Tracking> Journals = [];
 
     internal const string PhaseName = "commandFlag";
 
     private static readonly TimeSpan RetryWithin = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long an idle worker goes on retrying a give-back that fails. Jobs and the replay go on trying after it.</summary>
+    internal static readonly TimeSpan IdleRetryFor = TimeSpan.FromMinutes(2);
 
     private readonly ISolidWorksSettings _settings;
     private readonly WorkerJournal _journal;
@@ -47,10 +54,10 @@ internal sealed class CommandInProgressScope : IDisposable
         _entry = entry;
     }
 
-    /// <summary>Sets the flag for the reads that follow, or returns null when the reads go on without it.</summary>
+    /// <summary>Sets the flag for the work that follows, or returns null when the work goes on without it.</summary>
     /// <param name="settings">SolidWorks' application settings.</param>
-    /// <param name="journal">The worker journal; null reads with the flag as it is.</param>
-    /// <returns>The scope to dispose after the reads, or null.</returns>
+    /// <param name="journal">The worker journal; null goes on with the flag as it is.</param>
+    /// <returns>The scope to dispose after the work, or null.</returns>
     internal static CommandInProgressScope? Enter(ISolidWorksSettings settings, WorkerJournal? journal)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -74,7 +81,7 @@ internal sealed class CommandInProgressScope : IDisposable
         var started = Stopwatch.GetTimestamp();
         try
         {
-            settings.CommandInProgress = true;
+            SetOn(settings, journal, entry);
             if (settings.CommandInProgress)
             {
                 Journals.GetOrCreateValue(journal).Live = scope;
@@ -82,12 +89,29 @@ internal sealed class CommandInProgressScope : IDisposable
             }
         }
         catch (Exception error) when (IsFlagFailure(error)) { }
-        // A rejected call has already been retried by the message filter for seconds: leave the restore to the next retry.
+        // A rejected call has already been retried by the message filter for seconds: leave the rest to the next retry.
         if (Stopwatch.GetElapsedTime(started) < RetryWithin)
             scope.Restore();
         else
-            scope.Abandon(heldElsewhere: false);
+            Owe(journal, entry);
         return null;
+    }
+
+    /// <summary>
+    /// Sets `true` for an entry. A call SolidWorks refused (RPC_E_CALL_REJECTED, SERVERCALL_RETRYLATER) never ran, so the entry
+    /// then owes nothing: a `false` for it would take another holder's.
+    /// </summary>
+    internal static void SetOn(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        try
+        {
+            settings.CommandInProgress = true;
+        }
+        catch (COMException error) when (ComErrors.IsRejected(error.HResult))
+        {
+            _ = Journals.GetOrCreateValue(journal).Paid.Add(entry.Id);
+            throw;
+        }
     }
 
     /// <summary>
@@ -97,74 +121,141 @@ internal sealed class CommandInProgressScope : IDisposable
     internal static bool Holds(WorkerJournal journal, string entryId) =>
         Journals.TryGetValue(journal, out var tracking) && tracking.Live?._entry.Id == entryId;
 
-    /// <summary>Whether a scope is open now.</summary>
-    internal static bool IsHolding(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Live is not null;
+    /// <summary>
+    /// A part batch inside an open scope: the batch leaves the flag alone, and a second one before this is disposed is refused.
+    /// Null when no scope is open.
+    /// </summary>
+    /// <exception cref="IOException">A batch is already open in the scope.</exception>
+    internal static IDisposable? BorrowForBatch(WorkerJournal journal)
+    {
+        if (!Journals.TryGetValue(journal, out var tracking) || tracking.Live is null)
+            return null;
+        if (tracking.BatchOpen)
+            throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
+        tracking.BatchOpen = true;
+        return new Borrowed(tracking);
+    }
 
-    /// <summary>Whether a restore did not take and is still to be retried.</summary>
-    internal static bool HasAbandoned(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Abandoned.Count > 0;
+    /// <summary>Whether a `false` is still to be given.</summary>
+    internal static bool HasAbandoned(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Count > 0;
+
+    /// <summary>Whether a `false` is still to be given, not only a settled entry still to leave the journal.</summary>
+    internal static bool OwesFalse(WorkerJournal journal) =>
+        Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Keys.Any(id => !tracking.Paid.Contains(id));
+
+    /// <summary>Records that the entry's `false` is still to be given, by any of the retries.</summary>
+    internal static void Owe(WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        if (!Journals.GetOrCreateValue(journal).Owed.TryAdd(entry.Id, Stopwatch.GetTimestamp()))
+            return;
+        journal.Log?.Event("journal.commandInProgressLeft",
+            $"CommandInProgress is not yet given back: the call or the journal failed. Entry {entry.Id} is retried later.");
+    }
 
     /// <summary>
-    /// Retries a restore that did not take, at the start of a job and while the worker is idle, so the flag does not stay on in the
-    /// user's session until the next covered write. Nothing is asked of SolidWorks when there is none. On the STA.
+    /// Retries a give-back that failed, at the start and end of a job and while the worker is idle. Nothing is asked of
+    /// SolidWorks when there is none. On the STA.
     /// </summary>
     internal static void RetryAbandoned(Func<AttachedInstance, InstanceState> states, AttachedInstance instance,
-        Func<AttachedInstance, ISolidWorksSettings> settings)
+        Func<AttachedInstance, ISolidWorksSettings> settings, TimeSpan? idleLimit = null)
     {
         if (instance.App is not ISldWorks)
             return;
         var journal = states(instance).Journal;
-        if (!HasAbandoned(journal))
+        if (!HasAbandoned(journal) ||
+            idleLimit is { } limit && Journals.GetOrCreateValue(journal).Owed.Values.All(since => Stopwatch.GetElapsedTime(since) >= limit))
             return;
         using var phase = JobMeasurements.Phase(PhaseName);
         _ = RecoverAbandoned(settings(instance), journal);
     }
 
     /// <summary>
-    /// Restores the flag for an entry an earlier scope of this worker could not restore. Kit batches call it too, so such an entry
-    /// never refuses a batch.
+    /// Gives the `false` of every entry this worker could not give earlier. Kit batches call it too, so such an entry never
+    /// refuses a batch that could run.
     /// </summary>
-    /// <returns>True when no such entry is left.</returns>
+    /// <returns>True when none is left.</returns>
     internal static bool RecoverAbandoned(ISolidWorksSettings settings, WorkerJournal journal)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(journal);
         var tracking = Journals.GetOrCreateValue(journal);
-        var abandoned = tracking.Abandoned;
-        if (abandoned.Count == 0 || tracking.Live is not null)
+        var owed = tracking.Owed;
+        if (owed.Count == 0 || tracking.Live is not null)
             return true;
-        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => abandoned.ContainsKey(entry.Id)).ToArray())
+        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => owed.ContainsKey(entry.Id)).ToArray())
         {
-            // A restore that failed on a COM or journal error left the flag as this worker set it: it is ours and stale, so it is
-            // set back. One whose setter ran but read back true may now be held by someone else (an add-in or macro that set it
-            // meanwhile): when it still reads true, the entry is dropped without touching the flag, which is that holder's to clear.
-            var heldElsewhere = abandoned[entry.Id];
-            try
-            {
-                if (heldElsewhere && settings.CommandInProgress)
-                {
-                    journal.Restored(entry);
-                    abandoned.Remove(entry.Id);
-                    journal.Log?.Event("journal.commandInProgressReleased",
-                        $"A read scope's CommandInProgress entry {entry.Id} was dropped without touching the flag, which still reads true: " +
-                        "it may belong to another holder.");
-                    continue;
-                }
-            }
-            catch (Exception error) when (IsFlagFailure(error))
-            {
+            if (!TryGiveBack(settings, journal, entry))
                 return false;
-            }
-            if (TryRestore(settings, journal, entry) != RestoreOutcome.Restored)
-                return false;
-            abandoned.Remove(entry.Id);
-            journal.Log?.Event("journal.commandInProgressRecovered", $"A read scope's leftover CommandInProgress entry {entry.Id} was set back to false.");
+            owed.Remove(entry.Id);
+            journal.Log?.Event("journal.commandInProgressRecovered", $"The leftover CommandInProgress entry {entry.Id} was paid.");
         }
-        foreach (var gone in abandoned.Keys.Where(id => journal.Entries.All(entry => entry.Id != id)).ToArray())
-            abandoned.Remove(gone);
+        foreach (var gone in owed.Keys.Where(id => journal.Entries.All(entry => entry.Id != id)).ToArray())
+            owed.Remove(gone);
         return true;
     }
 
-    /// <summary>Sets the flag back, with one retry; an entry whose restore does not take is left for the next scope or the replay.</summary>
+    /// <summary>
+    /// Gives the one `false` an entry owes and removes the entry, or only removes it when nothing is owed: the flag reads false,
+    /// or this worker already gave the `false` and only the journal write failed. Within one worker a `false` that returned is
+    /// therefore not given again. A flag that still reads true afterwards is held by someone else.
+    /// <para>Two windows are accepted, each of which can give a second `false` and so take another holder's count: a `false` that
+    /// SolidWorks ran but that still reported a failure is given again; and a worker that dies, or cannot write its journal,
+    /// between the `false` and the removal leaves an entry the next worker's replay gives once more.</para>
+    /// </summary>
+    /// <returns>True when a `false` was given by this call.</returns>
+    /// <exception cref="Exception">A call or the journal failed; the entry may stay.</exception>
+    internal static bool GiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        var paid = Journals.GetOrCreateValue(journal).Paid;
+        var given = false;
+        if (!paid.Contains(entry.Id) && settings.CommandInProgress)
+        {
+            settings.CommandInProgress = false;
+            _ = paid.Add(entry.Id);
+            given = true;
+        }
+        journal.Restored(entry);
+        _ = paid.Remove(entry.Id);
+        if (given && settings.CommandInProgress)
+            journal.Log?.Event("journal.commandInProgressStillOn",
+                $"CommandInProgress still reads true after SW-Agent gave back its own (entry {entry.Id}): another holder has it.");
+        return given;
+    }
+
+    /// <summary><see cref="GiveBack"/> where the caller reports the failure itself: it is owed to the retries and thrown on.</summary>
+    internal static void GiveBackOrOwe(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        try
+        {
+            _ = GiveBack(settings, journal, entry);
+        }
+        catch (Exception error) when (IsFlagFailure(error) && journal.Entries.Any(left => left.Id == entry.Id))
+        {
+            Owe(journal, entry);
+            throw;
+        }
+        catch (Exception error) when (IsFlagFailure(error))
+        {
+            // The entry is gone: nothing is left to give.
+        }
+    }
+
+    /// <summary><see cref="GiveBack"/> where a failure is retried later.</summary>
+    /// <returns>False when a call or the journal failed and the entry stays.</returns>
+    internal static bool TryGiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        try
+        {
+            _ = GiveBack(settings, journal, entry);
+            return true;
+        }
+        catch (Exception error) when (IsFlagFailure(error))
+        {
+            return journal.Entries.All(left => left.Id != entry.Id);
+        }
+    }
+
+    /// <summary>Gives the flag back; a give-back that fails is left for the retries and the replay.</summary>
     public void Dispose()
     {
         if (_finished)
@@ -180,46 +271,31 @@ internal sealed class CommandInProgressScope : IDisposable
     private void Restore()
     {
         var started = Stopwatch.GetTimestamp();
-        var outcome = TryRestore(_settings, _journal, _entry);
-        if (outcome == RestoreOutcome.Restored)
+        if (TryGiveBack(_settings, _journal, _entry))
             return;
         // Retried at once only when the failure was quick, so a SolidWorks that rejects calls costs one such wait here.
-        if (Stopwatch.GetElapsedTime(started) < RetryWithin && (outcome = TryRestore(_settings, _journal, _entry)) == RestoreOutcome.Restored)
+        if (Stopwatch.GetElapsedTime(started) < RetryWithin && TryGiveBack(_settings, _journal, _entry))
             return;
-        Abandon(outcome == RestoreOutcome.ReadBackTrue);
+        Owe(_journal, _entry);
     }
-
-    private void Abandon(bool heldElsewhere)
-    {
-        Journals.GetOrCreateValue(_journal).Abandoned[_entry.Id] = heldElsewhere;
-        _journal.Log?.Event("journal.commandInProgressLeft",
-            $"A read scope could not set CommandInProgress back to false ({(heldElsewhere ? "it still read true" : "the call or the journal failed")}); " +
-            $"entry {_entry.Id} stays for the next read scope, Kit batch or replay.");
-    }
-
-    private static RestoreOutcome TryRestore(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
-    {
-        try
-        {
-            settings.CommandInProgress = false;
-            if (settings.CommandInProgress)
-                return RestoreOutcome.ReadBackTrue;
-            journal.Restored(entry);
-            return RestoreOutcome.Restored;
-        }
-        catch (Exception error) when (IsFlagFailure(error))
-        {
-            return RestoreOutcome.Failed;
-        }
-    }
-
-    private enum RestoreOutcome { Restored, ReadBackTrue, Failed }
 
     private sealed class Tracking
     {
-        // Entry id → whether its last restore read the flag back true (so another holder may have it now).
-        internal Dictionary<string, bool> Abandoned { get; } = new(StringComparer.Ordinal);
+        // Entry id → when its give-back first failed.
+        internal Dictionary<string, long> Owed { get; } = new(StringComparer.Ordinal);
         internal CommandInProgressScope? Live { get; set; }
+
+        // Entries whose `false` was given, or was never owed, and that only have to leave the journal.
+        internal HashSet<string> Paid { get; } = new(StringComparer.Ordinal);
+
+        // Whether a part batch is open inside a hold. Kept here, not on the scope: a Kit write lifts the hold and takes a new one
+        // while the batch stays open.
+        internal bool BatchOpen { get; set; }
+    }
+
+    private sealed class Borrowed(Tracking tracking) : IDisposable
+    {
+        public void Dispose() => tracking.BatchOpen = false;
     }
 
     private static bool IsFlagFailure(Exception error) =>
