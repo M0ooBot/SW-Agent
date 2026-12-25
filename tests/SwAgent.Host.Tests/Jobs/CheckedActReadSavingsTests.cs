@@ -261,6 +261,60 @@ public sealed partial class CheckedActRecheckTests
         Assert.Equal("dependencies", Assert.Single(measured.Phases()).Name);
     });
 
+    [Fact]
+    public Task An_export_validates_once_between_the_snippet_and_the_publication() => OnSta(() =>
+    {
+        using var act = new ActHarness("export-run", bystanders: 1);
+        var (after, publishing) = (default((int, int)), default((int, int)?));
+        act.Snippet = () => after = (act.Part.ContentReads, act.Bystanders[0].ContentReads);
+        // The first call is the publication's own, before the check that compares.
+        act.Publishing = () => publishing ??= (act.Part.ContentReads, act.Bystanders[0].ContentReads);
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(after, publishing);
+        Assert.True(File.Exists(act.Destination));
+    });
+
+    [Theory]
+    [InlineData("in-snippet", "bystander")]
+    [InlineData("in-snippet", "target")]
+    [InlineData("in-snippet", "copy")]
+    [InlineData("in-preflight", "bystander")]
+    [InlineData("in-preflight", "target")]
+    [InlineData("before-publishing", "target")]
+    public Task An_export_tampered_with_before_the_publication_publishes_nothing(string moment, string what) => OnSta(() =>
+    {
+        using var act = new ActHarness("export-run", bystanders: 1);
+        void Change()
+        {
+            if (what == "copy")
+                File.WriteAllText(Directory.EnumerateFiles(act.BackupDirectory, "checkpoint-*.sldprt", SearchOption.AllDirectories)
+                    .Single(), "changed copy");
+            else
+                Tamper(what == "target" ? act.Part : act.Bystanders[0], "property");
+        }
+        var rechecks = 0;
+        if (moment == "in-snippet")
+            act.Snippet = Change;
+        else if (moment == "in-preflight")
+            act.Rechecking = () =>
+            {
+                // The second repeated preflight is the one before the publication.
+                if (++rechecks == 2)
+                    Change();
+            };
+        else
+            act.Publishing = Change;
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.False(File.Exists(act.Destination));
+        var manifest = File.ReadAllText(Path.Combine(act.BackupDirectory, "manifest.json"));
+        Assert.Contains("\"stage\":\"staged\"", manifest, StringComparison.Ordinal);
+        Assert.Null(act.Result);
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")

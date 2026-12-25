@@ -11,6 +11,7 @@ using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Tests.Support;
+using SwAgent.Win32.Files;
 using Xunit;
 using Environment = System.Environment;
 
@@ -132,11 +133,13 @@ public sealed partial class CheckedActRecheckTests
         private readonly string _root = Directory.CreateTempSubdirectory().FullName;
         private readonly ISldWorks _app;
         private readonly AgentWritePlan _plan;
+        private Part? Activated;
         private readonly DataRoot _data;
 
         internal ActHarness(string name, int bystanders = 0)
         {
             var assembly = name == "empty-assembly";
+            var exporting = name == "export-run";
             var withInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
@@ -168,22 +171,39 @@ public sealed partial class CheckedActRecheckTests
                     var parts = Open.Select(part => (object)part.Model);
                     return Target is null ? parts.ToArray() : parts.Prepend(Target).ToArray();
                 }),
-                ("get_ActiveDoc", _ => Target),
+                ("get_ActiveDoc", _ => Activated?.Model ?? Target),
+                ("ActivateDoc3", args =>
+                {
+                    Activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
+                    return Activated.Model;
+                }),
                 ("GetCurrentWorkingDirectory", _ => _root),
                 ("SetCurrentWorkingDirectory", _ => true),
                 ("OpenDoc6", args =>
                 {
-                    Open.Add(Input = new Part { Path = (string)args[0]!, Title = "input.sldprt", ReadOnly = true });
+                    var path = (string)args[0]!;
+                    var opened = new Part { Path = path, Title = Path.GetFileName(path), ReadOnly = true,
+                        Saving = staged => File.WriteAllText(staged, "ISO-10303-21;") };
+                    if (exporting)
+                        PrivateCopy = opened;
+                    else
+                        Input = opened;
+                    Open.Add(opened);
                     Opening?.Invoke();
-                    return Input.Model;
+                    return opened.Model;
                 }),
                 ("NewDocument", _ =>
                 {
                     Events.Add("newDocument");
                     return Creating?.Invoke() ?? throw new Reached();
                 }),
-                ("CloseDoc", _ =>
+                ("CloseDoc", args =>
                 {
+                    if (PrivateCopy is { } copy && copy.Title == (string)args[0]!)
+                    {
+                        Open.Remove(copy);
+                        Activated = null;
+                    }
                     Closing?.Invoke();
                     return null;
                 }),
@@ -199,7 +219,7 @@ public sealed partial class CheckedActRecheckTests
                 "live-edit" or "live-edit-untitled" or "live-edit-referenced" or "live-edit-disk-backup" => AgentWritePlan.LiveEdit,
                 "live-save" or "live-save-disk-backup" => AgentWritePlan.LiveSave,
                 "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
-                "export-live" or "export-closed" or "export-batch" or "export-loaded" => AgentWritePlan.Export,
+                "export-live" or "export-closed" or "export-batch" or "export-loaded" or "export-run" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
                 "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
                 "create-assembly" or "create-assembly-input" => AgentWritePlan.CreateAssembly,
@@ -219,6 +239,13 @@ public sealed partial class CheckedActRecheckTests
                 ? (JsonObject)JsonSerializer.SerializeToNode(inventory[0], AgentWritePreflight.Wire)!
                 : null;
             var evidence = new JsonObject();
+            if (exporting)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                Destination = Path.Combine(folder, "part.step");
+                evidence["files"] = new ClosedStepInputs(Source, LivePartWritePreflight.ReadFile(Source), folder,
+                    StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)), "part.step", OutputTree: []).ToJson();
+            }
             if (name == "export-batch")
                 evidence[AgentWritePreflight.BatchEvidence] = new JsonObject();
             if (name == "export-loaded")
@@ -260,11 +287,21 @@ public sealed partial class CheckedActRecheckTests
                 "live-edit-disk-backup" or "live-save-disk-backup" => RecoveryLevels.DiskBackup,
                 _ => null,
             };
-            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, null, document,
-                evidence, RecoveryLevel: weaker);
+            // The export stand-in is no independent closed part and has no equation manager, so both checks are waived.
+            SafetyWaiver[]? waivers = exporting
+                ? [new(SafetyRules.ScopeStepExternalReferences, [Source], "test"), new(SafetyRules.ScopeStepEquations, [Source], "test")]
+                : null;
+            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, Destination, document,
+                evidence, waivers, RecoveryLevel: weaker);
         }
 
         internal Part Part { get; }
+        /// <summary>The STEP file of the "export-run" route.</summary>
+        internal string? Destination { get; private set; }
+        /// <summary>The copy the "export-run" route opened to export from.</summary>
+        internal Part? PrivateCopy { get; private set; }
+        /// <summary>What happens as each output is found to be held by no document.</summary>
+        internal Action? Publishing { get; set; }
         /// <summary>The target of the "empty-assembly" route, which has no components.</summary>
         internal Assembly? Assembly { get; }
         /// <summary>The route's target while it is open: it is first in the list and active.</summary>
@@ -316,13 +353,17 @@ public sealed partial class CheckedActRecheckTests
                     if (stopAtActing)
                         throw new Reached();
                 },
-                (_, _, _) =>
+                (runtime, _, _) =>
                 {
+                    if (Destination is { } step)
+                        ((AgentWriteAct.Runtime)runtime).Export(SwPath.From(Source, CallerContext.Windows),
+                            SwPath.From(step, CallerContext.Windows));
                     Snippet?.Invoke();
                     return null;
                 }, Findings.Add, TestContext.Current.CancellationToken)
             {
                 BusyWith = () => null,
+                OutputClosedWith = _ => Publishing?.Invoke(),
                 RecheckWith = () =>
                 {
                     Events.Add($"recheck [{Backups()}]");

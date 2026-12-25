@@ -33,6 +33,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // Test seams for the order of the act's checks: the whole-preflight recheck and the busy precheck need a running SolidWorks.
     internal Action? RecheckWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
+    // The same for the ownership walk before a publication, which asks every running SolidWorks.
+    internal Action<string>? OutputClosedWith { get; init; }
+
+    private void RequireOutputClosed(string path, IReadOnlyCollection<string>? allowedGaps)
+    {
+        if (OutputClosedWith is { } replaced)
+            replaced(path);
+        else
+            WritePreflight.RequireSplitOutputClosed(path, instance, cancel, observeUntitledParts: true, allowedGaps: allowedGaps);
+    }
 
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target

@@ -249,6 +249,7 @@ public sealed partial class CheckedActRecheckTests
                     return first == second || SameEntities.Contains((first, second))
                         ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
                 }),
+                ("HasDesignTable", _ => false),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
@@ -264,7 +265,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
                 ("get_Visible", _ => true), ("IsOpenedReadOnly", _ => ReadOnly), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("GetBodies2", _ => null),
+                ("get_Extension", _ => extension), ("GetBodies2", _ => null), ("ClearSelection2", _ => null),
                 ("FirstFeature", _ =>
                 {
                     ContentReads++;

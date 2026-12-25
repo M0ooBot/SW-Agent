@@ -144,7 +144,11 @@ internal sealed partial class AgentWriteAct
             foreach (var target in targets.Where(target => !target.Attempted))
                 target.Error = "The snippet did not export this target.";
 
-            verifySession();
+            // SPEC/12: with something to publish, the session is compared inside each publication, not here as well: the captures
+            // read the same, and nothing in between leaves anything on the user's files or session.
+            var sessionCompared = false;
+            if (!targets.Any(target => target.Error is null && target.Stage is not null))
+                Compare();
             foreach (var target in targets)
                 RequireUnchangedSource(target);
             ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
@@ -158,12 +162,10 @@ internal sealed partial class AgentWriteAct
                     target.Manifest = target.Transaction.Publish(target.Manifest, () =>
                     {
                         RequireHolding();
-                        WritePreflight.RequireSplitOutputClosed(target.Destination, instance, cancel, observeUntitledParts: true,
-                            allowedGaps: uninspected);
+                        RequireOutputClosed(target.Destination, uninspected);
                         if (target.Loaded is null)
-                            WritePreflight.RequireSplitOutputClosed(target.Files.Source, instance, cancel, observeUntitledParts: true,
-                                allowedGaps: uninspected);
-                        verifySession();
+                            RequireOutputClosed(target.Files.Source, uninspected);
+                        Compare();
                     }, expectedStage: new(target.Stage!.Identity, target.Stage.Length, target.Stage.Sha256));
                     target.Published = true;
                 }
@@ -173,6 +175,10 @@ internal sealed partial class AgentWriteAct
                     report(new("exportTargetFailed", target.Target, target.Error));
                 }
             }
+            // No publication got as far as the comparison, or each one failed it: compare here, so a changed session ends the batch as
+            // it did before.
+            if (!sessionCompared)
+                Compare();
             if (!targets.Any(target => target.Published))
                 throw new IOException("No target of the batch was exported: " +
                     string.Join(" ", targets.Select(target => $"'{target.Target}': {target.Error}")));
@@ -225,6 +231,12 @@ internal sealed partial class AgentWriteAct
                     ["geometryIntent"] = "agent acceptance required",
                 },
             };
+
+            void Compare()
+            {
+                verifySession();
+                sessionCompared = true;
+            }
         }
         catch
         {

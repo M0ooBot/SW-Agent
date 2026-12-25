@@ -129,7 +129,10 @@ internal sealed partial class AgentWriteAct
             }
             if (runtime.Denied || stage is not { } saved || saved.Length <= 0 || FileFingerprint.Read(staged) != saved)
                 throw new IOException("The snippet did not produce a verified stage through the checked Kit boundary.");
-            CheckProtected();
+            // SPEC/12: an export is not checked here. The check inside the publication below repeats all of this, the checkpoint
+            // validation included, and nothing in between leaves anything on the user's files or session.
+            if (native)
+                CheckProtected();
             if (namespaceWatch is not null)
                 ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
             RequireHolding();
@@ -143,11 +146,9 @@ internal sealed partial class AgentWriteAct
                 // inspect do not stop the publication; a new one does, and a document that visibly holds the destination or the
                 // closed source still does.
                 var uninspected = AgentWritePreflight.WaivedOwnershipGaps(_plan, _plan.Evidence);
-                WritePreflight.RequireSplitOutputClosed(Path.Combine(files.OutputFolder, files.FileName), instance, cancel,
-                    observeUntitledParts: true, allowedGaps: uninspected);
+                RequireOutputClosed(Path.Combine(files.OutputFolder, files.FileName), uninspected);
                 if (!native && live is null)
-                    WritePreflight.RequireSplitOutputClosed(files.Source, instance, cancel, observeUntitledParts: true,
-                        allowedGaps: uninspected);
+                    RequireOutputClosed(files.Source, uninspected);
                 CheckProtected();
             }, () =>
             {
