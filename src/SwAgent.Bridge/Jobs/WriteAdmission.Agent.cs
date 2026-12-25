@@ -771,7 +771,9 @@ internal sealed partial class WriteAdmission
             originalError = body["error"] as JsonObject;
         var reason = originalError is null ? "The requested write could not be verified." :
             ReceiptText(originalError, "message") ?? "The requested write could not be verified.";
-        var next = restored ? "The requested edit did not complete. Inspect the restored baseline and fix the original failure before submitting a new attempt." :
+        var untouched = body["recovery"]?["nothingPublished"] is JsonValue published && published.TryGetValue<bool>(out var nothing) && nothing;
+        var next = untouched ? "Nothing was published. Fix the original failure before submitting a new attempt." :
+            restored ? "The requested edit did not complete. Inspect the restored baseline and fix the original failure before submitting a new attempt." :
             canUndo ? "Inspect the retained output and request a separately confirmed sw_undo_change if you need to restore the backup." :
             dispatched ? "Inspect the retained state and recovery evidence before deciding on a new attempt." :
             "Check the attachment and submit a fresh preflight if the write is still needed.";

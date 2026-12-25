@@ -531,6 +531,30 @@ public sealed class WriteUndoTests
         }
     }
 
+    // The headline the agent reads (error.message) and the user sees (summary): why the change failed comes first, and recovery
+    // is mentioned only where there was something to recover.
+    [Theory]
+    [InlineData("restored-unpublished", false, "Act failed. Nothing was published.")]
+    [InlineData("restored-unpublished", true, "Act failed. Nothing was published.")]
+    [InlineData("restored", false, "Act failed. The requested file change did not complete. Recovery restored and verified its original baseline.")]
+    [InlineData("conflict", false, "Act failed. Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.")]
+    public async Task An_interrupted_change_leads_with_why_it_failed(string receipt, bool unreconciled, string headline)
+    {
+        var interrupted = string.Empty;
+        var finding = unreconciled ? new JobFinding("writeScopeUnreconciled", Source, "An open model changed during export.") : null;
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-step-recover", receipt],
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false, recordFailure: true, finding: finding),
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var report = await Final(client, interrupted);
+
+        Assert.Equal(headline, (string?)report["error"]?["message"]);
+        Assert.Equal("query_failed: " + headline, (string?)report["summary"]);
+    }
+
     [Fact]
     public async Task A_restored_destination_with_lost_publication_evidence_reports_partial_recovery()
     {
