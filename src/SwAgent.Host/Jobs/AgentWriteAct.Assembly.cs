@@ -168,17 +168,13 @@ internal sealed partial class AgentWriteAct
                 {
                     RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
                         error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
-                    // Suppressing a mated component ends here: the edit took effect, so say that rather than name a mate alone.
-                    if (unread is not UnresolvedMateEndpointException ||
-                        NewlySuppressed(baseline.Components, observations.Components) is not { Length: > 0 } suppressed)
-                        throw;
-                    string? disk = null;
-#pragma warning disable CA1031 // The check's outcome is part of the message; the unreadable assembly stays the failure.
-                    try { VerifyDisk(); }
-                    catch (Exception changed) { disk = changed.Message; }
-#pragma warning restore CA1031
-                    throw new AssemblyVerificationException(
-                        SuppressedUnreadableMessage(suppressed, unread.Message, disk, checkpoint.CopyPath, live.State.Dirty), unread);
+                    var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, live.State.Path));
+                    if (SuppressedFailure(unread, baseline.Components, observations.Components, VerifyDisk,
+                            () => LivePartWritePreflight.ReadFile(checkpoint.CopyPath) == checkpointFile,
+                            saved is null ? null : () => LivePartWritePreflight.ReadFile(saved.Path) == saved.State,
+                            checkpoint.CopyPath, live.State.Dirty) is { } said)
+                        throw said;
+                    throw;
                 }
                 var artifact = RetainCreated(difference.Created);
                 var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
@@ -702,28 +698,78 @@ internal sealed partial class AgentWriteAct
         return [.. after.Where(item => item.Suppression == suppressed && loaded.Contains(item.Name)).Select(item => item.Name)];
     }
 
-    /// <summary>What to say when an edit suppressed components and a mate could then not be read.</summary>
-    /// <param name="suppressed">The components the edit suppressed.</param>
+    /// <summary>The failure to report when an edit suppressed components and a mate could then not be read: the edit took effect,
+    /// so say that rather than name a mate alone.</summary>
     /// <param name="unread">Why the assembly could not be read.</param>
-    /// <param name="disk">Why the check of the saved files failed, or null when they are unchanged.</param>
+    /// <param name="before">The components before the edit.</param>
+    /// <param name="after">The components read after it.</param>
+    /// <param name="verifyDisk">Checks the saved files the edit watches and its backup copy.</param>
+    /// <param name="copyUnchanged">Whether the copy taken before the edit is still the verified one.</param>
+    /// <param name="fileUnchanged">Whether the assembly's saved file is as it was, or null when it has none.</param>
     /// <param name="checkpoint">The copy taken before the edit.</param>
     /// <param name="dirtyBefore">Whether the assembly had unsaved changes before the edit.</param>
-    /// <returns>The message.</returns>
-    internal static string SuppressedUnreadableMessage(string[] suppressed, string unread, string? disk, string checkpoint,
-        bool dirtyBefore)
+    /// <returns>The failure, or null when this is some other failure.</returns>
+    internal static AssemblyVerificationException? SuppressedFailure(Exception unread, AssemblyOccurrence[] before,
+        IReadOnlyList<AssemblyOccurrence> after, Action verifyDisk, Func<bool> copyUnchanged, Func<bool>? fileUnchanged,
+        string checkpoint, bool dirtyBefore)
+    {
+        if (unread is not UnresolvedMateEndpointException end || NewlySuppressed(before, after) is not { Length: > 0 } suppressed)
+            return null;
+        string? disk = null;
+        var copyIntact = true;
+        var fileIntact = fileUnchanged is not null;
+#pragma warning disable CA1031 // The checks' outcomes are part of the message; the unreadable assembly stays the failure.
+        try { verifyDisk(); }
+        catch (Exception changed)
+        {
+            disk = changed.Message;
+            copyIntact = Holds(copyUnchanged);
+            fileIntact = fileUnchanged is not null && Holds(fileUnchanged);
+        }
+#pragma warning restore CA1031
+        var unsaved = before.Concat(after).Where(item => item.DocumentDirty == true).Select(item => item.Name)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var message = SuppressedUnreadableMessage(suppressed, end, disk, checkpoint, copyIntact, fileIntact, unsaved, dirtyBefore);
+        return new AssemblyVerificationException(message, end);
+
+        static bool Holds(Func<bool> check)
+        {
+#pragma warning disable CA1031 // A file that cannot be read is not claimed to be unchanged.
+            try { return check(); }
+            catch (Exception) { return false; }
+#pragma warning restore CA1031
+        }
+    }
+
+    private static string SuppressedUnreadableMessage(string[] suppressed, UnresolvedMateEndpointException unread, string? disk,
+        string checkpoint, bool copyIntact, bool fileIntact, string[] unsaved, bool dirtyBefore)
     {
         var names = string.Join(", ", suppressed.Select(name => $"'{name}'"));
         var one = suppressed.Length == 1;
+        var elsewhere = unread.Component is { } owner && !suppressed.Contains(owner, StringComparer.Ordinal);
+        var end = elsewhere
+            ? $"That end belongs to '{unread.Component}', which the edit did not suppress, so the mate may be damaged. "
+            : (unread.Component is null ? "SW-Agent could not tell which component that end belongs to. " : "") +
+              "A mate end on a suppressed component has no geometry to read, so this alone does not mean the mate is damaged. ";
+        var ways = new List<string>();
+        if (!elsewhere)
+            ways.Add($"unsuppress {names} in SolidWorks by hand");
+        if (fileIntact && unsaved.Length == 0)
+            ways.Add("close the assembly without saving to return to its saved file" +
+                (dirtyBefore ? " (this also discards the unsaved changes it had before the edit)" : ""));
         return $"The edit ran and was not undone: {names} {(one ? "is" : "are")} now suppressed in the open assembly and " +
-            $"{(one ? "stays" : "stay")} suppressed, with anything else the edit changed. SW-Agent could not verify the result: {unread} " +
-            "A mate end on a suppressed component has no geometry to read, so this alone does not mean the mate is damaged. " +
+            $"{(one ? "stays" : "stay")} suppressed, with anything else the edit changed. SW-Agent could not verify the result: " +
+            $"{unread.Message} {end}" +
             (disk is null ? "The saved files the edit watches were checked again and are unchanged. "
                 : $"The check of the saved files failed as well: {disk} ") +
-            "While a mate cannot be read, checked edits of this assembly are refused, including one that would unsuppress " +
-            $"{(one ? "the component" : "the components")}. You can unsuppress {names} in SolidWorks by hand, or close the assembly " +
-            "without saving to return to its saved file" +
-            (dirtyBefore ? " (this also discards the unsaved changes it had before the edit)" : "") +
-            $". The checked copy from before the edit is '{checkpoint}'.";
+            "The active document was not restored, and other open documents were not compared (the parts the assembly loads are " +
+            "still checked for changes). While a mate cannot be read, checked edits of this assembly are refused. " +
+            (ways.Count == 0 ? "" : $"You can {string.Join(", or ", ways)}. ") +
+            (unsaved.Length == 0 ? ""
+                : $"Closing the assembly can discard unsaved changes of the parts it loads ({string.Join(", ", unsaved.Select(name => $"'{name}'"))}), " +
+                  "so save those first. ") +
+            (copyIntact ? $"The checked copy from before the edit is '{checkpoint}'."
+                : $"The copy taken before the edit, '{checkpoint}', changed or cannot be read, so do not rely on it.");
     }
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.

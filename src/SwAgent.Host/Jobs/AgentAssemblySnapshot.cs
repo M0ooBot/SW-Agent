@@ -35,10 +35,6 @@ internal sealed record AssemblyDifference(AssemblyObjectSet Created, AssemblyObj
 }
 
 // A strict snapshot can fail after reading usable object witnesses. Save those witnesses for cleanup.
-/// <summary>A mate end SolidWorks returned no geometry for; the ends of a suppressed component's mates are such.</summary>
-/// <param name="mate">The mate's name.</param>
-internal sealed class UnresolvedMateEndpointException(string mate) : IOException($"Mate '{mate}' returned an unresolved endpoint.");
-
 internal sealed class AssemblyObjectObservations
 {
     internal List<AssemblyOccurrence> Components { get; } = [];
@@ -65,6 +61,15 @@ internal sealed class AssemblyObjectObservations
 #pragma warning restore CA1031
         return new(components, mates);
     }
+}
+
+/// <summary>A mate end SolidWorks returned no geometry for; the ends of a suppressed component's mates are such.</summary>
+/// <param name="mate">The mate's name.</param>
+/// <param name="component">The component the end belongs to, when SolidWorks names one.</param>
+internal sealed class UnresolvedMateEndpointException(string mate, string? component)
+    : IOException($"Mate '{mate}' returned an unresolved endpoint.")
+{
+    internal string? Component { get; } = component;
 }
 
 internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccurrence[] Components, AssemblyMate[] Mates,
@@ -183,7 +188,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     if (owner is not null && ReferenceEquals(reads.Keep(owner.GetModelDoc2()), model))
                         owner = null;
                     var reference = reads.Keep(entity.Reference) ??
-                        throw new UnresolvedMateEndpointException(feature.Name);
+                        throw new UnresolvedMateEndpointException(feature.Name, owner?.Name2);
                     var endpointType = entity.ReferenceType2;
                     if (endpointType <= 0) throw new IOException($"Mate '{feature.Name}' has an unknown endpoint type.");
                     string portable = PortableReference(owner, reference, endpointType);
