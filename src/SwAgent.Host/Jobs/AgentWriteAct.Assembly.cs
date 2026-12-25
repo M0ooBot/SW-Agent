@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -388,6 +389,7 @@ internal sealed partial class AgentWriteAct
                 try
                 {
                     RequireHolding();
+                    using var write = JobCommandScope.Write();
                     rebuild = model.EditRebuild3() ? null : "SolidWorks reported the rebuild as failed";
                 }
                 catch (Exception failed) { rebuild = "the rebuild failed: " + failed.Message; }
@@ -469,6 +471,7 @@ internal sealed partial class AgentWriteAct
                     var extension = document.Model.Extension;
                     // Spike 3 (docs/spikes/03-saveas-copy-replace.md, DESIGN §12.8): a component-loaded part reloads in place with the
                     // assembly open; discard drops the in-memory change. Only a writable load is reloaded (RestoreBlocker).
+                    using var write = JobCommandScope.Write();
                     try { code = extension.ReloadOrReplace(false, part.Path, true, true); }
                     finally { ComObjects.Release(extension); }
                 }

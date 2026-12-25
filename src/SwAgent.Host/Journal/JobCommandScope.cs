@@ -1,127 +1,198 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SwAgent.Core;
 
 namespace SwAgent.Host.Journal;
 
 /// <summary>What of a write runs with <c>ISldWorks.CommandInProgress</c> held (SPEC/12).</summary>
 internal enum CommandInProgressMode
 {
-    /// <summary>Only the open-session capture holds it (#60).</summary>
+    /// <summary>Only the open-session capture holds it (#60). The default until a live test passes.</summary>
     Off,
 
-    /// <summary>SW-Agent's own reads around the write. The default.</summary>
+    /// <summary>SW-Agent's own reads around the write: its named read sections.</summary>
     Reads,
 
-    /// <summary>The reads and the snippet. A development setting until a live test proves it.</summary>
+    /// <summary>The reads and the snippet.</summary>
     ReadsAndSnippet,
 }
 
 /// <summary>
 /// The development switch for a live A/B of <see cref="CommandInProgressMode"/> on one build: the file <see cref="FileName"/> in
-/// the data root holding <c>off</c>, <c>reads</c> or <c>reads+snippet</c>. It is read at the start of each job.
+/// a test instance's data root holding <c>off</c>, <c>reads</c> or <c>reads+snippet</c> (any case). A normal install never reads
+/// it, so a snippet cannot change what later jobs do. The worker reads it once, so a write's preflight and act, which run on one
+/// worker generation, cannot differ; restart the worker to change it.
 /// </summary>
 internal static class CommandInProgressSetting
 {
     internal const string FileName = "command-in-progress.txt";
 
-    internal static CommandInProgressMode Read(string dataRoot, Action<string, string> log)
+    private static readonly ConditionalWeakTable<DataRoot, StrongBox<CommandInProgressMode>> Modes = [];
+
+    internal static CommandInProgressMode For(DataRoot data, Action<string, string> log) =>
+        Modes.GetValue(data, root => new(Read(root, log))).Value;
+
+    private static CommandInProgressMode Read(DataRoot data, Action<string, string> log)
     {
-        var path = Path.Combine(dataRoot, FileName);
+        if (data.Instance is null)
+            return CommandInProgressMode.Off;
+        var path = Path.Combine(data.Root, FileName);
         string text;
         try
         {
             if (!File.Exists(path))
-                return CommandInProgressMode.Reads;
+                return CommandInProgressMode.Off;
             text = File.ReadAllText(path).Trim();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            log("job.commandInProgressSetting", $"{path} could not be read, so the default applies: {error.Message}");
+            log("job.commandInProgressSetting", $"{path} could not be read, so it is off: {error.Message}");
+            return CommandInProgressMode.Off;
+        }
+        if (text.Equals("reads", StringComparison.OrdinalIgnoreCase))
             return CommandInProgressMode.Reads;
-        }
-        switch (text)
-        {
-            case "off":
-                return CommandInProgressMode.Off;
-            case "reads":
-                return CommandInProgressMode.Reads;
-            case "reads+snippet":
-                return CommandInProgressMode.ReadsAndSnippet;
-            default:
-                log("job.commandInProgressSetting", $"{path} must hold off, reads or reads+snippet; the default applies.");
-                return CommandInProgressMode.Reads;
-        }
+        if (text.Equals("reads+snippet", StringComparison.OrdinalIgnoreCase))
+            return CommandInProgressMode.ReadsAndSnippet;
+        if (!text.Equals("off", StringComparison.OrdinalIgnoreCase))
+            log("job.commandInProgressSetting", $"{path} must hold off, reads or reads+snippet, so it is off.");
+        return CommandInProgressMode.Off;
     }
 }
 
 /// <summary>
-/// One worker job's use of <see cref="CommandInProgressScope"/>: held over SW-Agent's reads from <see cref="HoldReads"/> to the
-/// end of the job, and over the snippet or not as the mode says. It lives inside the job, on the STA, so no user confirmation
-/// falls within it.
+/// One write job's use of <see cref="CommandInProgressScope"/> on the STA. The job itself holds nothing: the flag is held by the
+/// named read sections (<see cref="Reads"/>, placed in the functions that only read) and, in
+/// <see cref="CommandInProgressMode.ReadsAndSnippet"/>, around the snippet (<see cref="Snippet"/>), so a call SW-Agent adds later
+/// is outside it unless it is put inside a read. A write SW-Agent makes from inside the snippet lifts the snippet's hold
+/// (<see cref="Write"/>). Without a job (read-only queries, tests of one function) all of these do nothing. A job never spans a
+/// user confirmation.
 /// </summary>
-internal sealed class JobCommandScope(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressMode mode) : IDisposable
+internal sealed class JobCommandScope : IDisposable
 {
-    private CommandInProgressScope? _held;
-    private bool _reading;
+    [ThreadStatic]
+    private static JobCommandScope? _current;
 
-    /// <summary>Holds the flag from here over the job's reads, when the mode asks for it.</summary>
-    internal void HoldReads()
+    private readonly ISolidWorksSettings _settings;
+    private readonly WorkerJournal _journal;
+    private readonly CommandInProgressMode _mode;
+    private readonly Action<string>? _observed;
+    private readonly JobCommandScope? _previous;
+    private CommandInProgressScope? _snippet;
+
+    private JobCommandScope(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressMode mode, Action<string>? observed)
     {
-        if (mode == CommandInProgressMode.Off)
-            return;
-        _reading = true;
-        _held ??= CommandInProgressScope.Enter(settings, journal);
+        _settings = settings;
+        _journal = journal;
+        _mode = mode;
+        _observed = observed;
+        _previous = _current;
+    }
+
+    /// <summary>Makes this the job of the current thread until disposed.</summary>
+    /// <param name="settings">SolidWorks' application settings.</param>
+    /// <param name="journal">The worker journal.</param>
+    /// <param name="mode">What is held.</param>
+    /// <param name="observed">Told what the flag really read around each snippet; null reads nothing for it.</param>
+    internal static JobCommandScope Begin(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressMode mode,
+        Action<string>? observed = null)
+    {
+        var job = new JobCommandScope(settings, journal, mode, observed);
+        _current = job;
+        return job;
     }
 
     /// <summary>
-    /// Runs the snippet with the flag held only in <see cref="CommandInProgressMode.ReadsAndSnippet"/>, then holds it for the
-    /// reads again. A flag that was off before the job is off again afterwards, also when the snippet set it and left it on.
+    /// A read section: the flag held until the result is disposed. Null when the mode is off or it is already held. Put it only
+    /// where nothing changes a document, a window or a setting.
     /// </summary>
-    internal void RunSnippet(Action snippet)
+    internal static IDisposable? Reads() =>
+        _current is { _mode: not CommandInProgressMode.Off } job ? CommandInProgressScope.Enter(job._settings, job._journal) : null;
+
+    /// <summary>Lifts the snippet's hold over a write SW-Agent makes from inside the snippet. Null when there is none.</summary>
+    internal static IDisposable? Write() => _current is { _snippet: not null } job ? new Lifted(job) : null;
+
+    /// <summary>
+    /// Runs the snippet, with the flag held in <see cref="CommandInProgressMode.ReadsAndSnippet"/>. When the job holds the flag at
+    /// all, a flag that was off before the snippet is off after it, also when the snippet left it on.
+    /// </summary>
+    internal static T Snippet<T>(Func<T> snippet) => _current is { } job ? job.Run(snippet) : snippet();
+
+    public void Dispose() => _current = _previous;
+
+    private T Run<T>(Func<T> snippet)
     {
-        var heldBefore = _held is not null;
-        Release();
+        if (_mode == CommandInProgressMode.Off && _observed is null)
+            return snippet();
+        // One rejected call ends every further call here that is not needed to give the flag back.
+        var rejected = false;
+        var before = Flag(ref rejected);
+        if (_mode == CommandInProgressMode.ReadsAndSnippet && !rejected)
+            _snippet = CommandInProgressScope.Enter(_settings, _journal);
+        var start = _observed is null ? null : Flag(ref rejected);
         try
         {
-            using var held = mode == CommandInProgressMode.ReadsAndSnippet ? CommandInProgressScope.Enter(settings, journal) : null;
-            snippet();
+            return snippet();
         }
         finally
         {
-            if (heldBefore)
+            var end = _observed is null ? null : Flag(ref rejected);
+            _snippet?.Dispose();
+            _snippet = null;
+            rejected |= CommandInProgressScope.HasAbandoned(_journal);
+            if (_mode != CommandInProgressMode.Off && before == false && !rejected)
                 ClearLeftOn();
-            if (_reading)
-                HoldReads();
+            _observed?.Invoke($"{_mode} start={Show(start)} end={Show(end)}");
+        }
+
+        static string Show(bool? value) => value?.ToString() ?? "unread";
+    }
+
+    private bool? Flag(ref bool rejected)
+    {
+        if (rejected)
+            return null;
+        try
+        {
+            return _settings.CommandInProgress;
+        }
+        catch (Exception error) when (IsFlagFailure(error))
+        {
+            rejected = true;
+            return null;
         }
     }
 
-    /// <summary>
-    /// The flag over a read SW-Agent makes from inside the snippet (a checked save's validation). Null when the mode is off or the
-    /// flag is already held.
-    /// </summary>
-    internal IDisposable? OwnReads() => mode == CommandInProgressMode.Off ? null : CommandInProgressScope.Enter(settings, journal);
-
-    public void Dispose()
-    {
-        _reading = false;
-        Release();
-    }
-
-    private void Release()
-    {
-        _held?.Dispose();
-        _held = null;
-    }
-
+    // The snippet, or an add-in while it ran, left the flag on. It cannot be told apart, so the clear is logged.
     private void ClearLeftOn()
     {
         try
         {
-            if (settings.CommandInProgress)
-                settings.CommandInProgress = false;
+            if (!_settings.CommandInProgress)
+                return;
+            _settings.CommandInProgress = false;
+            _journal.Log?.Event("journal.commandInProgressCleared",
+                "CommandInProgress was off before the snippet and on after it (set by the snippet, or by an add-in meanwhile); it was set off.");
         }
-        catch (Exception error) when (error is COMException or InvalidComObjectException or InvalidCastException)
+        catch (Exception error) when (IsFlagFailure(error))
         {
-            journal.Log?.Event("journal.commandInProgressLeft", $"The flag the snippet left on could not be set back: {error.Message}");
+            _journal.Log?.Event("journal.commandInProgressLeft", $"The flag left on after the snippet could not be set back: {error.Message}");
         }
+    }
+
+    private static bool IsFlagFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or COMException or InvalidComObjectException or InvalidCastException;
+
+    private sealed class Lifted : IDisposable
+    {
+        private readonly JobCommandScope _job;
+
+        internal Lifted(JobCommandScope job)
+        {
+            _job = job;
+            job._snippet!.Dispose();
+            job._snippet = null;
+        }
+
+        public void Dispose() => _job._snippet = CommandInProgressScope.Enter(_job._settings, _job._journal);
     }
 }

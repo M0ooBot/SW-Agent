@@ -7,7 +7,6 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
-using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -82,8 +81,6 @@ internal sealed partial class JobRunner
                             {
                                 cleanupEntered = true;
                                 stages?.BindHold(hold);
-                                using var command = CommandScope(run, process);
-                                command.HoldReads();
                                 return request.Plan.AssemblyEditEvidence is not null
                                     ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
                                         Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
@@ -120,8 +117,6 @@ internal sealed partial class JobRunner
                 if (request.Instance != attached)
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),
                         total.ElapsedMilliseconds);
-                using var command = CommandScope(run, instance);
-                command.HoldReads();
                 var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
                     ? timing.Time("inspectLiveAssemblyEditCleanup", () =>
                         AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel))
@@ -142,15 +137,10 @@ internal sealed partial class JobRunner
             services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
             var checkpoint = LiveStepInputHold.Run(app, instance.Pid, document.State.Title, run,
                 TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                hold =>
-                {
-                    using var command = CommandScope(run, instance);
-                    command.HoldReads();
-                    return AgentDocuments.CaptureCheckpoint(app, document.State, Path.Combine(services.DataRoot.BackupsDir, "checkpoints"),
-                        CreateAgentCheckpointReader(instance), _ => CleanupStageBudget.RequireAvailable(null,
-                            () => hold.IsHolding, () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, cancel),
-                        null, cancel);
-                }, services.ReleaseInput, cancel);
+                hold => AgentDocuments.CaptureCheckpoint(app, document.State, Path.Combine(services.DataRoot.BackupsDir, "checkpoints"),
+                    CreateAgentCheckpointReader(instance), _ => CleanupStageBudget.RequireAvailable(null,
+                        () => hold.IsHolding, () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, cancel),
+                    null, cancel), services.ReleaseInput, cancel);
             return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
         }
         catch (Exception error)
@@ -215,13 +205,6 @@ internal sealed partial class JobRunner
         if (finding.Kind == "cleanupInterrupted" && journal is not null && JsonNode.Parse(finding.Detail) is JsonObject evidence)
             journal.RecordCleanupInterruption(evidence);
         findings.Add(finding);
-    }
-
-    private JobCommandScope CommandScope(RunMessage run, AttachedInstance instance)
-    {
-        var mode = CommandInProgressSetting.Read(services.DataRoot.Root, services.Log.Event);
-        services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
-        return new(new SldWorksSettings((ISldWorks)instance.App), services.StateFor(instance).Journal, mode);
     }
 
     private HiddenDoc<ModelDoc2> CreateAgentCheckpointReader(AttachedInstance attached, Action<JobFinding>? report = null)

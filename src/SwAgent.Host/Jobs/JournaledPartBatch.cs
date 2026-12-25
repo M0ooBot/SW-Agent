@@ -89,12 +89,15 @@ internal sealed class JournaledPartBatch : IDisposable
                     throw new IOException($"The hidden feature-tree window flag changed for '{_document}'.");
             });
         }
-        if (!_settings.CommandInProgress)
+        // The job may be holding the flag itself (SPEC/12): the batch then journals as if it did not, so a nested batch is refused
+        // in every mode. Its replay value is the flag from before the job's hold, off.
+        var held = _settings.CommandInProgress;
+        if (!held || CommandInProgressScope.IsHolding(_journal))
         {
             var command = _journal.BeforeCommandInProgress(false);
             _restore.Add(() =>
             {
-                SetCommand(false);
+                SetCommand(held);
                 _journal.Restored(command);
             });
             SetCommand(true);

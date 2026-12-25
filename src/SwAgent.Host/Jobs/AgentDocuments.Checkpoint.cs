@@ -12,6 +12,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -212,6 +213,7 @@ internal static partial class AgentDocuments
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
         CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null, string? diskPath = null)
     {
+        using var reads = JobCommandScope.Reads();
         using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
@@ -304,6 +306,7 @@ internal static partial class AgentDocuments
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
         LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var content = ReadModelContent.Capture(model, configuration, cancel);
         var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
@@ -383,6 +386,7 @@ internal static partial class AgentDocuments
         LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, Action<LiveStepGeometry.CoincidenceObservation>? observeCoincidence = null)
     {
+        using var reads = JobCommandScope.Reads();
         if (copy is not PartDoc copiedPart)
             return new(["the copy did not reopen as a part"], 0);
         var mismatches = new List<string>();

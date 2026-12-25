@@ -1,0 +1,618 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Journal;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Query;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Journal;
+
+/// <summary>
+/// SPEC/12 "CommandInProgress": what the flag reads at each point of a write, against a stand-in SolidWorks that records it at
+/// every call the test cares about.
+/// </summary>
+public sealed class WriteCommandFlagTests : IDisposable
+{
+    private static readonly string[] Grants = ["SaveNative", "ExportPart", "SaveOwned", "FirstSavePart", "SaveLive"];
+    private static readonly string[] ConfigurationNames = ["Default"];
+    private const CommandInProgressMode Off = CommandInProgressMode.Off;
+    private const CommandInProgressMode Reads = CommandInProgressMode.Reads;
+    private const CommandInProgressMode Both = CommandInProgressMode.ReadsAndSnippet;
+    private readonly string _root = Directory.CreateTempSubdirectory("swagent-command-").FullName;
+    private readonly TestLog _log = new();
+    private readonly FakeSolidWorks _sw = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public interface IPartModel : ModelDoc2, PartDoc;
+
+    public interface IApp : ISldWorks, DSldWorksEvents_Event;
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public async Task A_write_preflight_job_holds_the_flag_over_its_reads_and_not_over_the_busy_check(int number)
+    {
+        var mode = (CommandInProgressMode)number;
+        var data = TestInstance(mode switch { Reads => "READS", Both => "Reads+Snippet", _ => "off" });
+        _sw.Part("Part1");
+        using var sta = new StaRunner("flag STA", new ComMessageFilter());
+        using var frame = new Frame();
+        var finder = new FakeFinder();
+        var instance = new AttachedInstance(System.Environment.ProcessId, DateTimeOffset.UnixEpoch.AddDays(1), "34.0.0", _sw.App);
+        finder.Next(instance);
+        var connection = new SolidWorksConnection(sta, finder, null, _log, (_, _) => null);
+        await sta.RunAsync(connection.TryAttach).WaitAsync(Ct);
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(sta, connection, states.For, new Dictionary<string, IToolHandler>(), _log,
+            TimeProvider.System, data, _ => { })
+        {
+            Queries = new QueryCache(Query.Queries.Compiler),
+            AgentWriteGeneration = "test-worker",
+            AcknowledgeWriteBoundary = (_, _, _, _) => Task.CompletedTask,
+        });
+        var request = new UnrestrictedSnippetRequest(new(instance.Pid, instance.Started), "test-worker", "ctx.SetResult(1);", "Fixture.",
+            [], null, [], 10, "session-1");
+        _sw.Events.Clear();
+
+        var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Tool,
+            JsonSerializer.SerializeToElement(request, JsonSerializerOptions.Web), CallerInfo.Windows,
+            new JobDeadlines(30_000, 600_000), UnrestrictedSnippetRequest.Tool), Ct).WaitAsync(Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        _sw.Expect("busy", false);
+        _sw.Expect("inventory", mode != Off);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(states.For(instance).Journal.Entries);
+    }
+
+    [Fact]
+    public void The_write_jobs_are_the_preflights_acts_cleanup_and_checkpoint()
+    {
+        string[] writes = [UnrestrictedSnippetRequest.Tool, UnrestrictedSnippetActRequest.Tool, AgentWriteRequest.Tool,
+            AgentWriteActRequest.Tool, AgentDocumentTools.CleanupPreflight, AgentDocumentTools.CleanupAct, AgentDocumentTools.Checkpoint];
+        Assert.All(writes, tool => Assert.True(JobRunner.IsWriteTool(tool), tool));
+        Assert.False(JobRunner.IsWriteTool("sw_query"));
+        Assert.False(JobRunner.IsWriteTool(AgentDocumentTools.Describe));
+    }
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public Task An_unrestricted_act_reads_with_the_flag_and_writes_without_it(int number) => OnSta(() =>
+    {
+        var mode = (CommandInProgressMode)number;
+        var file = Path.Combine(_root, "part.SLDPRT");
+        File.WriteAllText(file, "saved");
+        var output = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+        var part = _sw.Part("part", file, dirty: true);
+        var data = new DataRoot(Directory.CreateDirectory(Path.Combine(_root, "data")).FullName);
+        var instance = new AttachedInstance(42, DateTimeOffset.UnixEpoch, "34.0.0", _sw.App);
+        var state = AgentDocuments.Observe(_sw.App, part);
+        var request = new UnrestrictedSnippetRequest(new(42, DateTimeOffset.UnixEpoch), "test-worker", "-", "Fixture.", [file], output, [],
+            10, "session-1");
+        var plan = new UnrestrictedSnippetPlan(request, "34.0.0", [state], [], [state]);
+        var act = new UnrestrictedSnippetActRequest("c_01M94WR4QPB5WRQMK53ZA9QY14", "session-1", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, mode);
+        var kit = new UnrestrictedKitRuntime(null!, _sw.App, plan, journal, () => true, _ => { }, Ct);
+        _sw.Events.Clear();
+
+        var receipt = new UnrestrictedSnippetAct(act, instance, data, new HeldInput(), _ => { }, (_, _) =>
+        {
+            _sw.Record("snippet");
+            part.ForceRebuild3(true);
+            kit.Save(part);
+            kit.Export(SwPath.From(file, CallerContext.Windows),
+                SwPath.From(Path.Combine(output, "part.step"), CallerContext.Windows));
+            _sw.Record("snippetAfterKit");
+            _sw.VisibleDefault = false;
+            _sw.WorkingDirectory = @"C:\Elsewhere";
+            _sw.Record("snippetEnd");
+            return null;
+        }, _ => false, _ => { }, Ct).Run();
+
+        Assert.Null(receipt["scriptError"]);
+        _sw.Expect("inventory", mode != Off);
+        _sw.Expect("SaveAs3 copy", false);
+        _sw.Expect("snippet", mode == Both);
+        _sw.Expect("Save3", false);
+        _sw.Expect("SaveAs3 step", false);
+        _sw.Expect("snippetAfterKit", mode == Both);
+        _sw.Expect("snippetEnd", mode == Both);
+        _sw.Expect("inventory", mode != Off, after: "snippetEnd");
+        _sw.Expect("health", mode != Off); // before and after the snippet
+        _sw.Expect("DocumentVisible", false);
+        _sw.Expect("SetCurrentWorkingDirectory", false);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    });
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public Task A_checkpoint_reads_with_the_flag_and_saves_reopens_and_closes_without_it(int number) => OnSta(() =>
+    {
+        var mode = (CommandInProgressMode)number;
+        var part = _sw.Part("Bevel", dirty: true);
+        var copy = _sw.Part("copy", listed: false);
+        var host = new CopyHost(_sw, copy);
+        var hidden = new HiddenDoc<ModelDoc2>(host, new RecordingJournal([]), new LeftoverDocuments(), new UnrestoredVisibility(),
+            _log, TimeProvider.System);
+        var state = AgentDocuments.Observe(_sw.App, part);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, mode);
+        _sw.Events.Clear();
+
+        var checkpoint = AgentDocuments.CaptureCheckpoint(_sw.App, state, _root, hidden, Ct);
+
+        _sw.Expect("content Bevel", mode != Off);
+        _sw.Expect("SaveAs3 copy", false);
+        _sw.Expect("DocumentVisible", false);
+        _sw.Expect("OpenDoc", false);
+        _sw.Expect("content copy", mode != Off, after: "OpenDoc");
+        _sw.Expect("QuitDoc", false);
+        _sw.Expect("content Bevel", mode != Off, after: "QuitDoc");
+
+        _sw.Events.Clear();
+        AgentDocuments.ValidateCheckpoint(_sw.App, checkpoint, Ct);
+        _sw.Expect("content Bevel", mode != Off);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    });
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public Task A_new_part_act_reads_with_the_flag_and_creates_without_it(int number) => OnSta(() =>
+    {
+        using var frame = new Frame();
+        var mode = (CommandInProgressMode)number;
+        var template = Path.Combine(_root, "Part.prtdot");
+        File.WriteAllText(template, "template");
+        _sw.Template = template;
+        var data = new DataRoot(Directory.CreateDirectory(Path.Combine(_root, "data")).FullName);
+        var instance = new AttachedInstance(System.Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _sw.App);
+        var request = new AgentWriteRequest(new(instance.Pid, instance.Started), "test-worker", "edits-open-document", [], null, [], "part",
+            null, "agent-managed", "Fixture part", "fixture-worker", OwnerSessionId: "session-1");
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, mode);
+        var plan = AgentWritePreflight.Inspect(request, instance, data, Ct);
+        _sw.Events.Clear();
+        AgentWriteAct act = new(new("c_01M94WR4QPB5WRQMK53ZA9QY14", "session-1", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan),
+            instance, data, CallerContext.Windows, null!, journal, new HeldInput(),
+            boundary => _sw.Record(boundary.ToString()), (_, _, _) =>
+            {
+                _sw.Record("snippet");
+                return null;
+            }, _ => { }, Ct);
+
+        act.Run();
+
+        _sw.Expect("busy", false);
+        _sw.Expect("NewDocument", false);
+        _sw.Expect("snippet", mode == Both);
+        // Off, only the open-session capture of #60 holds it; the new part's ownership proof does not.
+        if (mode == Off)
+            Assert.Contains(("content Part2", false), _sw.Events);
+        else
+            _sw.Expect("content Part2", true, after: "snippet");
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    });
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public void The_agent_snippets_write_grants_run_without_the_flag(int number) 
+    {
+        var mode = (CommandInProgressMode)number;
+        var runtime = new AgentWriteAct.Runtime(_sw.App, CallerContext.Windows, Ct);
+        runtime.SaveNative = _ => _sw.Record("SaveNative");
+        runtime.ExportPart = (_, _) => _sw.Record("ExportPart");
+        runtime.SaveOwned = (_, _) => _sw.Record("SaveOwned");
+        runtime.FirstSavePart = (_, _) => _sw.Record("FirstSavePart");
+        runtime.SaveLive = _ => _sw.Record("SaveLive");
+        var path = SwPath.From(@"C:\Work\a.SLDPRT", CallerContext.Windows);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, mode);
+
+        JobCommandScope.Snippet(() =>
+        {
+            runtime.Save(_sw.Part("a"));
+            runtime.Export(path, path);
+            runtime.FirstSaveOwned("document:a", path);
+            runtime.FirstSaveOpenPart("a", path);
+            runtime.SaveOpenPart(path);
+            _sw.Record("snippet");
+            return 0;
+        });
+
+        Assert.All(Grants, name => _sw.Expect(name, false));
+        _sw.Expect("snippet", mode == Both);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public Task Rebuilding_the_referencing_documents_runs_without_the_flag(int number) => OnSta(() =>
+    {
+        var parent = _sw.Part("Assembly1");
+        var edit = new LoadedPartEdit([AgentDocuments.Observe(_sw.App, parent)]);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, (CommandInProgressMode)number);
+        _sw.Events.Clear();
+
+        Assert.Empty(edit.RebuildParents(_sw.App, () => { }));
+
+        _sw.Expect("inventory", true);
+        _sw.Expect("EditRebuild3", false);
+    });
+
+    [Theory]
+    [InlineData((int)Off)]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public void A_nested_part_batch_is_refused_and_a_later_one_is_not_in_every_mode(int number)
+    {
+        var journal = OpenJournal();
+        var settings = new FakeSettings([]);
+        using (JobCommandScope.Begin(settings, journal, (CommandInProgressMode)number))
+        {
+            JobCommandScope.Snippet(() =>
+            {
+                using (Batch(settings, journal))
+                    Assert.Throws<IOException>(() => Batch(settings, journal));
+                using (Batch(settings, journal))
+                    Assert.True(settings.CommandInProgress);
+                Assert.Equal((CommandInProgressMode)number == Both, settings.CommandInProgress);
+                return 0;
+            });
+        }
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_worker_killed_inside_the_snippet_and_its_batch_is_replayed_to_off()
+    {
+        var data = new DataRoot(_root);
+        var started = new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+        var instance = new AttachedInstance(42, started, "34.0.0", new object());
+        var settings = new FakeSettings([]);
+        var killed = new InstanceStateProvider(data, _log, TimeProvider.System, (_, _) => true).For(instance).Journal;
+        var job = JobCommandScope.Begin(settings, killed, Both);
+        JournalDocument atDeath = null!;
+        var store = new JournalStore(data.JournalPath(SlotId.User));
+        JobCommandScope.Snippet(() =>
+        {
+            using (Batch(settings, killed))
+                atDeath = store.Load()!;
+            return 0;
+        });
+        job.Dispose();
+        // The process died inside the batch: the journal on disk and SolidWorks' flag are as they were then.
+        store.Save(atDeath);
+        settings.CommandInProgress = true;
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System, (_, _) => true);
+        var replayer = new JournalReplayer<FakeDoc>(states, _ => new FakeHiddenDocHost([]), _log, TimeProvider.System, settingsFor: _ => settings);
+
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(instance).Outcome);
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(states.For(instance).Journal.Entries);
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(OperationCanceledException))]
+    [InlineData(typeof(COMException))]
+    public void A_snippet_that_fails_is_rethrown_and_the_flag_is_off_after_it(Type type)
+    {
+        var settings = new FakeSettings([]);
+        var journal = OpenJournal();
+        var failure = type == typeof(COMException) ? Marshal.GetExceptionForHR(unchecked((int)0x80004005))! : (Exception)Activator.CreateInstance(type)!;
+        using var job = JobCommandScope.Begin(settings, journal, Both);
+
+        Assert.Same(failure, Record.Exception(() => JobCommandScope.Snippet<int>(() => throw failure)));
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public void A_flag_left_on_by_the_snippet_is_set_off_and_logged(int number)
+    {
+        var settings = new FakeSettings([]);
+        var log = new TestLog();
+        var journal = OpenJournal(log);
+        var seen = new List<string>();
+        using var job = JobCommandScope.Begin(settings, journal, (CommandInProgressMode)number, seen.Add);
+
+        JobCommandScope.Snippet(() => settings.CommandInProgress = true);
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Equal(number == (int)Both, !log.Has("journal.commandInProgressCleared"));
+        Assert.Equal(number == (int)Both ? ["ReadsAndSnippet start=True end=True"] : ["Reads start=False end=True"], seen);
+    }
+
+    [Fact]
+    public void A_flag_that_was_already_on_stays_on()
+    {
+        var settings = new FakeSettings([]) { CommandInProgress = true };
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(settings, journal, Both);
+
+        JobCommandScope.Snippet(() => 0);
+
+        Assert.True(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_slow_rejected_restore_is_not_retried_at_once_and_is_set_back_by_the_next_retry()
+    {
+        var events = new List<string>();
+        var settings = new FakeSettings(events);
+        var journal = OpenJournal();
+        var scope = CommandInProgressScope.Enter(settings, journal)!;
+        var calls = 0;
+        settings.OnCall = () =>
+        {
+            calls++;
+            Thread.Sleep(TimeSpan.FromSeconds(2.1));
+            throw Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
+        };
+
+        scope.Dispose();
+
+        Assert.Equal(1, calls);
+        Assert.True(CommandInProgressScope.HasAbandoned(journal));
+        settings.OnCall = null;
+        CommandInProgressScope.RetryAbandoned(_ => new InstanceState(journal, null!, null!),
+            new AttachedInstance(42, DateTimeOffset.UnixEpoch, "34.0.0", _sw.App), _ => settings);
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData(null, (int)Off)]
+    [InlineData("", (int)Off)]
+    [InlineData("on", (int)Off)]
+    [InlineData("OFF", (int)Off)]
+    [InlineData("Reads\r\n", (int)Reads)]
+    [InlineData("READS+SNIPPET", (int)Both)]
+    public void The_setting_is_off_unless_a_test_instance_says_otherwise(string? content, int expected)
+    {
+        var data = TestInstance(content);
+
+        Assert.Equal((CommandInProgressMode)expected, CommandInProgressSetting.For(data, _log.Event));
+        Assert.Equal(Off, CommandInProgressSetting.For(new DataRoot(data.Root), _log.Event));
+    }
+
+    [Fact]
+    public void The_setting_is_read_once_per_worker()
+    {
+        var data = TestInstance("reads");
+        Assert.Equal(Reads, CommandInProgressSetting.For(data, _log.Event));
+        File.WriteAllText(Path.Combine(data.Root, CommandInProgressSetting.FileName), "off");
+
+        Assert.Equal(Reads, CommandInProgressSetting.For(data, _log.Event));
+    }
+
+    private DataRoot TestInstance(string? content)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_root, "instance")).FullName;
+        if (content is not null)
+            File.WriteAllText(Path.Combine(root, CommandInProgressSetting.FileName), content);
+        return new DataRoot(root, "flag");
+    }
+
+    private static JournaledPartBatch Batch(FakeSettings settings, WorkerJournal journal) => JournaledPartBatch.Begin(settings, journal,
+        "Part1", () => [], () => true, () => { }, _ => { }, CancellationToken.None, suppressGraphics: false);
+
+    private WorkerJournal OpenJournal(TestLog? log = null) =>
+        WorkerJournal.Open(new JournalStore(Path.Combine(_root, Guid.NewGuid().ToString("N") + ".json")), 42,
+            DateTimeOffset.UnixEpoch, (_, _) => true, log ?? _log, TimeProvider.System, swMajor: 34);
+
+    private static async Task OnSta(Action action)
+    {
+        using var sta = new StaRunner("command flag fixture", new ComMessageFilter());
+        await sta.RunAsync(action).WaitAsync(Ct);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); }
+        catch (IOException) { }
+    }
+
+    /// <summary>
+    /// The busy check looks for SolidWorks' frame as the process's main window: this process stands in for SolidWorks, with a
+    /// window off the screen that takes no focus.
+    /// </summary>
+    private sealed class Frame : IDisposable
+    {
+        private readonly nint _window;
+
+        internal Frame()
+        {
+            const uint toolWindowNoActivate = 0x08000080, popupVisible = 0x90000000;
+            _window = CreateWindowEx(toolWindowNoActivate, "STATIC", "SW-Agent test frame", popupVisible, -32000, -32000, 1, 1, 0, 0, 0, 0);
+            Assert.NotEqual(0, _window);
+        }
+
+        public void Dispose() => _ = DestroyWindow(_window);
+
+        [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode)]
+        private static extern nint CreateWindowEx(uint exStyle, string className, string title, uint style, int x, int y, int width,
+            int height, nint parent, nint menu, nint module, nint parameter);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyWindow(nint window);
+    }
+
+    private sealed class HeldInput : IWriteInputHold
+    {
+        public bool IsHolding => true;
+        public bool WasReleasedByUser => false;
+    }
+
+    private sealed class CopyHost(FakeSolidWorks sw, ModelDoc2 copy) : IHiddenDocHost<ModelDoc2>
+    {
+        private string? _open;
+
+        public bool GetDocumentVisible(int type) => true;
+        public void SetDocumentVisible(bool visible, int type) => sw.Record("DocumentVisible");
+        public IReadOnlyList<OpenDocument> OpenDocuments() => _open is null ? [] : [new(_open, "copy", Visible: false)];
+        public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() => [];
+        public IReadOnlyList<string> Dependencies(string path) => [];
+
+        public ModelDoc2? Open(string path, int type, out int errors, out int warnings)
+        {
+            sw.Record("OpenDoc");
+            (errors, warnings, _open) = (0, 0, path);
+            return copy;
+        }
+
+        public string PathOf(ModelDoc2 document) => _open!;
+        public void Release(ModelDoc2 document) { }
+
+        public void QuitDoc(string name)
+        {
+            sw.Record("QuitDoc");
+            _open = null;
+        }
+
+        public void CollectReleasedWrappers() { }
+    }
+
+    /// <summary>A stand-in SolidWorks whose every recorded call notes what <c>CommandInProgress</c> read at that moment.</summary>
+    private sealed class FakeSolidWorks
+    {
+        private readonly List<IPartModel> _open = [];
+        private IPartModel? _active;
+
+        internal FakeSolidWorks()
+        {
+            App = StandIn.Create<IApp>(
+                ("get_CommandInProgress", _ => CommandInProgress),
+                ("set_CommandInProgress", args => { CommandInProgress = (bool)args[0]!; return null; }),
+                ("GetDocuments", _ => { Record("inventory"); return _open.Cast<object>().ToArray(); }),
+                ("get_ActiveDoc", _ => _active),
+                ("RevisionNumber", _ => "34.0.0"),
+                ("GetRunningCommandInfo", BusyCheck),
+                ("GetDocumentVisible", _ => VisibleDefault),
+                ("DocumentVisible", args => { Record("DocumentVisible"); VisibleDefault = (bool)args[0]!; return null; }),
+                ("GetCurrentWorkingDirectory", _ => WorkingDirectory),
+                ("SetCurrentWorkingDirectory", args => { Record("SetCurrentWorkingDirectory"); WorkingDirectory = (string)args[0]!; return true; }),
+                ("GetUserPreferenceStringValue", _ => Template),
+                ("GetDocumentTemplate", _ => Template),
+                ("GetDocumentCount", _ => _open.Count),
+                ("NewDocument", _ =>
+                {
+                    Record("NewDocument");
+                    return Part("Part2");
+                }));
+        }
+
+        // The test project does not reference the commands interop; the worker's own copy sits next to it.
+        private static readonly int NoCommand = Convert.ToInt32(Enum.Parse(System.Reflection.Assembly.Load("SolidWorks.Interop.swcommands")
+            .GetType("SolidWorks.Interop.swcommands.swCommands_e", throwOnError: true)!, "swCommands_NoCommand"), CultureInfo.InvariantCulture);
+
+        private object? BusyCheck(object?[] args)
+        {
+            Record("busy");
+            args[0] = NoCommand;
+            args[1] = "";
+            args[2] = false;
+            return null;
+        }
+
+        internal ISldWorks App { get; }
+        internal bool CommandInProgress { get; set; }
+        internal bool VisibleDefault { get; set; } = true;
+        internal string WorkingDirectory { get; set; } = @"C:\Work";
+        internal string Template { get; set; } = "";
+        internal List<(string Name, bool Flag)> Events { get; } = [];
+
+        internal void Record(string name) => Events.Add((name, CommandInProgress));
+
+        /// <summary>Every <paramref name="name"/> event, from the first <paramref name="after"/> one on, read the flag as given.</summary>
+        internal void Expect(string name, bool flag, string? after = null)
+        {
+            var from = after is null ? 0 : Events.FindIndex(item => item.Name == after) + 1;
+            Assert.True(after is null || from > 0, $"No '{after}' event.");
+            var found = Events.Skip(from).Where(item => item.Name == name).ToArray();
+            var all = string.Join(", ", Events.Select(item => $"{item.Name}={item.Flag}"));
+            Assert.True(found.Length > 0, $"No '{name}' event in: {all}");
+            Assert.True(found.All(item => item.Flag == flag), $"'{name}' should read {flag} in: {all}");
+        }
+
+        internal IPartModel Part(string title, string path = "", bool dirty = false, bool listed = true)
+        {
+            var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+            var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
+            var extension = StandIn.Create<ModelDocExtension>(
+                ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
+                ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0), ("GetDependencies", _ => null),
+                ("get_CustomPropertyManager", _ => properties),
+                ("SaveAs3", args =>
+                {
+                    var destination = (string)args[0]!;
+                    Record(destination.EndsWith(".step", StringComparison.OrdinalIgnoreCase) ? "SaveAs3 step" : "SaveAs3 copy");
+                    File.WriteAllText(destination, "native");
+                    return true;
+                }));
+            var manager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
+            var saved = !dirty;
+            var part = StandIn.Create<IPartModel>(
+                ("GetType", _ => (int)swDocumentTypes_e.swDocPART), ("GetTitle", _ => title), ("GetPathName", _ => path),
+                ("GetSaveFlag", _ => !saved), ("GetUpdateStamp", _ => 1), ("get_Visible", _ => true),
+                ("get_ConfigurationManager", _ => manager), ("GetActiveConfiguration", _ => configuration),
+                ("GetConfigurationNames", _ => ConfigurationNames), ("get_Extension", _ => extension),
+                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))),
+                ("FirstFeature", _ => { Record("content " + title); return null; }),
+                ("GetBodies2", _ => null), ("FeatureByPositionReverse", _ => { Record("health"); return null; }), ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true),
+                ("ForceRebuild3", _ => true), ("EditRebuild3", _ => { Record("EditRebuild3"); return true; }),
+                ("Save3", _ =>
+                {
+                    Record("Save3");
+                    saved = true;
+                    if (path.Length != 0)
+                        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+                    return true;
+                }));
+            if (listed)
+            {
+                _open.Add(part);
+                _active = part;
+            }
+            return part;
+        }
+    }
+}

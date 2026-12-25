@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -35,6 +36,7 @@ internal static class AgentAssemblyEditCleanup
     internal static AgentCleanupPlan Inspect(ISldWorks app, DataRoot data, AgentCleanupRequest request,
         string? workerGeneration, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var (receipt, hash) = Read(data, request);
         using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
         var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);

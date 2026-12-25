@@ -10,6 +10,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -22,7 +23,7 @@ namespace SwAgent.Host.Jobs;
 /// automatically.
 /// </summary>
 internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest request, AttachedInstance instance, DataRoot data,
-    FrameInputHold hold, Action<ChangeBoundary> boundary, Func<ModelDoc2?, ScriptParams, JsonNode?> execute,
+    IWriteInputHold hold, Action<ChangeBoundary> boundary, Func<ModelDoc2?, ScriptParams, JsonNode?> execute,
     Func<Exception, bool> lost, Action<JobFinding> report, CancellationToken cancel)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
@@ -77,7 +78,11 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             {
                 using (var document = Document(open.Documents))
                 {
-                    try { result = execute(document?.Model, Parameters()); }
+                    try
+                    {
+                        var parameters = Parameters();
+                        result = JobCommandScope.Snippet(() => execute(document?.Model, parameters));
+                    }
 #pragma warning disable CA1031 // The snippet's own failure is its result; the act still reports what changed and which copies exist.
                     catch (Exception error) when (!lost(error))
 #pragma warning restore CA1031
@@ -712,6 +717,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
 
         internal static Session Capture(ISldWorks app, Action<JobFinding> report, CancellationToken cancel, bool health = true)
         {
+            using var reads = JobCommandScope.Reads();
             var documents = new List<SessionDocument>();
             foreach (var document in AgentDocuments.OpenDocuments(app))
             {

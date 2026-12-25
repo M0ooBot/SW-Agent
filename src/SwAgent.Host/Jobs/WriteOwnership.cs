@@ -9,6 +9,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Processes;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -145,6 +146,7 @@ internal sealed class WriteOwnership
 
     private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started, bool observeUntitledParts = false)
     {
+        using var reads = JobCommandScope.Reads();
         var host = new SldWorksHiddenDocHost(app, pid, started);
         var count = app.GetDocumentCount();
         var dirty = new List<string>();

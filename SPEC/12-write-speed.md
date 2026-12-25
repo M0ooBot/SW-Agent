@@ -55,21 +55,35 @@ All writes, heavy jobs included. Seconds, median / p90.
 
 ## CommandInProgress
 
-Built; not yet measured or proven against SolidWorks.
+Built; not yet measured or proven against SolidWorks. **Off by default** until the live test passes.
 
-- **Reads** (on by default): `CommandInProgress` is held, journaled, over each worker job's own reads: preflight (after its user-busy
-  check), the act outside the snippet (including the checkpoint's copy and hidden reopen, and the other SolidWorks calls SW-Agent
-  makes there), a checked first save's checkpoint validation, cleanup and its preflight, and `sw_checkpoint_document`. Restores,
-  splits and package dry runs are not covered.
-- **Snippet** (off by default): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes.
-- A flag that was already on is left alone. A flag SW-Agent found off is off again after the job, also when the snippet set it and
-  left it on. A killed worker's journal entry sets it back.
-- Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the job ends.
+- **Reads** (`reads`): `CommandInProgress` is held, journaled, only inside named read sections (`JobCommandScope.Reads()`), placed
+  in the functions that only read: document inventories, ownership and dependency reads, content, structure, geometry and
+  snapshot reads, checkpoint comparison and validation, cleanup inspection, the unrestricted session captures and the rest of the
+  unrestricted preflight after its user-busy check. They apply to preflight, act, cleanup and `sw_checkpoint_document` jobs.
+  SW-Agent's own writes (new documents, opens and hidden reopens, saves, activations, closes, visibility, rebuilds) are outside
+  them, and a call added later is outside unless it is put inside one. Restores, splits and package dry runs are not covered.
+- **Snippet** (`reads+snippet`): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes, and lifted
+  over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads; a protected part's reload).
+  `Kit.Batch`'s own rebuild stays under it. A `Kit` write called inside a `Kit.Batch` leaves the flag off for the rest of the snippet.
+- **Cost:** each read section that is not nested makes five flag calls and two journal writes. Against a stand-in with one
+  document, one new part costs 72 extra calls with `reads` and 77 with `reads+snippet`; an unrestricted act 42 and 57, plus 5 in its
+  preflight; a checkpoint with its validation 50.
+- A flag that was already on is left alone. A flag off before the snippet is set off after it, also when the snippet left it on
+  (`journal.commandInProgressCleared`). The flag cannot be told apart by who set it, so this also clears one an add-in set during
+  the snippet. A killed worker's journal entry sets it back.
+- A restore that did not take is retried at the start of the next job and on the idle status tick. A restore whose call took
+  more than 2 s (the message filter's own retries of a rejected call) is not retried at once.
+- Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the snippet ends.
   Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
   (spike 6).
-- **Development setting** for the live A/B: the file `command-in-progress.txt` in the worker's data root, holding `off`, `reads` or
-  `reads+snippet`, read at the start of each job and logged as `job.commandInProgress`. `off` is the behaviour before this change
-  (the open-session capture's own scope of #60 stays).
+- **Development setting** for the live A/B: the file `command-in-progress.txt` in a **test instance's** data root, holding `off`,
+  `reads` or `reads+snippet` (any case). A normal install never reads it. A missing, empty, malformed or unreadable file is
+  `off`. The worker reads it once, so preflight and act cannot differ; restart the worker to change it. `off` is the behaviour
+  before this change (the open-session capture's own scope of #60 stays).
+- **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
+  `job.commandInProgressSnippet <job> <mode> start=<flag> end=<flag>` around each snippet. An A/B run discards a write whose flags do
+  not match its mode.
 
-The snippet part becomes the default only after a live test shows the same results with it, and that the save veto, the change
-notices, the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
+A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
+the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.

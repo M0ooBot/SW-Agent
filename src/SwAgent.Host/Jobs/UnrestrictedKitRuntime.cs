@@ -29,7 +29,11 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
 
     public CallerContext Caller => read.Caller;
 
-    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader) => read.WithHidden(path, reader);
+    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader)
+    {
+        using var write = JobCommandScope.Write(); // a hidden open and close
+        return read.WithHidden(path, reader);
+    }
 
     public bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> reader, [MaybeNullWhen(false)] out T result) =>
         ((IKitRuntime)read).TryWithLoadedComponent(path, reader, out result);
@@ -37,6 +41,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.SaveNativePart</c>: a checked save of a declared open target to its own path.</summary>
     public void Save(ModelDoc2 document)
     {
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(document);
         var state = Declared(AgentDocuments.Observe(app, document), "Kit.Docs.SaveNativePart");
         CheckedSave(document, state);
@@ -45,6 +50,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.SaveOpenPart</c>: the same for a declared open target named by path.</summary>
     public void SaveOpenPart(SwPath source)
     {
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         var path = WritePreflight.Resolve(source.WindowsPath);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length != 0 && PathIdentity.Comparer.Equals(target.Path, path))
@@ -57,6 +63,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.Export</c>: a declared target written as a new file in the output folder.</summary>
     public void Export(SwPath source, SwPath destination)
     {
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
         var path = WritePreflight.Resolve(source.WindowsPath);
@@ -98,6 +105,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.FirstSaveOpenPart</c>: a declared untitled target saved to a new path in the output folder.</summary>
     public void FirstSaveOpenPart(string untitledTitle, SwPath destination)
     {
+        using var write = JobCommandScope.Write();
         ArgumentException.ThrowIfNullOrWhiteSpace(untitledTitle);
         ArgumentNullException.ThrowIfNull(destination);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length == 0 &&

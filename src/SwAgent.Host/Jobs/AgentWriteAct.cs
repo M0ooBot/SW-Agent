@@ -20,7 +20,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, IWriteInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null, JobCommandScope? command = null)
+    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
@@ -60,6 +60,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         return true;
     }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
+
+    // The one way the snippet (or extension) runs, so it runs inside or outside the CommandInProgress hold as the job says.
+    private JsonNode? RunSnippet(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters) =>
+        JobCommandScope.Snippet(() => execute(runtime, model, parameters));
 
     // A snippet that changed another open document and then failed is reported like one that succeeded: the created document is
     // not a bystander (targetIdentity names it before the snippet runs), every other open one is (#60).
@@ -657,7 +661,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         try
         {
-            var result = SessionTrace.Time("act.snippet", () => execute(runtime, model, parameters));
+            var result = SessionTrace.Time("act.snippet", () => RunSnippet(runtime, model, parameters));
             if (batchStarted && !batchCompleted)
                 throw new IOException("The Kit.Batch scope must finish inside the snippet.");
             if (toggleGranted && HasPendingToggle())
@@ -781,16 +785,32 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         public CancellationToken Cancel => cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw Reject("The negotiated write runtime cannot open arbitrary files through Kit.");
-        public void Save(ModelDoc2 document) =>
+        // The grants that write documents run with the snippet's CommandInProgress hold lifted (SPEC/12).
+        public void Save(ModelDoc2 document)
+        {
+            using var write = JobCommandScope.Write();
             (SaveNative ?? throw Reject("The route does not grant a staged native save."))(document);
-        public void Export(SwPath source, SwPath destination) =>
+        }
+        public void Export(SwPath source, SwPath destination)
+        {
+            using var write = JobCommandScope.Write();
             (ExportPart ?? throw Reject("The route does not grant STEP export."))(source, destination);
-        public void FirstSaveOwned(string documentRef, SwPath destination) =>
+        }
+        public void FirstSaveOwned(string documentRef, SwPath destination)
+        {
+            using var write = JobCommandScope.Write();
             (SaveOwned ?? throw Reject("The route does not grant first save of an owned document set."))(documentRef, destination);
-        public void FirstSaveOpenPart(string title, SwPath destination) =>
+        }
+        public void FirstSaveOpenPart(string title, SwPath destination)
+        {
+            using var write = JobCommandScope.Write();
             (FirstSavePart ?? throw Reject("The route does not grant first native save."))(title, destination);
-        public void SaveOpenPart(SwPath source) =>
+        }
+        public void SaveOpenPart(SwPath source)
+        {
+            using var write = JobCommandScope.Write();
             (SaveLive ?? throw Reject("The route does not grant a native save of a live model."))(source);
+        }
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>
             (Preference ?? throw Reject("The route does not grant changes to application preferences."))(type, id, value, action);
         public IDisposable BeginBatch(ModelDoc2 document) =>

@@ -6,6 +6,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -67,6 +68,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// <returns>The documents, in SolidWorks' order.</returns>
     internal static DependencyNode[] ReadDependencies(ISldWorks app, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var documents = AgentDocuments.OpenDocuments(app);
         try
         {
@@ -220,6 +222,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// <returns>Its health.</returns>
     internal static Health ReadHealth(ModelDoc2 model, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var info = KitReader.HealthOf(model, cancel);
         return new(info.Title, info.InSketchEdit == true, RolledBackCount(model, cancel),
             [.. info.RebuildIssues.Where(issue => !issue.Warning).Select(issue => issue.Feature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
@@ -312,6 +315,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// <returns>The snapshot.</returns>
     internal static ParentSnapshot CaptureParent(ModelDoc2 model, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var configuration = KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType()));
         var tree = new List<ParentFeature>();
         var driving = new List<ReadModelContent.ReadDimension>();

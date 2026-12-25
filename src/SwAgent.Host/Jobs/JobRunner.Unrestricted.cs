@@ -6,7 +6,6 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
-using SwAgent.Host.Journal;
 using SwAgent.Host.Query;
 
 namespace SwAgent.Host.Jobs;
@@ -64,8 +63,7 @@ internal sealed partial class JobRunner
         try
         {
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-            using var command = CommandScope(run, instance);
-            var plan = UnrestrictedSnippetPreflight.Inspect(request, instance, services.DataRoot, cancel, command.HoldReads);
+            var plan = UnrestrictedSnippetPreflight.Inspect(request, instance, services.DataRoot, cancel);
             return new Outcome(new JsonObject { [UnrestrictedSnippetPlan.Field] = plan.ToJson() }, null, clock.ElapsedMilliseconds, 0, null);
         }
 #pragma warning disable CA1031 // The worker reports cancellation, COM disconnect and scope checks in the normal envelope.
@@ -103,15 +101,12 @@ internal sealed partial class JobRunner
             }, cancel);
             var remaining = TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed;
             services.Log.Event("script.purpose", $"{run.JobId} {request.Plan.Request.Purpose}");
-            JobCommandScope? command = null;
             return LiveStepInputHold.Run(app, instance.Pid, UnrestrictedSnippetRequest.Route, run, remaining, services.Send, findings.Add,
                 hold =>
                 {
                     // Kit.Read as in other snippets, plus Kit write grants scoped to the declared targets and output folder (§7.2 item 3).
                     var kit = new UnrestrictedKitRuntime(runtime, app, request.Plan, services.StateFor(instance).Journal, () => hold.IsHolding,
                         findings.Add, cancel);
-                    using var held = command = CommandScope(run, instance);
-                    held.HoldReads();
                     return new UnrestrictedSnippetAct(request, instance, services.DataRoot, hold, boundary, (model, parameters) => Execute(kit, model, parameters),
                         error => Lost(instance, error), findings.Add, cancel).Run();
                 },
@@ -127,7 +122,7 @@ internal sealed partial class JobRunner
                 }, _ => { }, distinguishFileClaims: true);
                 var context = new ScriptContext(app, parameters, dryRun: false, model, reporter,
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                command!.RunSnippet(() => script.ExecuteScript(kit, context));
+                script.ExecuteScript(kit, context);
                 return context.TryGetResult(out var result) ? result : null;
             }
         }, findings, cancel);

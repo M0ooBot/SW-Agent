@@ -6,6 +6,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -352,6 +353,7 @@ internal static partial class AgentDocuments
 
     private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
     {
+        using var reads = JobCommandScope.Reads();
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
             throw new InvalidOperationException("Agent document identities belong to the worker STA.");
         var registry = Attach(app);

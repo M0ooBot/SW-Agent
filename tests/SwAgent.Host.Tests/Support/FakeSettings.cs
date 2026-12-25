@@ -119,8 +119,12 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
 
     private void Record(string what) => events.Add(Snapshot is { } snapshot ? $"{what} | {snapshot()}" : what);
 
+    /// <summary>Run at every settings call, for a call that takes long or fails each time.</summary>
+    public Action? OnCall { get; set; }
+
     private void Fail()
     {
+        OnCall?.Invoke();
         if (ThrowNext is { } failure)
         {
             if (--FailCalls <= 0)

@@ -155,7 +155,7 @@ internal sealed partial class AgentWriteAct
                 }
             };
             ownedStages?.Start("snippet");
-            _result["result"] = execute(runtime, null, Parameters(_plan));
+            _result["result"] = RunSnippet(runtime, null, Parameters(_plan));
             ownedStages?.Start("verifyingBoundary");
             Verify();
             if (runtime.Denied || next != order.Length)

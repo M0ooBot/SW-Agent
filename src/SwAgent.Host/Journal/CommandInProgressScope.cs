@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Journal;
+using SwAgent.Host.Connection;
 
 namespace SwAgent.Host.Journal;
 
@@ -26,6 +29,8 @@ internal sealed class CommandInProgressScope : IDisposable
     // Per journal (one per attached instance): the live scope and the entries this worker's scopes wrote and could not yet restore.
     // Scopes run on the worker STA, one at a time.
     private static readonly ConditionalWeakTable<WorkerJournal, Tracking> Journals = [];
+
+    private static readonly TimeSpan RetryWithin = TimeSpan.FromSeconds(2);
 
     private readonly ISolidWorksSettings _settings;
     private readonly WorkerJournal _journal;
@@ -60,6 +65,7 @@ internal sealed class CommandInProgressScope : IDisposable
             return null;
         }
         var scope = new CommandInProgressScope(settings, journal, entry);
+        var started = Stopwatch.GetTimestamp();
         try
         {
             settings.CommandInProgress = true;
@@ -70,7 +76,11 @@ internal sealed class CommandInProgressScope : IDisposable
             }
         }
         catch (Exception error) when (IsFlagFailure(error)) { }
-        scope.Restore();
+        // A rejected call has already been retried by the message filter for seconds: leave the restore to the next retry.
+        if (Stopwatch.GetElapsedTime(started) < RetryWithin)
+            scope.Restore();
+        else
+            scope.Abandon(heldElsewhere: false);
         return null;
     }
 
@@ -80,6 +90,26 @@ internal sealed class CommandInProgressScope : IDisposable
     /// </summary>
     internal static bool Holds(WorkerJournal journal, string entryId) =>
         Journals.TryGetValue(journal, out var tracking) && tracking.Live?._entry.Id == entryId;
+
+    /// <summary>Whether a scope is open now.</summary>
+    internal static bool IsHolding(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Live is not null;
+
+    /// <summary>Whether a restore did not take and is still to be retried.</summary>
+    internal static bool HasAbandoned(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Abandoned.Count > 0;
+
+    /// <summary>
+    /// Retries a restore that did not take, at the start of a job and while the worker is idle, so the flag does not stay on in the
+    /// user's session until the next covered write. Nothing is asked of SolidWorks when there is none. On the STA.
+    /// </summary>
+    internal static void RetryAbandoned(Func<AttachedInstance, InstanceState> states, AttachedInstance instance,
+        Func<AttachedInstance, ISolidWorksSettings> settings)
+    {
+        if (instance.App is not ISldWorks)
+            return;
+        var journal = states(instance).Journal;
+        if (HasAbandoned(journal))
+            _ = RecoverAbandoned(settings(instance), journal);
+    }
 
     /// <summary>
     /// Restores the flag for an entry an earlier scope of this worker could not restore. Kit batches call it too, so such an entry
@@ -140,10 +170,18 @@ internal sealed class CommandInProgressScope : IDisposable
 
     private void Restore()
     {
+        var started = Stopwatch.GetTimestamp();
         var outcome = TryRestore(_settings, _journal, _entry);
-        if (outcome == RestoreOutcome.Restored || (outcome = TryRestore(_settings, _journal, _entry)) == RestoreOutcome.Restored)
+        if (outcome == RestoreOutcome.Restored)
             return;
-        var heldElsewhere = outcome == RestoreOutcome.ReadBackTrue;
+        // Retried at once only when the failure was quick, so a SolidWorks that rejects calls costs one such wait here.
+        if (Stopwatch.GetElapsedTime(started) < RetryWithin && (outcome = TryRestore(_settings, _journal, _entry)) == RestoreOutcome.Restored)
+            return;
+        Abandon(outcome == RestoreOutcome.ReadBackTrue);
+    }
+
+    private void Abandon(bool heldElsewhere)
+    {
         Journals.GetOrCreateValue(_journal).Abandoned[_entry.Id] = heldElsewhere;
         _journal.Log?.Event("journal.commandInProgressLeft",
             $"A read scope could not set CommandInProgress back to false ({(heldElsewhere ? "it still read true" : "the call or the journal failed")}); " +

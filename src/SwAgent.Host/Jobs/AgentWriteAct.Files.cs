@@ -66,7 +66,7 @@ internal sealed partial class AgentWriteAct
                         SaveAs(model, staged, copy: true);
                         stage = FileFingerprint.Read(staged);
                     };
-                    _result["result"] = execute(runtime, model, parameters);
+                    _result["result"] = RunSnippet(runtime, model, parameters);
                     if (stage is null)
                         throw new IOException("The snippet did not call Kit.Docs.SaveNativePart(ctx.Document).");
                     if (ReadContent(model, cancel).Content is not { } liveContent)
@@ -124,7 +124,7 @@ internal sealed partial class AgentWriteAct
                         return FileFingerprint.Read(staged);
                     }, allowDependencies: _plan.Waives(SafetyRules.ScopeStepExternalReferences));
                 };
-                _result["result"] = execute(runtime, live?.Model, parameters);
+                _result["result"] = RunSnippet(runtime, live?.Model, parameters);
             }
             if (runtime.Denied || stage is not { } saved || saved.Length <= 0 || FileFingerprint.Read(staged) != saved)
                 throw new IOException("The snippet did not produce a verified stage through the checked Kit boundary.");
@@ -435,7 +435,6 @@ internal sealed partial class AgentWriteAct
             RequireHolding();
             if (witness.Entered || title != live.State.Title || !PathIdentity.Comparer.Equals(destination, path.WindowsPath))
                 throw runtime.Reject("First save requires the exact approved untitled title and native destination.");
-            using var reads = command?.OwnReads();
             if (checkpoint is not null)
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
@@ -483,7 +482,7 @@ internal sealed partial class AgentWriteAct
         JsonObject ExecuteAndVerify()
         {
             Start();
-            _result["result"] = execute(runtime, live.Model, parameters);
+            _result["result"] = RunSnippet(runtime, live.Model, parameters);
             Verify();
             if (runtime.Denied || witness.SealedSave is not { } savedDisk)
                 throw new IOException("The snippet did not complete a checked first native save.");
@@ -615,7 +614,7 @@ internal sealed partial class AgentWriteAct
                 witness.Record(live, ClosedStepAct.Identity(expected.Identity), []);
             };
             Start();
-            _result["result"] = execute(runtime, live.Model, parameters);
+            _result["result"] = RunSnippet(runtime, live.Model, parameters);
             Verify();
             if (runtime.Denied || witness.SealedSave is not { } saved || saved.Identity != expected.Identity)
                 throw new IOException("The exact live native save did not produce a verified saved identity.");
