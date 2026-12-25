@@ -40,7 +40,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetPathName", _ => ""), ("GetTitle", _ => "Assem1"), ("get_Visible", _ => true),
                 ("IsOpenedReadOnly", _ => false),
                 ("get_ConfigurationManager", _ => configurations), ("GetActiveConfiguration", _ => configuration),
-                ("GetConfigurationNames", _ => Configurations), ("GetConfigurationCount", _ => 1),
+                ("GetConfigurationNames", _ => Configurations), ("GetConfigurationCount", _ => Configurations.Length),
                 ("get_Extension", _ => extension), ("FirstFeature", _ => null),
                 ("GetLightSourceCount", _ => 0), ("GetEquationMgr", _ => equations),
                 ("GetLightWeightComponentCount", _ => 0), ("GetComponentCount", _ => 0),
@@ -54,6 +54,7 @@ public sealed partial class CheckedActRecheckTests
 
         internal IAssemblyModel Model { get; }
         internal string[] Properties { get; set; } = [];
+        internal string[] Configurations { get; set; } = ["Default"];
 
         /// <summary>How often the assembly structure was read.</summary>
         internal int SnapshotReads { get; set; }

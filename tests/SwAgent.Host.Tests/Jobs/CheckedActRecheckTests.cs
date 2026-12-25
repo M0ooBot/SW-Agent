@@ -214,6 +214,7 @@ public sealed partial class CheckedActRecheckTests
         private int _stamp = 20;
         private bool _dirty;
         internal string Title { get; set; } = "Bracket";
+        internal bool ReadOnly { get; set; }
 
         /// <summary>How often its feature tree was walked: one per content read.</summary>
         internal int ContentReads { get; private set; }
@@ -262,7 +263,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
-                ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
+                ("get_Visible", _ => true), ("IsOpenedReadOnly", _ => ReadOnly), ("GetConfigurationNames", _ => Configurations),
                 ("get_Extension", _ => extension), ("GetBodies2", _ => null),
                 ("FirstFeature", _ =>
                 {

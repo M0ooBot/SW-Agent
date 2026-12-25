@@ -274,7 +274,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 if (openedInputs.Count != 0)
                 {
                     inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
-                    RequireBystanders();
+                    CompareBystanders(inputSession);
                     RequireDiskUnchanged();
                 }
                 var approvedInputs = createAssembly
@@ -568,12 +568,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             RequireDiskUnchanged();
         }
 
-        void RequireBystanders()
+        void RequireBystanders() => CompareBystanders(captured: null);
+
+        // captured: a capture taken this moment, compared instead of reading the session again.
+        void CompareBystanders(ClosedStepAct.SessionState? captured)
         {
             using var phase = JobMeasurements.Phase("snapshotDiff");
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
             // The target is filtered out below, so its content is not read.
-            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal, withoutContent: targetIdentity);
+            var after = captured ?? ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal,
+                withoutContent: targetIdentity);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>

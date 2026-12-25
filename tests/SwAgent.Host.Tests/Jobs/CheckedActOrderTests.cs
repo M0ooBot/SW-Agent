@@ -137,13 +137,15 @@ public sealed partial class CheckedActRecheckTests
         internal ActHarness(string name, int bystanders = 0)
         {
             var assembly = name == "empty-assembly";
+            var withInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
             Source = Path.Combine(_root, "source.sldprt");
             File.WriteAllText(Source, "saved part");
 
             var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "empty-assembly";
-            var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
+            var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
+                "create-assembly-input" or "heavy-fixture");
             Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
             var derived = name == "live-edit-referenced" ? new Part() : null;
@@ -167,6 +169,24 @@ public sealed partial class CheckedActRecheckTests
                     return Target is null ? parts.ToArray() : parts.Prepend(Target).ToArray();
                 }),
                 ("get_ActiveDoc", _ => Target),
+                ("GetCurrentWorkingDirectory", _ => _root),
+                ("SetCurrentWorkingDirectory", _ => true),
+                ("OpenDoc6", args =>
+                {
+                    Open.Add(Input = new Part { Path = (string)args[0]!, Title = "input.sldprt", ReadOnly = true });
+                    Opening?.Invoke();
+                    return Input.Model;
+                }),
+                ("NewDocument", _ =>
+                {
+                    Events.Add("newDocument");
+                    return Creating?.Invoke() ?? throw new Reached();
+                }),
+                ("CloseDoc", _ =>
+                {
+                    Closing?.Invoke();
+                    return null;
+                }),
                 ("get_CommandInProgress", _ => commandInProgress),
                 ("set_CommandInProgress", args =>
                 {
@@ -182,7 +202,7 @@ public sealed partial class CheckedActRecheckTests
                 "export-live" or "export-closed" or "export-batch" or "export-loaded" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
                 "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
-                "create-assembly" => AgentWritePlan.CreateAssembly,
+                "create-assembly" or "create-assembly-input" => AgentWritePlan.CreateAssembly,
                 _ => AgentWritePlan.LiveAssemblyEdit,
             };
             var parameters = new JsonObject();
@@ -218,7 +238,14 @@ public sealed partial class CheckedActRecheckTests
                 evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
                 Assembly.SnapshotReads = 0;
             }
-            if (name == "create-part")
+            if (withInput)
+            {
+                var input = Path.Combine(_root, "input.sldprt");
+                File.WriteAllText(input, "saved component");
+                evidence["componentInputs"] = JsonSerializer.SerializeToNode(
+                    new[] { new AgentAssemblyCreate.Input(input, LivePartWritePreflight.ReadFile(input), null) }, AgentWritePreflight.Wire);
+            }
+            if (name == "create-part" || withInput)
             {
                 var template = Path.Combine(_root, "part.prtdot");
                 File.WriteAllText(template, "template");
@@ -247,6 +274,13 @@ public sealed partial class CheckedActRecheckTests
         internal Part[] Bystanders => [.. Open];
         /// <summary>How often the open documents were listed.</summary>
         internal int Listings { get; private set; }
+        /// <summary>The component input the act opened.</summary>
+        internal Part? Input { get; private set; }
+        /// <summary>What happens while SolidWorks opens the input.</summary>
+        internal Action? Opening { get; set; }
+        /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
+        internal Func<ModelDoc2>? Creating { get; set; }
+        internal Action? Closing { get; set; }
         /// <summary>What the snippet does.</summary>
         internal Action? Snippet { get; set; }
         /// <summary>What happens during the repeated preflight.</summary>

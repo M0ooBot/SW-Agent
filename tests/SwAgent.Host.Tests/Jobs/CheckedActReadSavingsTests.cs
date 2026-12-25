@@ -176,6 +176,56 @@ public sealed partial class CheckedActRecheckTests
         Assert.Empty(ClosedStepAct.CaptureSession(app, ui, CancellationToken.None, only: new HashSet<Guid> { kept }).Models);
     });
 
+    [Fact]
+    public Task An_assembly_creation_with_inputs_reads_each_document_once_more_before_creating() => OnSta(() =>
+    {
+        using var act = new ActHarness("create-assembly-input", bystanders: 1);
+
+        act.RunThrough();
+
+        Assert.Equal(["recheck []", "acting", "newDocument"], act.Events);
+        // The baseline and one capture after the inputs opened, which is also the comparison.
+        Assert.Equal(2, act.Bystanders[0].ContentReads);
+        Assert.Equal(1, act.Input!.ContentReads);
+    });
+
+    [Theory]
+    [InlineData("property")]
+    [InlineData("stamp")]
+    public Task A_bystander_changed_while_the_inputs_open_is_still_refused_before_the_document_is_created(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("create-assembly-input", bystanders: 1);
+        var bystander = act.Bystanders[0];
+        act.Opening = () => Tamper(bystander, change);
+
+        var error = act.RunThrough();
+
+        Assert.Equal(Changed, Assert.IsType<IOException>(error).Message);
+        Assert.DoesNotContain("newDocument", act.Events);
+    });
+
+    [Theory]
+    [InlineData("property")]
+    [InlineData("stamp")]
+    public Task A_bystander_changed_after_that_capture_is_refused_by_the_check_after_creation(string change) => OnSta(() =>
+    {
+        // An assembly template with two configurations is closed before the snippet, after the bystanders are compared.
+        using var act = new ActHarness("create-assembly-input", bystanders: 1);
+        var created = new Assembly { Configurations = ["Default", "Alternate"] };
+        var bystander = act.Bystanders[0];
+        act.Creating = () =>
+        {
+            Tamper(bystander, change);
+            act.Target = created.Model;
+            return created.Model;
+        };
+        act.Closing = () => act.Target = null;
+
+        var error = act.RunThrough();
+
+        Assert.Equal(Changed, Assert.IsType<IOException>(error).Message);
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")
