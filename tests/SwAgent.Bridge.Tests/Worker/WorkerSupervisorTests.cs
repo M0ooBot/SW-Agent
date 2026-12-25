@@ -1390,7 +1390,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var stopping = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
         await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
         await Task.Delay(500, TestContext.Current.CancellationToken); // the loop arms its first wait
+        var mark = time.GetTimestamp();
         time.SetBack = TimeSpan.FromHours(1);
+        Assert.True(time.GetTimestamp() >= mark); // only the wall clock moved
 
         for (var step = 0; step < 100 && !stopping.IsCompleted; step++)
         {
