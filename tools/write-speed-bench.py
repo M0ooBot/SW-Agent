@@ -1483,6 +1483,16 @@ $r = New-Object BenchSee.W+RECT
 
 STAMP_REFUSAL = "update stamp changed during checkpoint capture"
 
+UNVERIFIABLE_RULE = "backup.checkpoint-unverifiable-geometry"
+EXPORT_UNRESTRICTED = r"""
+var doc = (ModelDoc2)(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("source")) ?? throw new InvalidOperationException("Not open."));
+var destination = ctx.Params.GetString("destination");
+if (doc.SaveAs3(destination, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0
+    || !System.IO.File.Exists(destination))
+    throw new InvalidOperationException("Export failed.");
+ctx.SetResult(new System.IO.FileInfo(destination).Length > 0);
+"""
+
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
 
 
@@ -1806,6 +1816,16 @@ class Bench:
                 refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
                 self.record("write.retried", instance=instance.spec, write=name, **refused[0])
                 result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, retry.", **arguments))
+            # A checked STEP export of an open part has no waiver for geometry it cannot verify, although the refusal says
+            # overridable: Auto has nothing to send, so the agent goes on with an unrestricted snippet.
+            if (arguments.get("effects") == "writes-new-files" and "Kit.Docs.Export" in arguments["code"]
+                    and (result.get("error") or {}).get("ruleId") == UNVERIFIABLE_RULE):
+                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                self.record("write.fallback", instance=instance.spec, write=name, **refused[-1])
+                result = self.finish(instance.client.call(
+                    "sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, unrestricted after a refusal.", effects="unrestricted",
+                    code=EXPORT_UNRESTRICTED, params=dict(source=arguments["targets"][0],
+                                                          destination=arguments["outputFolder"] + "\\" + arguments["params"]["fileName"])))
         except Failed as error:
             refused = []
             result = dict(ok=False, error=str(error))

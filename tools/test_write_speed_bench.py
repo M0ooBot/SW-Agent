@@ -209,6 +209,26 @@ class Rounds(unittest.TestCase):
         ran = {(s["level"], s["write"]) for s in instance.measured}
         self.assertEqual(ran, set(bench.REAL_WEIGHTS))
 
+    def test_a_refused_step_export_falls_back_to_an_unrestricted_one_and_times_both(self):
+        b, instance, client = fake_bench(self.folder, "real")
+        sent = []
+        plain = client.call
+
+        def refusing(tool, **arguments):
+            sent.append(arguments)
+            if "Kit.Docs.Export" in arguments.get("code", ""):
+                return dict(ok=False, error=dict(code="preflight_failed", ruleId=bench.UNVERIFIABLE_RULE))
+            return plain(tool, **arguments)
+
+        client.call = refusing
+        b.real_round(0)
+        export = next(s for s in instance.measured if s["write"] == "r-export-step")
+        self.assertTrue(export["ok"])
+        self.assertEqual(len(export["refused"]), 1)
+        fallback = next(a for a in sent if a.get("code") == bench.EXPORT_UNRESTRICTED)
+        self.assertEqual(fallback["effects"], "unrestricted")
+        self.assertTrue(fallback["params"]["destination"].endswith(r"export\splines.step"))
+
     def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:
             ready.write('{"pid": 1, "startTicks": 2}')
