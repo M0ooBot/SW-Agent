@@ -7,6 +7,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -74,6 +75,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
     {
+        using var flag = JobCommandScope.Reads();
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");
         using var reads = new AssemblyReads();
@@ -539,6 +541,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal AssemblyDifference Compare(ModelDoc2 model, AgentAssemblySnapshot after, double tolerance)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
         var currentComponents = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);

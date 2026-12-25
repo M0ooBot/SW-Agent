@@ -138,7 +138,7 @@ internal sealed partial class AgentWriteAct
                 }
             };
             Start();
-            _result["result"] = execute(runtime, null, parameters);
+            _result["result"] = RunSnippet(runtime, null, parameters);
             if (runtime.Denied)
                 throw new IOException("The snippet ran outside the checked Kit export boundary.");
             foreach (var target in targets.Where(target => !target.Attempted))

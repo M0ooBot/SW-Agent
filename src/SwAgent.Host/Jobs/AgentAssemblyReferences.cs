@@ -5,6 +5,7 @@ using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -15,6 +16,7 @@ internal static class AgentAssemblyReferences
 
     internal static Occurrence[] Read(AssemblyDoc assembly, UiDocumentScope? identities, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var raw = assembly.GetComponents(false);
         if (raw is not null and not object[])
             throw new IOException("SolidWorks returned an unreadable assembly occurrence inventory.");

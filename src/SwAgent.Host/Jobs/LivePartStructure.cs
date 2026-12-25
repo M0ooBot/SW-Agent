@@ -7,6 +7,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Host.Connection;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -34,6 +35,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
         NativeCurveEvidence? evidence = null)
     {
+        using var reads = JobCommandScope.Reads();
         if (evidence is not null && splines != SplineRecord.Exact)
             throw new InvalidOperationException("Only an exact Equation Driven Curve capture reads native curve evidence.");
         var features = new List<string>();

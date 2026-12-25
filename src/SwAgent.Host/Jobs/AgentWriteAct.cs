@@ -66,6 +66,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
+    // The one way the snippet (or extension) runs, so it runs inside or outside the CommandInProgress hold as the job says.
+    private JsonNode? RunSnippet(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters) =>
+        JobCommandScope.Snippet(() => execute(runtime, model, parameters));
+
     // A snippet that changed another open document and then failed is reported like one that succeeded: the created document is
     // not a bystander (targetIdentity names it before the snippet runs), every other open one is (#60).
     internal static void InspectFailedCreation(Action requireBystanders, Action requireDiskUnchanged, Action<JobFinding> report)
@@ -683,7 +687,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         try
         {
-            var result = SessionTrace.Time("act.snippet", () => execute(runtime, model, parameters));
+            var result = SessionTrace.Time("act.snippet", () => RunSnippet(runtime, model, parameters));
             if (batchStarted && !batchCompleted)
                 throw new IOException("The Kit.Batch scope must finish inside the snippet.");
             if (toggleGranted && HasPendingToggle())
@@ -871,34 +875,40 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         public CancellationToken Cancel => cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw Reject("The negotiated write runtime cannot open arbitrary files through Kit.");
+        // The grants that write documents run with the snippet's CommandInProgress hold lifted (SPEC/12).
         public void Save(ModelDoc2 document)
         {
             var save = SaveNative ?? throw Reject("The route does not grant a staged native save.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(document);
         }
         public void Export(SwPath source, SwPath destination)
         {
             var export = ExportPart ?? throw Reject("The route does not grant STEP export.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             export(source, destination);
         }
         public void FirstSaveOwned(string documentRef, SwPath destination)
         {
             var save = SaveOwned ?? throw Reject("The route does not grant first save of an owned document set.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(documentRef, destination);
         }
         public void FirstSaveOpenPart(string title, SwPath destination)
         {
             var save = FirstSavePart ?? throw Reject("The route does not grant first native save.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(title, destination);
         }
         public void SaveOpenPart(SwPath source)
         {
             var save = SaveLive ?? throw Reject("The route does not grant a native save of a live model.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(source);
         }
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>

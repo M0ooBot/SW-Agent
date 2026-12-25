@@ -6,6 +6,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -27,6 +28,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     internal static LivePartState Capture(ModelDoc2 model, string dimension, CancellationToken cancel,
         bool allowCleanPendingRebuild = false, bool compareStrict = false, bool compareBodyName = false)
     {
+        using var reads = JobCommandScope.Reads();
         var initial = ReadModelState.Capture(model, full: true, cancel);
         var pendingRebuild = RequireStandalone(model, initial.Configuration, allowCleanPendingRebuild && !initial.Dirty);
         var value = 0d;
