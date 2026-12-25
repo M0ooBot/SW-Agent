@@ -12,6 +12,8 @@ public sealed class FirstSaveDestinationTests
 {
     public interface IAssemblyModel : ModelDoc2, AssemblyDoc;
 
+    public interface IDrawingModel : ModelDoc2, DrawingDoc;
+
     private const string Destination = @"C:\work\new\bracket.sldprt";
     private static readonly ModelDoc2 Source = Model("Part7", "");
 
@@ -56,12 +58,103 @@ public sealed class FirstSaveDestinationTests
 
     [Theory]
     [InlineData("Part7", "")]
-    [InlineData("Part7", @"C:\nowhere-at-all\Part7.sldprt")]
-    public void A_document_that_lists_the_unsaved_part_as_a_reference_refuses(string name, string path)
+    [InlineData("Base", "")]
+    [InlineData("Base", "Base")]
+    [InlineData("Base", @"C:\nowhere-at-all\Base.sldprt")]
+    public void A_reference_without_a_complete_path_to_an_existing_file_refuses(string name, string path)
     {
         var refusal = Assert.Throws<IOException>(() => Require(Model("derived", "", name, path)));
 
-        Assert.Contains("lists it as a reference", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("without a complete path to an existing file", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_saved_reference_refuses_only_for_the_new_file_name()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentFirstSave");
+        try
+        {
+            var other = Path.Combine(folder.FullName, "base.sldprt");
+            var named = Path.Combine(folder.FullName, "bracket.sldprt");
+            File.WriteAllText(other, "");
+            File.WriteAllText(named, "");
+
+            Require(Model("derived", "", "base", other));
+            var refusal = Assert.Throws<IOException>(() => Require(Model("derived", "", "bracket", named)));
+
+            Assert.Equal(SafetyRules.FloorSameNameDocument, SafetyRules.RuleOf(refusal));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void A_holder_that_already_names_the_destination_refuses()
+    {
+        var refusal = Assert.Throws<IOException>(() => Require(Assembly("", Component(Destination, model: null))));
+
+        Assert.Equal(SafetyRules.FloorSameNameDocument, SafetyRules.RuleOf(refusal));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(2)]
+    public void An_unclear_comparison_refuses(int answer)
+    {
+        var refusal = Assert.Throws<IOException>(() => Require(Model("other", ""), same: (_, _) => answer));
+
+        Assert.Contains("could not compare", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_unsaved_document_must_be_listed_exactly_once()
+    {
+        var refusal = Assert.Throws<IOException>(() => Require(Model("other", ""), same: (_, _) => 0));
+
+        Assert.Contains("exactly once", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_a_holder_with_an_unloaded_sub_assembly_is_named_as_unread()
+    {
+        Assert.Empty(Require(Assembly(@"C:\work\flat.sldasm", Component(@"C:\work\part.sldprt", model: null))));
+        Assert.Equal([@"C:\work\top.sldasm"],
+            Require(Assembly(@"C:\work\top.sldasm", Component(@"C:\work\sub.sldasm", model: null))));
+    }
+
+    [Fact]
+    public void Drawing_views_refuse_for_the_unsaved_part_and_not_for_an_empty_view()
+    {
+        Require(Drawing("", model: null));
+        Require(Drawing(@"C:\work\other.sldprt", Model("other", @"C:\work\other.sldprt")));
+        Assert.Equal(["Sheet"], Require(Drawing(@"C:\work\sub.sldasm", model: null)));
+
+        Assert.Throws<IOException>(() => Require(Drawing("", Source)));
+        Assert.Throws<IOException>(() => Require(Drawing("Part7", model: null)));
+        var named = Assert.Throws<IOException>(() => Require(Drawing(@"C:\elsewhere\bracket.sldprt", model: null)));
+        Assert.Equal(SafetyRules.FloorSameNameDocument, SafetyRules.RuleOf(named));
+    }
+
+    [Fact]
+    public void A_file_that_appears_after_preflight_is_checked_as_an_existing_one()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentFirstSave");
+        try
+        {
+            var destination = WritePreflight.Resolve(Path.Combine(folder.FullName, "bracket.sldprt"));
+            var assembly = Path.Combine(folder.FullName, "holder.sldasm");
+            var ownership = Ownership([new(assembly, "holder", true)], unloaded: [], problems: []);
+            object[] documents = [Source];
+            var app = App(documents);
+
+            Assert.NotNull(WritePreflight.RequireFirstSaveDestination(destination, () => ownership, app, 1, new(Source),
+                CancellationToken.None));
+            File.WriteAllText(destination, "appeared");
+            var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireFirstSaveDestination(destination, () => ownership,
+                app, 1, new(Source), CancellationToken.None));
+
+            Assert.Contains("save under a new file name", refusal.Message, StringComparison.Ordinal);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]
@@ -113,13 +206,21 @@ public sealed class FirstSaveDestinationTests
         string[] problems) =>
         new([new(1, DateTimeOffset.UnixEpoch, documents, [], [], unloaded)], problems, [.. problems.Select(_ => 2)]);
 
-    private static void Require(ModelDoc2 holder, ModelDoc2? ownAssembly = null)
-    {
-        object[] documents = [Source, holder];
-        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => documents), ("GetDocumentCount", _ => documents.Length),
-            ("IsSame", args => ReferenceEquals(args[0], args[1]) ? 1 : 0));
+    private static ISldWorks App(object[] documents, Func<object?, object?, int>? same = null) =>
+        StandIn.Create<ISldWorks>(("GetDocuments", _ => documents), ("GetDocumentCount", _ => documents.Length),
+            ("IsSame", args => same?.Invoke(args[0], args[1]) ?? (ReferenceEquals(args[0], args[1]) ? 1 : 0)));
 
-        FirstSaveDestination.RequireUnheld(app, new(Source, ownAssembly), Destination, CancellationToken.None);
+    private static string[] Require(ModelDoc2 holder, ModelDoc2? ownAssembly = null, Func<object?, object?, int>? same = null) =>
+        FirstSaveDestination.RequireUnheld(App([Source, holder], same), new(Source, ownAssembly), Destination, CancellationToken.None);
+
+    private static IDrawingModel Drawing(string name, ModelDoc2? model)
+    {
+        var sheet = StandIn.Create<View>();
+        var view = StandIn.Create<View>(("GetReferencedModelName", _ => name), ("get_ReferencedDocument", _ => model));
+        object[] sheets = [new object[] { sheet, view }];
+        var extension = Extension(null, "");
+        return StandIn.Create<IDrawingModel>(("GetTitle", _ => "Sheet"), ("GetPathName", _ => ""),
+            ("get_Extension", _ => extension), ("GetViews", _ => sheets), ("GetSheetCount", _ => 1));
     }
 
     private static ModelDoc2 Model(string title, string path, string? reference = null, string referencePath = "")

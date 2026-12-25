@@ -379,6 +379,8 @@ internal sealed partial class AgentWriteAct
                 {
                     file["destinationWasVacant"] = true;
                     file["unreadDocuments"] = new JsonArray([.. unread.Select(name => (JsonNode?)JsonValue.Create(name))]);
+                    if (unread.Length != 0)
+                        file["unreadRisk"] = WritePreflight.UnreadRisk;
                 }
             }
             ownedStages?.Start("workspaceBeforeSave");

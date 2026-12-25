@@ -18,39 +18,46 @@ internal sealed record FirstSaveSource(ModelDoc2 Source, ModelDoc2? OwnAssembly 
 internal static class FirstSaveDestination
 {
     /// <summary>Requires both, over every open document, visible or not.</summary>
+    /// <returns>The open documents, by path or title, with a sub-assembly that is not loaded and so was not read.</returns>
     /// <param name="app">The attached SolidWorks.</param>
     /// <param name="save">The document to be saved.</param>
     /// <param name="destination">The file it will be saved as.</param>
     /// <param name="cancel">Stops the inspection.</param>
-    internal static void RequireUnheld(ISldWorks app, FirstSaveSource save, string destination, CancellationToken cancel)
+    internal static string[] RequireUnheld(ISldWorks app, FirstSaveSource save, string destination, CancellationToken cancel)
     {
         var leaf = Path.GetFileName(destination);
         var title = save.Source.GetTitle();
-        var alias = Path.GetFileNameWithoutExtension(title);
-        if (string.IsNullOrWhiteSpace(alias))
-            throw new IOException("The unsaved document has no title, so its holders cannot be identified.");
+        var unread = new List<string>();
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
         {
             if (documents.Length != app.GetDocumentCount())
                 throw new IOException("The open document inventory could not be confirmed.");
+            var sources = 0;
             foreach (var item in documents)
             {
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 document)
                     throw new IOException("An open document could not be read.");
                 if (Same(document, save.Source))
+                {
+                    sources++;
                     continue;
+                }
                 var holder = document.GetTitle();
-                RequireOtherName(document.GetPathName() ?? "", holder);
+                var path = document.GetPathName() ?? "";
+                RequireOtherName(path, holder);
+                var label = path.Length == 0 ? holder : path;
                 var own = save.OwnAssembly is { } assembly && Same(document, assembly);
                 if (document is AssemblyDoc components)
-                    RequireComponents(components, holder, own);
+                    RequireComponents(components, holder, label, own);
                 else if (document is DrawingDoc drawing)
-                    RequireViews(drawing, holder);
+                    RequireViews(drawing, holder, label);
                 if (!own)
                     RequireReferences(document, holder);
             }
+            if (sources != 1)
+                throw new IOException($"'{title}' could not be identified exactly once among the open documents.");
         }
         finally
         {
@@ -58,20 +65,29 @@ internal static class FirstSaveDestination
                 ComObjects.Release(item);
         }
 
-        bool Same(object first, object second) => app.IsSame(first, second) == 1; // swObjectSame
+        return [.. unread.Distinct(StringComparer.OrdinalIgnoreCase)];
+
+        // swObjectSame and swObjectNotSame; anything else proves neither.
+        bool Same(object first, object second) => app.IsSame(first, second) switch
+        {
+            1 => true,
+            0 => false,
+            var answer => throw new IOException($"SolidWorks could not compare two documents ({answer}), so the holders of " +
+                $"'{title}' cannot be identified."),
+        };
 
         IOException Held(string holder, string how) =>
             new($"'{title}' cannot be saved for the first time while '{holder}' {how}. Close '{holder}' first.");
 
         void RequireOtherName(string path, string holder)
         {
-            if (path.Length != 0 && string.Equals(Path.GetFileName(path), leaf, StringComparison.OrdinalIgnoreCase) &&
-                !PathIdentity.Comparer.Equals(path, destination))
+            // The destination does not exist here, so a document that already names that very path refuses too.
+            if (path.Length != 0 && string.Equals(Path.GetFileName(path), leaf, StringComparison.OrdinalIgnoreCase))
                 throw SafetyRules.Attach(new IOException($"'{leaf}' is already the file name of '{path}', which '{holder}' holds. " +
                     "SolidWorks keeps one document per file name: save under another name."), SafetyRules.FloorSameNameDocument);
         }
 
-        void RequireComponents(AssemblyDoc assembly, string holder, bool own)
+        void RequireComponents(AssemblyDoc assembly, string holder, string label, bool own)
         {
             var raw = assembly.GetComponents(false);
             var components = ComObjects.AsArray(raw);
@@ -93,7 +109,9 @@ internal static class FirstSaveDestination
                     var model = component.GetModelDoc2();
                     try
                     {
-                        if (model is not null && Same(model, save.Source))
+                        if (model is null)
+                            NoteUnread(path, label);
+                        else if (Same(model, save.Source))
                             throw Held(holder, $"holds it as the component '{component.Name2}'");
                     }
                     finally { ComObjects.Release(model); }
@@ -106,7 +124,14 @@ internal static class FirstSaveDestination
             }
         }
 
-        void RequireViews(DrawingDoc drawing, string holder)
+        // A sub-assembly that is not loaded: what lies below it is not listed (experiment 1c decides whether that needs more).
+        void NoteUnread(string path, string label)
+        {
+            if (string.Equals(Path.GetExtension(path), ".sldasm", StringComparison.OrdinalIgnoreCase))
+                unread.Add(label);
+        }
+
+        void RequireViews(DrawingDoc drawing, string holder, string label)
         {
             var raw = drawing.GetViews();
             var sheets = ComObjects.AsArray(raw);
@@ -129,8 +154,11 @@ internal static class FirstSaveDestination
                         var model = view.ReferencedDocument;
                         try
                         {
-                            if (model is null ? !Path.IsPathFullyQualified(path) : Same(model, save.Source))
+                            // A view with no model and no model name shows nothing.
+                            if (model is null ? path.Length != 0 && !Path.IsPathFullyQualified(path) : Same(model, save.Source))
                                 throw Held(holder, "shows it, or a model that cannot be identified, in a view");
+                            if (model is null)
+                                NoteUnread(path, label);
                         }
                         finally { ComObjects.Release(model); }
                     }
@@ -144,7 +172,8 @@ internal static class FirstSaveDestination
             }
         }
 
-        // Name and path pairs. A complete path to an existing file is another, saved, document.
+        // Name and path pairs. Only a complete path to an existing file proves a reference to be another, saved, document: a part
+        // derived from the unsaved one lists it under some name without a path.
         void RequireReferences(ModelDoc2 document, string holder)
         {
             var extension = document.Extension;
@@ -156,16 +185,12 @@ internal static class FirstSaveDestination
                 for (var index = 0; index < pairs.Length; index += 2)
                 {
                     var path = pairs[index + 1];
-                    if (Path.IsPathFullyQualified(path) && File.Exists(path))
-                        continue;
-                    if (Named(pairs[index]) || Named(path))
-                        throw Held(holder, "lists it as a reference");
+                    if (!AgentAssemblyReferences.IsSavedReference(path))
+                        throw Held(holder, $"lists the reference '{pairs[index]}' without a complete path to an existing file, which could be it");
+                    RequireOtherName(path, holder);
                 }
             }
             finally { ComObjects.Release(extension); }
         }
-
-        bool Named(string reference) =>
-            string.Equals(Path.GetFileNameWithoutExtension(reference), alias, StringComparison.OrdinalIgnoreCase);
     }
 }

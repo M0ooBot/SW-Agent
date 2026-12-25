@@ -94,27 +94,45 @@ internal static class WritePreflight
     /// <param name="save">The document to be saved.</param>
     /// <param name="cancel">Stops the inspection.</param>
     /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
-    /// <returns>Null when the destination exists; otherwise the open documents whose unloaded sub-assemblies were not read.</returns>
+    /// <returns>Null when the destination exists; otherwise the open documents with a sub-assembly that was not read.</returns>
     internal static string[]? RequireFirstSaveDestination(string path, AttachedInstance instance, FirstSaveSource save,
-        CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null)
+        CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null) =>
+        RequireFirstSaveDestination(path, () => WriteOwnership.Capture(instance, cancel, observeUntitledParts: true),
+            (ISldWorks)instance.App, instance.Pid, save, cancel, inspectedUntitledAssembly);
+
+    /// <summary>The same check with the ownership reading supplied.</summary>
+    /// <param name="path">The destination.</param>
+    /// <param name="capture">Reads the document ownership now.</param>
+    /// <param name="app">The attached SolidWorks.</param>
+    /// <param name="pid">Its process.</param>
+    /// <param name="save">The document to be saved.</param>
+    /// <param name="cancel">Stops the inspection.</param>
+    /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
+    /// <returns>As above.</returns>
+    internal static string[]? RequireFirstSaveDestination(string path, Func<WriteOwnership> capture, ISldWorks app, int pid,
+        FirstSaveSource save, CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null)
     {
         var vacant = !Path.Exists(path);
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = vacant ? [] : new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) };
-        var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: true);
-        var unread = vacant ? new List<string>() : null;
-        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
-            inspectedUntitledAssembly: inspectedUntitledAssembly, unread: unread,
+        var ownership = capture();
+        var passed = vacant ? new List<string>() : null;
+        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: pid,
+            inspectedUntitledAssembly: inspectedUntitledAssembly, unread: passed,
             firstSaveTitle: vacant ? save.Source.GetTitle() : null);
         if (!vacant && unresolved.Count != 0)
             throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved) +
                 ". The destination exists; save under a new file name instead.");
         RequireUnambiguousOwnership(unresolved);
-        if (vacant)
-            FirstSaveDestination.RequireUnheld((ISldWorks)instance.App, save, path, cancel);
-        RequireUnchangedOwnership(ownership, instance, cancel);
-        return unread is null ? null : [.. unread.Distinct(StringComparer.OrdinalIgnoreCase)];
+        var unread = vacant ? FirstSaveDestination.RequireUnheld(app, save, path, cancel) : null;
+        if (!ownership.Matches(capture()))
+            throw new IOException("The SolidWorks document or reference inventory changed during preflight.");
+        return unread;
     }
+
+    /// <summary>What a first save's receipt says when a sub-assembly was not read.</summary>
+    internal const string UnreadRisk = "A component below an unloaded sub-assembly of these documents was not read. One that has " +
+        "this file name could bind to the new file when it is loaded.";
 
     /// <summary>The distinct keys of ownership gaps, in the order found.</summary>
     /// <param name="gaps">The gaps.</param>

@@ -518,6 +518,7 @@ internal sealed partial class AgentWriteAct
                 ["destinationWasVacant"] = unreadDocuments is not null,
                 ["unreadDocuments"] = unreadDocuments is null ? null :
                     new JsonArray([.. unreadDocuments.Select(name => (JsonNode?)JsonValue.Create(name))]),
+                ["unreadRisk"] = unreadDocuments is { Length: > 0 } ? WritePreflight.UnreadRisk : null,
                 ["previousDestinationBackup"] = archived is null ? null : priorArchivePath,
                 ["savedVerificationCopy"] = verifiedCopy,
                 ["verification"] = new JsonObject
