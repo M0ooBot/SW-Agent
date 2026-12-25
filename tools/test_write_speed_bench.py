@@ -32,6 +32,12 @@ class Quantiles(unittest.TestCase):
         self.assertIsNone(bench.weighted_quantile([], 0.5))
 
 
+class Fixtures(unittest.TestCase):
+    def test_the_suppressed_occurrences_exist_at_every_level(self):
+        self.assertEqual((bench.component(15, 1), bench.component(15, 2)), ("part-12-2", "part-11-2"))
+        self.assertEqual((bench.component(50, 1), bench.component(50, 2)), ("part-11-2", "part-10-2"))
+
+
 class Phases(unittest.TestCase):
     def test_splits_at_the_boundaries_with_dotnet_timestamps(self):
         at = lambda second: f"2026-12-23T08:50:{second}+00:00"

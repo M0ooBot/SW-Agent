@@ -349,6 +349,13 @@ ctx.SetResult(done);
 """
 
 
+def component(level, back):
+    """The name of the assembly's occurrence, counted back from the last (1 = last), as the fixture snippet adds them."""
+    unique = level - 2
+    index = min(unique * 2, 60) - back
+    return f"part-{index % unique:02d}-{index // unique + 1}"
+
+
 def quantile(values, p):
     """Linear interpolation between closest ranks; None for no values."""
     ordered = sorted(values)
@@ -771,13 +778,12 @@ class Bench:
         self.timed("u-assembly-inspect", n, code=ASSEMBLY_INSPECT, params=dict(path=asm))
         # The saving write first: a modified loaded part would have the save vetoed. The checked writes' changes stay in memory and
         # the next context discards them.
-        last = self.level - 3
         self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, targets=[asm],
-                   params=dict(path=asm, component=f"part-{last - 1:02d}-2"))
+                   params=dict(path=asm, component=component(self.level, 2)))
         self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
         self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[asm], batch=True,
-                   params=dict(component=f"part-{last:02d}-2"))
+                   params=dict(component=component(self.level, 1)))
         if self.level == 15:
             self.context("assembly")
             self.timed("b-many-files", n, code=BATCH, params=dict(path=path("batch"), round=n))
