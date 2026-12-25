@@ -2,7 +2,7 @@
 
 SW-Macro-Database is another repository and is not changed from here. These are the texts to put in it.
 
-**The fact** (SolidWorks 2026, set and read from outside, 2026-12-25; 2024 not tested): `ISldWorks.CommandInProgress` is counted.
+**The fact** (SolidWorks 2026 and 2024, set and read from outside, 2026-12-25): `ISldWorks.CommandInProgress` is counted.
 `True`, `True`, `False` reads `True`; a second `False` reads `False`; three `True` need three `False`. `False` while already
 `False` does not go below zero. A `True` without its `False` stayed for 12 minutes idle and across worker process restarts.
 
@@ -63,4 +63,4 @@ Replace the row with:
 
 | Member | Purpose | Status |
 |---|---|---|
-| `CommandInProgress` | A speed hint for out-of-process callers around a batch; features made under it came out right after one rebuild. **Counted**: every `True` needs its own `False` and it reads `True` until the last one, also after the setting process ends. Set it only while it reads `False`, give back exactly that one in a `finally`, never write back a value read earlier. Under SW-Agent do not set it: use `Kit.Batch` | Verified, SW 2026 (counting confirmed 2026-12-25; 2024 not tested) |
+| `CommandInProgress` | A speed hint for out-of-process callers around a batch; features made under it came out right after one rebuild. **Counted**: every `True` needs its own `False` and it reads `True` until the last one, also after the setting process ends. Set it only while it reads `False`, give back exactly that one in a `finally`, never write back a value read earlier. Under SW-Agent do not set it: use `Kit.Batch` | Verified, SW 2026 and 2024 (counting confirmed 2026-12-25) |

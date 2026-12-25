@@ -8,10 +8,10 @@ namespace SwAgent.Host.Journal;
 /// <summary>What of a write runs with <c>ISldWorks.CommandInProgress</c> held (SPEC/12).</summary>
 internal enum CommandInProgressMode
 {
-    /// <summary>Only the open-session capture holds it (#60). The default until a live test passes.</summary>
+    /// <summary>Only the open-session capture (#60) and <c>Kit.Batch</c> hold it.</summary>
     Off,
 
-    /// <summary>SW-Agent's own reads around the write: its named read sections.</summary>
+    /// <summary>Also SW-Agent's own reads around the write: its named read sections. The default.</summary>
     Reads,
 
     /// <summary>The reads and the snippet.</summary>
@@ -19,10 +19,11 @@ internal enum CommandInProgressMode
 }
 
 /// <summary>
-/// The development switch for a live A/B of <see cref="CommandInProgressMode"/> on one build: the file <see cref="FileName"/> in
-/// a test instance's data root holding <c>off</c>, <c>reads</c> or <c>reads+snippet</c> (any case). A normal install never reads
-/// it, so a snippet cannot change what later jobs do. The worker reads it once, so a write's preflight and act, which run on one
-/// worker generation, cannot differ; restart the worker to change it.
+/// The setting of <see cref="CommandInProgressMode"/>: the file <see cref="FileName"/> in the data root holding <c>off</c>,
+/// <c>reads</c> or <c>reads+snippet</c> (any case). No file is <see cref="CommandInProgressMode.Reads"/>; a file that cannot be
+/// read or holds anything else is <see cref="CommandInProgressMode.Off"/>, since someone set out to change the default. The
+/// worker reads it once, so a write's preflight and act, which run on one worker generation, cannot differ; restart the worker to
+/// change it.
 /// </summary>
 internal static class CommandInProgressSetting
 {
@@ -35,14 +36,12 @@ internal static class CommandInProgressSetting
 
     private static CommandInProgressMode Read(DataRoot data, Action<string, string> log)
     {
-        if (data.Instance is null)
-            return CommandInProgressMode.Off;
         var path = Path.Combine(data.Root, FileName);
         string text;
         try
         {
             if (!File.Exists(path))
-                return CommandInProgressMode.Off;
+                return CommandInProgressMode.Reads;
             text = File.ReadAllText(path).Trim();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

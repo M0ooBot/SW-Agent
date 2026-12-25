@@ -18,7 +18,7 @@ namespace SwAgent.Host.Journal;
 /// without it, and a restore that does not take never fails the work under it.
 /// </summary>
 /// <remarks>
-/// <para>SolidWorks <b>counts</b> the flag (SPEC/12 "The flag is counted", confirmed on 2026; 2024 not tested): every <c>true</c> set needs its own <c>false</c>, and it
+/// <para>SolidWorks <b>counts</b> the flag (SPEC/12 "The flag is counted", confirmed on 2026 and 2024): every <c>true</c> set needs its own <c>false</c>, and it
 /// reads true until the last one, also after the process that set it has ended. So the rule for everything SW-Agent does with it:
 /// set <c>true</c> only while it reads false; give back exactly one <c>false</c> for that; never set <c>false</c> for anything
 /// else. A <c>true</c> set over a <c>true</c> is one SW-Agent would never give back, and a second <c>false</c> takes away another

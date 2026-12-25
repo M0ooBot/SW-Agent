@@ -13,6 +13,7 @@ Then, from WSL:
 
   python3 tools/s12-command-flag-live-check.py 2026
   python3 tools/s12-command-flag-live-check.py 2024      (if that SolidWorks is installed)
+  python3 tools/s12-command-flag-live-check.py 2026 --cases writes --default-mode
 
 The script takes C:\SwAgentBuild\write-speed-measuring.lock itself and refuses to start while it is held.
 
@@ -46,7 +47,7 @@ CASES = ["counted", "writes", "left", "outside", "killed"]
 MODES = ["off", "reads", "reads+snippet"]
 FINDING = "commandInProgressOn"
 # How the worker's log names each mode.
-LOGGED = {"off": "Off", "reads": "Reads", "reads+snippet": "ReadsAndSnippet"}
+LOGGED = {"off": "Off", "reads": "Reads", "reads+snippet": "ReadsAndSnippet", "default": "Reads"}
 
 # The disposable SolidWorks' own object, by process id; OPERATION is read, true or false. Answers what the flag reads after it.
 FLAG = r"""
@@ -68,9 +69,10 @@ public static class FlagRot {
 '@
 $sw = [FlagRot]::Find("SolidWorks_PID___SWPID__")
 if ($null -eq $sw) { 'missing'; exit 0 }
-if ('__OPERATION__' -eq 'true') { $sw.CommandInProgress = $true }
-if ('__OPERATION__' -eq 'false') { $sw.CommandInProgress = $false }
-[bool]$sw.CommandInProgress
+# Through IDispatch: PowerShell's $sw.CommandInProgress reads nothing on this object and its assignment is silently dropped.
+function Flag($how, $values) { [System.__ComObject].InvokeMember('CommandInProgress', [System.Reflection.BindingFlags]$how, $null, $sw, $values) }
+if ('__OPERATION__' -ne 'read') { $null = Flag 'SetProperty' @('__OPERATION__' -eq 'true') }
+Flag 'GetProperty' $null
 """
 
 BUILD = drawing_check.GUARD + r'''
@@ -182,7 +184,11 @@ class Run(drawing_check.Run):
     def mode(self, name):
         """The setting is read once per worker, so the bridge is restarted."""
         self.stop_bridge()
-        Path(wsl(self.data + r"\command-in-progress.txt")).write_text(name, encoding="utf-8")
+        setting = Path(wsl(self.data + r"\command-in-progress.txt"))
+        if name == "default":
+            setting.unlink(missing_ok=True)  # the product's own default is what runs
+        else:
+            setting.write_text(name, encoding="utf-8")
         self.start_bridge("auto")
 
     def describe(self, path):
@@ -252,6 +258,7 @@ def main():
     parser.add_argument("--instance", default="s12flag")
     parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--default-mode", action="store_true", help="writes: with no settings file, so the default itself runs")
     args = parser.parse_args()
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
     for number in (signal.SIGTERM, signal.SIGHUP):
@@ -346,14 +353,25 @@ def check(args):
                 title = r.ok("a new part", NEW_PART)["result"]
                 write("first save", "first save", FIRST_SAVE, effects="writes-new-files", targets=[r.describe("doc:" + title)],
                       params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder())
-                open_only(assembly)
-                for state in (0, 2):
-                    write(f"component suppression {state} in Kit.Batch", "suppress", SUPPRESS, targets=[r.describe(assembly)],
-                          params=dict(state=state))
+                # The part is open too: suppressing its only instance would otherwise unload it, which the assembly route refuses.
+                open_only(fixtures + r"\a.SLDPRT", assembly)
+                suppression = dict(targets=[r.describe(assembly)], params=dict(state=0))
+                # A freshly opened assembly's first checkpoint can be refused because its update stamp moves (known before this
+                # branch: docs/spikes/write-speed-after-1.md). That refusal is a path of its own that must leave the flag off.
+                before = r.flag_lines()
+                result = r.checked("suppress", SUPPRESS, **suppression)
+                if "update stamp changed during checkpoint capture" in str((result.get("error") or {}).get("message")):
+                    new = sorted(r.flag_lines() - before)
+                    expect(f"{mode}: a suppression refused at its checkpoint leaves the flag off",
+                           not r.flag() and not any(" journal.commandInProgress" in line for line in new), dict(result=result, log=new))
+                    before = r.flag_lines()
+                    result = r.checked("suppress again", SUPPRESS, **suppression)
+                after(f"{mode}: component suppression 0 in Kit.Batch", mode, result, before)
+                write("component suppression 2 in Kit.Batch", "resolve", SUPPRESS, targets=[r.describe(assembly)], params=dict(state=2))
                 result, before = two_targets()
                 after(f"{mode}: Kit save in a batch, then a second batch", mode, result, before)
 
-            each_mode("writes", MODES, run)
+            each_mode("writes", ["default"] if args.default_mode else MODES, run)
 
         def left():
             def run(mode):

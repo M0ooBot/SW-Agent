@@ -643,18 +643,19 @@ public sealed class WriteCommandFlagTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, (int)Off)]
+    [InlineData(null, (int)Reads)]
     [InlineData("", (int)Off)]
     [InlineData("on", (int)Off)]
     [InlineData("OFF", (int)Off)]
     [InlineData("Reads\r\n", (int)Reads)]
     [InlineData("READS+SNIPPET", (int)Both)]
-    public void The_setting_is_off_unless_a_test_instance_says_otherwise(string? content, int expected)
+    public void The_setting_is_reads_unless_the_file_says_otherwise(string? content, int expected)
     {
         var data = TestInstance(content);
 
         Assert.Equal((CommandInProgressMode)expected, CommandInProgressSetting.For(data, _log.Event));
-        Assert.Equal(Off, CommandInProgressSetting.For(new DataRoot(data.Root), _log.Event));
+        // A normal install has the same setting.
+        Assert.Equal((CommandInProgressMode)expected, CommandInProgressSetting.For(new DataRoot(data.Root), _log.Event));
     }
 
     [Fact]

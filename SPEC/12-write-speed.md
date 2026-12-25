@@ -60,7 +60,7 @@ The table below is over all writes, heavy jobs included. Seconds, median / p90.
 
 ## CommandInProgress
 
-Built; not yet measured or proven against SolidWorks. **Off by default** until the live test passes.
+**`reads` is the default.** The setting below switches it to `off` or to `reads+snippet`.
 
 - **Reads** (`reads`): `CommandInProgress` is held, journaled, only inside named read sections (`JobCommandScope.Reads()`), placed
   in the functions that only read: document inventories, ownership and dependency reads, content, structure, geometry and
@@ -87,29 +87,34 @@ Built; not yet measured or proven against SolidWorks. **Off by default** until t
 - Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the snippet ends.
   Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
   (spike 6).
-- **Development setting** for the live A/B: the file `command-in-progress.txt` in a **test instance's** data root, holding `off`,
-  `reads` or `reads+snippet` (any case). A normal install never reads it. A missing, empty, malformed or unreadable file is
-  `off`. The worker reads it once, so preflight and act cannot differ; restart the worker to change it. `off` is the behaviour
-  before this change (the open-session capture's own scope of #60 stays).
+- **Setting:** the file `command-in-progress.txt` in the data root (`%LOCALAPPDATA%\SwAgentData`, or a test instance's), holding
+  `off`, `reads` or `reads+snippet` (any case). No file is `reads`. A file that is empty, unreadable or holds anything else is
+  `off`, since someone set out to change the default. The worker reads it once, so preflight and act cannot differ; restart the
+  worker to change it. `off` leaves the open-session capture's own hold (#60) and `Kit.Batch`'s.
 - **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
   `job.commandInProgressSnippet <job> <mode> start=<flag> end=<flag>` around each snippet. An A/B run discards a write whose flags do
   not match its mode. The time spent switching the flag (its calls and journal writes) is the `commandFlag` phase of a write's
   timing.
 
-A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
-the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
+**The default.** `reads` became the default on 2026-12-25, after the counted-flag fix: it gave 84 of 84 clean writes on
+SolidWorks 2026, and the live check below passed on 2026 and 2024 in all three modes. Not compared live against `off`: the save
+veto, the change notices, the user-busy check, the dialog watchdog, screenshots and UI commands. `reads+snippet` is not the
+default.
 
 ### The flag is counted
 
-**Confirmed on SolidWorks 2026** (2026-12-25, a disposable session, the flag set and read from outside SW-Agent); 2024 is not
-tested. SolidWorks does not keep a boolean:
+**Confirmed on SolidWorks 2026 and 2024** (2026-12-25, disposable sessions, the flag set and read from outside SW-Agent).
+SolidWorks does not keep a boolean:
 
 - `True`, `True`, `False` reads `True`; a second `False` reads `False`. Three `True` need three `False`.
 - `False` while already `False` does not go below zero: `False`, `False`, one `True` reads `True`, one `False` reads `False`.
 - The stuck state cleared with one `False` every time: the count was 1.
 - In `reads+snippet` at ad228056 it happened after every write with `batch=True` (part dimension 7 of 7, loaded-part dimension,
   component suppress) and after no others. It did not clear by itself in 12 minutes idle, or across worker restarts.
-- Whether a killed holder's flag clears by itself is still to be measured.
+- A killed holder's flag stays on: it read `True` for the full 61 s it was read, on 2026 and on 2024, and one `False` from
+  outside cleared it on 2026. A new worker's replay gives it back.
+- Set and read it through `IDispatch` from PowerShell (`[System.__ComObject].InvokeMember`): `$sw.CommandInProgress` reads
+  nothing there and its assignment is dropped without an error.
 
 The cause: `Kit.Batch` inside the snippet's hold set `true` over `true` twice, the hold gave back one `false` and one retry,
 the flag stayed on for every later job and worker, and the journal entry was dropped.
