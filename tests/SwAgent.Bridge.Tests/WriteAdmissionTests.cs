@@ -1461,11 +1461,9 @@ public sealed class WriteAdmissionTests
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
             TimeSpan.FromSeconds(5), "the owned preflight");
         var job = bridge.Host.Supervisor.Snapshot().RunningJob!.Value;
-        for (var step = 0; step < 8 && !submitted.IsCompleted; step++)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(250));
-            await Task.WhenAny(submitted, Task.Delay(100, TestContext.Current.CancellationToken));
-        }
+        // Each wait below ends on the fake clock, which the bridge reads at a moment the test cannot see: keep it moving
+        // until the answer is in, not for a fixed number of steps.
+        await AdvanceUntil(submitted, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
         var (pending, _) = await submitted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var id = pending["id"]!.GetValue<string>();
         var supervisor = bridge.Host.Supervisor;
@@ -1482,11 +1480,7 @@ public sealed class WriteAdmissionTests
             {
                 await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
                     TimeSpan.FromSeconds(5), "the cooperative stop wait");
-                for (var step = 0; step < 8 && !stopping.IsCompleted; step++)
-                {
-                    time.Advance(TimeSpan.FromSeconds(1));
-                    await Task.WhenAny(stopping, Task.Delay(200, TestContext.Current.CancellationToken));
-                }
+                await AdvanceUntil(stopping, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(500));
             }
             Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         }
@@ -1517,6 +1511,16 @@ public sealed class WriteAdmissionTests
             Assert.Null(receipt["workerTerminated"]);
             Assert.Null(receipt["ownedArtifactReconciliation"]);
             Assert.Equal(generation, bridge.Host.Supervisor.Snapshot().WorkerGeneration);
+        }
+
+        // Forty steps stay inside the call's one-minute timeout even at 1 s a step.
+        async Task AdvanceUntil(Task awaited, TimeSpan step, TimeSpan pause)
+        {
+            for (var steps = 0; steps < 40 && !awaited.IsCompleted; steps++)
+            {
+                time.Advance(step);
+                await Task.WhenAny(awaited, Task.Delay(pause, TestContext.Current.CancellationToken));
+            }
         }
 
         async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string title)
