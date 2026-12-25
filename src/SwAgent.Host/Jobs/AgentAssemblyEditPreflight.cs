@@ -121,13 +121,16 @@ internal static class AgentAssemblyEditPreflight
         // The same scan withdraws the in-context excuse at act. The plan binds each copied part's live state, which the act's copy checks
         // before it saves.
         var reaching = ComponentDocumentAccess.Find(request.Code);
-        var copied = ComponentCopies(snapshot.Components, AgentDocuments.Inventory(app), reaching.Length != 0, out var unlisted);
+        var copied = ComponentCopies(snapshot.Components,
+            componentInputs.Where(input => input.Live is not null).Select(input => input.Path), AgentDocuments.Inventory(app),
+            reaching.Length != 0, out var unlisted);
         if (unlisted.Length != 0)
             throw AgentWritePreflight.Block(route, "A loaded part with unsaved changes is not in the open document inventory, so its live " +
                 "copy could not be planned: " + string.Join(", ", unlisted.Select(path => $"'{path}'")) + ". Nothing was changed.",
                 SafetyRules.BackupAssemblyComponentCopy);
         // Twice the expected size free on the backup volume, like the other backup routes.
-        if (copied.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copied.Sum(document => UnrestrictedSnippetAct.SizeOf(document.Path)),
+        var copyBytes = copied.Sum(document => UnrestrictedSnippetAct.SizeOf(document.Path));
+        if (copied.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copyBytes,
                 "live copies of the loaded parts with unsaved changes") is { } noRoom)
             throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
@@ -156,7 +159,10 @@ internal static class AgentAssemblyEditPreflight
         if (held.Length != 0)
             evidence[HeldComponentsEvidence] = JsonSerializer.SerializeToNode(held, wire);
         if (copied.Length != 0)
+        {
             evidence[ComponentCopiesEvidence] = JsonSerializer.SerializeToNode(copied, wire);
+            evidence[ComponentCopyBytesEvidence] = copyBytes;
+        }
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (options.DiscardUnsaved)
@@ -164,20 +170,32 @@ internal static class AgentAssemblyEditPreflight
         return new(request, route, revision, options.DiscardUnsaved, "manual-assembly-copy",
             resolved.State.Path, null, (JsonObject)JsonSerializer.SerializeToNode(resolved.State, wire)!, evidence);
     }
-    /// <summary>The loaded saved parts with unsaved changes that get a live copy before the snippet runs.</summary>
+    /// <summary>The size of the saved files of the parts that get a live copy, shown in the review.</summary>
+    internal const string ComponentCopyBytesEvidence = "componentCopyBytes";
+
+    /// <summary>
+    /// The loaded saved parts with unsaved changes that get a live copy before the snippet runs: every one without a window,
+    /// whatever the snippet names, and every one when it names a way to reach a component's document. Suppressing, deleting or
+    /// replacing the last occurrence of a part without a window closes it and drops its changes (experiment 3b), and which
+    /// occurrences a snippet will touch cannot be known from its text.
+    /// </summary>
     /// <param name="components">The assembly's occurrences, at every level.</param>
+    /// <param name="inputs">The paths of the declared component inputs that are open, which the snippet may insert and remove.</param>
     /// <param name="inventory">The open documents.</param>
     /// <param name="reaches">Whether the snippet names a way to reach a component's document.</param>
     /// <param name="unlisted">The paths that need a copy and are not in the inventory.</param>
     /// <returns>The documents to copy.</returns>
-    internal static AgentDocumentState[] ComponentCopies(IEnumerable<AssemblyOccurrence> components,
+    internal static AgentDocumentState[] ComponentCopies(IEnumerable<AssemblyOccurrence> components, IEnumerable<string> inputs,
         IReadOnlyList<AgentDocumentState> inventory, bool reaches, out string[] unlisted)
     {
-        var dirty = !reaches ? [] : components
-            .Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
-            .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
+        // A virtual part is inside the assembly, so the assembly's own checked copy holds it.
+        var dirty = components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
+            .Select(component => component.Path)
+            .Concat(inputs.Where(path => inventory.Any(document => document.Dirty && PathIdentity.Comparer.Equals(document.Path, path))))
+            .ToHashSet(PathIdentity.Comparer);
         unlisted = [.. dirty.Where(path => !inventory.Any(document => PathIdentity.Comparer.Equals(document.Path, path)))];
-        return [.. inventory.Where(document => dirty.Contains(document.Path)).OrderBy(document => document.Path, PathIdentity.Comparer)];
+        return [.. inventory.Where(document => dirty.Contains(document.Path) && (reaches || !document.Visible))
+            .OrderBy(document => document.Path, PathIdentity.Comparer)];
     }
 
     internal const string ResolveLightweight = "Resolve lightweight occurrences before submitting a live assembly edit.";

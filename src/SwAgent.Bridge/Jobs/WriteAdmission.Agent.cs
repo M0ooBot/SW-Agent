@@ -195,11 +195,14 @@ internal sealed partial class WriteAdmission
         if (LeavesDependents(plan))
             recoverySummary += " The documents derived from the part are left as they are and show its earlier geometry until rebuilt.";
         // SPEC/11 §6.4 item 6: unsaved component state is outside the assembly copy; a snippet that can reach the parts' documents gets
-        // an unverified live copy of each loaded part with unsaved changes before it runs. One sentence, whichever applies (third review, F).
+        // an unverified live copy of each loaded part with unsaved changes before it runs, and every such part without a window gets one
+        // whatever the snippet names. One sentence, whichever applies (third review, F).
         if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["componentCopies"] is JsonArray { Count: > 0 } copied)
-            recoverySummary += " Unsaved component state is outside that copy; because the snippet can reach the parts' documents, each loaded " +
-                "part with unsaved changes gets an unverified live copy before it runs: " +
-                string.Join(", ", copied.OfType<JsonObject>().Select(part => ReceiptText(part, "title"))) + ".";
+            recoverySummary += " Unsaved component state is outside that copy, so an unverified live copy is taken before the snippet " +
+                "runs of each of these parts with unsaved changes (those without a window would lose them if their last occurrence were " +
+                "suppressed, deleted or replaced): " + string.Join(", ", copied.OfType<JsonObject>().Select(part => ReceiptText(part, "title"))) +
+                (plan.Evidence["componentCopyBytes"]?.GetValue<long>() is { } bytes
+                    ? FormattableString.Invariant($" (saved files {bytes / 1048576.0:0.#} MB).") : ".");
         else if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";

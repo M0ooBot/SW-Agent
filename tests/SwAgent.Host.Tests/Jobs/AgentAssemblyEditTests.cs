@@ -891,7 +891,7 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
-    public void Unsaved_changes_of_the_suppressed_part_are_said_to_be_at_risk()
+    public void Unsaved_changes_of_the_suppressed_part_are_said_to_be_copied_and_where()
     {
         const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
         const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
@@ -899,9 +899,31 @@ public sealed class AgentAssemblyEditTests
             new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", state, false, false, null, dirty);
 
         var said = AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", "Pin-1"),
-            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false);
+            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Pin-1"] = "pin-copy" });
 
         Assert.Contains("'Pin-1' had unsaved changes before the edit. SolidWorks drops them", said!.Message, StringComparison.Ordinal);
+        Assert.Contains("copied the part before the edit to 'pin-copy'", said.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("save those first", said.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, 0, false, false, 0, true)]
+    [InlineData(false, 0, true, true, 0, true)]
+    [InlineData(false, 0, true, false, 0, false)]
+    [InlineData(true, 0, false, false, 0, false)]
+    [InlineData(false, 1, false, false, 0, false)]
+    [InlineData(false, 0, false, false, 2, false)]
+    public void Only_a_windowless_part_with_no_loaded_occurrence_left_may_have_been_unloaded(bool visible, int picks, bool dirty,
+        bool copied, int suppression, bool expected)
+    {
+        const string part = @"C:\work\Pin.sldprt";
+
+        Assert.Equal(expected, AgentWriteAct.MayHaveUnloaded(visible, picks, dirty, copied, part, [part], [(part, suppression)]));
+        // Deleted or replaced, the part has no occurrence at all; a document that was never a component is not the edit's to close.
+        Assert.Equal(expected || suppression != 0 && !visible && picks == 0 && (!dirty || copied),
+            AgentWriteAct.MayHaveUnloaded(visible, picks, dirty, copied, part, [part], []));
+        Assert.False(AgentWriteAct.MayHaveUnloaded(visible, picks, dirty, copied, part, [], []));
     }
 
     // Experiment 3b: suppressing the only occurrence of a part without a window closes it and drops its unsaved changes. The
@@ -925,10 +947,11 @@ public sealed class AgentAssemblyEditTests
             new("document:clean", @"C:\work\Clean.sldprt", "Clean", "Default", false, 5, 1, false),
         ];
 
-        var copies = AgentAssemblyEditPreflight.ComponentCopies(components, inventory, reaches, out var unlisted);
+        var copies = AgentAssemblyEditPreflight.ComponentCopies(components, [], inventory, reaches, out var unlisted);
 
         Assert.Empty(unlisted);
-        Assert.Equal(copied ? ["document:pin"] : [], copies.Select(document => document.DocumentRef));
+        string[] expected = copied ? ["document:pin"] : [];
+        Assert.Equal(expected, copies.Select(document => document.DocumentRef));
     }
 
     [Fact]
@@ -937,7 +960,7 @@ public sealed class AgentAssemblyEditTests
         AssemblyOccurrence[] components =
             [new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", 2, false, false, null, true)];
 
-        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies(components, [], reaches: false, out var unlisted));
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies(components, [], [], reaches: false, out var unlisted));
 
         Assert.Equal([@"C:\work\Pin.sldprt"], unlisted);
     }

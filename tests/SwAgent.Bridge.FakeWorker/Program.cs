@@ -1096,7 +1096,7 @@ internal static class Program
                 if (_agentWriteMode == "assembly-copy-failed")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "The live assembly edit stopped before the snippet ran: the live copy of 'C:\\Work\\pin.SLDPRT', a loaded part with " +
-                        "unsaved changes the snippet can reach, could not be saved (disk full). Nothing was changed.")
+                        "unsaved changes, could not be saved (disk full). Nothing was changed.")
                     {
                         RuleId = SafetyRules.BackupAssemblyComponentCopy,
                     }, JobTiming.Zero);
