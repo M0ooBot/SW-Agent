@@ -11,6 +11,9 @@ or another SolidWorks: the bridge is pinned to the ready file's process, and the
   python3 tools/write-speed-bench.py run --ready 'C:\SwAgentSpikesBench\runs\<run>\ready.json' --instance wsbench --rounds 5 --release
   python3 tools/write-speed-bench.py compare before.json after.json
 
+Every write is run at three open-document counts (--levels: 1, 15 and 50). Each timed round holds C:\SwAgentBuild\write-speed-measuring.lock,
+which it takes after running builds under C:\SwAgentBuild have finished, so other work on the PC can keep out of the timings.
+
 Writes result.json and result.md into the run folder. See docs/spikes/write-speed-baseline.md for what the set stands for.
 """
 
@@ -18,7 +21,9 @@ import argparse
 import importlib.util
 import json
 import os
+import signal
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from subprocess import PIPE, Popen
@@ -47,12 +52,16 @@ WRITES = {
     "h-loft": dict(route="checked", context="part", weight=0, apart="loft"),
     "b-many-files": dict(route="unrestricted", context="assembly", weight=0, apart="batch"),
 }
-UNIQUE_PARTS, OCCURRENCES, BATCH_FILES = 24, 60, 12
-PHASES = ("before", "snippet", "after", "outside")
+# Open documents -> the share of real everyday writes made with about that many open (0-7, 8-29, 30 or more), from the inventories of
+# the 251 unrestricted everyday writes since 2026-12-07; checked writes do not record the count. At 1 only the target part is open.
+LEVELS = {1: 0.53, 15: 0.31, 50: 0.16}
+BATCH_FILES = 12
+LOCK = r"C:\SwAgentBuild\write-speed-measuring.lock"
+PHASES = ("before", "snippet", "after", "outside", "added")
 
 # C# shared by the setup snippet: a plate with a boss and separately cut holes, so each part has a feature tree to walk.
 FIXTURES = r"""
-if (ctx.Sw.GetProcessID() != ctx.Params.GetInt32("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
 var sw = ctx.Sw;
 var folder = ctx.Params.GetString("folder");
 var partTemplate = sw.GetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swDefaultTemplatePart);
@@ -95,71 +104,81 @@ sw.CloseAllDocuments(true);
 Plate(folder + "\\bench.SLDPRT", 0.06, 0.04, 8);
 Plate(folder + "\\spare.SLDPRT", 0.08, 0.05, 10);
 var parts = new List<string>();
-for (var i = 0; i < ctx.Params.GetInt32("unique"); i++)
+var sizes = ctx.Params.GetString("levels").Split(',').Select(int.Parse).Where(level => level > 1).ToList();
+for (var i = 0; i < sizes.Select(level => level - 2).DefaultIfEmpty(0).Max(); i++)
 {
     var path = folder + "\\part-" + i.ToString("00") + ".SLDPRT";
     Plate(path, 0.03 + 0.002 * (i % 5), 0.02 + 0.002 * (i % 3), 4 + i % 8);
     parts.Add(path);
 }
 System.IO.Directory.CreateDirectory(folder + "\\batch");
-for (var i = 0; i < ctx.Params.GetInt32("batch"); i++)
+for (var i = 0; i < ctx.Params.GetInt("batch"); i++)
     Plate(folder + "\\batch\\item-" + i.ToString("00") + ".SLDPRT", 0.04, 0.03, 6);
-var asm = (ModelDoc2)(sw.NewDocument(asmTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No assembly template."));
-var asmPath = folder + "\\bench.SLDASM";
-Save(asm, asmPath);
-var errors = 0; var warnings = 0; var mated = 0;
-foreach (var path in parts) sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var asmName = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
-for (var i = 0; i < ctx.Params.GetInt32("occurrences"); i++)
+// One assembly and drawing per document count: with its parts and the bench part an assembly makes exactly that many open documents.
+var built = new List<object>();
+foreach (var level in sizes)
 {
-    var component = (Component2)(assembly.AddComponent5(parts[i % parts.Count], 0, "", false, "", 0.07 * (i % 10), 0.06 * (i / 10), 0)
-        ?? throw new InvalidOperationException("AddComponent failed."));
-    if (i == 0) continue;
+    var unique = level - 2;
+    var occurrences = unique * 2;
+    var asm = (ModelDoc2)(sw.NewDocument(asmTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No assembly template."));
+    var asmPath = folder + "\\asm-" + level + ".SLDASM";
+    Save(asm, asmPath);
+    var errors = 0; var warnings = 0; var mated = 0;
+    foreach (var path in parts.Take(unique)) sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings);
+    sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+    var assembly = (AssemblyDoc)asm;
+    var asmName = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
+    for (var i = 0; i < occurrences; i++)
+    {
+        var component = (Component2)(assembly.AddComponent5(parts[i % unique], 0, "", false, "", 0.07 * (i % 10), 0.06 * (i / 10), 0)
+            ?? throw new InvalidOperationException("AddComponent failed."));
+        if (i == 0) continue;
+        asm.ClearSelection2(true);
+        var first = asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + asmName, "PLANE", 0, 0, 0, false, 1, null, 0);
+        var second = asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
+        var mateError = 0;
+        if (first && second && assembly.AddMate5(0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out mateError) is not null) mated++;
+    }
     asm.ClearSelection2(true);
-    var first = asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + asmName, "PLANE", 0, 0, 0, false, 1, null, 0);
-    var second = asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
-    var mateError = 0;
-    if (first && second && assembly.AddMate5(0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out mateError) is not null) mated++;
+    asm.ForceRebuild3(false);
+    foreach (var path in parts.Take(unique)) sw.CloseDoc(System.IO.Path.GetFileName(path));
+    var save = 0; var saveWarnings = 0;
+    if (!asm.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref save, ref saveWarnings)) throw new InvalidOperationException("Assembly save " + save);
+    var drawing = (ModelDoc2)(sw.NewDocument(drwTemplate, 12, 0.42, 0.297) ?? throw new InvalidOperationException("No drawing template."));
+    var sheet = (DrawingDoc)drawing;
+    foreach (var view in new[] { ("*Front", 0.12, 0.18), ("*Top", 0.12, 0.08), ("*Isometric", 0.3, 0.18) })
+        if (sheet.CreateDrawViewFromModelView3(asmPath, view.Item1, view.Item2, view.Item3, 0) is null) throw new InvalidOperationException("View " + view.Item1);
+    drawing.ClearSelection2(true);
+    var note = (Note?)drawing.InsertNote("Benchmark note 0");
+    drawing.ForceRebuild3(false);
+    Save(drawing, folder + "\\asm-" + level + ".SLDDRW");
+    built.Add(new { level, unique, components = assembly.GetComponentCount(false), mated, note = note is not null });
+    sw.CloseAllDocuments(true);
 }
-asm.ClearSelection2(true);
-asm.ForceRebuild3(false);
-foreach (var path in parts) sw.CloseDoc(System.IO.Path.GetFileName(path));
-var save = 0; var saveWarnings = 0;
-if (!asm.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref save, ref saveWarnings)) throw new InvalidOperationException("Assembly save " + save);
-var drawing = (ModelDoc2)(sw.NewDocument(drwTemplate, 12, 0.42, 0.297) ?? throw new InvalidOperationException("No drawing template."));
-var sheet = (DrawingDoc)drawing;
-foreach (var view in new[] { ("*Front", 0.12, 0.18), ("*Top", 0.12, 0.08), ("*Isometric", 0.3, 0.18) })
-    if (sheet.CreateDrawViewFromModelView3(asmPath, view.Item1, view.Item2, view.Item3, 0) is null) throw new InvalidOperationException("View " + view.Item1);
-drawing.ClearSelection2(true);
-var note = (Note?)drawing.InsertNote("Benchmark note 0");
-drawing.ForceRebuild3(false);
-var drwPath = folder + "\\bench.SLDDRW";
-Save(drawing, drwPath);
-var components = assembly.GetComponentCount(false);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { components, mated, unique = parts.Count, note = note is not null });
+ctx.SetResult(new { parts = parts.Count, assemblies = built });
 """
 
 CONTEXT = r"""
-if (ctx.Sw.GetProcessID() != ctx.Params.GetInt32("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
 ctx.Sw.CloseAllDocuments(true);
 var folder = ctx.Params.GetString("folder"); var errors = 0; var warnings = 0;
-ModelDoc2 Open(string name, int type)
+ModelDoc2 Open(string name, int type) => (ModelDoc2)(ctx.Sw.OpenDoc6(folder + "\\" + name, type, 1, "", ref errors, ref warnings)
+    ?? throw new InvalidOperationException("Open failed " + name + " " + errors));
+var level = ctx.Params.GetInt("level");
+var context = ctx.Params.GetString("context");
+ModelDoc2? asm = null;
+if (context == "parts")
 {
-    var d = (ModelDoc2)(ctx.Sw.OpenDoc6(folder + "\\" + name, type, 1, "", ref errors, ref warnings)
-        ?? throw new InvalidOperationException("Open failed " + name + " " + errors));
-    return d;
+    if (level > 1) Open("spare.SLDPRT", 1);
+    for (var i = 0; i < level - 2; i++) Open("part-" + i.ToString("00") + ".SLDPRT", 1);
 }
-if (ctx.Params.GetString("context") == "part") Open("bench.SLDPRT", 1);
-else if (ctx.Params.GetString("context") == "assembly")
+else if (level > 1)
 {
-    Open("bench.SLDDRW", 3);
-    var asm = Open("bench.SLDASM", 2);
+    asm = Open("asm-" + level + ".SLDASM", 2);
     ((AssemblyDoc)asm).ResolveAllLightWeightComponents(false);
-    ctx.Sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
 }
+var bench = Open("bench.SLDPRT", 1);
+ctx.Sw.ActivateDoc3(context == "assembly" && asm is not null ? asm.GetTitle() : bench.GetTitle(), false, 0, ref errors);
 ctx.SetResult(ctx.Sw.GetDocumentCount());
 """
 
@@ -177,31 +196,37 @@ var broken = new List<string>();
 for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature())
     if (f.GetErrorCode2(out var isWarning) != 0) broken.Add(f.Name);
 if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
-ctx.SetResult(new { broken, mass = doc.Extension.CreateMassProperty2().Mass });
+ctx.SetResult(new { broken, mass = ((double[])doc.Extension.GetMassProperties2(1, out var massStatus, false))[5] });
 """
 
+# The drawing is opened and closed inside the write: an open drawing makes every following unrestricted write fail preflight
+# (see docs/spikes/write-speed-baseline.md).
 DRAWING_EDIT_PDF = r"""
 var errors = 0; var warnings = 0;
-var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
-ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
-var drawing = (DrawingDoc)doc;
-var view = (View)((View)drawing.GetFirstView()).GetNextView();
-var position = (double[])view.Position;
-position[0] += position[0] > 0.121 ? -0.002 : 0.002;
-view.Position = position;
-var notes = 0;
-for (var v = (View?)drawing.GetFirstView(); v is not null; v = (View?)v.GetNextView())
-    for (var note = (Note?)v.GetFirstNote(); note is not null; note = (Note?)note.GetNext())
-    {
-        if (note.GetText().StartsWith("Benchmark note")) note.SetText("Benchmark note " + ctx.Params.GetInt32("round"));
-        notes++;
-    }
-doc.ForceRebuild3(false);
-if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
-var pdf = ctx.Params.GetString("pdf");
-if (doc.SaveAs3(pdf, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0 || !System.IO.File.Exists(pdf))
-    throw new InvalidOperationException("PDF export failed.");
-ctx.SetResult(new { notes, bytes = new System.IO.FileInfo(pdf).Length });
+var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 3, 1, "", ref errors, ref warnings)
+    ?? throw new InvalidOperationException("Open " + errors));
+try
+{
+    var drawing = (DrawingDoc)doc;
+    var view = (View)((View)drawing.GetFirstView()).GetNextView();
+    var position = (double[])view.Position;
+    position[0] += position[0] > 0.121 ? -0.002 : 0.002;
+    view.Position = position;
+    var notes = 0;
+    for (var v = (View?)drawing.GetFirstView(); v is not null; v = (View?)v.GetNextView())
+        for (var note = (Note?)v.GetFirstNote(); note is not null; note = (Note?)note.GetNext())
+        {
+            if (note.GetText().StartsWith("Benchmark note")) note.SetText("Benchmark note " + ctx.Params.GetInt("round"));
+            notes++;
+        }
+    doc.ForceRebuild3(false);
+    if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+    var pdf = ctx.Params.GetString("pdf");
+    if (doc.SaveAs3(pdf, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0 || !System.IO.File.Exists(pdf))
+        throw new InvalidOperationException("PDF export failed.");
+    ctx.SetResult(new { notes, bytes = new System.IO.FileInfo(pdf).Length });
+}
+finally { ctx.Sw.CloseDoc(doc.GetTitle()); }
 """
 
 OPEN_READ_CLOSE = r"""
@@ -211,7 +236,7 @@ var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 1, "", re
 var faces = ((object[])((PartDoc)doc).GetBodies2(0, false)).Cast<Body2>().Sum(b => b.GetFaceCount());
 var features = 0;
 for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature()) features++;
-var mass = doc.Extension.CreateMassProperty2().Mass;
+var mass = ((double[])doc.Extension.GetMassProperties2(1, out var massStatus, false))[5];
 ctx.Sw.CloseDoc(doc.GetTitle());
 ctx.SetResult(new { faces, features, mass });
 """
@@ -234,7 +259,7 @@ for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNex
     for (var s = (Feature?)f.GetFirstSubFeature(); s is not null; s = (Feature?)s.GetNextSubFeature())
         if (s.GetErrorCode2(out var subWarning) != 0) broken.Add(s.Name);
 }
-ctx.SetResult(new { components = rows.Count, broken, mass = doc.Extension.CreateMassProperty2().Mass });
+ctx.SetResult(new { components = rows.Count, broken, mass = ((double[])doc.Extension.GetMassProperties2(1, out var massStatus, false))[5] });
 """
 
 ASSEMBLY_EDIT_SAVE = r"""
@@ -299,7 +324,7 @@ var errors = 0; var warnings = 0; var done = 0;
 foreach (var path in System.IO.Directory.GetFiles(ctx.Params.GetString("path"), "*.SLDPRT"))
 {
     var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Open " + path));
-    doc.Extension.get_CustomPropertyManager("").Add3("Round", (int)swCustomInfoType_e.swCustomInfoText, ctx.Params.GetInt32("round").ToString(),
+    doc.Extension.get_CustomPropertyManager("").Add3("Round", (int)swCustomInfoType_e.swCustomInfoText, ctx.Params.GetInt("round").ToString(),
         (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
     if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + path);
     ctx.Sw.CloseDoc(doc.GetTitle());
@@ -357,15 +382,38 @@ def trim(stamp):
 
 
 def summarize(samples):
-    """Per write: median and p90 of the total and each phase over its successful samples. Everyday: the weighted median and p90
-    over all successful everyday samples, each write's weight shared among its samples."""
+    """Per open-document level: per write, median and p90 of the total and each phase over its successful samples, and the
+    weighted everyday figures. Overall: the everyday samples of all levels, each level weighing its share of real writes and,
+    within it, each write its weight."""
+    levels = {level: summarize_level([s for s in samples if s["level"] == level]) for level in LEVELS
+              if any(s["level"] == level for s in samples)}
+    return dict(levels=levels, overall=weighted([s for s in samples if s["level"] in levels], levels))
+
+
+def weighted(samples, levels, route=None):
+    result = {}
+    present = sum(LEVELS[level] for level in levels)
+    for key in ("total",) + PHASES:
+        pairs = []
+        for level, summary in levels.items():
+            names = [name for name, row in summary["writes"].items() if row["weight"] > 0 and route in (None, row["route"])]
+            values = {name: [s[key] for s in samples if s["level"] == level and s["write"] == name and s["ok"] and s.get(key) is not None]
+                      for name in names}
+            total = sum(WRITES[name]["weight"] for name in names if values[name])
+            pairs.extend((value, LEVELS[level] / present * WRITES[name]["weight"] / total / len(values[name]))
+                         for name in names for value in values[name])
+        result[key] = dict(median=weighted_quantile(pairs, 0.5), p90=weighted_quantile(pairs, 0.9))
+    return result
+
+
+def summarize_level(samples):
     writes = {}
     for name, spec in WRITES.items():
         mine = [s for s in samples if s["write"] == name]
         if not mine:
             continue
         good = [s for s in mine if s["ok"]]
-        row = dict(spec, runs=len(mine), failed=len(mine) - len(good))
+        row = dict(spec, runs=len(mine), failed=len(mine) - len(good), docs=max((s.get("docs") or 0 for s in mine), default=0))
         for key in ("total",) + PHASES:
             values = [s[key] for s in good if s.get(key) is not None]
             row[key] = dict(median=quantile(values, 0.5), p90=quantile(values, 0.9), min=min(values, default=None), max=max(values, default=None))
@@ -393,14 +441,18 @@ def number(value):
 def table(result):
     meta, summary = result["meta"], result["summary"]
     lines = [f"Commit {meta.get('commit', '?')[:8]}{' (product code modified)' if meta.get('productDirty') else ''}, SolidWorks {meta.get('revision')}, "
-             f"{meta.get('rounds')} rounds, Windows CPU median {number((meta.get('cpu') or {}).get('median'))} %. Seconds, median / p90.", "",
-             "| Write | Route | Weight | Total | Before Acting | Snippet | After | Failed |", "|---|---|---|---|---|---|---|---|"]
+             f"{meta.get('rounds')} rounds, Windows CPU median {number((meta.get('cpu') or {}).get('median'))} %. Seconds, median / p90. "
+             "Added is the total less the Acting to Verifying phase.", "",
+             "| Docs | Write | Route | Weight | Total | Before Acting | Snippet | After | Added | Failed |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     pair = lambda cell: f"{number(cell['median'])} / {number(cell['p90'])}"
-    for name, row in summary["writes"].items():
-        lines.append(f"| {name} | {row['route']} | {row['weight'] or row.get('apart')} | {pair(row['total'])} | {pair(row['before'])} | "
-                     f"{pair(row['snippet'])} | {pair(row['after'])} | {row['failed']}/{row['runs']} |")
-    for label, group in summary["groups"].items():
-        lines.append(f"| **{label}, weighted** | | | {pair(group['total'])} | {pair(group['before'])} | {pair(group['snippet'])} | {pair(group['after'])} | |")
+    cells = lambda row: " | ".join(pair(row[key]) for key in ("total", "before", "snippet", "after", "added"))
+    for level, at in summary["levels"].items():
+        for name, row in at["writes"].items():
+            lines.append(f"| {level} | {name} | {row['route']} | {row['weight'] or row.get('apart')} | {cells(row)} | {row['failed']}/{row['runs']} |")
+        for label, group in at["groups"].items():
+            lines.append(f"| {level} | **{label}, weighted** | | | {cells(group)} | |")
+    lines.append(f"| all | **everyday, weighted** | | | {cells(summary['overall'])} | |")
     return "\n".join(lines)
 
 
@@ -410,22 +462,30 @@ def compare(old, new):
         if old["meta"].get(key) != new["meta"].get(key):
             lines.append(f"WARNING: {key} differs: {old['meta'].get(key)} / {new['meta'].get(key)}")
     one, two = old["summary"], new["summary"]
-    if set(one["writes"]) != set(two["writes"]):
-        lines.append(f"WARNING: the write sets differ: {sorted(set(one['writes']) ^ set(two['writes']))}")
+    # A result read back from JSON keys its levels by string.
+    at = [{str(level): value for level, value in summary["levels"].items()} for summary in (one, two)]
+    keys = [{(level, name) for level, value in levels.items() for name in value["writes"]} for levels in at]
+    if keys[0] != keys[1]:
+        lines.append(f"WARNING: the write sets differ: {sorted(keys[0] ^ keys[1])}")
     lines += [f"Before {old['meta'].get('commit', '?')[:8]}, after {new['meta'].get('commit', '?')[:8]}. Seconds.", "",
-              "| Write | Median before | after | change | p90 before | after | change | Failed before / after |", "|---|---|---|---|---|---|---|---|"]
+              "| Docs | Write | Median before | after | change | p90 before | after | change | Failed before / after |",
+              "|---|---|---|---|---|---|---|---|---|"]
 
     def cells(a, b):
         delta = "-" if a is None or b is None else f"{b - a:+.1f}"
         return f"{number(a)} | {number(b)} | {delta}"
 
-    for name in [name for name in one["writes"] if name in two["writes"]]:
-        a, b = one["writes"][name], two["writes"][name]
-        lines.append(f"| {name} | {cells(a['total']['median'], b['total']['median'])} | {cells(a['total']['p90'], b['total']['p90'])} | "
-                     f"{a['failed']} / {b['failed']} |")
-    for label in one["groups"]:
-        a, b = one["groups"][label]["total"], two["groups"][label]["total"]
-        lines.append(f"| **{label}, weighted** | {cells(a['median'], b['median'])} | {cells(a['p90'], b['p90'])} | |")
+    for level in [level for level in at[0] if level in at[1]]:
+        for name in [name for name in at[0][level]["writes"] if name in at[1][level]["writes"]]:
+            a, b = at[0][level]["writes"][name], at[1][level]["writes"][name]
+            lines.append(f"| {level} | {name} | {cells(a['total']['median'], b['total']['median'])} | "
+                         f"{cells(a['total']['p90'], b['total']['p90'])} | {a['failed']} / {b['failed']} |")
+        for label in at[0][level]["groups"]:
+            a, b = at[0][level]["groups"][label]["total"], at[1][level]["groups"][label]["total"]
+            lines.append(f"| {level} | **{label}, weighted** | {cells(a['median'], b['median'])} | {cells(a['p90'], b['p90'])} | |")
+    for key, label in (("total", "everyday, weighted"), ("added", "everyday added time")):
+        a, b = one["overall"][key], two["overall"][key]
+        lines.append(f"| all | **{label}** | {cells(a['median'], b['median'])} | {cells(a['p90'], b['p90'])} | |")
     return "\n".join(lines)
 
 
@@ -454,6 +514,48 @@ class Cpu:
         self.process.wait(timeout=15)
 
 
+# Builds that would distort a timing: a test host or a dotnet build, test or publish, and any build server or compiler that used
+# processor time over the last few seconds (idle ones stay resident and count for nothing).
+BUSY = r"""
+function Candidates { Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(dotnet|MSBuild|testhost.*|SwAgent\..*Tests|VBCSCompiler|csc|cl|link|ilc)\.exe$' } }
+$first = @{}
+foreach ($p in Candidates) { $first[[int]$p.ProcessId] = [double]($p.KernelModeTime + $p.UserModeTime) }
+Start-Sleep -Seconds 4
+foreach ($p in Candidates) {
+  $used = ([double]($p.KernelModeTime + $p.UserModeTime) - $(if ($first.ContainsKey([int]$p.ProcessId)) { $first[[int]$p.ProcessId] } else { 0 })) / 1e7
+  $building = $p.Name -like 'testhost*' -or $p.Name -like 'SwAgent.*.Tests.exe' -or $p.CommandLine -match 'dotnet(\.exe)?"?\s+(build|test|publish|msbuild)\b'
+  if ($building -or $used -gt 0.5) { "$($p.ProcessId) $($p.Name) $([math]::Round($used, 1))s" }
+}
+"""
+
+
+class MeasuringLock:
+    """The lock file other work on the PC keeps out of; held only while writes are timed."""
+
+    def __init__(self, path, busy, wait=3600):
+        self.path, self.busy, self.wait, self.held = path, busy, wait, False
+
+    def __enter__(self):
+        deadline = monotonic() + self.wait
+        while True:
+            running = self.busy()
+            if not running:
+                try:
+                    with open(self.path, "x", encoding="utf-8") as file:
+                        file.write(f"write-speed-bench pid {os.getpid()} since {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+                    self.held = True
+                    return self
+                except FileExistsError:
+                    running = f"{self.path} exists"
+            require(monotonic() < deadline, "The PC did not become free to measure", running)
+            sleep(15)
+
+    def __exit__(self, *_):
+        if self.held:
+            Path(self.path).unlink(missing_ok=True)
+            self.held = False
+
+
 class Bench:
     def __init__(self, args):
         self.args = args
@@ -469,6 +571,9 @@ class Bench:
         ps(f"New-Item -ItemType Directory -Force '{self.files}', '{self.folder}\\out' | Out-Null")
         self.log = open(wsl(self.folder) + "/log.jsonl", "a", encoding="utf-8")
         self.samples = []
+        self.levels = [int(level) for level in args.levels.split(",")]
+        self.level, self.docs = None, None
+        self.lock = MeasuringLock(wsl(LOCK), lambda: ps(BUSY))
         self.bridge = self.client = None
         self.cpu = Cpu()
         self.watching = True
@@ -559,60 +664,81 @@ class Bench:
                 stages = json.loads(Path(wsl(self.data + rf"\changes\{change}.json")).read_text(encoding="utf-8-sig"))["stages"]
             except (OSError, ValueError, KeyError) as error:
                 self.record("record.unreadable", changeId=change, error=str(error))
-        sample = dict(write=name, round=round_number, ok=bool(result.get("ok")), total=ended - started, changeId=change,
-                      cpu=self.cpu.between(started, ended), wslLoad=os.getloadavg()[0], **phases(stages, ended - started))
+        split = phases(stages, ended - started)
+        split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
+        sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
+                      changeId=change, cpu=self.cpu.between(started, ended), wslLoad=os.getloadavg()[0], **split)
         if not sample["ok"]:
             sample["error"] = json.dumps(result.get("error") or result, default=str)[:1500]
         self.samples.append(sample)
         self.record("write", **sample)
         return result
 
+    def context(self, context):
+        self.docs = self.setup(f"{context} open", CONTEXT, context=context, level=self.level)
+
     def part_round(self, n):
-        out = rf"{self.folder}\out\r{n}"
+        out = rf"{self.folder}\out\l{self.level}-r{n}"
         ps(f"New-Item -ItemType Directory -Force '{out}\\export', '{out}\\save' | Out-Null")
         bench = self.files + r"\bench.SLDPRT"
-        self.setup("part open", CONTEXT, context="part")
+        self.context("part")
         self.timed("u-part-edit-save", n, code=PART_EDIT_SAVE, params=dict(path=bench))
         self.timed("c-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
                    effects="writes-new-files", targets=[bench], outputFolder=out + r"\export", params=dict(fileName=f"bench-{n}.step"))
         self.timed("c-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[bench], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
+        # A first save is refused while an assembly is open (its ownership is not inspected), so these run with that many parts open.
+        self.context("parts")
         made = self.timed("c-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
         if made.get("ok"):
             self.timed("c-first-save", n, code=s4b.FIRST_SAVE, effects="writes-new-files", targets=[f"doc:{made['result']}"],
-                       outputFolder=out + r"\save", params=dict(fileName=f"made-{n}.SLDPRT", overwrite=False))
-        self.setup("part open", CONTEXT, context="part")
-        self.timed("h-loft", n, code=LOFT, effects="edits-open-document", newDocument="part")
+                       outputFolder=out + r"\save", params=dict(fileName=f"made-{self.level}-{n}.SLDPRT", overwrite=False))
+        if self.level == 1:
+            self.context("part")
+            self.timed("u-open-read-close", n, code=OPEN_READ_CLOSE, params=dict(path=self.files + r"\spare.SLDPRT"))
+            self.context("part")
+            self.timed("h-loft", n, code=LOFT, effects="edits-open-document", newDocument="part")
 
     def assembly_round(self, n):
-        out = rf"{self.folder}\out\r{n}"
+        out = rf"{self.folder}\out\l{self.level}-r{n}"
         path = lambda name: self.files + "\\" + name
-        self.setup("assembly open", CONTEXT, context="assembly")
-        self.timed("u-drawing-edit-pdf", n, code=DRAWING_EDIT_PDF, params=dict(path=path("bench.SLDDRW"), round=n, pdf=out + r"\drawing.pdf"))
+        asm = path(f"asm-{self.level}.SLDASM")
+        self.context("assembly")
+        self.timed("u-drawing-edit-pdf", n, code=DRAWING_EDIT_PDF,
+                   params=dict(path=path(f"asm-{self.level}.SLDDRW"), round=n, pdf=out + r"\drawing.pdf"))
         self.timed("u-open-read-close", n, code=OPEN_READ_CLOSE, params=dict(path=path("spare.SLDPRT")))
-        self.timed("u-assembly-inspect", n, code=ASSEMBLY_INSPECT, params=dict(path=path("bench.SLDASM")))
-        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=path("bench.SLDASM"), component="part-05-1"))
-        self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("bench.SLDASM")], batch=True,
-                   params=dict(component="part-07-1"))
+        self.timed("u-assembly-inspect", n, code=ASSEMBLY_INSPECT, params=dict(path=asm))
         self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
-        self.setup("assembly open", CONTEXT, context="assembly")
-        self.timed("b-many-files", n, code=BATCH, params=dict(path=path("batch"), round=n))
+        self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[asm], batch=True,
+                   params=dict(component="part-07-1"))
+        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=asm, component="part-05-1"))
+        if self.level == 15:
+            self.context("assembly")
+            self.timed("b-many-files", n, code=BATCH, params=dict(path=path("batch"), round=n))
 
     def run(self):
         meta = dict(started=datetime.now().astimezone().isoformat(timespec="seconds"), rounds=self.args.rounds, warmup=self.args.warmup,
                     **commit(), pid=self.pid)
         self.start()
         meta["revision"] = self.revision
-        meta["fixtures"] = self.setup("generate fixtures", FIXTURES, unique=UNIQUE_PARTS, occurrences=OCCURRENCES, batch=BATCH_FILES)
+        meta["fixtures"] = self.setup("generate fixtures", FIXTURES, levels=",".join(map(str, self.levels)), batch=BATCH_FILES)
+        meta["levelShares"] = LEVELS
         self.record("fixtures", **meta["fixtures"])
         warmup = []
         for n in range(-self.args.warmup, self.args.rounds):
-            self.part_round(n + self.args.warmup)
-            self.assembly_round(n + self.args.warmup)
-            if n < 0:
-                warmup, self.samples = warmup + self.samples, []
-            self.write_result(meta, warmup)
+            for level in self.levels:
+                self.level = level
+                # One lock per level and round: each hold stays short, and builds can run between them.
+                with self.lock:
+                    measured = len(self.samples)
+                    self.part_round(n + self.args.warmup)
+                    if level > 1:
+                        self.assembly_round(n + self.args.warmup)
+                    if n < 0:
+                        warmup += self.samples[measured:]
+                        del self.samples[measured:]
+                self.write_result(meta, warmup)
         return self.write_result(meta, warmup)
 
     def write_result(self, meta, warmup):
@@ -650,6 +776,7 @@ def main(argv=None):
     one.add_argument("--ready", required=True, help="Windows path of the spike's ready.json")
     one.add_argument("--instance", required=True, help="the installed Debug test instance")
     one.add_argument("--rounds", type=int, default=5)
+    one.add_argument("--levels", default="1,15,50", help="open-document counts, from 1, 15 and 50")
     one.add_argument("--warmup", type=int, default=1, help="rounds run first and reported apart")
     one.add_argument("--work", default=r"C:\SwAgentBench", help="Windows folder for this tool's run folders")
     one.add_argument("--keep-files", action="store_true")
@@ -661,6 +788,9 @@ def main(argv=None):
     if args.command == "compare":
         print(compare(*(json.loads(Path(path).read_text(encoding="utf-8")) for path in (args.before, args.after))))
         return 0
+    # A killed run still releases the lock and closes what it opened.
+    for number_ in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number_, lambda *_: sys.exit(1))
     bench = Bench(args)
     try:
         result = bench.run()

@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -7,8 +8,9 @@ bench = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bench)
 
 
-def sample(write, total, ok=True, **phases):
-    return dict(write=write, ok=ok, total=total, before=None, snippet=None, after=None, outside=None) | phases
+def sample(write, total, ok=True, level=15, **phases):
+    return dict(write=write, level=level, docs=level, ok=ok, total=total, before=None, snippet=None, after=None, outside=None,
+                added=None) | phases
 
 
 def result(samples, **meta):
@@ -51,36 +53,71 @@ class Summaries(unittest.TestCase):
     def test_failed_and_apart_writes_stay_out_of_the_everyday_figures(self):
         samples = [sample("u-drawing-edit-pdf", 2.0), sample("u-drawing-edit-pdf", 50.0, ok=False), sample("h-loft", 99.0),
                    sample("c-create-part", 8.0)]
-        summary = bench.summarize(samples)
-        self.assertEqual(summary["writes"]["u-drawing-edit-pdf"]["failed"], 1)
-        self.assertEqual(summary["groups"]["everyday"]["total"], dict(median=2.0, p90=8.0))
-        self.assertEqual(summary["groups"]["checked"]["total"]["median"], 8.0)
-        self.assertEqual(summary["groups"]["unrestricted"]["total"]["median"], 2.0)
+        at = bench.summarize(samples)["levels"][15]
+        self.assertEqual(at["writes"]["u-drawing-edit-pdf"]["failed"], 1)
+        self.assertEqual(at["groups"]["everyday"]["total"], dict(median=2.0, p90=8.0))
+        self.assertEqual(at["groups"]["checked"]["total"]["median"], 8.0)
+        self.assertEqual(at["groups"]["unrestricted"]["total"]["median"], 2.0)
 
     def test_a_write_weighs_the_same_however_often_it_ran(self):
         samples = [sample("c-part-dimension", 100.0) for _ in range(20)] + [sample("u-drawing-edit-pdf", 1.0)]
-        self.assertEqual(bench.summarize(samples)["groups"]["everyday"]["total"]["median"], 1.0)
+        self.assertEqual(bench.summarize(samples)["overall"]["total"]["median"], 1.0)
+
+    def test_a_level_weighs_its_share_of_real_writes_not_its_sample_count(self):
+        samples = [sample("c-create-part", 1.0, level=1)] + [sample("c-create-part", 30.0, level=50) for _ in range(40)]
+        overall = bench.summarize(samples)["overall"]["total"]
+        self.assertEqual(overall, dict(median=1.0, p90=30.0))
 
     def test_a_write_with_no_success_is_named(self):
         summary = bench.summarize([sample("c-first-save", 1.0, ok=False), sample("u-drawing-edit-pdf", 1.0)])
-        self.assertEqual(summary["groups"]["everyday"]["noSuccessfulRun"], ["c-first-save"])
+        self.assertEqual(summary["levels"][15]["groups"]["everyday"]["noSuccessfulRun"], ["c-first-save"])
 
     def test_every_write_has_a_route_and_either_a_weight_or_apart(self):
         for name, spec in bench.WRITES.items():
             self.assertIn(spec["route"], ("checked", "unrestricted"), name)
             self.assertNotEqual(spec["weight"] > 0, "apart" in spec, name)
 
+    def test_the_level_shares_cover_all_writes(self):
+        self.assertAlmostEqual(sum(bench.LEVELS.values()), 1.0)
+
+
+class Lock(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = str(Path(folder.name) / "measuring.lock")
+
+    def test_held_only_inside_the_block_and_released_on_failure(self):
+        with self.assertRaises(RuntimeError):
+            with bench.MeasuringLock(self.path, lambda: ""):
+                self.assertTrue(Path(self.path).exists())
+                raise RuntimeError("write failed")
+        self.assertFalse(Path(self.path).exists())
+
+    def test_neither_takes_nor_removes_the_lock_while_the_pc_is_busy(self):
+        with self.assertRaises(bench.Failed):
+            with bench.MeasuringLock(self.path, lambda: "1 testhost.exe", wait=0):
+                pass
+        self.assertFalse(Path(self.path).exists())
+
+    def test_leaves_another_holders_lock_alone(self):
+        Path(self.path).write_text("other")
+        with self.assertRaises(bench.Failed):
+            with bench.MeasuringLock(self.path, lambda: "", wait=0):
+                pass
+        self.assertEqual(Path(self.path).read_text(), "other")
+
 
 class Reports(unittest.TestCase):
     def test_compare_shows_the_change_and_warns_about_another_revision(self):
         text = bench.compare(result([sample("u-drawing-edit-pdf", 10.0)]), result([sample("u-drawing-edit-pdf", 4.0)], revision="34.1.1"))
         self.assertIn("WARNING: revision differs", text)
-        self.assertIn("| u-drawing-edit-pdf | 10.0 | 4.0 | -6.0 |", text)
+        self.assertIn("| 15 | u-drawing-edit-pdf | 10.0 | 4.0 | -6.0 |", text)
 
     def test_table_names_the_commit_and_the_weighted_rows(self):
-        text = bench.table(result([sample("u-drawing-edit-pdf", 3.0, before=1.0, snippet=1.5, after=0.5)]))
+        text = bench.table(result([sample("u-drawing-edit-pdf", 3.0, before=1.0, snippet=1.5, after=0.5, added=1.5)]))
         self.assertIn("aaaaaaaa", text)
-        self.assertIn("| u-drawing-edit-pdf | unrestricted | 78 | 3.0 / 3.0 | 1.0 / 1.0 | 1.5 / 1.5 | 0.5 / 0.5 | 0/1 |", text)
+        self.assertIn("| 15 | u-drawing-edit-pdf | unrestricted | 78 | 3.0 / 3.0 | 1.0 / 1.0 | 1.5 / 1.5 | 0.5 / 0.5 | 1.5 / 1.5 | 0/1 |", text)
         self.assertIn("**everyday, weighted**", text)
 
 
