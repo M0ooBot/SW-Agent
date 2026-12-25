@@ -301,7 +301,7 @@ public sealed partial class CheckedActRecheckTests
                     return first == second || SameEntities.Contains((first, second))
                         ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
                 }),
-                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ => 0),
+                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ => 0), ("GetModelViewCount", _ => Visible ? 1 : 0),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),

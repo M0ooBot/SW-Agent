@@ -199,17 +199,20 @@ internal static class AgentAssemblyEditPreflight
     /// </summary>
     private static HashSet<string> Windowless(ISldWorks app, AgentDocumentState[] inventory)
     {
-        var dirty = inventory.Where(document => document.Dirty).Select(document => document.DocumentRef).ToHashSet(StringComparer.Ordinal);
-        var windowless = new HashSet<string>(StringComparer.Ordinal);
-        if (dirty.Count == 0)
+        // A hidden one needs no call to be known.
+        var windowless = inventory.Where(document => document.Dirty && !document.Visible).Select(document => document.DocumentRef)
+            .ToHashSet(StringComparer.Ordinal);
+        var shown = inventory.Where(document => document.Dirty && document.Visible).Select(document => document.DocumentRef)
+            .ToHashSet(StringComparer.Ordinal);
+        if (shown.Count == 0)
             return windowless;
-        foreach (var opened in AgentDocuments.OpenDocuments(app, (reference, _) => dirty.Contains(reference)))
+        foreach (var opened in AgentDocuments.OpenDocuments(app, (reference, _) => shown.Contains(reference)))
             using (opened)
             {
                 var extension = opened.Model.Extension;
                 try
                 {
-                    if (!opened.State.Visible || extension.GetModelViewCount() == 0)
+                    if (extension.GetModelViewCount() == 0)
                         windowless.Add(opened.State.DocumentRef);
                 }
                 finally { ComObjects.Release(extension); }

@@ -46,20 +46,6 @@ internal sealed partial class AgentWriteAct
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
         using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
         observer?.CaptureBaseline(cancel);
-        // The documents hidden or without a model view before the edit: only these can be closed by it. A document can be reported
-        // visible and have no view, and the view count of a loaded hidden part is not recorded anywhere, so either counts.
-        var windowless = new HashSet<Guid>();
-        foreach (var document in AgentDocuments.OpenDocuments(_app))
-            using (document)
-            {
-                var extension = document.Model.Extension;
-                try
-                {
-                    if (!document.State.Visible || extension.GetModelViewCount() == 0)
-                        windowless.Add(ui.Identify(document.Model).Identity);
-                }
-                finally { ComObjects.Release(extension); }
-            }
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
         // A declared input the worker opened is protected while the assembly holds it; closed again because the assembly does not
@@ -75,6 +61,24 @@ internal sealed partial class AgentWriteAct
         // removes a component can close.
         var unloadable = Unloadable(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path),
             dependencies.Select(node => (node.State.Path, node.Dependencies)));
+        // The documents hidden or without a model view before the edit: only these can be closed by it. A document can be reported
+        // visible and have no view, and the view count of a loaded hidden part is not recorded anywhere, so either counts. Only a
+        // shown document the edit could close is asked for its view count.
+        var windowless = beforeSession.Models.Where(item => !item.Value.Visible).Select(item => item.Key).ToHashSet();
+        var shown = beforeSession.Models.Where(item => item.Value.Visible && unloadable.Contains(item.Value.Selection.Document.Path))
+            .Select(item => item.Key).ToHashSet();
+        if (shown.Count != 0)
+            foreach (var document in AgentDocuments.OpenDocuments(_app, (_, candidate) => shown.Contains(ui.Identify(candidate).Identity)))
+                using (document)
+                {
+                    var extension = document.Model.Extension;
+                    try
+                    {
+                        if (extension.GetModelViewCount() == 0)
+                            windowless.Add(ui.Identify(document.Model).Identity);
+                    }
+                    finally { ComObjects.Release(extension); }
+                }
         // The unsaved changes the edit dropped, and the components read after it; each is read once.
         DroppedPart[]? dropped = null;
         (string Path, int Suppression)[]? occurrencesNow = null;
