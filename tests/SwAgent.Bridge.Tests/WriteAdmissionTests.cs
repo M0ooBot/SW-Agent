@@ -1443,6 +1443,8 @@ public sealed class WriteAdmissionTests
             WriteApprovalPresenter = new FixedApproval(true),
             KillEnabled = true,
         }, attached.Id);
+        // Several of the bridge's waits end on the fake clock, at moments the test cannot see: it runs for the whole test.
+        await using var clock = new RunningClock(time);
         await using var owner = await bridge.ConnectAsync();
         await using var other = await bridge.ConnectAsync();
         var first = await Create(owner, afterSnapshot ? "Pause inspect" : "Pause setup");
@@ -1461,9 +1463,6 @@ public sealed class WriteAdmissionTests
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
             TimeSpan.FromSeconds(5), "the owned preflight");
         var job = bridge.Host.Supervisor.Snapshot().RunningJob!.Value;
-        // Each wait below ends on the fake clock, which the bridge reads at a moment the test cannot see: keep it moving
-        // until the answer is in, not for a fixed number of steps.
-        await AdvanceUntil(submitted, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
         var (pending, _) = await submitted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var id = pending["id"]!.GetValue<string>();
         var supervisor = bridge.Host.Supervisor;
@@ -1475,14 +1474,17 @@ public sealed class WriteAdmissionTests
             time.Advance(TimeSpan.FromMinutes(11));
         else
         {
+            var asked = time.GetUtcNow();
             var stopping = stop == "force" ? supervisor.ForceStopAsync(job, generation) : supervisor.StopNowAsync(job, generation);
             if (stop == "stop-timeout")
             {
                 await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
                     TimeSpan.FromSeconds(5), "the cooperative stop wait");
-                await AdvanceUntil(stopping, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(500));
             }
-            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            // The configured 1 s wait for a cooperative stop, not the product's 30 s.
+            if (stop == "stop-timeout")
+                Assert.InRange(time.GetUtcNow() - asked, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20));
         }
         var receipt = await PollFinal(owner, id);
         Assert.Equal(stop == "stage-deadline" ? "timeout" : "cancelled", Code(receipt));
@@ -1511,16 +1513,6 @@ public sealed class WriteAdmissionTests
             Assert.Null(receipt["workerTerminated"]);
             Assert.Null(receipt["ownedArtifactReconciliation"]);
             Assert.Equal(generation, bridge.Host.Supervisor.Snapshot().WorkerGeneration);
-        }
-
-        // Forty steps stay inside the call's one-minute timeout even at 1 s a step.
-        async Task AdvanceUntil(Task awaited, TimeSpan step, TimeSpan pause)
-        {
-            for (var steps = 0; steps < 40 && !awaited.IsCompleted; steps++)
-            {
-                time.Advance(step);
-                await Task.WhenAny(awaited, Task.Delay(pause, TestContext.Current.CancellationToken));
-            }
         }
 
         async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string title)
