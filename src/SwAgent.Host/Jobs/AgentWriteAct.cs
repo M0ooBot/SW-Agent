@@ -581,7 +581,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
-                    Before(document).Selection != after.Models[document.Identity].Selection &&
+                    !Before(document).Selection.SameAs(after.Models[document.Identity].Selection) &&
                     !SelectionMatches(document)))
                 throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
 

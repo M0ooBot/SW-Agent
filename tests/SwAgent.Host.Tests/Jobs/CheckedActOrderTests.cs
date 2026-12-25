@@ -134,7 +134,7 @@ public sealed partial class CheckedActRecheckTests
         private readonly AgentWritePlan _plan;
         private readonly DataRoot _data;
 
-        internal ActHarness(string name)
+        internal ActHarness(string name, int bystanders = 0)
         {
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
@@ -147,8 +147,18 @@ public sealed partial class CheckedActRecheckTests
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
             var derived = name == "live-edit-referenced" ? new Part() : null;
             var commandInProgress = false;
+            for (var index = 0; index < bystanders; index++)
+                Open.Add(new Part { Title = "Bystander" + index });
+            if (open)
+                Open.Insert(0, Part);
+            if (derived is not null)
+                Open.Add(derived);
             _app = StandIn.Create<ISldWorks>(
-                ("GetDocuments", _ => derived is not null ? [Part.Model, derived.Model] : open ? new object[] { Part.Model } : []),
+                ("GetDocuments", _ =>
+                {
+                    Listings++;
+                    return Open.Select(part => (object)part.Model).ToArray();
+                }),
                 ("get_ActiveDoc", _ => open ? Part.Model : null),
                 ("get_CommandInProgress", _ => commandInProgress),
                 ("set_CommandInProgress", args =>
@@ -214,12 +224,30 @@ public sealed partial class CheckedActRecheckTests
         }
 
         internal Part Part { get; }
+        /// <summary>The open documents: the target first, when the route has one open, then the bystanders.</summary>
+        internal List<Part> Open { get; } = [];
+        internal Part[] Bystanders => [.. Open.Where(part => part != Part)];
+        /// <summary>How often the open documents were listed.</summary>
+        internal int Listings { get; private set; }
+        /// <summary>What the snippet does.</summary>
+        internal Action? Snippet { get; set; }
+        /// <summary>What happens during the repeated preflight.</summary>
+        internal Action? Rechecking { get; set; }
+        internal Action<ChangeBoundary>? Boundary { get; set; }
+        internal List<JobFinding> Findings { get; } = [];
+        internal JsonObject? Result { get; private set; }
         internal string Source { get; }
         internal List<string> Events { get; } = [];
         internal string BackupDirectory => Path.Combine(_data.BackupsDir, ChangeId);
 
         /// <summary>Runs the act until the recheck or the Acting boundary stops it, and returns what ended it.</summary>
-        internal Exception Run(bool stopAtRecheck)
+        internal Exception Run(bool stopAtRecheck) =>
+            Assert.IsAssignableFrom<Exception>(Start(stopAtRecheck, stopAtActing: true));
+
+        /// <summary>Runs a live edit to its end, and returns what failed it, or null.</summary>
+        internal Exception? RunThrough() => Start(stopAtRecheck: false, stopAtActing: false);
+
+        private Exception? Start(bool stopAtRecheck, bool stopAtActing)
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
@@ -231,19 +259,26 @@ public sealed partial class CheckedActRecheckTests
                 boundary =>
                 {
                     Events.Add(boundary.ToString().ToLowerInvariant());
-                    throw new Reached();
+                    Boundary?.Invoke(boundary);
+                    if (stopAtActing)
+                        throw new Reached();
                 },
-                (_, _, _) => null, _ => { }, TestContext.Current.CancellationToken)
+                (_, _, _) =>
+                {
+                    Snippet?.Invoke();
+                    return null;
+                }, Findings.Add, TestContext.Current.CancellationToken)
             {
                 BusyWith = () => null,
                 RecheckWith = () =>
                 {
                     Events.Add($"recheck [{Backups()}]");
+                    Rechecking?.Invoke();
                     if (stopAtRecheck)
                         throw new Reached();
                 },
             };
-            return Assert.IsAssignableFrom<Exception>(Record.Exception(() => act.Run()));
+            return Record.Exception(() => Result = act.Run());
         }
 
         private string Backups()

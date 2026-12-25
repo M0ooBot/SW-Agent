@@ -213,7 +213,16 @@ public sealed partial class CheckedActRecheckTests
     {
         private int _stamp = 20;
         private bool _dirty;
-        private string _title = "Bracket";
+        internal string Title { get; set; } = "Bracket";
+
+        /// <summary>How often its feature tree was walked: one per content read.</summary>
+        internal int ContentReads { get; private set; }
+
+        /// <summary>The persistent references of its selected entities.</summary>
+        internal List<byte[]> Picks { get; } = [];
+
+        /// <summary>Pairs of references SolidWorks calls one entity although their bytes differ.</summary>
+        internal List<(byte, byte)> SameEntities { get; } = [];
 
         internal string Path { get; set; } = "";
         internal string[] Properties { get; set; } = [];
@@ -232,6 +241,13 @@ public sealed partial class CheckedActRecheckTests
                 }),
                 ("GetType2", _ => (int)swCustomInfoType_e.swCustomInfoText));
             var extension = StandIn.Create<ModelDocExtension>(
+                ("GetPersistReference3", args => (byte[])args[0]!),
+                ("IsSamePersistentID", args =>
+                {
+                    var (first, second) = (((byte[])args[0]!)[0], ((byte[])args[1]!)[0]);
+                    return first == second || SameEntities.Contains((first, second))
+                        ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
+                }),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
@@ -245,10 +261,17 @@ public sealed partial class CheckedActRecheckTests
             Model = StandIn.Create<IPartModel>(
                 ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
-                ("GetPathName", _ => Path), ("GetTitle", _ => _title), ("GetSaveFlag", _ => _dirty),
+                ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
                 ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null),
-                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))));
+                ("get_Extension", _ => extension), ("GetBodies2", _ => null),
+                ("FirstFeature", _ =>
+                {
+                    ContentReads++;
+                    return null;
+                }),
+                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => Picks.Count),
+                    ("GetSelectedObject6", args => Picks[(int)args[0]! - 1]),
+                    ("GetSelectedObjectType3", _ => 2), ("GetSelectedObjectMark", _ => 0))));
         }
 
         internal void Drift(string kind)
@@ -258,7 +281,7 @@ public sealed partial class CheckedActRecheckTests
             else if (kind == "dirty")
                 _dirty = true;
             else if (kind == "title")
-                _title = "Renamed";
+                Title = "Renamed";
             else if (kind == "path")
                 Path = @"C:\elsewhere\Bracket.sldprt";
         }
