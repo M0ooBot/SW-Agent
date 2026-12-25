@@ -40,16 +40,18 @@ internal sealed partial class AgentWriteAct
         var embeddedIds = virtualBefore.Values.Select(binding => binding.Document.Identity).ToHashSet();
         if (!embeddedIds.IsSubsetOf(beforeSession.Models.Keys))
             throw new IOException("A loaded virtual component is absent from the protected live document inventory.");
+        // The inputs this act opens itself are watched apart: SolidWorks' own open breaks a file's observation.
+        var workerOpenedPaths = inputs.Where(input => input.Live is null).Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app)
                 .Where(doc => !embeddedIds.Contains(doc.Identity)).Select(doc => doc.Path))
-            .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
+            .Where(path => path.Length != 0 && !workerOpenedPaths.Contains(path)).Distinct(PathIdentity.Comparer).ToArray();
         using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
         observer?.CaptureBaseline(cancel);
+        using var inputWatch = OpenedInputWatch.Arm(files.Where(file => workerOpenedPaths.Contains(file.Path)), cancel);
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
         // A declared input the worker opened is protected while the assembly holds it; closed again because the assembly does not
         // keep it, it is skipped (review findings 1 and B).
-        var workerOpenedPaths = inputs.Where(input => input.Live is null).Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         // SPEC/11 §6.4 item 6 (review finding 5): a part with in-context references to this assembly may turn dirty when the assembly
         // edit moves or rebuilds what it refers to, without a change of its own content.
         var inContextPaths = live.State.Path.Length == 0 ? new HashSet<string>(PathIdentity.Comparer) :
@@ -131,7 +133,9 @@ internal sealed partial class AgentWriteAct
             foreach (var input in inputs.Where(input => input.Live is null))
             {
                 RequireHolding();
+                inputWatch.BeforeOpen(input.Path, report);
                 AgentAssemblyCreate.OpenInput(_app, input, ui, opened, report);
+                inputWatch.AfterOpen(input.Path, report, cancel);
             }
             Activate(target);
             foreach (var input in opened)
@@ -333,6 +337,7 @@ internal sealed partial class AgentWriteAct
         {
             if (observer is not null)
                 LiveEditDiskVerification.RequireUnchanged([], observer.Verify(CancellationToken.None), report);
+            inputWatch.Verify(report);
             foreach (var file in files)
                 if (LivePartWritePreflight.ReadFile(file.Path) != file.State)
                     throw new IOException($"The saved file '{file.Path}' changed during the live assembly edit.");
@@ -612,6 +617,8 @@ internal sealed partial class AgentWriteAct
                             throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
                     }
                     AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
+                    // Checked and ended before the close, after which the file is compared by VerifyDisk.
+                    inputWatch.Close(input.Path, report);
                     RequireHolding();
                     _app.CloseDoc(input.Title);
                     RequireHolding();

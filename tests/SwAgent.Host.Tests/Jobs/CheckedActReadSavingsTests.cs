@@ -696,6 +696,34 @@ public sealed partial class CheckedActRecheckTests
             Assert.Null(error);
     });
 
+    // SolidWorks' read-only open of a declared input breaks an observation of its file, as the stand-in's exclusive open does.
+    [Fact]
+    public Task An_assembly_edit_is_not_refused_for_the_workers_own_open_of_an_input() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        act.Opening = () => new FileStream(act.Input!.Path, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+
+        Assert.Null(act.RunThrough());
+    });
+
+    [Theory]
+    [InlineData("opening")]
+    [InlineData("snippet")]
+    public Task An_assembly_edit_is_still_refused_when_someone_writes_an_input(string moment) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        void Write() => File.WriteAllText(act.Input!.Path, "someone else's");
+        if (moment == "opening")
+            act.Opening = Write;
+        else
+            act.Snippet = Write;
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains(act.Findings, finding => finding.Kind == "protectedFileChanged");
+        Assert.Null(act.Result);
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")
