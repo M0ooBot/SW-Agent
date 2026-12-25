@@ -904,6 +904,44 @@ public sealed class AgentAssemblyEditTests
         Assert.Contains("'Pin-1' had unsaved changes before the edit. SolidWorks drops them", said!.Message, StringComparison.Ordinal);
     }
 
+    // Experiment 3b: suppressing the only occurrence of a part without a window closes it and drops its unsaved changes. The
+    // snippet names no way to reach a part's document, yet the part must be copied before it runs.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void A_changed_part_without_a_window_is_copied_whatever_the_snippet_names(bool visible, bool reaches, bool copied)
+    {
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence[] components =
+        [
+            new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", resolved, false, false, null, true),
+            new("Sub-1/Washer-1", "Washer-1", @"C:\work\Clean.sldprt", "Default", resolved, false, false, null, false),
+        ];
+        AgentDocumentState[] inventory =
+        [
+            new("document:pin", @"C:\work\Pin.sldprt", "Pin", "Default", true, 5, 1, visible),
+            new("document:clean", @"C:\work\Clean.sldprt", "Clean", "Default", false, 5, 1, false),
+        ];
+
+        var copies = AgentAssemblyEditPreflight.ComponentCopies(components, inventory, reaches, out var unlisted);
+
+        Assert.Empty(unlisted);
+        Assert.Equal(copied ? ["document:pin"] : [], copies.Select(document => document.DocumentRef));
+    }
+
+    [Fact]
+    public void A_changed_part_that_cannot_be_listed_is_named()
+    {
+        AssemblyOccurrence[] components =
+            [new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", 2, false, false, null, true)];
+
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies(components, [], reaches: false, out var unlisted));
+
+        Assert.Equal([@"C:\work\Pin.sldprt"], unlisted);
+    }
+
     [Fact]
     public void Another_failure_keeps_its_own_message()
     {
