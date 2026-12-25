@@ -3,7 +3,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Spikes;
 using SwAgent.Spikes.Spike11;
 
-namespace SwAgent.Spikes.Spike12;
+namespace SwAgent.Spikes.Spike13;
 
 internal sealed partial class Experiments
 {
@@ -67,11 +67,33 @@ internal sealed partial class Experiments
         var viaApi = await p.Run("1a.api", app =>
         {
             var assembly = (AssemblyDoc)Loaded(app, names.Assembly);
-            bool five = assembly.AddComponent5(names.Part, 0, "", false, "", 0.05, 0, 0) is not null;
-            bool four = !five && assembly.AddComponent4(names.Part, "", 0.05, 0, 0) is not null;
-            return new { five, four, components = assembly.GetComponentCount(false) };
+            // AddComponent5 and 4 opened Save As in an earlier run (docs/spikes/09-assembly-edits.md, experiment 1); the other
+            // insertion calls were not tried. A Save As is cancelled by the dialog watch.
+            double[] placement = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.05, 0, 0, 1, 0, 0, 0];
+            string[] noCoordinateSystem = [""];
+            var attempts = new (string Call, Action Insert)[]
+            {
+                ("AddComponent5", () => assembly.AddComponent5(names.Part, 0, "", false, "", 0.05, 0, 0)),
+                ("AddComponent4", () => assembly.AddComponent4(names.Part, "", 0.05, 0, 0)),
+                ("AddComponent2", () => assembly.AddComponent2(names.Part, 0.05, 0, 0)),
+                ("AddComponent", () => assembly.AddComponent(names.Part, 0.05, 0, 0)),
+                ("AddComponents3", () => assembly.AddComponents3(new[] { names.Part },
+                    placement, noCoordinateSystem)),
+            };
+            var tried = new List<object>();
+            foreach (var (call, insert) in attempts)
+            {
+                var error = Reads.Try(() => { insert(); return null; });
+                int count = assembly.GetComponentCount(false);
+                tried.Add(new { call, error, components = count });
+                if (count > 1)
+                    break;
+            }
+            return new { tried, components = assembly.GetComponentCount(false) };
         });
         p.Log.Event("1a.api", viaApi);
+        verdicts.Add("1a-api", "Can an API call insert an unsaved part into a saved assembly by its title?",
+            viaApi.components > 1, viaApi);
         if (viaApi.components < 2 && hand)
         {
             p.Watch.CloseUnexpected = null;

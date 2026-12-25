@@ -2,14 +2,14 @@ using System.Globalization;
 using Microsoft.Win32;
 using SwAgent.Spikes;
 using SwAgent.Spikes.Spike11;
-using SwAgent.Spikes.Spike12;
+using SwAgent.Spikes.Spike13;
 
 // docs/spikes/checked-write-refusals.md section 6: the live facts behind the three refusals of checked writes. One disposable
 // SolidWorks, started and stopped here, and generated files only. A failing experiment does not stop the others.
-//   Spike12.Refusals <2024|2026> [--only 3a,3b,...] [--hand] [--run-beside-existing-solidworks]
+//   Spike13.Refusals <2024|2026> [--only 3a,3b,...] [--hand] [--run-beside-existing-solidworks]
 if (args.Length < 1 || args.Contains("--help", StringComparer.Ordinal))
 {
-    Console.WriteLine("Spike12.Refusals <2024|2026> [--only " + string.Join(",", Experiments.Names) +
+    Console.WriteLine("Spike13.Refusals <2024|2026> [--only " + string.Join(",", Experiments.Names) +
         "] [--hand] [--run-beside-existing-solidworks]");
     return 2;
 }
@@ -45,12 +45,12 @@ if (measuring is null)
     return 3;
 }
 
-string runId = SpikePaths.NewRunId($"spike12-{(int)version}");
+string runId = SpikePaths.NewRunId($"spike13-{(int)version}");
 string folder = SpikePaths.FixturesFolder(runId);
 string runFolder = SpikePaths.RunFolder(runId);
 Directory.CreateDirectory(folder);
 Directory.CreateDirectory(runFolder);
-using var log = new JsonLog("spike12").To(Console.Out).ToFile(System.IO.Path.Combine(runFolder, "spike12.jsonl"));
+using var log = new JsonLog("spike13").To(Console.Out).ToFile(System.IO.Path.Combine(runFolder, "spike13.jsonl"));
 using var cancelled = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
@@ -60,7 +60,7 @@ Console.CancelKeyPress += (_, e) =>
 };
 log.Event("run.begin", new { runId, version = (int)version, only, hand, folder, runFolder });
 using var watch = new DialogWatch(log);
-using var sta = new Sta("spike12-sta", log, TimeSpan.FromSeconds(10));
+using var sta = new Sta("spike13-sta", log, TimeSpan.FromSeconds(10));
 SwSession? session = null;
 var verdicts = new Verdicts(log);
 try
@@ -107,7 +107,7 @@ catch (Exception ex)
 }
 finally
 {
-    verdicts.Write(System.IO.Path.Combine(runFolder, "spike12-summary.json"));
+    verdicts.Write(System.IO.Path.Combine(runFolder, "spike13-summary.json"));
     if (session is not null) await session.Stop();
     Console.Error.WriteLine(SessionReport.LeftRunning(runId, log));
 }

@@ -2,7 +2,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Spikes;
 
-namespace SwAgent.Spikes.Spike12;
+namespace SwAgent.Spikes.Spike13;
 
 /// <summary>What the experiments read, as plain values that can be logged and compared. Runs on the STA.</summary>
 internal static class Reads

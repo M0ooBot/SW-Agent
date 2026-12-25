@@ -1,7 +1,7 @@
 using System.Text.Json;
 using SwAgent.Spikes;
 
-namespace SwAgent.Spikes.Spike12;
+namespace SwAgent.Spikes.Spike13;
 
 /// <summary>One yes/no answer with its evidence.</summary>
 internal sealed record Verdict(string Experiment, string Question, string Answer, object? Evidence);

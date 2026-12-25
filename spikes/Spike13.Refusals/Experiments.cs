@@ -1,6 +1,6 @@
 using SwAgent.Spikes.Spike11;
 
-namespace SwAgent.Spikes.Spike12;
+namespace SwAgent.Spikes.Spike13;
 
 /// <summary>The experiments of section 6, by their numbers there, in the order they are worth running.</summary>
 internal sealed partial class Experiments(Probe p, Verdicts verdicts)
