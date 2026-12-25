@@ -361,6 +361,8 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     private void RecordExtensionWorkerLoss(WorkerEnd end, Job? job, bool executing)
     {
+        if (end.Quitting)
+            return; // at sign-out SolidWorks and the worker close too: no extension did that
         try
         {
             var attribution = end.Pid is { } pid && end.Kind == WorkerEndKind.Exited
