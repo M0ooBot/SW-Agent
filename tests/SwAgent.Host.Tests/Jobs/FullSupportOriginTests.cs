@@ -768,12 +768,11 @@ public sealed class FullSupportOriginTests
         var feature = StandIn.Create<Feature>(("get_Name", _ => sketchName?.Invoke() ?? Sketch), ("GetTypeName2", _ => "ProfileFeature"),
             ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
-        var last = StandIn.Create<Feature>(("IsRolledBack", _ => false));
         var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
         var configurationManager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
         var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
         var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
-        return StandIn.Create<IPartModel>(("FirstFeature", _ => feature), ("FeatureByPositionReverse", _ => last), ("GetBodies2", _ => null),
+        return StandIn.Create<IPartModel>(("FirstFeature", _ => feature), ("GetBodies2", _ => null),
             ("get_ConfigurationManager", _ => configurationManager), ("get_Extension", _ => extension));
     }
 }

@@ -335,7 +335,6 @@ public sealed partial class CheckedActRecheckTests
                     ContentReads++;
                     return Tree;
                 }),
-                ("FeatureByPositionReverse", _ => StandIn.Create<Feature>(("IsRolledBack", _ => false))),
                 ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => Picks.Count),
                     ("GetSelectedObject6", args => Picks[(int)args[0]! - 1]),
                     ("GetSelectedObjectType3", _ => 2), ("GetSelectedObjectMark", _ => 0))));

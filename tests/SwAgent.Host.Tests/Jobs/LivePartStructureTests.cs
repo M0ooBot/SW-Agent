@@ -328,12 +328,12 @@ public sealed class LivePartStructureTests
         Assert.Equal(disconnected, error.HResult);
     }
 
-    private static ModelDoc2 PartWithFeature(object? state, bool suppressed, bool rolledBack = false)
+    private static ModelDoc2 PartWithFeature(object? state, bool suppressed)
     {
         var feature = StandIn.Create<Feature>(("get_Name", _ => "Cut1"), ("GetTypeName2", _ => "ICE"), ("IsSuppressed2", _ => state),
-            ("IsSuppressed", _ => suppressed), ("IsRolledBack", _ => rolledBack), ("GetFirstSubFeature", _ => null),
+            ("IsSuppressed", _ => suppressed), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("FeatureByPositionReverse", _ => feature));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature));
     }
 
     [Fact]
@@ -353,20 +353,12 @@ public sealed class LivePartStructureTests
     }
 
     [Fact]
-    public void A_suppressed_feature_that_cannot_be_read_or_is_rolled_back_refuses()
+    public void A_suppressed_feature_that_cannot_be_read_refuses()
     {
         var unreadable = Assert.Throws<IOException>(() => LivePartStructure.Capture(PartWithFeature(state: null, suppressed: true),
             CancellationToken.None, recordSuppressed: true));
-        // Rolled back is refused whatever the feature says about suppression.
-        var rolledBack = Assert.Throws<IOException>(() => LivePartStructure.Capture(
-            PartWithFeature(Unsuppressed, suppressed: false, rolledBack: true), CancellationToken.None, recordSuppressed: true));
-        var unknown = Assert.Throws<IOException>(() => LivePartStructure.Capture(StandIn.Create<ModelDoc2>(
-            ("FirstFeature", _ => StandIn.Create<Feature>()), ("FeatureByPositionReverse", _ => null)), CancellationToken.None,
-            recordSuppressed: true));
 
         Assert.Contains("cannot be read", unreadable.Message, StringComparison.Ordinal);
-        Assert.Contains("rollback bar", rolledBack.Message, StringComparison.Ordinal);
-        Assert.Contains("rollback state", unknown.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -396,12 +388,12 @@ public sealed class LivePartStructureTests
             ("GetSketchBlockInstances", _ => new object[] { new object() }), ("GetSketchTextSegments", _ => null));
         Feature Row(string name, bool isSketch, bool suppressed, Feature? next) => StandIn.Create<Feature>(("get_Name", _ => name),
             ("GetTypeName2", _ => isSketch ? "ProfileFeature" : "ICE"), ("IsSuppressed2", _ => new[] { suppressed }),
-            ("IsRolledBack", _ => false), ("GetSpecificFeature2", _ => block), ("GetFirstSubFeature", _ => null),
+            ("GetSpecificFeature2", _ => block), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => next));
         var first = sketchFirst
             ? Row("Sketch1", true, false, Row("Cut1", false, true, null))
             : Row("Cut1", false, true, Row("Sketch1", true, false, null));
-        var model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => first), ("FeatureByPositionReverse", _ => first));
+        var model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => first));
 
         var refused = Assert.Throws<IOException>(() => LivePartStructure.Capture(model, CancellationToken.None,
             recordSuppressed: true));
@@ -478,10 +470,8 @@ public sealed class LivePartStructureTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
         var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => is3D ? "3DProfileFeature" : "ProfileFeature"),
-            ("IsSuppressed2", _ => suppressed ? OneSuppressed : Unsuppressed.ToArray()), ("IsRolledBack", _ => false),
-            ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
+            ("IsSuppressed2", _ => suppressed ? OneSuppressed : Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension),
-            ("FeatureByPositionReverse", _ => feature));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension));
     }
 }

@@ -90,8 +90,7 @@ public sealed class CheckpointCopyDiagnosticsTests
             {
                 observations.Add("begin feature read");
                 return ++phase == 1 ? inventory : structure;
-            }), ("get_Extension", _ => extension),
-                ("FeatureByPositionReverse", _ => StandIn.Create<Feature>(("IsRolledBack", _ => false))));
+            }), ("get_Extension", _ => extension));
         }
 
         Feature Feature(string name, Feature? child = null, bool subfeature = false) =>

@@ -37,7 +37,8 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// <see cref="SplineRecord.Exact"/> to test for full-support rebasing.</remarks>
     /// <remarks>Unless <paramref name="recordSuppressed"/> opts in, a suppressed feature is refused. With it, as the checkpoint
     /// reader asks, the feature's row carries <see cref="SuppressedMarker"/> and its sketches are read like any other, so a changed
-    /// suppression differs; the state must be readable and the whole part above the rollback bar. Routes that replay an edit do not
+    /// suppression differs; the state must be readable. A feature below the rollback bar is not reported as suppressed (experiment 2b) and is read as
+    /// before. Routes that replay an edit do not
     /// opt in.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
@@ -51,11 +52,8 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         var rawSketches = evidence is not null ? new List<string>() : null;
         var tiltedCopySketches = evidence is { ReopenedCopy: true } ? new List<string>() : null;
         var suppressedSeen = false;
-        var first = model.FirstFeature();
-        if (recordSuppressed && first is not null)
-            RequireNotRolledBack(model);
         using var visits = new FeatureVisits<(string[] Sketch, string[] Raw, string[] TiltedCopy)>();
-        Walk(first, nesting: 0);
+        Walk(model.FirstFeature(), nesting: 0);
         if (rawSketches is not null)
             evidence!.RawStructure = new([.. features], [.. rawSketches]);
         if (tiltedCopySketches is not null && evidence!.HasTiltedCopyRebase)
@@ -127,21 +125,6 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             _ => null,
         };
 
-    }
-
-    // The last feature is rolled back exactly when the rollback bar is above it (the pair the Kit health read uses).
-    // Open until experiment 2b: a rolled-back part may have passed before, when SolidWorks did not report it as suppressed.
-    private static void RequireNotRolledBack(ModelDoc2 model)
-    {
-        var last = model.FeatureByPositionReverse(0);
-        try
-        {
-            if (last is not Feature feature)
-                throw new IOException("The rollback state of the part cannot be read.");
-            if (feature.IsRolledBack())
-                throw new IOException("The live write cannot verify a part with features below the rollback bar.");
-        }
-        finally { ComObjects.Release(last); }
     }
 
     internal static void ReadSketch(Feature feature, bool is3D, List<string> sketches, CancellationToken cancel,

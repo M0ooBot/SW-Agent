@@ -106,21 +106,20 @@ Add an opt-in for suppressed features to `Capture` and pass it only from `ReadCh
 2. Its dimensions are compared as now. They are already read: `ReadModelContent` walks all features before the refusal, and in the reproduction it got that far
    on SolidWorks 2026 [inferred from the code order].
 3. Its sketches are read and compared by the same code. An unreadable sketch is **not skipped**: it refuses.
-4. A feature below the rollback bar is refused by a check this change adds. The checkpoint's structure reader had none: `IsRolledBack` is read only by the
-   loaded-part health check and the Kit health read, so a rolled-back feature was stopped only if SolidWorks reported it as suppressed [read]. The opt-in refuses the
-   whole part when its last feature is rolled back, or when that cannot be read, whatever the features report about suppression.
+4. A feature below the rollback bar is not refused. The checkpoint's structure reader never had a check of its own, and SolidWorks 2026 reports no rolled-back
+   feature as suppressed (experiment 2b, live), so such parts passed before and still do. Users leave the bar up on purpose.
 5. The receipt adds the number of suppressed features, and one observation gap: "definitions of suppressed features beyond name, type, order, dimensions and sketches were
    not compared". The receipt already says this about arbitrary features, but for a suppressed one the solid gives no indirect evidence.
 
 As a gain, an assembly edit that changes the suppression of a feature in a loaded part would be *detected* and restored, not reported as "could not be checked".
 
-**Still refused:** rolled-back features, unreadable state or sketch, blocks, text and unsupported splines (as today), several configurations, and the older routes that really replay
+**Still refused:** unreadable state or sketch, blocks, text and unsupported splines (as today), several configurations, and the older routes that really replay
 an edit (`LivePartState`, created-part recovery, configuration split), which keep the strict reader.
 
 **Promise.** No promise changes if experiment 2 shows that the sketches read the same in the part and its reopened copy. **OWNER** only if they do not: whether a suppressed feature's unreadable
 sketch may pass in Ask and Auto as `backup.checkpoint-unverifiable-geometry` (weaker backup, named in the result). Without that decision it stays refused.
 
-**Tests.** `LivePartStructureTests`: marker present, unsuppressed rows unchanged, live and copy differing only in suppression are unequal, unreadable state, unreadable sketch and rolled-back feature refuse,
+**Tests.** `LivePartStructureTests`: marker present, unsuppressed rows unchanged, live and copy differing only in suppression are unequal, unreadable state, and unreadable sketch refuse,
 strict callers still refuse. `CheckpointCopyDiagnosticsTests`: the difference names suppression. End to end: the reproduction on each route above, plus an assembly edit with such a part loaded,
 plus reopening the retained copy and unsuppressing the feature to show that nothing was lost.
 
@@ -222,7 +221,7 @@ All on generated files in a disposable SolidWorks, on 2024 and 2026, after the r
 | 1c | Suppressed component stored as folder A\x.sldprt. First-save a new part as folder B\x.sldprt, then unsuppress | Whether the same-name rule is needed |
 | 1d | Top assembly with a suppressed and a lightweight sub-assembly that contains P. Does `GetDependencies`, with and without traversal, list P? Also try to derive and to mirror a part from an unsaved part | The later step for existing files; the unknown row in section 2 |
 | 2a | Part with a boss, a cut with a dimensioned sketch, a fillet and a pattern; suppress the cut, then the pattern. Read state, dimensions, sketch points, segments and relations in the part, in its private copy, and after unsuppressing | Whether case 2 needs an owner decision |
-| 2b | Same part, rollback bar above the cut: `IsSuppressed2` and `IsRolledBack` per feature | Whether every rolled-back feature reaches the rollback check of section 3 |
+| 2b | Same part, rollback bar above the cut: `IsSuppressed2` and `IsRolledBack` per feature | Whether today's suppression refusal already stops rolled-back features (it does not) |
 | 3a | Two parts with a coincident, a distance and a concentric mate, one mate between the two parts. Suppress one part. For each mate read suppression, error, definition, dimensions, end count, and per end the component, geometry and type; resolve the mate's stored identity and note the status. Unsuppress and compare | Fault b, and how an end is tied to its component |
 | 3b | Suppress the only occurrence of a part that is clean, has unsaved changes, or has its own window. Is the document still open? Are the changes there after unsuppressing? | Fault c and the possible data loss |
 | 3c | Private copy of the assembly from 3a with the part suppressed: compare all values with the open one | Step C |
