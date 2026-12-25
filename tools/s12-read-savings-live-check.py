@@ -22,7 +22,9 @@ Cases (each runs even when an earlier one fails):
   export         a checkpointed STEP export of the standalone part: it passes; with the snippet adding a property to a bystander,
                  then to the target itself: each refused as "changed during export", with no file.
   firstsave      a checked first save of a new part with a solid body: the checkpoint's geometry matches.
-  input          a checked assembly edit that opens a declared part and inserts it.
+  inputunused    a checked assembly edit that opens a declared part and does not insert it.
+  input          a checked assembly edit that opens a declared part and inserts it. It fails the same way without this
+                 branch (the saved-file observation of the inserted part is broken), as of 2026-12-25.
   loose          a checked edit of an assembly with a floating component, with a declared transform tolerance.
   dirtycomponent a checked edit of the assembly while a component's part has unsaved changes.
   tree           the treeRead test job over every open document, with a folder and a suppressed feature among them.
@@ -169,7 +171,7 @@ FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("title"), Path.Com
 LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 
 # firstsave runs last, in a SolidWorks of its own.
-CASES = ["clean", "selection", "export", "input", "loose", "dirtycomponent", "tree", "firstsave"]
+CASES = ["clean", "selection", "export", "inputunused", "input", "loose", "dirtycomponent", "tree", "firstsave"]
 
 
 class Run(drawing_check.Run):
@@ -325,6 +327,9 @@ def check(args, chosen):
                                params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder("firstsave"))
             expect("firstsave", result.get("ok") and result.get("checkpointId"), result)
 
+        def inputunused():
+            assembly_edit("inputunused", "ctx.SetResult(1);", targets=[extra])
+
         def with_input():
             assembly_edit("input", INSERT, targets=[extra], params=dict(input=extra))
 
@@ -343,7 +348,7 @@ def check(args, chosen):
             print(json.dumps(compared, indent=1))
             expect("tree", '"identical": false' not in json.dumps(compared) and '"error"' not in json.dumps(compared), compared)
 
-        cases = dict(clean=clean, selection=selection, export=export, firstsave=firstsave, input=with_input, loose=loose,
+        cases = dict(clean=clean, selection=selection, export=export, firstsave=firstsave, inputunused=inputunused, input=with_input, loose=loose,
                      dirtycomponent=dirtycomponent, tree=tree)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
