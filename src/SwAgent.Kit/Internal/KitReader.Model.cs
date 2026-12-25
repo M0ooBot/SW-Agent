@@ -8,6 +8,7 @@ internal static partial class KitReader
 {
     private const int MaxModelRows = 500;
     private const int MaxModelBodies = 100;
+    private const string ComponentType = "Reference";
 
     public static ModelInfo Model(SwPath path, ModelParts parts, string? filter)
     {
@@ -51,7 +52,7 @@ internal static partial class KitReader
                     if (readFeatures && (Matches(row.Name) || Matches(row.Type)))
                         features.Add(row);
                     if (readDimensions)
-                        shown.Read(feature, row.Name, depth: 0);
+                        shown.ReadTopLevel(feature, row);
                     stopped = (!readFeatures || features.Cut) && (!readDimensions || dimensions.Cut);
                     return !stopped;
                 });
@@ -87,8 +88,17 @@ internal static partial class KitReader
         private const int MaxDepth = 64;
         private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
         private int? _configurations;
+        private readonly HashSet<string> _topLevel = new(StringComparer.Ordinal);
 
-        public void Read(Feature feature, string featureName, int depth)
+        // A consumed sketch comes before its consumer in the tree and again under it: it is read once, at top level. A
+        // component's sub-features are another document's, whose names can repeat this one's, so none of them is skipped.
+        public void ReadTopLevel(Feature feature, FeatureInfo row)
+        {
+            _topLevel.Add(row.Name);
+            Read(feature, row.Name, skipTopLevel: row.Type != ComponentType, depth: 0);
+        }
+
+        private void Read(Feature feature, string featureName, bool skipTopLevel, int depth)
         {
             if (depth >= MaxDepth)
                 throw new InvalidOperationException($"The features under '{featureName}' nest more than {MaxDepth} deep.");
@@ -102,7 +112,9 @@ internal static partial class KitReader
                     runtime.Cancel.ThrowIfCancellationRequested();
                     if (current is Feature child)
                     {
-                        Read(child, child.Name ?? string.Empty, depth + 1);
+                        var name = child.Name ?? string.Empty;
+                        if (!skipTopLevel || !_topLevel.Contains(name))
+                            Read(child, name, skipTopLevel, depth + 1);
                         next = rows.Cut ? null : child.GetNextSubFeature();
                     }
                 }
@@ -129,7 +141,7 @@ internal static partial class KitReader
                         {
                             var name = dimension.FullName ?? string.Empty;
                             if (_seen.Add(name) && matches(WithoutDocument(name)))
-                                {
+                            {
                                 if (rows.Full)
                                     rows.Count();
                                 else

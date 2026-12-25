@@ -88,6 +88,32 @@ public sealed class KitModelTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Extrusion", false)]
+    [InlineData("Reference", true)]
+    public void A_sub_feature_already_read_at_top_level_is_not_read_again_unless_it_is_a_components(string parentType, bool readAgain)
+    {
+        var sketch = Shown("D1@Sketch1@gear.Part", 0.01);
+        var reads = 0;
+        var again = StandIn.Create<Feature>(
+            ("get_Name", _ => "Sketch1"),
+            ("GetFirstDisplayDimension", _ =>
+            {
+                reads++;
+                return readAgain ? Shown("D1@Sketch1@pin.Part", 0.5) : sketch;
+            }),
+            ("GetNextDisplayDimension", _ => null),
+            ("GetFirstSubFeature", _ => null),
+            ("GetNextSubFeature", _ => null));
+        var consumer = Node("Boss", parentType, null, [sketch], child: again);
+        var first = Node("Sketch1", "ProfileFeature", consumer, [sketch]);
+
+        var read = Run($"Read.Model(@\"{Part}\", ModelParts.Dimensions)", Doc(Part, first));
+
+        Assert.Equal(readAgain ? 1 : 0, reads);
+        Assert.Equal(readAgain ? ["Sketch1", "Sketch1"] : ["Sketch1"], Column<string>(read, "Dimensions", "Feature"));
+    }
+
+    [Theory]
     [InlineData(500, false)]
     [InlineData(501, true)]
     public void Features_are_cut_at_the_limit_and_the_walk_stops_there(int count, bool cut)
@@ -297,7 +323,8 @@ public sealed class KitModelTests : IDisposable
             ("get_FullName", _ => name),
             ("get_SystemValue", _ => 999.0),
             ("GetType", _ => (int)type),
-            ("GetSystemValue3", _ => new[] { value }));
+            // Only the active configuration's value is the right one.
+            ("GetSystemValue3", args => new[] { args[0] is (int)swInConfigurationOpts_e.swThisConfiguration && args[1] is null ? value : 999.0 }));
         return StandIn.Create<DisplayDimension>(("GetDimension2", _ => dimension));
     }
 

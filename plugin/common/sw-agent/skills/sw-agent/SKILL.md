@@ -87,17 +87,18 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   the `parts` needed, and do not walk the tree before and after each step. A dimension with a null value
   could not be trusted: do not treat it as 0.
 - Rebuild with `EditRebuild3`, except: `ForceRebuild3(false)` on a part after equation or global variable
-  changes (`EditRebuild3` can leave the old geometry), and on a drawing before exporting section views
-  (hatching is missing otherwise). Never `ForceRebuild3(false)` on an assembly: it marks every component
-  modified.
-- In an agent-v1 snippet read only `ctx.Document` or an open target. Opening another file, also through
-  `Kit.Read`, fails the write and loses the whole change: read other files first with `sw_query`.
-- In other snippets, open a file you only read as read-only and hidden. Close the files you opened yourself.
+  changes (`EditRebuild3` can leave the old geometry), and on every sheet of a drawing before exporting
+  section views (hatching is missing otherwise; drawings/08). Never `ForceRebuild3(false)` on an assembly: it
+  marks every component modified.
+- In an agent-v1 snippet read only `ctx.Document` (`Kit.Docs.ReadModel(ctx.Document!)`) or a visible open
+  target. Reading anything else through `Kit.Read`, also a target that is open but not visible (a part loaded
+  only through an assembly), fails the write and loses the whole change: read it first with `sw_query`.
+- In other snippets, open a file you only read as read-only and hidden.
 - No `ActivateDoc3`, view change or redraw per file unless an operation needs it.
 - Do not re-list which documents were dirtied, saved, opened or closed: the result says. It does not prove
   the model is right: its health changes cover only documents open before the snippet and only rising error
-  counts. Keep one `Health()` call at the end, and check errors and the intended result in each file the
-  snippet opened, before closing it.
+  counts. Check errors and the intended result in each file the snippet opened, close it, then end with one
+  `Kit.Read.Health()`.
 - Put one document's small steps in one call. Do not pile heavy work on many files into one call
   without need.
 
