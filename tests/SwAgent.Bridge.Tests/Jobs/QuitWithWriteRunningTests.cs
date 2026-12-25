@@ -242,7 +242,7 @@ public sealed class QuitWithWriteRunningTests
         return bridge;
     }
 
-    private sealed class Asks : IWriteApprovalPresenter
+    internal sealed class Asks : IWriteApprovalPresenter
     {
         private readonly System.Threading.Channels.Channel<(WriteApproval, TaskCompletionSource<bool>)> _asked =
             System.Threading.Channels.Channel.CreateUnbounded<(WriteApproval, TaskCompletionSource<bool>)>();
