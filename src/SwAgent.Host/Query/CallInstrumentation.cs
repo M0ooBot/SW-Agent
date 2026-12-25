@@ -23,21 +23,23 @@ internal static class CallInstrumentation
         assembly.StartsWith("SolidWorks.Interop.", StringComparison.Ordinal) || assembly == typeof(Kit).Assembly.GetName().Name;
 
     /// <summary>The image and PDB with the calls instrumented, or those given when there is nothing to do or rewriting fails.</summary>
-    internal static (byte[] Image, byte[] Symbols) Rewrite(byte[] image, byte[] symbols, Func<string, bool>? timed = null)
+    internal static (byte[] Image, byte[] Symbols, CallTimingMode Mode) Rewrite(byte[] image, byte[] symbols,
+        Func<string, bool>? timed = null)
     {
 #pragma warning disable CA1031 // Timing is diagnostics: a script that cannot be rewritten runs as compiled.
         try
         {
             return Instrument(image, symbols, timed ?? Timed);
         }
-        catch (Exception)
+        // Not out of memory: the compile server ends after one.
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            return (image, symbols);
+            return (image, symbols, CallTimingMode.RewriteFailed);
         }
 #pragma warning restore CA1031
     }
 
-    private static (byte[] Image, byte[] Symbols) Instrument(byte[] image, byte[] symbols, Func<string, bool> timed)
+    private static (byte[] Image, byte[] Symbols, CallTimingMode Mode) Instrument(byte[] image, byte[] symbols, Func<string, bool> timed)
     {
         using var input = new MemoryStream(image, writable: false);
         using var inputSymbols = new MemoryStream(symbols, writable: false);
@@ -53,7 +55,9 @@ internal static class CallInstrumentation
         var holder = new TypeDefinition("", TypeName,
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
             module.TypeSystem.Object);
-        foreach (var method in module.GetTypes().SelectMany(type => type.Methods).Where(method => method.HasBody).ToArray())
+        // Only methods without type parameters are rewritten: each can be prepared before the script runs (ScriptPreparation).
+        foreach (var method in module.GetTypes().Where(type => !type.HasGenericParameters).SelectMany(type => type.Methods)
+            .Where(method => method.HasBody && !method.HasGenericParameters).ToArray())
         {
             foreach (var instruction in method.Body.Instructions)
             {
@@ -72,7 +76,7 @@ internal static class CallInstrumentation
             }
         }
         if (thunks.Count == 0)
-            return (image, symbols);
+            return (image, symbols, CallTimingMode.NothingToTime);
         module.Types.Add(holder);
         using var output = new MemoryStream();
         using var outputSymbols = new MemoryStream();
@@ -82,7 +86,7 @@ internal static class CallInstrumentation
             SymbolStream = outputSymbols,
             SymbolWriterProvider = new PortablePdbWriterProvider(),
         });
-        return (output.ToArray(), outputSymbols.ToArray());
+        return (output.ToArray(), outputSymbols.ToArray(), CallTimingMode.Timed);
     }
 
     private static bool CanTime(Instruction instruction, MethodReference target, Func<string, bool> timed)
@@ -92,6 +96,8 @@ internal static class CallInstrumentation
         return declaring is not (GenericInstanceType or ArrayType) &&
             !(instruction.OpCode == OpCodes.Call && target.HasThis) &&
             target.CallingConvention != MethodCallingConvention.VarArg &&
+            // A thunk has no type parameters to pass on.
+            !(target is GenericInstanceMethod generic && generic.GenericArguments.Any(argument => argument.ContainsGenericParameter)) &&
             instruction.Previous?.OpCode.OpCodeType != OpCodeType.Prefix &&
             declaring.Scope is AssemblyNameReference assembly && timed(assembly.Name) &&
             // Kit's properties (ctx.Sw, a result's fields) are not work, and would crowd the list.

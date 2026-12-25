@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 
@@ -275,9 +276,13 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
 
     public void RecordWorkerCompletion(string slot, Jobs.Job job, Func<CallObservation, ObservedCallFlags> observe)
     {
-        if (job.TakeObservationTiming() is not { } timing ||
-            job.Result is not { } result || job.FinishedAt is not { } end)
+        if (job.Result is not { } result || job.FinishedAt is not { } end)
             return;
+        if (job.TakeObservationTiming() is not { } timing)
+        {
+            LogUnanswered(slot, job, result, end);
+            return;
+        }
 
         var start = job.DispatchedAt ?? job.CreatedAt;
         var request = job.Request;
@@ -295,6 +300,21 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
             Route: timing.Route, Phases: timing.Phases, Calls: timing.Calls,
             OpenDocuments: timing.OpenDocuments);
         FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call, observe: observe);
+    }
+
+    // A write the worker never answered still gets its line in the timing log, without phases. Only the log: the monitor's
+    // calls and flags are as before.
+    private void LogUnanswered(string slot, Jobs.Job job, ToolResult result, DateTimeOffset end)
+    {
+        if (UnansweredWrite.Route(job) is not { } route || !job.TakeUnanswered())
+            return;
+        var start = job.DispatchedAt ?? job.CreatedAt;
+        var request = job.Request;
+        log.Write(new MonitorCall(start, end, request.SessionId, null, request.Durable?.PublicTool ?? request.Tool,
+            result.Error?.ToWire() ?? "ok", (long)(end - start).TotalMilliseconds, 0,
+            JobId: request.Durable?.ChangeId ?? job.Id.Value, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
+            JobSessionId: request.SessionId, WorkerJobId: job.Id.Value, WorkerTool: request.Tool, IsWorkerObservation: true,
+            ChangeId: request.Durable?.ChangeId, Route: route));
     }
 
     public async Task ServeAsync(Stream pipe, CancellationToken cancellationToken)

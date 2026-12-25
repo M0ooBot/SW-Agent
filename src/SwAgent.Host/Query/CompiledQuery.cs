@@ -21,13 +21,37 @@ internal sealed class CompiledQuery
     private QueryLoadContext? _context;
     private Delegate? _run;
     private int _holds = 1;
+    private readonly CompileContract _contract;
 
     internal CompiledQuery(string key, QueryLoadContext context, Delegate run, long imageBytes)
     {
         Key = key;
+        _contract = run is Action<SwAgent.ScriptContext> ? CompileContract.Script : CompileContract.Query;
         ImageBytes = imageBytes;
         _context = context;
         _run = run;
+    }
+
+    /// <summary>Whether this is a script or a query.</summary>
+    internal CompileContract Contract => _contract;
+
+    /// <summary>Whether a script's SolidWorks and Kit calls are timed.</summary>
+    internal CallTimingMode Calls { get; set; }
+
+    /// <summary>How long preparing a timed script's methods took.</summary>
+    internal TimeSpan PrepareTime { get; set; }
+
+    /// <summary>The script's loaded assembly.</summary>
+    internal System.Reflection.Assembly Assembly
+    {
+        get
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_run is null, this);
+                return _run.Method.Module.Assembly;
+            }
+        }
     }
 
     /// <summary>The cache key: SHA-256 (hex) of the Kit version and the code.</summary>

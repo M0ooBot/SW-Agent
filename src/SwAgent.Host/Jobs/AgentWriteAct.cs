@@ -147,10 +147,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
         if (unobservable.Count != 0 && !hashUnobservable)
             throw SafetyRules.Attach(new IOException(unobservable[0].Reason), SafetyRules.ProofWriteDiskObservation);
-        var baselining = JobMeasurements.Phase("fileCheck");
         using var disk = protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
-        disk?.CaptureBaseline(cancel);
-        baselining.Dispose();
+        using (JobMeasurements.Phase("fileCheck"))
+            disk?.CaptureBaseline(cancel);
         if (disk is { HashedPaths.Count: > 0 })
             _result["observedByHashOnly"] = new JsonArray([.. disk.HashedPaths.Select(path => (JsonNode?)JsonValue.Create(path))]);
         using var liveDiskBackup = _plan.Route != AgentWritePlan.LiveEdit || _plan.Source is not { Length: > 0 } path
@@ -477,9 +476,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             if (loadedPart is not null)
             {
                 // SPEC/11 §6.4 item 3: each referencing assembly, and each part derived from the edited one, is rebuilt once, with EditRebuild3.
-                var rebuilding = JobMeasurements.Phase("rebuild");
-                var failed = loadedPart.RebuildParents(_app, RequireHolding);
-                rebuilding.Dispose();
+                string[] failed;
+                using (JobMeasurements.Phase("rebuild"))
+                    failed = [.. loadedPart.RebuildParents(_app, RequireHolding)];
                 using var verifying = JobMeasurements.Phase("verify");
                 foreach (var parent in failed)
                     report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing document."));

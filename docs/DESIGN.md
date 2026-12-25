@@ -2106,9 +2106,18 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
     unchanged. Chosen over wrapping COM objects, which would change identity, casts and what
     SolidWorks receives back, and over rewriting source, which would have to reproduce C#'s COM
     rules (omitted `ref`, indexed properties, evaluation order). Not timed: `dynamic` and
-    reflection calls, delegates made from a member, and calls the worker makes itself (those are
-    in phases). Packaged extensions are compiled elsewhere and are not rewritten. Measured overhead: 43 ns a
+    reflection calls, delegates made from a member, calls inside generic code (and calls that pass
+    a type parameter on), and calls the worker makes itself (those are in phases). Packaged extensions are compiled elsewhere and are not rewritten. Measured overhead: 43 ns a
     call in a Release build (1 ns for the same call uninstrumented), against tens of microseconds or more for a cross-process COM call.
+  - Rewritten methods are prepared (JIT-compiled, which runs nothing) before the job reaches the
+    STA thread. If the runtime rejects one, the script is compiled again without timing, so a bad
+    rewrite cannot fail in the middle of a write. A failed or oversized rewrite also leaves the
+    script as compiled.
+  - Switch, for development: while `script-call-timing.off` exists in the data root, scripts run as
+    compiled. It is read at each compile, and the two modes are cached apart. The worker log's
+    `script.calls` line says which mode each script ran in.
+  - A write the worker never answered (killed, or died) still gets a line with its `route` and no
+    `phases`; the report counts those per route, outside the medians.
   - `--timing-report` prints, per route, the median and p90 of each phase, and the members with
     the most total time.
 - **Targets** (to confirm once measured): a read tool adds < 50 ms over the SolidWorks work

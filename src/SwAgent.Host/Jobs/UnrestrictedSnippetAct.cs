@@ -42,14 +42,19 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         using (JobMeasurements.Phase("backup"))
             UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
-        var snapshotting = JobMeasurements.Phase("snapshot");
-        var before = Session.Capture(_app, report, cancel);
-        var outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
-        snapshotting.Dispose();
-        var backingUp = JobMeasurements.Phase("backup");
-        var copies = TakeCopies(work.Path, before, outputBefore);
-        AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
-        backingUp.Dispose();
+        Session before;
+        OutputListing.Snapshot? outputBefore;
+        using (JobMeasurements.Phase("snapshot"))
+        {
+            before = Session.Capture(_app, report, cancel);
+            outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
+        }
+        UnrestrictedCopies copies;
+        using (JobMeasurements.Phase("backup"))
+        {
+            copies = TakeCopies(work.Path, before, outputBefore);
+            AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
+        }
         foreach (var failed in copies.Live.Where(copy => copy.Copy is null))
             report(new("liveCopyFailed", failed.Path.Length != 0 ? failed.Path : "doc:" + failed.Title, failed.Error ?? "The live copy failed."));
         foreach (var failed in copies.DiskFailures)

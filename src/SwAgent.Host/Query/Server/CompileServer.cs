@@ -96,6 +96,7 @@ internal static class CompileServer
     {
         var emitter = new QueryEmitter();
         _ = emitter.Emit(QueryEmitter.WarmUpCode, "warm-up", QueryLimits.Default, CancellationToken.None);
+        WarmScripts(emitter);
         while (CompileProtocol.ReadRequest(input) is { } request)
         {
             switch (fault)
@@ -119,6 +120,21 @@ internal static class CompileServer
         return ExitInputEnded;
     }
 
+    // A script also loads the interop references and the rewriter that times its calls, which the first write would otherwise pay.
+    private static void WarmScripts(QueryEmitter emitter)
+    {
+#pragma warning disable CA1031 // A warm-up only saves time: the request that needs what failed here reports it.
+        try
+        {
+            _ = emitter.Emit(QueryEmitter.WarmUpScript, "warm-up-script", QueryLimits.Default, CompileContract.Script,
+                CancellationToken.None);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+        }
+#pragma warning restore CA1031
+    }
+
     private static void WriteRaw(Stream output, int length, byte[] payload)
     {
         Span<byte> header = stackalloc byte[4];
@@ -137,10 +153,10 @@ internal static class CompileServer
         try
         {
             using var budget = new CancellationTokenSource(request.Limits.CompileBudget);
-            var outcome = emitter.Emit(request.Code, request.Key, request.Limits, request.Contract, budget.Token);
+            var outcome = emitter.Emit(request.Code, request.Key, request.Limits, request.Contract, budget.Token, request.TimeCalls);
             response = outcome.Error is { } error
                 ? new CompileResponse.Refused(error)
-                : new CompileResponse.Compiled(outcome.Image!, outcome.Symbols!);
+                : new CompileResponse.Compiled(outcome.Image!, outcome.Symbols!, outcome.Calls);
         }
         catch (OperationCanceledException)
         {

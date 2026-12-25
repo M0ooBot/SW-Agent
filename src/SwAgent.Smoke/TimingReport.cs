@@ -170,16 +170,23 @@ internal static class TimingReport
     // so a route's phases are all over the same jobs.
     private static void AppendWrites(StringBuilder text, List<Call> calls)
     {
-        var writes = calls.Where(call => call.Route is not null && call.Phases.Length > 0).ToArray();
-        if (writes.Length == 0)
+        // A write the worker never answered has a route and no phases: it is counted beside its route's medians, not in them.
+        var all = calls.Where(call => call.Route is not null).ToArray();
+        var writes = all.Where(call => call.Phases.Length > 0).ToArray();
+        if (all.Length == 0)
             return;
         text.AppendLine();
         text.AppendLine("Writes: time per phase of a job, in ms (median, p90); open documents is a count");
-        foreach (var route in writes.GroupBy(call => call.Route!).OrderBy(group => group.Key, StringComparer.Ordinal))
+        foreach (var route in all.GroupBy(call => call.Route!).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
-            var jobs = route.ToArray();
+            var jobs = route.Where(call => call.Phases.Length > 0).ToArray();
+            var missing = route.Where(call => call.Phases.Length == 0).Select(call => call.TotalMs).ToList();
+            var without = missing.Count == 0 ? "" : string.Create(CultureInfo.InvariantCulture,
+                $", {missing.Count} without phases (not in the figures; median {Median(missing):0} ms from dispatch to end)");
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {route.Key}: {jobs.Length} job(s){without}");
+            if (jobs.Length == 0)
+                continue;
             var total = jobs.Select(job => job.Part("workerMs") ?? job.Phases.Sum(phase => phase.Ms)).ToList();
-            text.AppendLine(CultureInfo.InvariantCulture, $"  {route.Key}: {jobs.Length} job(s)");
             Row("worker total", total);
             var open = jobs.Where(job => job.OpenDocuments is not null).Select(job => job.OpenDocuments!.Value).ToList();
             if (open.Count > 0)

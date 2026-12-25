@@ -31,6 +31,23 @@ public sealed class TimingReportTests
     }
 
     [Fact]
+    public void Writes_without_phases_are_counted_and_kept_out_of_the_figures()
+    {
+        string Unanswered(string job, string route) =>
+            $$"""
+            {"time":"2026-12-24T10:00:00+00:00","tool":"sw_run_snippet","outcome":"sw_lost","totalMs":600000,"jobId":"{{job}}","workerJobId":"{{job}}","isWorkerObservation":true,"route":"{{route}}"}
+            """.Trim();
+
+        var report = TimingReport.Render([Line("a", "unrestricted", 100, 0, ""), Unanswered("b", "unrestricted"),
+            Unanswered("c", "agent-v1/LiveEdit")], slowest: 0, out var skipped);
+
+        Assert.Equal(0, skipped);
+        Assert.Contains("unrestricted: 1 job(s), 1 without phases (not in the figures; median 600000 ms", report, StringComparison.Ordinal);
+        Assert.Contains("agent-v1/LiveEdit: 0 job(s), 1 without phases", report, StringComparison.Ordinal);
+        Assert.Matches(@"worker total\s+100\s+100", report);
+    }
+
+    [Fact]
     public void A_log_with_no_writes_has_no_write_section()
     {
         var report = TimingReport.Render(["""{"time":"2026-12-24T10:00:00+00:00","tool":"sw_query","outcome":"ok","totalMs":5}"""], 0, out _);

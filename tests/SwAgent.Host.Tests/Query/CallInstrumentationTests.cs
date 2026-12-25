@@ -22,6 +22,7 @@ public interface ITimedModel
 {
     int Count { get; set; }
     object? this[int index] { get; }
+    int this[string key] { get; set; }
     ITimedModel Self();
     void Swap(ref string left, ref string right);
     bool TryRead(string name, out object? value);
@@ -36,6 +37,12 @@ public sealed class TimedModel : ITimedModel
 {
     public int Count { get; set; }
     public object? this[int index] => index;
+    private readonly Dictionary<string, int> _named = [];
+    public int this[string key]
+    {
+        get => _named.GetValueOrDefault(key);
+        set => _named[key] = value;
+    }
     public ITimedModel Self() => this;
     public void Swap(ref string left, ref string right) => (left, right) = (right, left);
     public bool TryRead(string name, out object? value)
@@ -80,12 +87,26 @@ public sealed class CallInstrumentationTests
                 try { results.Add(missing!.Count); }
                 catch (NullReferenceException) { results.Add("null"); }
                 model.Run(() => model.Run(() => model.Nap(30)));
+                model["k"] = 4;
+                model["k"] += 3;
+                results.Add(model["k"]);
+                IEnumerable<int> Counts()
+                {
+                    for (var i = 0; i < 3; i++)
+                        yield return model.Echo(model.Count + i);
+                }
+                results.Add(string.Join(",", Counts()));
+                try { model.Fail(error); }
+                catch (Exception caught) when (model.TryRead("f", out var seen) && (string?)seen == "f!") { results.Add(ReferenceEquals(caught, error)); }
+                // Generic code that passes its own type parameter to a generic member.
+                T Same<T>(T value) => model.Echo(model.Echo(new List<T> { value })[0]);
+                results.Add(Same(9) + Same("s"));
                 return results;
             }
         }
         """;
 
-    private static readonly object?[] Expected = ["rl", "a!", 5, 7, true, "yes", 4, null, true, "null"];
+    private static readonly object?[] Expected = ["rl", "a!", 5, 7, true, "yes", 4, null, true, "null", 7, "5,6,7", true, "9s"];
 
     private static (byte[] Image, byte[] Symbols) Compile(string code)
     {
@@ -103,8 +124,13 @@ public sealed class CallInstrumentationTests
         return (image.ToArray(), symbols.ToArray());
     }
 
-    private static (byte[] Image, byte[] Symbols) Instrument((byte[] Image, byte[] Symbols) compiled) =>
-        CallInstrumentation.Rewrite(compiled.Image, compiled.Symbols, name => name == typeof(ITimedModel).Assembly.GetName().Name);
+    private static (byte[] Image, byte[] Symbols) Instrument((byte[] Image, byte[] Symbols) compiled)
+    {
+        var (image, symbols, mode) = CallInstrumentation.Rewrite(compiled.Image, compiled.Symbols,
+            name => name == typeof(ITimedModel).Assembly.GetName().Name);
+        Assert.Equal(CallTimingMode.Timed, mode);
+        return (image, symbols);
+    }
 
     private static Assembly Load((byte[] Image, byte[] Symbols) compiled)
     {
@@ -124,7 +150,9 @@ public sealed class CallInstrumentationTests
         foreach (var image in new[] { compiled, instrumented })
         {
             var model = new TimedModel();
-            var result = (List<object?>)Run(Load(image)).Invoke(null, [model, null, new FormatException("x")])!;
+            var assembly = Load(image);
+            ScriptPreparation.Prepare(assembly);
+            var result = (List<object?>)Run(assembly).Invoke(null, [model, null, new FormatException("x")])!;
             Assert.Equal(Expected, result);
             Assert.Equal(1, model.Subscribers);
         }
@@ -144,6 +172,136 @@ public sealed class CallInstrumentationTests
         // The two nested Run calls spent their time in Nap.
         Assert.Equal(2, byName["ITimedModel.Run"].Count);
         Assert.True(byName["ITimedModel.Run"].Ms < 20);
+    }
+
+    [Fact]
+    public void A_rewrite_that_fails_gives_back_the_original_image()
+    {
+        byte[] image = [1, 2, 3], symbols = [4];
+        var result = CallInstrumentation.Rewrite(image, symbols);
+        Assert.Same(image, result.Image);
+        Assert.Same(symbols, result.Symbols);
+        Assert.Equal(CallTimingMode.RewriteFailed, result.Mode);
+    }
+
+    [Fact]
+    public void A_rewrite_past_the_size_limit_is_dropped()
+    {
+        var emitter = new QueryEmitter();
+        var cancel = TestContext.Current.CancellationToken;
+        var plain = emitter.Emit(QueryEmitter.WarmUpScript, "a", QueryLimits.Default, CompileContract.Script, cancel, timeCalls: false);
+        Assert.Equal(CallTimingMode.Off, plain.Calls);
+        var timed = emitter.Emit(QueryEmitter.WarmUpScript, "a", QueryLimits.Default, CompileContract.Script, cancel);
+        Assert.Equal(CallTimingMode.Timed, timed.Calls);
+        var limit = plain.Image!.Length + plain.Symbols!.Length;
+        Assert.True(timed.Image!.Length + timed.Symbols!.Length > limit);
+
+        var capped = emitter.Emit(QueryEmitter.WarmUpScript, "a", QueryLimits.Default with { MaxImageBytes = limit },
+            CompileContract.Script, cancel);
+
+        Assert.Equal(CallTimingMode.TooLarge, capped.Calls);
+        Assert.Equal(plain.Image, capped.Image);
+    }
+
+    [Fact]
+    public void An_image_the_runtime_rejects_fails_when_it_is_prepared_not_when_it_runs()
+    {
+        var compiled = Compile("public static class Script { public static int Run() => 1; }");
+        using var input = new MemoryStream(compiled.Image);
+        using var module = Mono.Cecil.ModuleDefinition.ReadModule(input);
+        var body = module.GetType("Script").Methods.Single(method => method.Name == "Run").Body;
+        body.Instructions.Clear();
+        body.Instructions.Add(Mono.Cecil.Cil.Instruction.Create(Mono.Cecil.Cil.OpCodes.Add));
+        body.Instructions.Add(Mono.Cecil.Cil.Instruction.Create(Mono.Cecil.Cil.OpCodes.Ret));
+        using var output = new MemoryStream();
+        module.Write(output);
+        var assembly = new AssemblyLoadContext(null, isCollectible: true).LoadFromStream(new MemoryStream(output.ToArray()));
+
+        Assert.Throws<InvalidProgramException>(() => ScriptPreparation.Prepare(assembly));
+    }
+
+    [Fact]
+    public void Preparing_runs_no_static_constructor()
+    {
+        var compiled = Compile("""
+            public static class Script
+            {
+                static Script() => throw new System.InvalidOperationException("ran");
+                public static int Value = 1;
+                public static int Run() => Value;
+            }
+            """);
+        ScriptPreparation.Prepare(Load(compiled));
+    }
+
+    [Fact]
+    public void A_script_whose_rewrite_is_rejected_runs_as_compiled()
+    {
+        using var compiler = new QueryCompiler { Prepare = _ => throw new InvalidProgramException() };
+        var lines = new List<string>();
+        using var cache = new QueryCache(compiler) { ScriptCallsLog = lines.Add };
+
+        using var script = cache.GetOrCompileScript("ctx.Log(\"x\");", TestContext.Current.CancellationToken);
+
+        Assert.True(script.Succeeded, script.Error?.Message);
+        Assert.Equal(CallTimingMode.Rejected, script.Query.Calls);
+        Assert.DoesNotContain(AssemblyOf(script.Query).GetTypes(), type => type.Name == "<SwAgent>Calls");
+        Assert.Contains("Rejected", Assert.Single(lines), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Switching_timing_off_takes_effect_at_the_next_compile_and_keeps_the_modes_apart()
+    {
+        var on = true;
+        using var cache = new QueryCache(Queries.Compiler) { TimeScriptCalls = () => on };
+        var cancel = TestContext.Current.CancellationToken;
+        CallTimingMode Mode()
+        {
+            using var script = cache.GetOrCompileScript("ctx.Log(\"switch\");", cancel);
+            Assert.True(script.Succeeded, script.Error?.Message);
+            return script.Query.Calls;
+        }
+
+        Assert.Equal(CallTimingMode.Timed, Mode());
+        on = false;
+        Assert.Equal(CallTimingMode.Off, Mode());
+        on = true;
+        Assert.Equal(CallTimingMode.Timed, Mode());
+        Assert.Equal(2, cache.Count);
+    }
+
+    // What preparing and the warm-up cost, for the record; SWAGENT_PREPARE_OUT names a file for the figures.
+    [Fact]
+    public void Preparing_a_snippet_costs_little_beside_compiling_it()
+    {
+        using var compiler = new QueryCompiler();
+        var warmed = compiler.Warm();
+        using var cache = new QueryCache(compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        var figures = new List<string> { string.Create(CultureInfo.InvariantCulture, $"warm-up {warmed.TotalMilliseconds:0} ms") };
+        var prepares = new List<double>();
+        for (var run = 0; run < 7; run++)
+        {
+            var code = "var part = (SolidWorks.Interop.sldworks.IPartDoc)ctx.Document!;\n" + string.Concat(Enumerable.Range(0, 40)
+                .Select(i => $"var n{i} = ctx.Document!.GetTitle() + ctx.Sw.RevisionNumber(); ctx.Log(n{i}); ctx.Document.ClearSelection2(true);\n")) +
+                $"ctx.Log(\"{run}\");";
+            var clock = Stopwatch.StartNew();
+            using var first = cache.GetOrCompileScript(code, cancel);
+            var firstMs = clock.Elapsed.TotalMilliseconds;
+            Assert.True(first.Succeeded, first.Error?.Message);
+            Assert.Equal(CallTimingMode.Timed, first.Query.Calls);
+            clock.Restart();
+            using var again = cache.GetOrCompileScript(code, cancel);
+            figures.Add(string.Create(CultureInfo.InvariantCulture,
+                $"compile {firstMs:0} ms of which prepare {first.Query.PrepareTime.TotalMilliseconds:0.0} ms, cached {clock.Elapsed.TotalMilliseconds:0.0} ms"));
+            prepares.Add(first.Query.PrepareTime.TotalMilliseconds);
+        }
+        var line = string.Join(System.Environment.NewLine, figures);
+        TestContext.Current.TestOutputHelper!.WriteLine(line);
+        if (System.Environment.GetEnvironmentVariable("SWAGENT_PREPARE_OUT") is { Length: > 0 } path)
+            File.WriteAllText(path, line);
+        // Loosely bounded, so a busy machine does not fail it.
+        Assert.True(prepares.Order().ElementAt(3) < 500, line);
     }
 
     [Fact]
