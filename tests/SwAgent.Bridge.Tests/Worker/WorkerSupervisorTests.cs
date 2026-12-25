@@ -1369,9 +1369,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
             for (var step = 0; step < 40; step++)
             {
                 time.Advance(TimeSpan.FromMilliseconds(50));
-                await Task.Delay(20);
+                await Task.Delay(20, TestContext.Current.CancellationToken);
             }
-        });
+        }, TestContext.Current.CancellationToken);
         await stepping.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
         Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
