@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -18,6 +19,39 @@ internal static class PreferenceRestore
     private static readonly ConditionalWeakTable<WorkerJournal, Tracking> Journals = [];
 
     internal const string PhaseName = "optionRestore";
+
+    // Entries that are finished and could not be removed: never set back, only removed, for as long as this worker lives. By
+    // id and not by journal, so that a later attach in the same worker still knows them.
+    private static readonly ConcurrentDictionary<string, byte> Settled = new(StringComparer.Ordinal);
+
+    /// <summary>Whether this entry is finished and only waits to be removed.</summary>
+    internal static bool IsSettled(string id) => Settled.ContainsKey(id);
+
+    /// <summary>Records entries that are finished and could not be removed.</summary>
+    internal static void Settle(IEnumerable<string> ids)
+    {
+        foreach (var id in ids)
+            Settled[id] = 0;
+    }
+
+    /// <summary>Tries again to remove the finished entries of a journal. Nothing is asked of SolidWorks.</summary>
+    internal static void RemoveSettled(WorkerJournal journal)
+    {
+        string[] ids = [.. journal.Entries.Where(entry => IsSettled(entry.Id)).Select(entry => entry.Id)];
+        if (ids.Length == 0)
+            return;
+        try
+        {
+            journal.Remove(ids);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return; // Tried again at the next job or idle tick.
+        }
+        Release(journal, ids);
+        foreach (var id in ids)
+            _ = Settled.TryRemove(id, out _);
+    }
 
     /// <summary>Marks entries as held by a scope that will restore them itself.</summary>
     internal static void Hold(WorkerJournal journal, IEnumerable<string> ids) => Journals.GetOrCreateValue(journal).Live.UnionWith(ids);
@@ -81,7 +115,8 @@ internal static class PreferenceRestore
     {
         var live = Journals.GetOrCreateValue(journal).Live;
         // A closed SolidWorks' snippet entry is never set: the replay reads it, reports it and drops it.
-        return [.. journal.Entries.OfType<PreferenceEntry>().Where(entry => !entry.Orphaned && !live.Contains(entry.Id))];
+        return [.. journal.Entries.OfType<PreferenceEntry>()
+            .Where(entry => !entry.Orphaned && !live.Contains(entry.Id) && !IsSettled(entry.Id))];
     }
 
     /// <summary>Tries to set every outstanding option back to its oldest recorded value. Nothing is asked when there is none.</summary>
@@ -95,6 +130,7 @@ internal static class PreferenceRestore
         if (instance.App is not ISldWorks)
             return;
         var journal = states(instance).Journal;
+        RemoveSettled(journal); // at each job's start and end and on the idle tick, whatever the back-off says
         var entries = Outstanding(journal);
         if (entries.Length == 0)
             return;

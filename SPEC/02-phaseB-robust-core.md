@@ -409,7 +409,8 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   tray, the quit report) until it goes back, as is one whose SolidWorks is gone. An entry records what SW-Agent left where it
   knows it: an option that reads neither that nor its old value was chosen since and is left. Around every write snippet the
   options of `WatchedOptions` are read, journaled (`watch`) and compared. After a snippet that succeeded the entries are
-  removed before anything else, and a change by a raw call is reported with both values and left; after a throw or a cancel it
+  removed before anything else (one that cannot be is remembered as settled, removed at a later job or idle tick and never
+  set), and a change by a raw call is reported with both values and left; after a throw or a cancel it
   is put back, and so does the replay for a dead worker on the same SolidWorks. A `watch` entry whose SolidWorks has closed is
   never set: the next attach of that version reads it, reports a difference and drops it. Preference entries of a SolidWorks
   that is gone do not block an update.

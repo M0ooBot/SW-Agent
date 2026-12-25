@@ -95,7 +95,11 @@ try {
     # What an earlier run saved and never verified as restored is the owner's value, not what reads now.
     if (Test-Path -LiteralPath $saved) {
         $kept = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
-        $original = [bool] $kept.value
+        # An empty or damaged file must not read as OFF.
+        if ($kept.value -isnot [bool]) {
+            throw "$saved does not say whether the option was on or off. Check it in $menu, then delete the file."
+        }
+        $original = $kept.value
         $registryBefore = $kept.registry
         Write-Host "An earlier run did not verify its restore: the value to put back is '$original' from $saved."
     }
@@ -103,7 +107,9 @@ try {
     Start-SolidWorks
     if ($null -eq $original) {
         $original = [bool] $script:sw.GetUserPreferenceToggle($toggle)
-        @{ value = $original; registry = $registryBefore } | ConvertTo-Json -Compress | Set-Content -LiteralPath $saved
+        # Written aside and renamed, so that the file is whole or absent.
+        @{ value = $original; registry = $registryBefore } | ConvertTo-Json -Compress | Set-Content -LiteralPath "$saved.tmp"
+        Move-Item -LiteralPath "$saved.tmp" -Destination $saved -Force
     }
     Note 'kill: started' $script:sw.GetUserPreferenceToggle($toggle)
     $script:sw.SetUserPreferenceToggle($toggle, -not $original)
@@ -130,6 +136,10 @@ finally {
                 Note 'restored' $held
                 if ($held -ne $original -or "$(Read-Registry)" -ne "$registryBefore") {
                     throw "the registry reads '$(Read-Registry)', was '$registryBefore'"
+                }
+                # One opened meanwhile read the flipped value and may write it back when it closes.
+                if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) {
+                    throw "another SolidWorks is running and may write the other value when it closes; close it and run this again"
                 }
                 Remove-Item -LiteralPath $saved -Force
                 Write-Host "Restored and verified: registry '$(Read-Registry)'. Evidence: $evidence"

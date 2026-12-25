@@ -165,7 +165,7 @@ internal sealed class SnippetOptionWatch : IDisposable
         PreferenceRestore.Owe(journal, owed, left);
     }
 
-    // Removes entries and lets them go; one that cannot be removed stays held, so that it is never set back by this worker.
+    // Removes entries and lets them go; one that cannot be removed is settled: never set back, and removed when it can be.
     private static void Forget(WorkerJournal journal, IReadOnlyCollection<string> ids)
     {
         try
@@ -175,6 +175,7 @@ internal sealed class SnippetOptionWatch : IDisposable
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            PreferenceRestore.Settle(ids);
             journal.Log?.Event("journal.preferenceLeft", $"Snippet option entries could not be removed: {error.Message}");
         }
     }

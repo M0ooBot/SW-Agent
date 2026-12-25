@@ -151,21 +151,44 @@ public sealed class SnippetOptionWatchTests : IDisposable
         Assert.Equal(0, left);
     }
 
-    [Fact]
-    public void Entries_that_cannot_be_removed_are_never_set_back_by_this_worker()
+    // A snippet that succeeded, whose entries cannot be removed: the journal refuses the write.
+    private void SucceedWithoutRemoval()
     {
         var file = new DataRoot(_root).JournalPath(SlotId.User);
-
         Run(() =>
         {
             TurnOff();
             File.SetAttributes(file, FileAttributes.ReadOnly);
         });
+        Assert.NotEmpty(_journal.Entries);
         File.SetAttributes(file, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public void Entries_that_could_not_be_removed_are_removed_later_and_never_set_back()
+    {
+        SucceedWithoutRemoval();
+
         RetryNow();
 
         Assert.False(DimensionPrompt);
-        Assert.NotEmpty(_journal.Entries);
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_replay_removes_finished_entries_without_setting_the_option()
+    {
+        SucceedWithoutRemoval();
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        var replayer = new JournalReplayer<FakeDoc>(states, _ => new FakeHiddenDocHost([]), _log, TimeProvider.System,
+            settingsFor: _ => _settings);
+        var attached = new AttachedInstance(42, Start, "34.0.0", new object());
+
+        var pass = replayer.Replay(attached);
+
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.False(DimensionPrompt);
+        Assert.Empty(states.For(attached).Journal.Entries);
     }
 
     [Fact]

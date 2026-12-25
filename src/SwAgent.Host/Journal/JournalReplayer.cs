@@ -268,9 +268,10 @@ internal sealed class JournalReplayer<TDoc>(
     /// <returns>A pass that ends the replay (SolidWorks went away), or null to go on.</returns>
     private ReplayPass? ReplaySettings(AttachedInstance instance, WorkerJournal journal, List<string> left, List<string> putBack)
     {
+        PreferenceRestore.RemoveSettled(journal); // finished already: removed, never set
         var entries = journal.Entries;
         var commands = entries.OfType<CommandInProgressEntry>().ToList();
-        var preferences = entries.OfType<PreferenceEntry>().GroupBy(e => (e.ValueType, e.Preference)).ToList();
+        var preferences = entries.OfType<PreferenceEntry>().Where(e => !PreferenceRestore.IsSettled(e.Id)).GroupBy(e => (e.ValueType, e.Preference)).ToList();
         var graphics = entries.OfType<GraphicsEntry>().GroupBy(e => (e.Doc, e.Target)).ToList();
         if (commands.Count == 0 && preferences.Count == 0 && graphics.Count == 0)
             return null;
@@ -338,7 +339,8 @@ internal sealed class JournalReplayer<TDoc>(
                 }))
                 return Lost($"user preference {id} was being set back");
         }
-        PreferenceRestore.Owe(journal, [.. journal.Entries.OfType<PreferenceEntry>().Where(e => !e.Owed).Select(e => e.Id)]);
+        PreferenceRestore.Owe(journal,
+            [.. journal.Entries.OfType<PreferenceEntry>().Where(e => !e.Owed && !PreferenceRestore.IsSettled(e.Id)).Select(e => e.Id)]);
 
         foreach (var group in graphics)
         {
