@@ -6,9 +6,9 @@ bridge pinned to that process and drives it through the installed shim, with the
 Holds the measuring lock while it runs. Touches no other SolidWorks and no production install, and refuses to start while any
 SolidWorks is open unless --run-beside-existing-solidworks is given.
 
-Install the test instance once, from the Windows mirror of the branch:
+Install the test instance, from the Windows mirror of the build to check:
 
-  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\fix-checked-refusals\tools\dev-install.ps1 -Instance spike13 -SkipTask
+  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance spike13 -SkipTask
 
 Then, from WSL, in the repository:
 
@@ -396,6 +396,11 @@ LOADED = r'''
 ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("part")) != null);
 '''
 
+LOADED_MARK = r'''
+var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("part"));
+ctx.SetResult(part.Extension.get_CustomPropertyManager("").Get("Spike13Mark"));
+'''
+
 READ_COPY = r'''
 int errors = 0, warnings = 0;
 var copy = (ModelDoc2)ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 1, 3, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
@@ -439,6 +444,11 @@ def windowless(r):
                 edited)
     loaded = r.ok("is the changed part loaded", LOADED, params=dict(part=built["changed"]))
     r.verdict("e2e-windowless", "Did SolidWorks close the part?", loaded is False if edited.get("ok") else None, loaded)
+    # The loss itself, which a build without the fix shows as "no" whatever it answers to the edit.
+    rows = find(edited, "droppedUnsavedChanges") or []
+    kept = r.ok("the mark of the loaded part", LOADED_MARK, params=dict(part=built["changed"])) == "unsaved" if loaded else False
+    r.verdict("e2e-windowless", "Are the unsaved changes still there, in the loaded part or in a named copy?",
+              kept or bool(rows) and holds_mark(rows[0]["copy"]), dict(loaded=loaded, kept=kept, dropped=rows))
     clean = edit("suppress the clean part", SUPPRESS_COMPONENT, built, part=built["clean"])
     r.verdict("e2e-windowless", "Does suppressing a clean windowless part succeed and drop nothing?",
               bool(clean.get("ok")) and not find(clean, "droppedUnsavedChanges"), clean)
