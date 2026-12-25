@@ -1468,6 +1468,18 @@ try {
 }
 """
 
+# The owner works with the SolidWorks window on screen, and writes are slower that way; the spike starts it minimised. Restores it
+# without taking the focus and answers whether it was minimised, whether it is now, and its size.
+SHOW_WINDOW = r"""
+Add-Type -Namespace BenchSee -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int how); public struct RECT { public int Left, Top, Right, Bottom; }'
+$window = (Get-Process -Id PID).MainWindowHandle
+$was = [BenchSee.W]::IsIconic($window)
+if ($was) { [void][BenchSee.W]::ShowWindow($window, 4); Start-Sleep -Seconds 3 }
+$r = New-Object BenchSee.W+RECT
+[void][BenchSee.W]::GetWindowRect($window, [ref]$r)
+"$was $([BenchSee.W]::IsIconic($window)) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
+"""
+
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
 
 
@@ -1776,6 +1788,7 @@ class Bench:
         else:
             arguments.setdefault("effects", "unrestricted")
         instance = self.current
+        self.show_window()
         clock = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
         began = clock()
         started = monotonic()
@@ -1795,10 +1808,12 @@ class Bench:
                 record = json.loads(Path(wsl(instance.data + rf"\changes\{change}.json")).read_text(encoding="utf-8-sig"))
             except (OSError, ValueError) as error:
                 self.record("record.unreadable", changeId=change, error=str(error))
+        # Minimised during the write: it ran the faster way, which is not how it is meant to be timed.
+        minimised = self.show_window()
         split = phases(record.get("stages"), ended - started)
         split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
-                      changeId=change, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
+                      changeId=change, minimised=minimised, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
                       otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
                       wslLoad=os.getloadavg()[0], receipt=receipt(record.get("report") or {}, result), **split)
         if not sample["ok"]:
@@ -1815,6 +1830,8 @@ class Bench:
                 instance.unproven.append(sample)
                 self.record("write.unproven", instance=instance.spec, write=name, mode=sample["mode"])
                 return result
+        if self.args.set == "real" and not instance.fast:
+            sample["flagLeft"] = self.unstick(name, "after")["flag"]
         instance.measured.append(sample)
         self.record("write", instance=instance.spec, **{k: v for k, v in sample.items() if k != "receipt"})
         return result
@@ -1877,6 +1894,14 @@ class Bench:
             seen[label_] = self.probe(action)
             require(shows(seen[label_]), f"The probe does not show '{label_}'", seen[label_])
         self.record("probe.proven", **seen)
+
+    def show_window(self):
+        """True when the window was found minimised. It is on screen when this returns, or the run stops."""
+        was, now, size = ps(SHOW_WINDOW.replace("PID", str(self.pid)), timeout=60).split()
+        require(now == "False", "The SolidWorks window stays minimised", size)
+        if was == "True":
+            self.record("window.restored", size=size)
+        return was == "True"
 
     def screenshot(self, name):
         try:
@@ -2332,6 +2357,7 @@ def main(argv=None):
     build.add_argument("--instance")
     build.add_argument("--delete", action="store_true")
     build.add_argument("--scale", default="full", choices=list(SCALES))
+    build.add_argument("--no-release", action="store_true", help="leave the spike's SolidWorks open")
     fast = commands.add_parser("fast-mode", help="the whole off / reads / reads+snippet comparison in one command")
     fast.add_argument("--commit", default="ad228056")
     fast.add_argument("--instance", default="wsfast")
@@ -2366,7 +2392,7 @@ def main(argv=None):
             return 0
         require(args.ready and args.instance, "real-fixtures needs --ready and --instance, or --delete")
         bench = Bench(argparse.Namespace(ready=args.ready, instance=[args.instance], levels="1", rounds=0, warmup=0, only=None,
-                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=True, rest=0, plan=None,
+                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=not args.no_release, rest=0, plan=None,
                                          plan_skip=None, wait_for=None, set="real", scale=args.scale))
         try:
             bench.real_fixtures()

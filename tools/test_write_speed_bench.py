@@ -190,6 +190,7 @@ def fake_bench(folder, chosen, spec="one"):
     b.monitor = SimpleNamespace(load=lambda *_: 10.0, builds=lambda *_: "", solidworks=lambda *_: set())
     b.record = lambda *_, **__: None
     b.mirror = lambda *_: None
+    b.probe, b.stuck = lambda *_: dict(flag=False, frozen=[]), []
     return b, instance, client
 
 
@@ -199,7 +200,7 @@ class Rounds(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
         original = bench.ps
-        bench.ps = lambda *_, **__: ""
+        bench.ps = lambda script, **__: "False False 1920x1080" if "BenchSee" in script else ""
         self.addCleanup(setattr, bench, "ps", original)
 
     def test_a_real_round_runs_every_weighted_write_of_the_real_set(self):
@@ -286,6 +287,8 @@ class World:
         self.time += seconds
 
     def ps(self, script, timeout=300):
+        if "BenchSee" in script:
+            return "False False 1920x1080"
         if "BenchRot" in script:
             self.flag_scripts.append(script)
             if not (self.probe_answers and f'"SolidWorks_PID_{PID}"' in script):
