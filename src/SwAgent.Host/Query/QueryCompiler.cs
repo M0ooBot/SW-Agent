@@ -101,9 +101,6 @@ internal sealed class QueryCompiler : IDisposable
     internal TimeSpan Warm()
     {
         var started = Stopwatch.GetTimestamp();
-        // Loads and prepares a timed script too, so the first write does not pay for that; it is not run.
-        Compile(QueryEmitter.WarmUpScript, KeyFor(QueryEmitter.WarmUpScript, CompileContract.Script), CompileContract.Script,
-            CancellationToken.None).Dispose();
         using (var result = Compile(QueryEmitter.WarmUpCode))
         {
             if (!result.Succeeded)
@@ -116,6 +113,15 @@ internal sealed class QueryCompiler : IDisposable
         }
         return Stopwatch.GetElapsedTime(started);
     }
+
+    /// <summary>
+    /// Compiles, loads and prepares a small timed script, which is not run, so that the first write does not pay for the interop
+    /// references and the rewriter. The worker does this in the background after ready: a script that arrives meanwhile waits
+    /// for this one compilation at most.
+    /// </summary>
+    internal void WarmScripts() =>
+        Compile(QueryEmitter.WarmUpScript, KeyFor(QueryEmitter.WarmUpScript, CompileContract.Script), CompileContract.Script,
+            CancellationToken.None).Dispose();
 
     /// <summary>Compiles a query whose key the caller already computed.</summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>

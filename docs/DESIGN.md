@@ -2118,6 +2118,8 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
     `script.calls` line says which mode each script ran in.
   - A write the worker never answered (killed, or died) still gets a line with its `route` and no
     `phases`; the report counts those per route, outside the medians.
+  - The script path is warmed by the worker in the background once it has sent `ready`, so that
+    ready is not delayed; a script arriving meanwhile waits for that one compilation at most.
   - `--timing-report` prints, per route, the median and p90 of each phase, and the members with
     the most total time.
 - **Targets** (to confirm once measured): a read tool adds < 50 ms over the SolidWorks work

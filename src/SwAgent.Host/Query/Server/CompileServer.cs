@@ -96,7 +96,6 @@ internal static class CompileServer
     {
         var emitter = new QueryEmitter();
         _ = emitter.Emit(QueryEmitter.WarmUpCode, "warm-up", QueryLimits.Default, CancellationToken.None);
-        WarmScripts(emitter);
         while (CompileProtocol.ReadRequest(input) is { } request)
         {
             switch (fault)
@@ -118,21 +117,6 @@ internal static class CompileServer
                 return ExitExhausted;
         }
         return ExitInputEnded;
-    }
-
-    // A script also loads the interop references and the rewriter that times its calls, which the first write would otherwise pay.
-    private static void WarmScripts(QueryEmitter emitter)
-    {
-#pragma warning disable CA1031 // A warm-up only saves time: the request that needs what failed here reports it.
-        try
-        {
-            _ = emitter.Emit(QueryEmitter.WarmUpScript, "warm-up-script", QueryLimits.Default, CompileContract.Script,
-                CancellationToken.None);
-        }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-        }
-#pragma warning restore CA1031
     }
 
     private static void WriteRaw(Stream output, int length, byte[] payload)

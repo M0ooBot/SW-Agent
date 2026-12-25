@@ -147,7 +147,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
         if (unobservable.Count != 0 && !hashUnobservable)
             throw SafetyRules.Attach(new IOException(unobservable[0].Reason), SafetyRules.ProofWriteDiskObservation);
-        using var disk = protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
+        using var disk = ArmProtected();
         using (JobMeasurements.Phase("fileCheck"))
             disk?.CaptureBaseline(cancel);
         if (disk is { HashedPaths.Count: > 0 })
@@ -528,6 +528,12 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 ["document"] = JsonSerializer.SerializeToNode(state, Wire),
                 ["verification"] = verification,
             };
+        }
+
+        ProtectedFileObservation? ArmProtected()
+        {
+            using var phase = JobMeasurements.Phase("fileCheck");
+            return protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
         }
 
         void RequireDiskUnchanged()

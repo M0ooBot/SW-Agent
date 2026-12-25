@@ -276,6 +276,7 @@ public sealed class CallInstrumentationTests
     {
         using var compiler = new QueryCompiler();
         var warmed = compiler.Warm();
+        compiler.WarmScripts();
         using var cache = new QueryCache(compiler);
         var cancel = TestContext.Current.CancellationToken;
         var figures = new List<string> { string.Create(CultureInfo.InvariantCulture, $"warm-up {warmed.TotalMilliseconds:0} ms") };
