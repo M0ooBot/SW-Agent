@@ -84,6 +84,7 @@ internal static class Program
     private static readonly int[] QueryValue = [1, 2, 3];
     private static DateTimeOffset _started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private static FramedChannel? _channel;
+    private static NamedPipeClientStream? _stream;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static Task? _jobTask;
     private static TaskCompletionSource? _releaseInput;
@@ -336,6 +337,7 @@ internal static class Program
         using var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         stream.Connect(10_000);
         _channel = new FramedChannel(stream, leaveOpen: true);
+        _stream = stream;
         _workerGeneration = pipe;
 
         if (SendStages(recovery))
@@ -2137,6 +2139,10 @@ internal static class Program
                     Thread.Sleep(50);
             case "crash":
                 Environment.Exit(3);
+                return null!;
+            case "close-pipe": // the pipe breaks and the process stays (with --fake-ignore-shutdown, the whole of it)
+                _stream!.Dispose();
+                Thread.Sleep(120_000);
                 return null!;
             case "fault-caught": // a fault the job caught and carried on past: a successful result with the worker's warning finding
                 return Value(run, QueryValue) with { Findings = [new JobFinding(JobFinding.ServerFaultCaught, "", "SolidWorks failed inside a call this job made and caught.")] };

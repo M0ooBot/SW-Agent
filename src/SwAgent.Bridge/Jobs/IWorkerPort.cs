@@ -65,6 +65,9 @@ internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reaso
     /// <summary>The quit's own stop of the worker killed it.</summary>
     public bool Killed { get; init; }
 
+    /// <summary>The job is given up on, but its worker has not ended: it could not be stopped.</summary>
+    public bool StillRunning { get; init; }
+
     /// <summary><c>STATUS_STACK_OVERFLOW</c>: a process that overflowed its stack ends with this code.</summary>
     public const int StackOverflowExitCode = unchecked((int)0xC00000FD);
 

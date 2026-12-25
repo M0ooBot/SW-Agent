@@ -1509,6 +1509,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             Quitting = _stopRequested,
             Killed = _killedAtStop || killedBy is not null,
+            StillRunning = !worker.Exited.IsCompleted,
         };
     }
 

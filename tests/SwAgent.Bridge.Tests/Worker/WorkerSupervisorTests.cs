@@ -1437,6 +1437,34 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_worker_that_closes_its_pipe_and_outlives_the_kill_is_not_said_to_have_ended()
+    {
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-shutdown") with
+        {
+            ShutdownWait = TimeSpan.FromSeconds(1),
+            KillExitWait = TimeSpan.FromSeconds(1),
+            RestartBackoff = [TimeSpan.FromMilliseconds(50)],
+            SpareOnKill = static () => true,
+        });
+        await Ready();
+        using var old = Process.GetProcessById(supervisor.Snapshot().WorkerPid!.Value);
+        try
+        {
+            var result = (await Done(Submit("sw_query", JobKind.Query, """{"code":"close-pipe"}"""))).Result!;
+
+            Assert.Equal(ErrorCode.QueryFailed, result.Error);
+            Assert.Contains("may still be running", result.ToJson().ToJsonString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("worker ended", result.ToJson().ToJsonString(), StringComparison.Ordinal);
+            Assert.False(old.HasExited);
+            Assert.Equal(1, Starts);
+        }
+        finally
+        {
+            old.Kill();
+        }
+    }
+
+    [Fact]
     public async Task A_quit_whose_kill_ends_nothing_still_ends()
     {
         var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-attached", "4242",

@@ -233,7 +233,7 @@ internal static class JobResults
             if (job.CallbackError is { } error)
                 return ToolResult.Failure(error.Code, error.Message);
             return ToolResult.Failure(ErrorCode.VerifyIncomplete,
-                $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
+                $"The script returned, but {(end.StillRunning ? "SW-Agent lost its worker" : "the worker ended")} during verification ({end.Reason}). Check sw_status before retrying.");
         }
         if (end.Quitting)
         {
@@ -246,6 +246,12 @@ internal static class JobResults
             };
             return ToolResult.Failure(cause,
                 $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status, sw_changes_list and the model before retrying.");
+        }
+        if (end.StillRunning)
+        {
+            return ToolResult.Failure(ErrorCode.QueryFailed,
+                "SW-Agent lost the worker during the call and could not stop it, so the worker may still be running; a new one starts only once it has ended. " +
+                "Check sw_status before retrying.");
         }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
