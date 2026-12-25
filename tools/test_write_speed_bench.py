@@ -94,11 +94,22 @@ class Lock(unittest.TestCase):
                 raise RuntimeError("write failed")
         self.assertFalse(Path(self.path).exists())
 
-    def test_neither_takes_nor_removes_the_lock_while_the_pc_is_busy(self):
+    def test_gives_the_lock_back_when_the_pc_stays_busy(self):
         with self.assertRaises(bench.Failed):
             with bench.MeasuringLock(self.path, lambda: "1 testhost.exe", wait=0):
                 pass
         self.assertFalse(Path(self.path).exists())
+
+    def test_holds_the_lock_while_waiting_for_builds_to_finish(self):
+        seen = []
+
+        def busy():
+            seen.append(Path(self.path).exists())
+            return "" if len(seen) > 1 else "1 testhost.exe"
+
+        with bench.MeasuringLock(self.path, busy, poll=0):
+            pass
+        self.assertEqual(seen, [True, True])
 
     def test_leaves_another_holders_lock_alone(self):
         Path(self.path).write_text("other")

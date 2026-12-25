@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from subprocess import PIPE, Popen
@@ -132,7 +133,8 @@ foreach (var level in sizes)
     {
         var component = (Component2)(assembly.AddComponent5(parts[i % unique], 0, "", false, "", 0.07 * (i % 10), 0.06 * (i / 10), 0)
             ?? throw new InvalidOperationException("AddComponent failed."));
-        if (i == 0) continue;
+        // The first is fixed and the last three stay unmated, for the suppression writes: suppressing a mated one fails verification.
+        if (i == 0 || i >= occurrences - 3) continue;
         asm.ClearSelection2(true);
         var first = asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + asmName, "PLANE", 0, 0, 0, false, 1, null, 0);
         var second = asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
@@ -187,8 +189,10 @@ var errors = 0; var warnings = 0;
 var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 var cut = (Feature)((PartDoc)doc).FeatureByName("Cut-Extrude1");
-var suppressed = ((bool[])cut.IsSuppressed2(1, null))[0];
-cut.SetSuppression2(suppressed ? 1 : 0, 1, null);
+// Suppressed and back within the one write: a part left with a suppressed feature is refused by the checked routes.
+cut.SetSuppression2(0, 1, null);
+doc.EditRebuild3();
+cut.SetSuppression2(1, 1, null);
 var depth = (Dimension)doc.Parameter("D1@Boss-Extrude1");
 depth.SetSystemValue3(depth.SystemValue > 0.0105 ? 0.01 : 0.011, 1, null);
 doc.ForceRebuild3(false);
@@ -267,7 +271,10 @@ var errors = 0; var warnings = 0;
 var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 var component = ((object[])((AssemblyDoc)doc).GetComponents(true)).Cast<Component2>().First(c => c.Name2 == ctx.Params.GetString("component"));
-component.SetSuppression2(component.GetSuppression2() == 0 ? 2 : 0);
+// Suppressed and resolved again, so the saved assembly is the same every round.
+component.SetSuppression2(0);
+doc.EditRebuild3();
+component.SetSuppression2(2);
 doc.ForceRebuild3(false);
 if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
 ctx.SetResult(component.GetSuppression2());
@@ -277,7 +284,7 @@ ASSEMBLY_SUPPRESS = r"""
 var doc = ctx.Document!;
 var component = ((object[])((AssemblyDoc)doc).GetComponents(true)).Cast<Component2>().First(c => c.Name2 == ctx.Params.GetString("component"));
 using (Kit.Batch(doc))
-    component.SetSuppression2(component.GetSuppression2() == 0 ? 2 : 0);
+    component.SetSuppression2(0);
 ctx.SetResult(component.GetSuppression2());
 """
 
@@ -530,25 +537,30 @@ foreach ($p in Candidates) {
 
 
 class MeasuringLock:
-    """The lock file other work on the PC keeps out of; held only while writes are timed."""
+    """The lock file other work on the PC keeps out of. Taken first, so no new build starts, then waits for the running ones."""
 
-    def __init__(self, path, busy, wait=3600):
-        self.path, self.busy, self.wait, self.held = path, busy, wait, False
+    def __init__(self, path, busy, wait=1800, poll=15):
+        self.path, self.busy, self.wait, self.poll, self.held = path, busy, wait, poll, False
 
     def __enter__(self):
         deadline = monotonic() + self.wait
         while True:
-            running = self.busy()
-            if not running:
-                try:
-                    with open(self.path, "x", encoding="utf-8") as file:
-                        file.write(f"write-speed-bench pid {os.getpid()} since {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
-                    self.held = True
-                    return self
-                except FileExistsError:
-                    running = f"{self.path} exists"
-            require(monotonic() < deadline, "The PC did not become free to measure", running)
-            sleep(15)
+            try:
+                with open(self.path, "x", encoding="utf-8") as file:
+                    file.write(f"write-speed-bench pid {os.getpid()} since {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+                break
+            except FileExistsError:
+                require(monotonic() < deadline, "Another holder kept the lock", self.path)
+                sleep(self.poll)
+        self.held = True
+        try:
+            while running := self.busy():
+                require(monotonic() < deadline, "The PC did not become free to measure", running)
+                sleep(self.poll)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
 
     def __exit__(self, *_):
         if self.held:
@@ -573,7 +585,10 @@ class Bench:
         self.samples = []
         self.levels = [int(level) for level in args.levels.split(",")]
         self.level, self.docs = None, None
-        self.lock = MeasuringLock(wsl(LOCK), lambda: ps(BUSY))
+        self.only = set(args.only.split(",")) if args.only else None
+        if self.only:
+            require(self.only <= set(WRITES), "Unknown write in --only", sorted(self.only - set(WRITES)))
+        self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), lambda: ps(BUSY))
         self.bridge = self.client = None
         self.cpu = Cpu()
         self.watching = True
@@ -645,6 +660,8 @@ class Bench:
         return result.get("result")
 
     def timed(self, name, round_number, **arguments):
+        if self.only and name not in self.only:
+            return dict(ok=False, skipped=True)
         spec = WRITES[name]
         if spec["route"] == "checked":
             arguments.setdefault("writeContract", "agent-v1")
@@ -710,16 +727,18 @@ class Bench:
         self.timed("u-assembly-inspect", n, code=ASSEMBLY_INSPECT, params=dict(path=asm))
         self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
+        # The saving write first: the checked suppression stays in memory and the next context discards it.
+        last = self.level - 3
+        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=asm, component=f"part-{last - 1:02d}-2"))
         self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[asm], batch=True,
-                   params=dict(component="part-07-1"))
-        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=asm, component="part-05-1"))
+                   params=dict(component=f"part-{last:02d}-2"))
         if self.level == 15:
             self.context("assembly")
             self.timed("b-many-files", n, code=BATCH, params=dict(path=path("batch"), round=n))
 
     def run(self):
         meta = dict(started=datetime.now().astimezone().isoformat(timespec="seconds"), rounds=self.args.rounds, warmup=self.args.warmup,
-                    **commit(), pid=self.pid)
+                    unlocked=self.args.unlocked, only=self.args.only, **commit(), pid=self.pid)
         self.start()
         meta["revision"] = self.revision
         meta["fixtures"] = self.setup("generate fixtures", FIXTURES, levels=",".join(map(str, self.levels)), batch=BATCH_FILES)
@@ -735,6 +754,12 @@ class Bench:
                     self.part_round(n + self.args.warmup)
                     if level > 1:
                         self.assembly_round(n + self.args.warmup)
+                    # A build that started despite the lock marks the samples it may have slowed.
+                    busy = "" if self.args.unlocked else ps(BUSY)
+                    if busy:
+                        self.record("builds.during", level=level, processes=busy)
+                    for sample in self.samples[measured:]:
+                        sample["buildsDuring"] = bool(busy)
                     if n < 0:
                         warmup += self.samples[measured:]
                         del self.samples[measured:]
@@ -779,7 +804,9 @@ def main(argv=None):
     one.add_argument("--levels", default="1,15,50", help="open-document counts, from 1, 15 and 50")
     one.add_argument("--warmup", type=int, default=1, help="rounds run first and reported apart")
     one.add_argument("--work", default=r"C:\SwAgentBench", help="Windows folder for this tool's run folders")
+    one.add_argument("--only", help="comma-separated write names, for a subset; c-first-save also needs c-create-part")
     one.add_argument("--keep-files", action="store_true")
+    one.add_argument("--unlocked", action="store_true", help="for checking the tool: neither lock nor wait for builds; not a measurement")
     one.add_argument("--release", action="store_true", help="release the spike afterwards, which closes its SolidWorks")
     two = commands.add_parser("compare")
     two.add_argument("before")
