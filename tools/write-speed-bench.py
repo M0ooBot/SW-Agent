@@ -496,13 +496,21 @@ def compare(old, new):
     return "\n".join(lines)
 
 
+def same_product(one, two):
+    """Whether two commits build the same product: the tool itself may have changed between them."""
+    repo = Path(__file__).resolve().parent.parent
+    return one == two or subprocess.run(["git", "-C", str(repo), "diff", "--quiet", one, two, "--", "src"]).returncode == 0
+
+
 def merge(results):
     """One result from runs of different levels or writes, summarized again. A later run replaces the earlier samples of the same
     write at the same level, so a corrected write can be run again on its own."""
     first = results[0]["meta"]
     for result in results[1:]:
-        for key in ("commit", "revision", "productDirty", "unlocked"):
+        for key in ("revision", "productDirty", "unlocked"):
             require(result["meta"].get(key) == first.get(key), f"The runs differ in {key}", [first.get(key), result["meta"].get(key)])
+        require(same_product(first.get("commit"), result["meta"].get("commit")), "The runs measured different product code",
+                [first.get("commit"), result["meta"].get("commit")])
     latest = {}
     for number_, result in enumerate(results):
         for sample in result["samples"]:
