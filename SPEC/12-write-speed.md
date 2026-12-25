@@ -42,8 +42,9 @@ All writes, heavy jobs included. Seconds, median / p90.
 
 - Backups, checks, the input hold and recovery keep their guarantees. If a target can only be met by weakening one,
   stop and bring the owner that choice.
+- The owner allowed live SolidWorks use as needed for this work (2026-12-24). One agent drives SolidWorks at a time.
 - Every speed claim compares the same fixed set of writes before and after, on the same SolidWorks revision.
-- Test writes run on disposable copies, never on the owner's files. A live SolidWorks session needs the owner's OK first.
+- Test writes run on disposable copies, never on the owner's files.
 
 ## Steps
 
