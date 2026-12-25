@@ -853,4 +853,78 @@ public sealed class AgentAssemblyEditTests
         Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch("original", "replacement"));
         Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch(null, null));
     }
+
+    [Fact]
+    public void Suppressing_a_mated_component_says_what_happened_to_the_assembly()
+    {
+        var message = Said(end: "Pin-1").Message;
+
+        Assert.StartsWith("The edit ran and was not undone: 'Pin-1' is now suppressed", message, StringComparison.Ordinal);
+        Assert.Contains("checked again and are unchanged", message, StringComparison.Ordinal);
+        Assert.Contains("active document was not restored", message, StringComparison.Ordinal);
+        Assert.Contains("unsuppress 'Pin-1' in SolidWorks by hand", message, StringComparison.Ordinal);
+        Assert.Contains("close the assembly without saving", message, StringComparison.Ordinal);
+        Assert.Contains("The checked copy from before the edit is 'copy'.", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("discards the unsaved changes", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unresolved_end_of_another_component_is_not_said_to_be_cured_by_unsuppressing()
+    {
+        var message = Said(end: "Base-1").Message;
+
+        Assert.Contains("That end belongs to 'Base-1'", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsuppress", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_changed_copy_or_file_and_unsaved_parts_withdraw_the_claims_about_them()
+    {
+        var changed = Said(end: "Pin-1", verify: () => throw new IOException("The saved file changed."), copy: false, file: false).Message;
+        Assert.Contains("failed as well: The saved file changed.", changed, StringComparison.Ordinal);
+        Assert.Contains("do not rely on it", changed, StringComparison.Ordinal);
+        Assert.DoesNotContain("return to its saved file", changed, StringComparison.Ordinal);
+
+        var unsaved = Said(end: "Pin-1", dirtyPart: true).Message;
+        Assert.DoesNotContain("close the assembly without saving", unsaved, StringComparison.Ordinal);
+        Assert.Contains("'Base-1'), so save those first", unsaved, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unsaved_changes_of_the_suppressed_part_are_said_to_be_at_risk()
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence Item(int state, bool? dirty) =>
+            new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", state, false, false, null, dirty);
+
+        var said = AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", "Pin-1"),
+            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false);
+
+        Assert.Contains("'Pin-1' had unsaved changes before the edit. SolidWorks drops them", said!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Another_failure_keeps_its_own_message()
+    {
+        Assert.Null(AgentWriteAct.SuppressedFailure(new IOException("other"), [], [], () => { }, () => true, () => true, "copy", false));
+        Assert.Null(AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", null), [], [], () => { },
+            () => true, () => true, "copy", false));
+    }
+
+    private static AssemblyVerificationException Said(string end, Action? verify = null, bool copy = true, bool file = true,
+        bool dirtyPart = false)
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence Item(string name, int state, bool? dirty = false) =>
+            new(name, name, @"C:\work\" + name + ".sldprt", "Default", state, false, false, null, dirty);
+
+        var said = AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", end),
+            [Item("Pin-1", resolved), Item("Pin-2", suppressed, null), Item("Base-1", resolved, dirtyPart)],
+            [Item("Pin-1", suppressed, null), Item("Pin-2", suppressed, null), Item("Base-1", resolved, dirtyPart)],
+            verify ?? (() => { }), () => copy, () => file, "copy", dirtyBefore: false);
+        Assert.NotNull(said);
+        return said;
+    }
 }

@@ -48,6 +48,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             WritePreflight.RequireSplitOutputClosed(path, instance, cancel, observeUntitledParts: true, allowedGaps: allowedGaps);
     }
 
+    // A first save's destination check. A test standing in for the walk replaces this one too.
+    private FirstSaveDestinationResult RequireFirstSaveClosed(string destination, ModelDoc2 source)
+    {
+        if (OutputClosedWith is not { } replaced)
+            return WritePreflight.RequireFirstSaveDestination(destination, instance, new(source), cancel);
+        replaced(destination);
+        return new(!Path.Exists(destination), [], []);
+    }
+
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
     /// of a live save, which the route saves itself.
@@ -801,7 +810,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed,
             observeAssembly: snapshot => RecheckedAssembly = snapshot, standalone: StandaloneWith));
-        if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
+        if (!observed.BindsAs(_plan))
             throw ScopeDrift();
     }
 

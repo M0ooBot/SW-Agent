@@ -25,6 +25,9 @@ internal enum SplineRecord
 /// <summary>Records sketch geometry that a dimension or final solid comparison would miss.</summary>
 internal sealed partial record LivePartStructure(string[] Features, string[] Sketches)
 {
+    /// <summary>Ends the feature row of a suppressed feature.</summary>
+    internal const string SuppressedMarker = "|suppressed";
+
     internal bool SameAs(LivePartStructure other) =>
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
         Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
@@ -32,9 +35,14 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// <remarks>Unless <paramref name="splines"/> opts in, every spline is refused. Owned cleanup, first-save set
     /// proofs and protected assembly edit part reads opt in. The reopened copy comparison passes <paramref name="evidence"/> with
     /// <see cref="SplineRecord.Exact"/> to test for full-support rebasing.</remarks>
+    /// <remarks>Unless <paramref name="recordSuppressed"/> opts in, a suppressed feature is refused. With it, as the checkpoint
+    /// reader asks, the feature's row carries <see cref="SuppressedMarker"/> and its sketches are read like any other, so a changed
+    /// suppression differs; the state must be readable. A feature below the rollback bar is not reported as suppressed (experiment 2b) and is read as
+    /// before. Routes that replay an edit do not
+    /// opt in.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
-        NativeCurveEvidence? evidence = null)
+        NativeCurveEvidence? evidence = null, bool recordSuppressed = false)
     {
         using var reads = JobCommandScope.Reads();
         if (evidence is not null && splines != SplineRecord.Exact)
@@ -43,6 +51,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         var sketches = new List<string>();
         var rawSketches = evidence is not null ? new List<string>() : null;
         var tiltedCopySketches = evidence is { ReopenedCopy: true } ? new List<string>() : null;
+        var suppressedSeen = false;
         using var visits = new FeatureVisits<(string[] Sketch, string[] Raw, string[] TiltedCopy)>();
         Walk(model.FirstFeature(), nesting: 0);
         if (rawSketches is not null)
@@ -62,15 +71,29 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     if (current is not Feature feature || nesting >= 64 || features.Count >= 4096)
                         throw new IOException("The live write cannot establish a bounded feature and sketch structure.");
                     var type = feature.GetTypeName2();
-                    var suppressed = Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null))
-                        ?? feature.IsSuppressed();
-                    features.Add($"{nesting}|{feature.Name}|{type}");
-                    if (suppressed || (alsoUnsuppressedIn is not null &&
+                    var state = Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null));
+                    var suppressed = state ?? feature.IsSuppressed();
+                    if (!recordSuppressed && (suppressed || (alsoUnsuppressedIn is not null &&
                         Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swSpecifyConfiguration,
-                            new[] { alsoUnsuppressedIn })) != false))
+                            new[] { alsoUnsuppressedIn })) != false)))
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
+                    if (suppressed && state is null)
+                        throw new IOException($"The suppression state of feature '{feature.Name}' cannot be read.");
+                    suppressedSeen |= suppressed;
+                    features.Add($"{nesting}|{feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
                     if (type is "ProfileFeature" or "3DProfileFeature")
-                        ReadSketchOnce(feature, type == "3DProfileFeature");
+                    {
+                        try
+                        {
+                            ReadSketchOnce(feature, type == "3DProfileFeature");
+                        }
+                        // An unverifiable sketch met before any suppressed feature keeps its waivable rule. Met after one, it
+                        // carries none: there is no weaker backup for a part with a suppressed feature.
+                        catch (IOException error) when (suppressedSeen && IsUnverifiableGeometry(error))
+                        {
+                            throw new IOException(error.Message + " The part has suppressed features, so it needs a complete comparison.");
+                        }
+                    }
                     Walk(feature.GetFirstSubFeature(), nesting + 1);
                     next = nesting == 0 ? feature.GetNextFeature() : feature.GetNextSubFeature();
                 }

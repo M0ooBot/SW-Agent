@@ -139,7 +139,8 @@ internal static partial class AgentDocuments
                     "live identity, stamp, dirty state, active document and inventory were preserved",
                     initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
                 ],
-                ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage."]);
+                ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage.",
+                    .. SuppressedObservationGap(baseline)]);
             if (staging is null)
                 AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
                     JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
@@ -182,6 +183,17 @@ internal static partial class AgentDocuments
                 finally { ComObjects.Release(extension); }
             }
         }, cancel);
+
+    /// <summary>The observation gap a checkpoint states for the suppressed features of its content; none without one.</summary>
+    internal static string[] SuppressedObservationGap(string content)
+    {
+        var count = Items((JsonNode.Parse(content) as JsonObject)?["Structure"]?["Features"])
+            .Count(row => Text(row).EndsWith(LivePartStructure.SuppressedMarker, StringComparison.Ordinal));
+        return count == 0 ? [] :
+        [
+            FormattableString.Invariant($"suppressed features: {count}. Their definitions beyond name, type, order, dimensions and sketches were not compared."),
+        ];
+    }
 
     private static AgentDocumentCheckpoint CaptureCheckpointWithInput(Action<string>? requireHold,
         Func<Action<string>, AgentDocumentCheckpoint> capture, CancellationToken cancel)
@@ -329,7 +341,8 @@ internal static partial class AgentDocuments
     {
         using var reads = JobCommandScope.Reads();
         var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
+        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+            recordSuppressed: true);
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         variants = new(
@@ -608,7 +621,19 @@ internal static partial class AgentDocuments
         var index = FirstDifference(live, copy);
         return index == copy.Count ? FormattableString.Invariant($"position {index} only in the live part")
             : index == live.Count ? FormattableString.Invariant($"position {index} only in the copy")
-            : FormattableString.Invariant($"position {index} differs");
+            : FormattableString.Invariant($"position {index} differs") + (OnlySuppression(live[index], copy[index]) ? " in suppression" : "");
+    }
+
+    // Whether two differing feature rows, of either inventory, differ only in being suppressed.
+    private static bool OnlySuppression(JsonNode? live, JsonNode? copy)
+    {
+        if (live is JsonObject before && copy is JsonObject after)
+        {
+            var (left, right) = (before.DeepClone().AsObject(), after.DeepClone().AsObject());
+            return left.Remove("Suppressed") && right.Remove("Suppressed") && JsonNode.DeepEquals(left, right);
+        }
+        var (first, second) = (Text(live), Text(copy));
+        return first == second + LivePartStructure.SuppressedMarker || second == first + LivePartStructure.SuppressedMarker;
     }
 
     private static string PropertyDifference(List<JsonNode?> live, List<JsonNode?> copy)

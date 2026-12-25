@@ -18,5 +18,6 @@
   <Project Path="Spike08.WslPaths/Spike08.WslPaths.csproj" />
   <Project Path="Spike09.Assembly/Spike09.Assembly.csproj" />
   <Project Path="Spike11.Safety/Spike11.Safety.csproj" />
+  <Project Path="Spike13.Refusals/Spike13.Refusals.csproj" />
   <Project Path="Spike51.EventSink/Spike51.EventSink.csproj" />
 </Solution>

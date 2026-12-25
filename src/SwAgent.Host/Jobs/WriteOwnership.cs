@@ -24,7 +24,7 @@ internal sealed class WriteOwnership
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
-    private WriteOwnership(Inventory[] inventories, string[] problems, int[] problemPids)
+    internal WriteOwnership(Inventory[] inventories, string[] problems, int[] problemPids)
     {
         Instances = inventories;
         Problems = problems;

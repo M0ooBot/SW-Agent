@@ -218,7 +218,9 @@ internal static class AgentWritePreflight
                     if (currentOutput is not null && request.Params["overwrite"]?.GetValue<bool>() != true)
                         throw Block(route, "The destination is occupied. Declare params.overwrite=true or choose a vacant native filename.",
                             SafetyRules.FloorOverwriteUndeclared);
-                    WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+                    var advice = WritePreflight.RequireFirstSaveDestination(destination, instance, new(resolved.Model), cancel).Advice();
+                    if (advice.Length != 0)
+                        evidence[AgentWritePlan.DestinationAdviceEvidence] = new JsonArray([.. advice.Select(line => (JsonNode?)JsonValue.Create(line))]);
                     WritePreflight.RequireBackupCapability(data, outputIdentity, checked(outputTree.Sum(entry => entry.Length ?? 0) +
                         (currentOutput?.Length ?? 0)));
                     if (observations.Verify(cancel).Count != 0)
