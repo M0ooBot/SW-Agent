@@ -41,15 +41,73 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
         Dimensions.SequenceEqual(other.Dimensions) && Properties.SequenceEqual(other.Properties);
 
+#if DEBUG
+    /// <summary>
+    /// Debug only, and nothing in SW-Agent sets it: read the tree from <c>IFeatureManager.GetFeatures(false)</c> instead of walking it.
+    /// Only the <c>treeRead</c> test job turns it on, to compare the two (SPEC/12). It can become the reading in use only after that
+    /// comparison shows identical content on parts, assemblies and drawings.
+    /// </summary>
+    [ThreadStatic] internal static bool FromFeatureList;
+
+    /// <summary>Debug only: how many feature visits of the last capture on this thread took an earlier visit's read.</summary>
+    [ThreadStatic] internal static int LastReused;
+#endif
+
     internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel)
     {
         var features = new List<string>();
         var dimensions = new List<ReadDimension>();
         using var visits = new FeatureVisits<ReadDimension[]>();
-        WalkFeatures(model.FirstFeature(), subfeatures: false);
+#if DEBUG
+        if (FromFeatureList)
+            ReadFeatureList();
+        else
+#endif
+            WalkFeatures(model.FirstFeature(), subfeatures: false);
+#if DEBUG
+        LastReused = visits.Reused;
+#endif
         var properties = ReadProperties(model, configuration, cancel);
         return new(features.Order(StringComparer.Ordinal).ToArray(),
             dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(), properties);
+
+        void Visit(Feature feature)
+        {
+            features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
+            if (visits.TryGet(feature, out var earlier))
+                dimensions.AddRange(earlier);
+            else
+            {
+                var start = dimensions.Count;
+                ReadDimensions(feature, dimensions, cancel);
+                visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
+            }
+        }
+
+#if DEBUG
+        void ReadFeatureList()
+        {
+            var manager = model.FeatureManager;
+            object?[] listed = [];
+            try
+            {
+                listed = ComObjects.AsArray(manager.GetFeatures(false));
+                foreach (var item in listed)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (item is not Feature feature || features.Count >= 1_000_000)
+                        throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
+                    Visit(feature);
+                }
+            }
+            finally
+            {
+                foreach (var item in listed)
+                    ComObjects.Release(item);
+                ComObjects.Release(manager);
+            }
+        }
+#endif
 
         void WalkFeatures(object? first, bool subfeatures, int depth = 0)
         {
@@ -63,15 +121,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                     if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 
-                    features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
-                    if (visits.TryGet(feature, out var earlier))
-                        dimensions.AddRange(earlier);
-                    else
-                    {
-                        var start = dimensions.Count;
-                        ReadDimensions(feature, dimensions, cancel);
-                        visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
-                    }
+                    Visit(feature);
                     WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth + 1);
                     next = subfeatures ? feature.GetNextSubFeature() : feature.GetNextFeature();
                 }

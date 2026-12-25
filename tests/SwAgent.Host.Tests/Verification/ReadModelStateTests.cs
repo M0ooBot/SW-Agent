@@ -51,6 +51,28 @@ public sealed class ReadModelStateTests
         Assert.Equal((2, 2), (distinct.Lookups, distinct.Names));
     }
 
+#if DEBUG
+    // SPEC/12: the feature-list reading is off unless a test or the comparison job turns it on.
+    [Fact]
+    public void The_feature_list_reading_is_off_and_records_the_same_content_from_the_same_features()
+    {
+        var walked = new ConsumedSketch(sameObject: true);
+        var listed = new ConsumedSketch(sameObject: true);
+        Assert.False(ReadModelContent.FromFeatureList);
+        var before = ReadModelContent.Capture(walked.Model, null, CancellationToken.None);
+
+        ReadModelContent.FromFeatureList = true;
+        try
+        {
+            var after = ReadModelContent.Capture(listed.Model, null, CancellationToken.None);
+
+            Assert.True(before.SameAs(after));
+            Assert.Equal(1, listed.Lookups);
+        }
+        finally { ReadModelContent.FromFeatureList = false; }
+    }
+#endif
+
     /// <summary>A sketch met at the top level before its feature, and again as that feature's sub-feature.</summary>
     private sealed class ConsumedSketch
     {
@@ -76,7 +98,10 @@ public sealed class ReadModelStateTests
                 ("GetFirstSubFeature", _ => sameObject ? consumed : Sketch()), ("GetNextFeature", _ => null));
             var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
             var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
-            Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed), ("get_Extension", _ => extension));
+            var manager = StandIn.Create<FeatureManager>(("GetFeatures", _ =>
+                new object[] { consumed, boss, sameObject ? consumed : Sketch() }));
+            Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed), ("get_Extension", _ => extension),
+                ("get_FeatureManager", _ => manager));
         }
 
         internal ModelDoc2 Model { get; }

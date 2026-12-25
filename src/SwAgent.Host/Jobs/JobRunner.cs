@@ -1320,6 +1320,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 var evidence = AssemblyReadBaselineJob.Run(instance, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var tree) &&
+                tree.ValueKind == JsonValueKind.String && tree.GetString() == TreeReadProbeJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The tree comparison requires a named test instance."), 0);
+                var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
             {
