@@ -17,6 +17,21 @@ namespace SwAgent.Host.Jobs;
 
 internal static class AgentAssemblyCheckpoint
 {
+    /// <summary>
+    /// The capture's only difference is the live assembly's update stamp: the copy matched, and the live structure, content, state
+    /// and saved bytes are what they were. The stamp is still not accepted; a checked edit may repeat the capture once from a new
+    /// baseline (SPEC/12).
+    /// </summary>
+    internal sealed class StampMovedException(string message, int from, int to, string step, string directory) : IOException(message)
+    {
+        internal int From { get; } = from;
+        internal int To { get; } = to;
+        /// <summary>The first step of the capture after which the new stamp was read.</summary>
+        internal string Step { get; } = step;
+        /// <summary>The folder of the copy this capture made and does not vouch for.</summary>
+        internal string Directory { get; } = directory;
+    }
+
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
         bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false)
@@ -31,6 +46,14 @@ internal static class AgentAssemblyCheckpoint
         if (Path.Exists(path))
             throw new IOException("The private assembly checkpoint destination is occupied.");
         var source = live.State;
+        // Which step moved the stamp, for the receipt and the log: each sample is one cheap read.
+        string? movedAt = null;
+        void Sample(string step)
+        {
+            if (movedAt is null && live.Model.GetUpdateStamp() != source.Stamp)
+                movedAt = step;
+        }
+        Sample("the reads before the capture");
         var original = source.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(source.Path);
         var assemblyFeatures = Features(live.Model, cancel);
         var sourceOwner = Path.GetFileNameWithoutExtension(source.Path.Length == 0 ? source.Title : source.Path);
@@ -42,6 +65,7 @@ internal static class AgentAssemblyCheckpoint
         // edit's tolerance applies, as it did to this comparison before.
         if (unchangedSince && SourceDrift(baseline, AgentAssemblySnapshot.ReadPlacements(live.Model, cancel)) is { } drift)
             throw new IOException($"{AgentWriteAct.ChangedAfterApproval}: {drift}");
+        Sample("the live reads");
         requireHold();
         phase?.Invoke("saveAs.begin");
         var extension = live.Model.Extension;
@@ -54,6 +78,7 @@ internal static class AgentAssemblyCheckpoint
         }
         finally { ComObjects.Release(extension); }
         phase?.Invoke("saveAs.end");
+        Sample("the save-copy");
         using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
             file.Flush(flushToDisk: true);
 
@@ -129,15 +154,19 @@ internal static class AgentAssemblyCheckpoint
         }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
             observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
         phase?.Invoke("reopen.end");
+        Sample("the hidden reopen of the copy");
 
         storage.RequireCurrent();
         if (pin.ReadCurrentState() != pin.State)
             throw new IOException("The retained assembly copy changed while its native checkpoint was verified.");
         var observedSource = AgentDocuments.Observe(app, live.Model);
-        if (observedSource.Stamp != source.Stamp)
-            throw new IOException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp}).");
-        if (observedSource != source)
-            throw new IOException("The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
+        var stampMoved = observedSource.Stamp != source.Stamp
+            ? $"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp})."
+            : null;
+        // A moved stamp is refused below, after everything else is compared, so that it is known whether anything else differs.
+        if (observedSource with { Stamp = source.Stamp } != source)
+            throw new IOException(stampMoved ??
+                "The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
         phase?.Invoke("source.verify.begin");
         var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
@@ -157,6 +186,14 @@ internal static class AgentAssemblyCheckpoint
             throw new IOException("The checkpoint path no longer names the verified assembly copy.");
 
         phase?.Invoke("source.verify.end");
+        if (stampMoved is not null)
+        {
+            // Still moving while the source was verified: nothing to start again from.
+            if (AgentDocuments.Observe(app, live.Model) != observedSource)
+                throw new IOException(stampMoved);
+            throw new StampMovedException(stampMoved, source.Stamp, observedSource.Stamp, movedAt ?? "the verification of the source",
+                directory);
+        }
         string[] verifiedChecks =
         [
             "native assembly features, occurrence paths and poses, mate features and equations matched the reopened copy",

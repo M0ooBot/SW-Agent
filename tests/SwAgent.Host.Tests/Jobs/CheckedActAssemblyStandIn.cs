@@ -63,7 +63,7 @@ public sealed partial class CheckedActRecheckTests
                 ("get_AngularEquationUnits", _ => 0), ("get_FilePath", _ => ""), ("get_LinkToFile", _ => false));
             Model = StandIn.Create<IAssemblyModel>(
                 ("GetType", _ => (int)swDocumentTypes_e.swDocASSEMBLY),
-                ("GetUpdateStamp", _ => 30), ("GetSaveFlag", _ => false),
+                ("GetUpdateStamp", _ => Stamp), ("GetSaveFlag", _ => Dirty),
                 ("GetPathName", _ => ""), ("GetTitle", _ => "Assem1"), ("get_Visible", _ => true),
                 ("IsOpenedReadOnly", _ => false), ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true),
                 ("get_ConfigurationManager", _ => configurations), ("GetActiveConfiguration", _ => configuration),
@@ -86,6 +86,8 @@ public sealed partial class CheckedActRecheckTests
         internal Action? Saving { get; set; }
         /// <summary>The assembly a reopened copy shows: the same components.</summary>
         internal Assembly Copy() => new(Components);
+        internal int Stamp { get; set; } = 30;
+        internal bool Dirty { get; set; }
         internal string[] Properties { get; set; } = [];
         internal string[] Configurations { get; set; } = ["Default"];
 

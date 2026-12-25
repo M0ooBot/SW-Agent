@@ -1727,6 +1727,15 @@ check:
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
+- **One repeated capture** (SPEC/12). Opening an assembly can leave its update stamp to move during
+  the first capture with nothing else different. A moved stamp is never accepted. When the capture's
+  checks otherwise all pass, and the session and saved files are as before apart from the target's
+  stamp, the live assembly edit discards the copy, repeats the whole preflight and captures once
+  more, before `Acting`. That preflight must observe exactly the new stamp and otherwise bind as
+  approved, so this is at least as strict as sending the request again. A second movement or any
+  other difference refuses. The report names the repeat, the stamps and the step after which the new
+  one was first read. A first save that saves an assembly captures it after `Acting` and is not
+  repeated.
 - When the repeated preflight refuses an export before its publication, the session and checkpoint
   comparison runs first, so a change the snippet made is reported as that.
 

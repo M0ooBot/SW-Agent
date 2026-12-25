@@ -424,6 +424,8 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>Each step the act names while it captures a checkpoint.</summary>
+        internal Action<string>? Phase { get; set; }
         /// <summary>What the snippet does.</summary>
         internal Action? Snippet { get; set; }
         /// <summary>What happens during the repeated preflight.</summary>
@@ -473,7 +475,7 @@ public sealed partial class CheckedActRecheckTests
                             SwPath.From(destination, CallerContext.Windows));
                     Snippet?.Invoke();
                     return null;
-                }, Findings.Add, TestContext.Current.CancellationToken)
+                }, Findings.Add, TestContext.Current.CancellationToken, checkpointPhase: phase => Phase?.Invoke(phase))
             {
                 BusyWith = () => null,
                 OutputClosedWith = _ => Publishing?.Invoke(),

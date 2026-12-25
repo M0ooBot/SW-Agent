@@ -480,6 +480,99 @@ public sealed partial class CheckedActRecheckTests
         Assert.DoesNotContain("acting", act.Events);
     });
 
+    // SPEC/12: a freshly opened assembly's update stamp can move once during the capture with nothing else different.
+    [Fact]
+    public Task A_capture_stopped_only_by_a_moved_update_stamp_is_repeated_once() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        var finding = Assert.Single(act.Findings, finding => finding.Kind == "checkpointRepeated");
+        Assert.Contains("(30 to 31)", finding.Detail, StringComparison.Ordinal);
+        Assert.Contains("the save-copy", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal(31, (int?)act.Result!["checkpointRepeated"]!["stampAfter"]);
+        Assert.Single(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
+    });
+
+    [Fact]
+    public Task A_second_movement_of_the_update_stamp_is_refused() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        Assert.Contains("update stamp changed during checkpoint capture (31 to 32)", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // What someone else does after the first capture was compared and before the second one is done.
+    [Theory]
+    [InlineData("content")]
+    [InlineData("stamp")]
+    [InlineData("save flag")]
+    [InlineData("bystander")]
+    public Task A_change_between_the_two_captures_is_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (phase != "repeat")
+                return;
+            if (change == "content")
+                act.Assembly.Properties = ["Tampered"];
+            else if (change == "stamp")
+                act.Assembly.Stamp++;
+            else if (change == "save flag")
+                act.Assembly.Dirty = true;
+            else
+                act.Bystanders[0].Properties = ["Tampered"];
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.DoesNotContain("acting", act.Events);
+        Assert.Contains(act.Findings, finding => finding.Kind == "checkpointRepeated");
+    });
+
+    [Fact]
+    public Task A_moved_stamp_with_another_change_is_not_repeated() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+            act.Assembly.Properties = ["Tampered"];
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
     [Theory]
     [InlineData("none", null)]
     [InlineData("dirtied", "save state")]

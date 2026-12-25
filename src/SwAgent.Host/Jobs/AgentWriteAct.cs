@@ -798,8 +798,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
     // preflight waivers; a new one is scope drift.
     // checkpointed: the document this act holds a verified checkpoint of, in the state the checkpoint was taken.
+    // restampedTo: the capture is being repeated after the target's update stamp moved to this. The preflight must observe exactly
+    // that stamp, and everything else it observes must bind as approved.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null,
-        AgentDocumentState? checkpointed = null)
+        AgentDocumentState? checkpointed = null, int? restampedTo = null)
     {
         using var phase = JobMeasurements.Phase("recheck");
         if (RecheckWith is { } replaced)
@@ -810,6 +812,17 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed,
             observeAssembly: snapshot => RecheckedAssembly = snapshot, standalone: StandaloneWith));
+        if (restampedTo is { } stamp)
+        {
+            var current = observed.Document?.Deserialize<AgentDocumentState>(Wire);
+            if (current?.Stamp != stamp)
+                throw ScopeDrift();
+            var approved = _plan.Document!.Deserialize<AgentDocumentState>(Wire)!;
+            observed = observed with
+            {
+                Document = (JsonObject)JsonSerializer.SerializeToNode(current with { Stamp = approved.Stamp }, Wire)!,
+            };
+        }
         if (!observed.BindsAs(_plan))
             throw ScopeDrift();
     }
