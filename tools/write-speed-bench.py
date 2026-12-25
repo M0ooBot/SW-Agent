@@ -496,6 +496,19 @@ def compare(old, new):
     return "\n".join(lines)
 
 
+def merge(results):
+    """One result from runs of different levels or writes: their samples together, summarized again."""
+    first = results[0]["meta"]
+    for result in results[1:]:
+        for key in ("commit", "revision", "productDirty", "unlocked"):
+            require(result["meta"].get(key) == first.get(key), f"The runs differ in {key}", [first.get(key), result["meta"].get(key)])
+    samples = [sample for result in results for sample in result["samples"]]
+    meta = dict(first, rounds=max(result["meta"]["rounds"] for result in results), runs=[result["meta"] for result in results])
+    loads = [sample["cpu"] for sample in samples if sample.get("cpu") is not None]
+    meta["cpu"] = dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None), max=max(loads, default=None))
+    return dict(meta=meta, summary=summarize(samples), samples=samples, warmup=[s for result in results for s in result.get("warmup", [])])
+
+
 class Cpu:
     """Total Windows CPU load, one sample every 5 seconds from one long-lived PowerShell."""
 
@@ -811,7 +824,15 @@ def main(argv=None):
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
+    three = commands.add_parser("merge", help="combine the result files of runs that split the set")
+    three.add_argument("out")
+    three.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
+    if args.command == "merge":
+        result = merge([json.loads(Path(path).read_text(encoding="utf-8")) for path in args.results])
+        Path(args.out).write_text(json.dumps(result, indent=1), encoding="utf-8")
+        print(table(result))
+        return 0
     if args.command == "compare":
         print(compare(*(json.loads(Path(path).read_text(encoding="utf-8")) for path in (args.before, args.after))))
         return 0

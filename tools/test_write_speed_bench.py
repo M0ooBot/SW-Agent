@@ -132,5 +132,17 @@ class Reports(unittest.TestCase):
         self.assertIn("**everyday, weighted**", text)
 
 
+class Merging(unittest.TestCase):
+    def test_merged_runs_are_summarized_together(self):
+        one, two = result([sample("c-create-part", 1.0, level=1)]), result([sample("c-create-part", 9.0, level=50)])
+        merged = bench.merge([one, two])
+        self.assertEqual(sorted(merged["summary"]["levels"]), [1, 50])
+        self.assertEqual(len(merged["samples"]), 2)
+
+    def test_runs_of_another_revision_do_not_merge(self):
+        with self.assertRaises(bench.Failed):
+            bench.merge([result([sample("c-create-part", 1.0)]), result([sample("c-create-part", 1.0)], revision="34.1.1")])
+
+
 if __name__ == "__main__":
     unittest.main()
