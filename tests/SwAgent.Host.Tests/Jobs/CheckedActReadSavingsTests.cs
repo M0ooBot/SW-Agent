@@ -1,4 +1,8 @@
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Timing;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -224,6 +228,37 @@ public sealed partial class CheckedActRecheckTests
         var error = act.RunThrough();
 
         Assert.Equal(Changed, Assert.IsType<IOException>(error).Message);
+    });
+
+    [Fact]
+    public Task An_assembly_edit_names_the_time_of_its_reads_and_counts_its_captures() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1);
+        act.Bystanders[0].Drift("dirty");
+        using var measured = JobMeasurements.Start();
+
+        Assert.Null(act.RunThrough());
+
+        var phases = measured.Phases().Select(phase => phase.Name.Split('/')[^1]).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("assemblyRead", phases);
+        Assert.Contains("protectedParts", phases);
+        Assert.Contains("restoreSession", phases);
+        // The reads inside another phase stay in it, and the captures keep theirs.
+        Assert.Contains("snapshot", phases);
+        Assert.Contains("backup", phases);
+        Assert.Equal([(2, 1), (2, 1)], measured.Captures.Where(capture => capture.Documents == 2)
+            .Select(capture => (capture.Documents, capture.Dirty)).Take(2));
+    });
+
+    [Fact]
+    public Task Reading_the_dependencies_has_its_own_time() => OnSta(() =>
+    {
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => Array.Empty<object>()));
+        using var measured = JobMeasurements.Start();
+
+        Assert.Empty(LoadedPartEdit.ReadDependencies(app, CancellationToken.None));
+
+        Assert.Equal("dependencies", Assert.Single(measured.Phases()).Name);
     });
 
     private static void Tamper(Part part, string change)

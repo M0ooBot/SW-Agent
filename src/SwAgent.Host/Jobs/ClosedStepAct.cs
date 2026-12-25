@@ -392,6 +392,7 @@ internal static class ClosedStepAct
         var started = Stopwatch.GetTimestamp();
         double modelMs = 0, selectionMs = 0;
         var outcome = "failed";
+        var (read, dirty) = (0, 0);
         // Every read below is the same with the flag set; only the cost of each call changes (#60).
         using var reads = CommandInProgressScope.Enter(new SldWorksSettings(app), journal);
         var active = ui.Active(app);
@@ -416,6 +417,9 @@ internal static class ClosedStepAct
                     content: selection.Document.Identity != withoutContent));
                 modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var current = new SessionModel(selection, visible, state);
+                read++;
+                if (state.Dirty)
+                    dirty++;
                 if (expected is not null &&
                     (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
                     !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||
@@ -434,6 +438,7 @@ internal static class ClosedStepAct
         {
             foreach (var document in documents)
                 ComObjects.Release(document);
+            JobMeasurements.RecordCapture(Stopwatch.GetElapsedTime(started).TotalMilliseconds, read, dirty);
             SessionTrace.Record("captureSession", Stopwatch.GetElapsedTime(started).TotalMilliseconds, new()
             {
                 ["caller"] = $"{Path.GetFileName(callerFile)}:{callerLine}",

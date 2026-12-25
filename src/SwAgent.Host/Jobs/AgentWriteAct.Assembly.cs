@@ -314,6 +314,7 @@ internal sealed partial class AgentWriteAct
 
         void CaptureProtectedPartContent()
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
                 using var current = AgentDocuments.Resolve(_app, part.Path);
@@ -501,6 +502,7 @@ internal sealed partial class AgentWriteAct
 
         static PartRead ReadProtectedPart(AgentDocument document)
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
             return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
@@ -563,28 +565,33 @@ internal sealed partial class AgentWriteAct
         void RestoreSession(AgentAssemblySnapshot after, AssemblyDifference difference)
         {
             var heldPaths = after.Components.Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
-            foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
+            // Timed around the capture below, which keeps its own phase.
+            using (JobMeasurements.PhaseUnlessInPhase("restoreSession"))
             {
-                var inventory = AgentDocuments.Inventory(_app);
-                using var part = AgentDocuments.Resolve(_app, input.Path);
-                if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
-                    throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
-                foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
                 {
-                    using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
-                    if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
-                        throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    var inventory = AgentDocuments.Inventory(_app);
+                    using var part = AgentDocuments.Resolve(_app, input.Path);
+                    if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
+                        throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
+                    foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                    {
+                        using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
+                        if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
+                            throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    }
+                    AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
+                    RequireHolding();
+                    _app.CloseDoc(input.Title);
+                    RequireHolding();
+                    if (ui.Inventory(_app).Contains(input))
+                        throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
                 }
-                AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
-                RequireHolding();
-                _app.CloseDoc(input.Title);
-                RequireHolding();
-                if (ui.Inventory(_app).Contains(input))
-                    throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
+                if (beforeSession.Active is { } active)
+                    Activate(active);
             }
-            if (beforeSession.Active is { } active)
-                Activate(active);
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
+            using var compared = JobMeasurements.PhaseUnlessInPhase("restoreSession");
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
             var admitted = new HashSet<Guid>();
             foreach (var change in difference.ChangedComponents)

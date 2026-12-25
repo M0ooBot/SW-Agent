@@ -2129,6 +2129,8 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
     STA thread. If the runtime rejects one, the script is compiled again without timing, so a bad
     rewrite cannot fail in the middle of a write. A failed or oversized rewrite also leaves the
     script as compiled.
+  - Each capture of the open documents' state adds one line to the worker log
+    (`job.capture <job> ms= documents= dirty=`); the same switch turns it off.
   - Switch, for development: while `script-call-timing.off` exists in the data root, scripts run as
     compiled. It is read at each compile, and the two modes are cached apart. The worker log's
     `script.calls` line says which mode each script ran in.

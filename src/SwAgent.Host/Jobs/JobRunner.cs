@@ -2321,6 +2321,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 }
                 finally
                 {
+                    LogCaptures(run.JobId, job);
                     AgentDocuments.SetOwnershipPublisher(null);
                 }
             }).ConfigureAwait(false);
@@ -2329,6 +2330,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    // One line per capture of the open documents (SPEC/12), off with the development switch that turns the call timing off.
+    private void LogCaptures(JobId job, JobMeasurements measurements)
+    {
+        if (measurements.Captures.Count == 0 || File.Exists(services.DataRoot.ScriptCallTimingOffPath))
+            return;
+        foreach (var capture in measurements.Captures)
+            services.Log.Event("job.capture", $"{job} ms={capture.Ms} documents={capture.Documents} dirty={capture.Dirty}");
     }
 
     private void CaptureOwnershipInventory(RunMessage run)

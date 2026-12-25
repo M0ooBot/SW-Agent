@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Host.Journal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -75,6 +76,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("assemblyRead");
         using var flag = JobCommandScope.Reads();
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");

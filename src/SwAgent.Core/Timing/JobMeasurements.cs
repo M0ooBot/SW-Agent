@@ -64,6 +64,21 @@ public sealed class JobMeasurements : IDisposable
             current.OpenDocuments ??= count;
     }
 
+    private readonly List<CaptureLine> _captures = [];
+
+    /// <summary>One capture of the open documents' state: how long it took, how many documents it covered and how many were unsaved.</summary>
+    public readonly record struct CaptureLine(long Ms, int Documents, int Dirty);
+
+    /// <summary>The captures this job took, in order.</summary>
+    public IReadOnlyList<CaptureLine> Captures => _captures;
+
+    /// <summary>Records one capture of the open documents.</summary>
+    /// <param name="milliseconds">How long it took.</param>
+    /// <param name="documents">The documents it covered.</param>
+    /// <param name="dirty">How many of them had unsaved changes.</param>
+    public static void RecordCapture(double milliseconds, int documents, int dirty) =>
+        _current?._captures.Add(new((long)milliseconds, documents, dirty));
+
     /// <summary>
     /// Enters a region of the write, or leaves it with null. A region's time is named after it, and a phase inside it
     /// <c>region/phase</c>, so a region's entries add up to the time spent in it.
