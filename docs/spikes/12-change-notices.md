@@ -111,10 +111,98 @@ matrix), so this says nothing about those.
 - **derived.feat-rename:** renaming the derived part's last feature did nothing. A tamper fault; not rerun.
 - These two make the run's status `NO CONCLUSION`. That does not touch the "no": it rests on misses, not on their absence.
 - Not run: `decide` in self-cip (the change made by the listening process itself), `delivery`, clean documents, the rest of
-  the matrix, cost, the steps by hand, SolidWorks 2024.
-- **Clean documents** may behave differently: #60 found that a rename or an unrebuilt dimension change sets a clean part's save
-  flag. A rule "notices and cheap checks for documents clean at the start, the full read for dirty ones" is therefore not ruled
-  out by this spike, and not shown by it either.
+  the dirty half of the matrix, cost, the steps by hand, SolidWorks 2024.
+- Clean documents are covered by the next section.
+
+## The narrower rule: notices and cheap checks for documents clean at the start
+
+Rule: a bystander whose save flag is false when the write starts is proven untouched when no notice arrived, its flag is still
+false, and stamp, active configuration, visibility, selection, path and the set of open documents are unchanged. A dirty one,
+and a clean one with a notice, a changed cheap check or interrupted notices, is read in full.
+
+**So far no change the full read sees went untold.** Runs on clean documents:
+
+| Run | Runs | Changed clean documents told by: flag / other cheap check / notice only / nothing |
+|---|---|---|
+| `decide-clean`, plain (47 changes + 9 controls) | 56, all with evidence | 27 / 4 / 16 / **0** |
+| `decide-clean`, self-cip | 56, all with evidence | 27 / 4 / 16 / **0** |
+| whole matrix, clean, plain | 188 | 102 / 28 / 23 / **0** |
+| whole matrix, clean, self-cip | 188 | 103 / 28 / 23 / **0** |
+| whole matrix, clean, cip / gfx / self | PENDING | |
+| delivery | PENDING | |
+
+(The last three columns count changed documents, not runs.) Documents already dirty at the start of a run (untitled parts, the
+`undo`, `save` and `rebuild-on-*` setups) are read in full under the rule and are not counted. In both matrices the rows with
+no evidence are changes that did nothing on a clean document: rebuilds, `ReloadOrReplace` of an unchanged document, and closing
+and reopening a part the assembly keeps loaded (`asm.comp-rename` in plain only, a tamper fault since fixed). So those runs say
+`NO CONCLUSION` as a whole.
+
+### The save flag alone is not enough: the subscriptions are needed
+
+The full read sees these, the save flag stays false and no cheap check moves, so **only a notice tells**:
+
+part.prop-add, part.prop-delete, part.cfgprop-add, part.cfgprop-delete, other.prop-add, asm.prop-add, asm.prop-delete, drw.prop-add, drw.prop-delete, asm.component-model-prop, derived.prop-add, part.save-undo, part.prop-add-legacy, part.prop-delete-legacy, loose.prop-add, readonly.prop-add, vasm.virtual-prop-add, sub.prop-add, part.rename-and-save, part.prop-and-save, other.rename-and-save, asm.rename-and-save.
+
+That is: custom and configuration properties added or deleted through the API (a *changed* value does set the flag), an undo back
+past a save, and anything changed and saved again before the check (there the save's own notices tell).
+
+Told by a cheap check while the flag stays false: part.rollback, part.sketch-edit-norebuild, part.sketch-edit-open, part.select, part.select-clear, asm.cfg-switch, asm.select-comp, asm.select-clear-comp, asm.close-reopen, drw.close-reopen, part.window-close, other.window-open, part.save-as, part.dim-and-save, part.save-close-reopen, other.dim-and-save.
+
+### What a notice on a clean document still costs
+
+"Read in full" needs something to compare with: the content at the start. A rule that reads a clean document only after a notice
+has nothing to compare it to, so it must either keep the first capture for every document (saving two of the three captures), or
+treat any notice or changed cheap check on a clean bystander as a change (saving all three, at the price of refusing on a false
+alarm; in these runs a view activation raised `FeatureManagerTreeRebuildNotify` on the activated document).
+
+### Changes that leave the save flag false on a clean document and that today's full read does not see
+
+| Case | Notices |
+|---|---|
+| part.eq-delete | **none** |
+| part.display-state-add | ConfigurationChangeNotify |
+| part.units | UnitsChangeNotify |
+| part.display-mode | **none** |
+| asm.comp-move | ComponentMoveNotify |
+| asm.comp-lightweight | ClearSelectionsNotify, NewSelectionNotify, ComponentStateChangeNotify2, ComponentStateChangeNotify3 |
+| drw.note-change | **none** |
+| drw.view-move | dispid 61 |
+| drw.view-scale | SketchSolveNotify |
+| drw.view-display | **none** |
+| drw.layer-add | **none** |
+| asm.comp-resolve | ClearSelectionsNotify, NewSelectionNotify, ComponentStateChangeNotify, ComponentStateChangeNotify2, ComponentStateChangeNotify3 |
+| lwasm.resolve-all | ClearSelectionsNotify, ComponentStateChangeNotify, ComponentStateChangeNotify2, ComponentStateChangeNotify3 |
+
+The bold ones are invisible to today's check and to notices alike: nothing anywhere reports them. `part.eq-delete` is the one
+that matters most: deleting an equation through the API leaves the document clean and the full read unchanged.
+
+## How much of real sessions is clean
+
+From this PC's change records (read only; 175 unrestricted writes whose plan lists the open documents; checked writes record only
+their target, so this is a sample of the sessions, not of checked writes):
+
+| Open documents | Writes | Dirty share of open documents | Dirty per write, median / p90 |
+|---|---|---|---|
+| 1–7 | 36 | 70% (mostly untitled parts) | 3 / 5 |
+| 8–19 | 61 | 11% | 1 / 2 |
+| 20–49 | 34 | 12% | 2 / 7 |
+| 50 or more | 44 | 14% | 14 / 27 |
+| all | 175 | 15% (797 of 5469) | 2 / 15 |
+
+With many documents open, about 85% are clean, so the rule would spare most of the per-document reading where it matters; 32 of the
+175 writes had no dirty document at all. At #60's 175–211 ms per document and capture, a 50-document checked write would save
+roughly 7 s per capture skipped (estimate from those figures; not measured here).
+
+## Other work on the PC during the runs
+
+Catch and miss verdicts do not rest on timing: no run hit a timeout.
+
+- 00:49:10–00:50:30 local, 2026-12-25: an unlocked benchmark run overlapped the first locked run. No sample falls in it (the first
+  case ran at 00:54), and both runs of each of the 12 misses above were made between 01:30 and 01:57.
+- 02:36–02:40, 04:46:48–04:47:04, 05:14:44–05:19:42, 05:26:24–05:29:43: other sessions' builds and tests.
+- 03:19–05:31 in bursts: CFD solves. Explorer was restarted at 04:45:47.
+
+No cost or delay figure from these windows is used.
 
 ## Faults found while running, and fixed
 
