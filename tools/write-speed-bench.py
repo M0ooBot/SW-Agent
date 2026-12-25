@@ -979,7 +979,7 @@ REAL_ROOT = r"C:\SwAgentBench\real-fixtures"
 # instance's backups (10 GB of retained copies each).
 REAL_FREE_GB = 40
 # Part sizes and hole counts per scale; "smoke" only checks that the steps run and backs nothing.
-SCALES = dict(full=dict(big=350, mid=15, features=90, perCut=60), smoke=dict(big=20, mid=2, features=10, perCut=10))
+SCALES = dict(full=dict(big=350, mid=15, features=90, perCut=60), smoke=dict(big=5, mid=2, features=10, perCut=10))
 
 # A part of many features whose file grows with configurations, each keeping its own display data, until it reaches the size asked.
 REAL_FIXTURES = r"""
@@ -1264,8 +1264,9 @@ for (var i = 0; i < 100; i++)
     var points = new double[3 * 13];
     for (var p = 0; p < 13; p++)
     {
-        var angle = 2 * Math.PI * (p % 12) / 12;
         var radius = 0.01 + 0.0001 * i + (p % 2) * 0.001;
+        // Thirteen different points, so the spline stays open: a closed one cannot be verified for a checked export.
+        var angle = 2 * Math.PI * p / 14;
         points[3 * p] = radius * Math.Cos(angle);
         points[3 * p + 1] = radius * Math.Sin(angle);
     }
@@ -1479,6 +1480,8 @@ $r = New-Object BenchSee.W+RECT
 [void][BenchSee.W]::GetWindowRect($window, [ref]$r)
 "$was $([BenchSee.W]::IsIconic($window)) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
 """
+
+STAMP_REFUSAL = "update stamp changed during checkpoint capture"
 
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
 
@@ -1797,7 +1800,14 @@ class Bench:
             began, started = clock(), monotonic()
         try:
             result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}.", **arguments))
+            # What an agent does with this refusal, which every build gives now and then: tries once more. Both attempts are timed.
+            refused = []
+            if STAMP_REFUSAL in json.dumps(result.get("error"), default=str):
+                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                self.record("write.retried", instance=instance.spec, write=name, **refused[0])
+                result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, retry.", **arguments))
         except Failed as error:
+            refused = []
             result = dict(ok=False, error=str(error))
         ended = monotonic()
         finished = clock()
@@ -1812,6 +1822,8 @@ class Bench:
         minimised = self.show_window()
         split = phases(record.get("stages"), ended - started)
         split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
+        if refused:
+            split["refused"] = refused
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
                       changeId=change, minimised=minimised, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
                       otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
@@ -1994,7 +2006,7 @@ class Bench:
         self.close_documents()
         self.mirror(self.root + r"\pristine", self.root + r"\work")
         out = rf"{self.folder}\out\{self.current.spec}\r{n}"
-        ps(f"New-Item -ItemType Directory -Force '{out}' | Out-Null")
+        ps(f"New-Item -ItemType Directory -Force '{out}\\export' | Out-Null")
         path = lambda name: self.files + "\\" + name
         guided = self.current.guided
         unsaved = [f"unsaved-{i}.SLDPRT:unsaved" for i in range(8)]
@@ -2029,7 +2041,7 @@ class Bench:
                        outputFolder=out, params=dict(fileName=f"splines-{windows}.SLDPRT", overwrite=False))
             if windows == 1:
                 self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
-                           effects="writes-new-files", targets=[out + r"\splines-1.SLDPRT"], outputFolder=out,
+                           effects="writes-new-files", targets=[out + r"\splines-1.SLDPRT"], outputFolder=out + r"\export",
                            params=dict(fileName="splines.step"))
         for documents in (10, 33):
             self.real_context(documents, f"asm-{documents}.SLDASM")
