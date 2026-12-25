@@ -17,12 +17,14 @@ var version = SwInstalls.Parse(args[0]);
 var policy = ForeignInstancePolicy.Refuse;
 string[] only = Experiments.Names;
 bool hand = false;
+string? held = null;
 for (int i = 1; i < args.Length; i++)
 {
     switch (args[i])
     {
         case "--only" when i + 1 < args.Length: only = args[++i].Split(','); break;
         case "--hand": hand = true; break;
+        case "--under-lock" when i + 1 < args.Length: held = args[++i]; break;
         case "--run-beside-existing-solidworks": policy = ForeignInstancePolicy.RunBesideConfirmedByUser; break;
         default: Console.Error.WriteLine($"Unknown option {args[i]}."); return 2;
     }
@@ -38,7 +40,7 @@ if (hand && UserPrompt.NotInteractiveReason() is { } reason)
     return 2;
 }
 
-using var measuring = MeasuringLock.TryTake();
+using var measuring = MeasuringLock.TryTake(held);
 if (measuring is null)
 {
     Console.Error.WriteLine($"{MeasuringLock.Path} exists: someone is measuring. The spike did not start.");

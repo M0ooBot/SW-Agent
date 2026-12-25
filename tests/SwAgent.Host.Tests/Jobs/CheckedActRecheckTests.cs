@@ -22,6 +22,7 @@ public sealed partial class CheckedActRecheckTests
     internal const string TestFrame = "test frame window";
 
     private static readonly string[] Configurations = ["Default"];
+    private static readonly bool[] AllSuppressed = [true];
 
     public interface IPartModel : ModelDoc2, PartDoc;
 
@@ -232,7 +233,7 @@ public sealed partial class CheckedActRecheckTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
         Feature Row(string name, string type, Feature? child, Feature? next) => StandIn.Create<Feature>(("get_Name", _ => name),
-            ("GetTypeName2", _ => type), ("IsSuppressed2", _ => new[] { true }), ("IsSuppressed", _ => true),
+            ("GetTypeName2", _ => type), ("IsSuppressed2", _ => AllSuppressed), ("IsSuppressed", _ => true),
             ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => child), ("GetNextFeature", _ => next),
             ("GetNextSubFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
         return Row("Cut1", "Cut", Row("Sketch2", "ProfileFeature", null, null), Row("LPattern1", "LPattern", null, null));

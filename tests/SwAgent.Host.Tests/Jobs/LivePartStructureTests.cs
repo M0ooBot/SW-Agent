@@ -339,16 +339,16 @@ public sealed class LivePartStructureTests
     [Fact]
     public void A_suppressed_feature_is_recorded_only_when_the_capture_opts_in()
     {
-        var live = LivePartStructure.Capture(PartWithFeature(new[] { false }, suppressed: false), CancellationToken.None,
+        var live = LivePartStructure.Capture(PartWithFeature(Unsuppressed, suppressed: false), CancellationToken.None,
             recordSuppressed: true);
-        var copy = LivePartStructure.Capture(PartWithFeature(new[] { true }, suppressed: true), CancellationToken.None,
+        var copy = LivePartStructure.Capture(PartWithFeature(OneSuppressed, suppressed: true), CancellationToken.None,
             recordSuppressed: true);
 
         Assert.Equal(["0|Cut1|ICE"], live.Features);
         Assert.Equal(["0|Cut1|ICE|suppressed"], copy.Features);
         Assert.False(live.SameAs(copy));
         var strict = Assert.Throws<IOException>(() =>
-            LivePartStructure.Capture(PartWithFeature(new[] { true }, suppressed: true), CancellationToken.None));
+            LivePartStructure.Capture(PartWithFeature(OneSuppressed, suppressed: true), CancellationToken.None));
         Assert.Contains("suppressed feature 'Cut1'", strict.Message, StringComparison.Ordinal);
     }
 
@@ -359,7 +359,7 @@ public sealed class LivePartStructureTests
             CancellationToken.None, recordSuppressed: true));
         // Rolled back is refused whatever the feature says about suppression.
         var rolledBack = Assert.Throws<IOException>(() => LivePartStructure.Capture(
-            PartWithFeature(new[] { false }, suppressed: false, rolledBack: true), CancellationToken.None, recordSuppressed: true));
+            PartWithFeature(Unsuppressed, suppressed: false, rolledBack: true), CancellationToken.None, recordSuppressed: true));
         var unknown = Assert.Throws<IOException>(() => LivePartStructure.Capture(StandIn.Create<ModelDoc2>(
             ("FirstFeature", _ => StandIn.Create<Feature>()), ("FeatureByPositionReverse", _ => null)), CancellationToken.None,
             recordSuppressed: true));
@@ -422,6 +422,7 @@ public sealed class LivePartStructureTests
     }
 
     private static readonly bool[] Unsuppressed = [false];
+    private static readonly bool[] OneSuppressed = [true];
 
     // SPEC/12: a consumed sketch is met before its feature and again under it, and its geometry is read once when SolidWorks hands
     // out the same object. The recorded rows are the same either way.
@@ -477,7 +478,7 @@ public sealed class LivePartStructureTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
         var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => is3D ? "3DProfileFeature" : "ProfileFeature"),
-            ("IsSuppressed2", _ => suppressed ? new[] { true } : Unsuppressed.ToArray()), ("IsRolledBack", _ => false),
+            ("IsSuppressed2", _ => suppressed ? OneSuppressed : Unsuppressed.ToArray()), ("IsRolledBack", _ => false),
             ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
         return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension),

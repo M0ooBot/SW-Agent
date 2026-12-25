@@ -1,5 +1,4 @@
 using SolidWorks.Interop.sldworks;
-using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Internal;
 

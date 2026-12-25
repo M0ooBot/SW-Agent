@@ -36,8 +36,12 @@ internal sealed class MeasuringLock : IDisposable
 
     private MeasuringLock(string text) => _text = text;
 
-    public static MeasuringLock? TryTake()
+    /// <summary>Takes the lock, or runs under one the caller already holds: <paramref name="held"/> is the first word of its
+    /// text. A lock the caller holds is left in place.</summary>
+    public static MeasuringLock? TryTake(string? held)
     {
+        if (held is not null && File.Exists(Path) && File.ReadAllText(Path).StartsWith(held + " ", StringComparison.Ordinal))
+            return new("");
         string text = $"checked-refusals-spike pid {Environment.ProcessId} since {DateTimeOffset.Now:O}";
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
         try

@@ -322,13 +322,16 @@ def main():
     parser.add_argument("--cases", nargs="*", choices=list(CASES), default=list(CASES))
     parser.add_argument("--keep-solidworks", action="store_true")
     parser.add_argument("--run-beside-existing-solidworks", action="store_true")
+    parser.add_argument("--under-lock", help="First word of the measuring lock the caller already holds")
     args = parser.parse_args()
     lock, text = wsl(LOCK), f"checked-refusals-spike pid {os.getpid()} since {strftime('%Y-%m-%dT%H:%M:%S%z')}"
     try:
         with open(lock, "x", encoding="utf-8") as held:
             held.write(text + "\n")
     except FileExistsError:
-        raise SystemExit(f"{LOCK} exists: someone is measuring. Nothing was started.") from None
+        if not (args.under_lock and Path(lock).read_text(encoding="utf-8").startswith(args.under_lock + " ")):
+            raise SystemExit(f"{LOCK} exists: someone is measuring. Nothing was started.") from None
+        text = None  # the caller's lock stays
     try:
         running = ps("(Get-Process SLDWORKS -ErrorAction SilentlyContinue | Measure-Object).Count")
         if running != "0" and not args.run_beside_existing_solidworks:
