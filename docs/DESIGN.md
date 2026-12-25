@@ -1541,11 +1541,11 @@ the proven sequences from the database.
 
 | Part | Does |
 |---|---|
-| `Kit.Read` | The query surface: open documents and their health (`Health()`: sketch edit, rollback, rebuild state, hidden documents included), references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
+| `Kit.Read` | The query surface: open documents and their health (`Health()`: sketch edit, rollback, rebuild state, hidden documents included), references, feature tree, properties, configurations, and `Model`: features, dimensions, bodies and components in one bounded pass (`Kit.Docs.ReadModel` for a model already in hand, for snippets; SPEC/12). Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
 | `Kit.Docs` | Find, open hidden (mutex, read-only unless the gate granted the file), activate only when required and restore, save and save-as with reporting. Never closes what it did not open. |
 | `Kit.Units` | mm↔m, deg↔rad (the API is in metres, always). |
 | `Kit.Features` | Find by name, rename, folders; reports the type on failure. Handle caches live for one call and are dropped after any configuration add or switch (GOTCHAS §108, §113). |
-| `Kit.Batch(doc)` | A `using` scope: graphics and FeatureManager updates off, `CommandInProgress` set, all journaled and restored in `finally`; one `EditRebuild3` at the end. **Success is the diff of rebuild errors against the baseline**, not `EditRebuild3`'s return value, which is False whenever anything was already in error (GOTCHAS §58). |
+| `Kit.Batch(doc)` | A `using` scope: `CommandInProgress` set, journaled and restored in `finally`. On the editor of a closed-part copy or of a legacy live edit, model view graphics and FeatureManager updates are turned off as well, journaled by the document's path. `Kit.Batch(ModelDoc2)`, the form agent-v1 and unrestricted snippets use, leaves them on: the document may be untitled, a title cannot identify it after a worker restart, so replay could not turn them back on. One `EditRebuild3` at the end. **Success is the diff of rebuild errors against the baseline**, not `EditRebuild3`'s return value, which is False whenever anything was already in error (GOTCHAS §58). |
 | `Kit.Prefs.With(…)` | Change a preference and restore it; journaled. |
 | `Kit.Select` | Selection helpers; refuses while the user is picking (§8.4). |
 
@@ -2070,7 +2070,7 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
 560-feature part), then process start, attach and late-bound cross-process COM.
 
 - **Fewer turns:** `sw_query`, `Kit` and scripts (§11).
-- **Fast defaults:** `Kit.Batch` (updates off, `CommandInProgress`, one cheap rebuild), per-call
+- **Fast defaults:** `Kit.Batch` (`CommandInProgress`, one cheap rebuild; updates off where §11.3 says), per-call
   feature-handle caches, activation only when required.
 - **No per-call overhead:** the worker stays attached and uses early-bound interop; reads pay a
   cheap stamp, not a snapshot (§8.2).
