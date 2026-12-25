@@ -460,6 +460,32 @@ public sealed class ExtensionRoutingTests
         Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
+    [Fact]
+    public async Task A_call_cancelled_before_its_job_is_submitted_creates_no_job()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "service");
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            ExistingDataRoot = new(temp.Path), InstallPackage = false, InlineWindow = TimeSpan.FromMilliseconds(500),
+        });
+        var router = bridge.Host.Router;
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        Directory.CreateDirectory(Path.GetDirectoryName(Marker(temp.Path, "hold-submit"))!);
+        File.WriteAllText(Marker(temp.Path, "hold-submit"), "");
+        var id = AssertPending(await router.CallAsync(Owner, "echo", "echo_job_cancel", Empty, Ct));
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "submit-held")), TimeSpan.FromSeconds(5), "frontend about to submit");
+
+        Assert.True((await router.CancelAsync(Owner, id)).Ok);
+        Assert.Equal(ErrorCode.Cancelled, (await router.PollAsync(Owner, id, TimeSpan.FromSeconds(10), null, Ct)).Error);
+        File.WriteAllText(Marker(temp.Path, "allow-submit"), "");
+
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "submit-refused")), TimeSpan.FromSeconds(10), "the late submission's refusal");
+        var reply = Assert.Single(MarkerLines(Marker(temp.Path, "submit-refused")));
+        Assert.False(JsonNode.Parse(reply)!["ok"]!.GetValue<bool>());
+        Assert.False(Directory.Exists(bridge.DataRoot.ClientJobsDir) && Directory.EnumerateFiles(bridge.DataRoot.ClientJobsDir, "j_*.json").Any());
+    }
+
     [Theory]
     [InlineData("echo_job_cancel", "cancelled")]
     [InlineData("echo_job_crash", "extension_unavailable")]
