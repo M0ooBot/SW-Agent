@@ -324,6 +324,14 @@ internal static partial class AgentDocuments
         }
     }
 
+    /// <summary>
+    /// The geometry refusal for a caller that keeps no weaker copy (SPEC/11 §6.5 gives one to live edits, live saves and first saves
+    /// only): no mode change gets past it, so it is not reported as overridable, and it says what would.
+    /// </summary>
+    internal static IOException WithoutWeakerCopy(IOException unverifiable, string next) =>
+        SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException($"{unverifiable.Message} {next}", unverifiable),
+            SafetyRules.BackupCheckpointUnverifiableGeometry));
+
     /// <summary>The compared feature, property, dimension and sketch content of a part. With <c>ownedArtifact</c> it also
     /// records 2D Equation Driven Curves for owned cleanup and first-save sets. The content of a part without splines
     /// is identical either way.</summary>

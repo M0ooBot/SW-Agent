@@ -279,7 +279,7 @@ The validators that change, each with a test per level:
 Then:
 - **Undo** follows the level: `disk-backup` restores the saved file only while the document is closed, or as a reload the user confirms (floor-ask, because a reload discards the live state); `unverified-copy` offers the copy for manual recovery; `none` offers nothing.
 - **First-save sets** (#22). Every member's content probe runs in preflight (§2.3 item 3), before the first destination is written. A member with unverifiable geometry gets `unverified-copy` and `verificationLevel: "reduced"` instead of failing the set mid-way. This overlaps PR #42's prepass. Build on whatever #42 merges.
-- **Closed edits and exports.** Their backup is also how they publish: a private snapshot, a staged output and a same-volume rename (`AgentWriteAct.Files.cs:25-128`, `ClosedStepAct`). There is nothing to skip. The free-space and same-volume rules (`WritePreflight.cs:412-420`) stay plumbing.
+- **Closed edits and exports.** Their backup is also how they publish: a private snapshot, a staged output and a same-volume rename (`AgentWriteAct.Files.cs:25-128`, `ClosedStepAct`). There is nothing to skip. The free-space and same-volume rules (`WritePreflight.cs:412-420`) stay plumbing. An export of an open part takes a checked copy as its source and has no weaker level: `backup.checkpoint-unverifiable-geometry` refuses it in every mode and is reported as not overridable.
 
 ### 6.6 Cleanup and batch close (#20)
 

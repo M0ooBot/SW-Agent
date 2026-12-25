@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Core.Timing;
@@ -146,8 +147,12 @@ internal sealed partial class JobRunner
                     null, cancel), services.ReleaseInput, cancel);
             return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
         }
-        catch (Exception error)
+        catch (Exception caught)
         {
+            var error = caught is IOException unverifiable && run.Tool == AgentDocumentTools.Checkpoint &&
+                SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry
+                ? AgentDocuments.WithoutWeakerCopy(unverifiable, "sw_checkpoint_document makes only a checked copy, in every mode.")
+                : caught;
             var lost = Lost(instance, error);
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {

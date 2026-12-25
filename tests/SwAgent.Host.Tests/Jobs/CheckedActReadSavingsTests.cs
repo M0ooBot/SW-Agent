@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -572,6 +573,38 @@ public sealed partial class CheckedActRecheckTests
         Assert.Equal(1, copies);
         Assert.DoesNotContain("acting", act.Events);
     });
+
+    // SPEC/11 §6.5 gives a weaker copy to live edits and saves, not to an export, so no mode gets an export past this.
+    [Theory]
+    [InlineData("export-run", true)]
+    [InlineData("live-edit", false)]
+    public Task Unverifiable_geometry_is_overridable_only_where_a_weaker_copy_exists(string route, bool noRelaxedPath) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+        act.Part.Tree = BlockSketch();
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.RuleOf(error));
+        Assert.Equal(noRelaxedPath, SafetyRules.HasNoRelaxedPath(error));
+        Assert.Equal(noRelaxedPath, error.Message.Contains("Save and close the part", StringComparison.Ordinal));
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // A sketch holding a block, which the checkpoint's comparison cannot verify.
+    private static Feature BlockSketch()
+    {
+        var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
+        var sketch = StandIn.Create<Sketch>(("get_RelationManager", _ => relations),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
+            ("GetSketchBlockInstances", _ => new object[] { new() }), ("GetSketchTextSegments", _ => null));
+        return StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetTypeName2", _ => "ProfileFeature"),
+            ("IsSuppressed2", _ => new[] { false }), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
+            ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null), ("GetNextSubFeature", _ => null),
+            ("GetFirstDisplayDimension", _ => null));
+    }
 
     [Theory]
     [InlineData("none", null)]

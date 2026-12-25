@@ -205,8 +205,19 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself. SPEC/11 §6.5: a plan
         // with a weaker recovery level takes what its level says instead (TakeWeakerRecovery).
         using var held = _plan.Route == AgentWritePlan.FirstSave ? new CheckpointBaseline() : null;
-        var checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final, keep: held);
+        AgentDocumentCheckpoint? checkpoint;
+        try
+        {
+            checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null :
+                AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden, _ => RequireHolding(), saveCopy: null, cancel,
+                    diskPath: Reparse?.Final, keep: held);
+        }
+        catch (IOException unverifiable) when (_plan.Route == AgentWritePlan.Export &&
+            SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry)
+        {
+            throw AgentDocuments.WithoutWeakerCopy(unverifiable, "An export of an open part has no weaker copy to export from, in any " +
+                "mode. Save and close the part, then export its closed file, which takes no live checkpoint; ask the user before closing it.");
+        }
         var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)
         {
