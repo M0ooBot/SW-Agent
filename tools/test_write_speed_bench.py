@@ -212,6 +212,10 @@ class Merging(unittest.TestCase):
         merged = bench.merge([one, one], append=True)
         self.assertEqual([s["round"] for s in merged["samples"]], [0, 100])
 
+    def test_a_result_from_before_there_were_sets_merges_with_the_small_set(self):
+        samples = [sample("c-create-part", 1.0)]
+        self.assertEqual(len(bench.merge([result(samples), result(samples, set="small")])["samples"]), 1)
+
     def test_runs_of_another_revision_do_not_merge(self):
         with self.assertRaises(bench.Failed):
             bench.merge([result([sample("c-create-part", 1.0)]), result([sample("c-create-part", 1.0)], revision="34.1.1")])

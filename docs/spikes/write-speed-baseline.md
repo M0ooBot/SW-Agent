@@ -4,6 +4,11 @@ SPEC/12 step 1. Measured 2026-12-24/25 (local time) on SolidWorks 2026 SP0 (34.0
 tool's own commits do not change `src/`), a Debug test instance in Auto mode, a disposable SolidWorks. All times are seconds,
 median / p90, unless said otherwise.
 
+> **Measured with an extra load: compare nothing new with it.** `explorer.exe` used about 3 cores throughout (a fault, fixed at
+> 04:45:47 on 12-25). Compare two builds only by alternating them in one run (docs/spikes/write-speed-after-1.md). The set is also
+> about seven times lighter than real writes (docs/spikes/write-real-gap.md), whose everyday figure is 16.8 / 65.9, not the 20.0
+> / 74.5 below (18 batches and 18 extension jobs counted as everyday there).
+
 ## Result
 
 | Everyday writes, weighted | Total | SW-Agent added (total less Acting to Verifying) |

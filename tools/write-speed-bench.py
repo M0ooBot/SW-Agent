@@ -720,7 +720,9 @@ def merge(results, append=False):
     built = lambda meta: (meta.get("product") or {}).get("hashes")
     for result in results[1:]:
         for field in ("revision", "productDirty", "unlocked", "set"):
-            require(result["meta"].get(field) == first.get(field), f"The runs differ in {field}",
+            # A result written before there were sets is of the small one.
+            missing = "small" if field == "set" else None
+            require((result["meta"].get(field) or missing) == (first.get(field) or missing), f"The runs differ in {field}",
                     [first.get(field), result["meta"].get(field)])
         require(built(result["meta"]) == built(first), "The runs measured different installed binaries",
                 [built(first), built(result["meta"])])
@@ -929,7 +931,7 @@ REAL_WRITES = {
     "r-assembly-suppress": dict(route="checked"),
 }
 REAL_WEIGHTS = {
-    (1, "r-drawing-pdf"): 53.4, (81, "r-drawing-pdf"): 7.6,
+    (1, "r-drawing-pdf"): 53.4, (41, "r-drawing-pdf"): 7.6,
     (9, "r-dump-suppress"): 62.0,
     (1, "r-open-errors"): 48.0, (2, "r-open-errors-unsaved"): 24.0,
     (6, "r-tiny-unsaved"): 38.0,
@@ -1430,7 +1432,7 @@ class Bench:
         drawing = dict(path=path("drawn.SLDDRW"), round=n)
         self.real_context(1)
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
-        self.real_context(81, "drawn.SLDASM")
+        self.real_context(41, "drawn.SLDASM")
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
         nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
         self.real_context(9, *nine)
