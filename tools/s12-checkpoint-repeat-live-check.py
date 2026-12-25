@@ -19,7 +19,7 @@ The script takes C:\SwAgentBuild\write-speed-measuring.lock itself and refuses t
 Cases (each runs even when an earlier one fails):
   repeat  a freshly opened assembly: the write succeeds, reports checkpointRepeated, keeps one checkpoint folder and adds one
           component, once.
-  dirty   the same with an unsaved component, which stays unsaved.
+  dirty   the same with an unsaved component open in no window of its own, which is copied first and stays unsaved.
   large   the same on an assembly of --parts parts; prints the write's time against the job's 600 s limit.
   spline  the STEP export of an open part with a spline is refused as not overridable; the same part, closed, exports.
 
@@ -94,10 +94,12 @@ _ = assembly.AddComponent5(first.GetPathName(), 0, "", false, "", 0, 0.1, 0) ?? 
 ctx.SetResult(((object[])assembly.GetComponents(true)).Length);
 '''
 COUNT = 'ctx.SetResult(((object[])((AssemblyDoc)ctx.Sw.ActiveDoc).GetComponents(true)).Length);'
+# Through the assembly, so that the part gets no window: an unsaved part with one is not copied before the edit.
 DIRTY = r'''
-var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
-((Dimension)part.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;
-part.EditRebuild3();
+var assembly = (AssemblyDoc)ctx.Sw.ActiveDoc;
+var part = (ModelDoc2)((object[])assembly.GetComponents(true)).Cast<Component2>().First().GetModelDoc2();
+part.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);
+part.SetSaveFlag();
 ctx.SetResult(part.GetSaveFlag());
 '''
 DIRTY_FLAG = 'ctx.SetResult(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"))).GetSaveFlag());'
@@ -175,7 +177,9 @@ def check(args):
             count = r.ok("count the components", COUNT)["result"]
             good = bool(result.get("ok")) and count == before + 1
             if dirty:
-                good = good and r.ok("still unsaved", DIRTY_FLAG, params=dict(path=dirty))["result"] is True
+                # A successful edit drops the copies it did not need from the list, so the report says how many were made.
+                copied = "componentCopies" in result and (result.get("componentCopyReport") or {}).get("made", 0) >= 1
+                good = good and copied and r.ok("still unsaved", DIRTY_FLAG, params=dict(path=dirty))["result"] is True
             if good and repeated:
                 good = len(r.checkpoint_folders(result)) == 1
             verdict = good if not good or repeated else "unknown"
@@ -187,11 +191,9 @@ def check(args):
             added("repeat", "one.SLDASM", 1)
 
         def dirty():
-            open_only("a.SLDPRT", "one.SLDASM")
-            part = fixtures + "\\a.SLDPRT"
-            r.ok("change the component's part", DIRTY, params=dict(path=part))
-            r.ok("show the assembly", flag_check.OPEN, params=dict(paths=fixtures + "\\one.SLDASM"))
-            added("dirty", "one.SLDASM", 1, dirty=part)
+            open_only("one.SLDASM")
+            r.ok("change the component's part", DIRTY)
+            added("dirty", "one.SLDASM", 1, dirty=fixtures + "\\a.SLDPRT")
 
         def large():
             open_only("large.SLDASM")
