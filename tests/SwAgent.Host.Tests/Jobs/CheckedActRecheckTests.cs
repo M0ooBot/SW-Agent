@@ -215,8 +215,11 @@ public sealed partial class CheckedActRecheckTests
         private bool _dirty;
         internal string Title { get; set; } = "Bracket";
         internal bool Visible { get; set; } = true;
+        private int _faces;
         /// <summary>The faces of its one solid body; zero for a part without a body.</summary>
-        internal int Faces { get; set; }
+        internal int Faces { get => Follows?.Invoke() ?? _faces; set => _faces = value; }
+        /// <summary>For a reopened copy: the faces of the part it was copied from, as they are now.</summary>
+        internal Func<int>? Follows { get; init; }
         internal bool ReadOnly { get; set; }
 
         /// <summary>How often its feature tree was walked: one per content read.</summary>

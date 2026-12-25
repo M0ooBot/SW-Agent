@@ -494,7 +494,8 @@ public sealed partial class CheckedActRecheckTests
             return Record.Exception(() => Result = act.Run());
         }
 
-        private ModelDoc2 CopyPart() => new Part { Faces = Part.Faces }.Model;
+        // The reopened copy has whatever body the live part has, so only the kept geometry can tell that the solid changed.
+        private ModelDoc2 CopyPart() => new Part { Follows = () => Part.Faces }.Model;
 
         private string Backups()
         {
