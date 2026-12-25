@@ -77,13 +77,15 @@ public sealed class ReadModelStateTests
     /// <summary>A sketch met at the top level before its feature, and again as that feature's sub-feature.</summary>
     private sealed class ConsumedSketch
     {
+        private static readonly double[] SketchDepth = [0.01];
+
         internal ConsumedSketch(bool sameObject)
         {
             var dimension = StandIn.Create<Dimension>(("get_FullName", _ =>
             {
                 Names++;
                 return "D1@Sketch1";
-            }), ("GetSystemValue3", _ => new[] { 0.01 }));
+            }), ("GetSystemValue3", _ => SketchDepth));
             var display = StandIn.Create<DisplayDimension>(("GetDimension", _ => dimension));
             Feature boss = null!;
             Feature Sketch() => StandIn.Create<Feature>(("get_Name", _ => "Sketch1"),

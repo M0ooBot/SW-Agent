@@ -10,6 +10,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Tests.Journal;
 using SwAgent.Host.Tests.Support;
 using SwAgent.Win32.Files;
 using Xunit;
@@ -134,6 +135,7 @@ public sealed partial class CheckedActRecheckTests
         private readonly ISldWorks _app;
         private readonly AgentWritePlan _plan;
         private readonly bool _real;
+        private readonly WriteCommandFlagTests.Frame? _frame;
         private Part? _activated;
         private readonly DataRoot _data;
 
@@ -367,6 +369,8 @@ public sealed partial class CheckedActRecheckTests
             _real = realPreflight;
             if (realPreflight)
             {
+                // The busy check of the real preflight looks for SolidWorks' frame as this process's main window.
+                _frame = new WriteCommandFlagTests.Frame();
                 request = request with
                 {
                     Effect = "edits-open-document",
@@ -446,7 +450,8 @@ public sealed partial class CheckedActRecheckTests
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
             var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
-            var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(copy, () => { }), new RecordingJournal([]),
+            var reopened = new ReopenedCopy(copy, () => { }) { Loaded = Component is null ? [] : [Component.Part.Path] };
+            var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
             AgentWriteAct? act = null;
@@ -512,6 +517,10 @@ public sealed partial class CheckedActRecheckTests
             return string.Join('+', kinds);
         }
 
-        public void Dispose() => Directory.Delete(_root, recursive: true);
+        public void Dispose()
+        {
+            _frame?.Dispose();
+            Directory.Delete(_root, recursive: true);
+        }
     }
 }

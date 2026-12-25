@@ -65,7 +65,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetType", _ => (int)swDocumentTypes_e.swDocASSEMBLY),
                 ("GetUpdateStamp", _ => 30), ("GetSaveFlag", _ => false),
                 ("GetPathName", _ => ""), ("GetTitle", _ => "Assem1"), ("get_Visible", _ => true),
-                ("IsOpenedReadOnly", _ => false),
+                ("IsOpenedReadOnly", _ => false), ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true),
                 ("get_ConfigurationManager", _ => configurations), ("GetActiveConfiguration", _ => configuration),
                 ("GetConfigurationNames", _ => Configurations), ("GetConfigurationCount", _ => Configurations.Length),
                 ("get_Extension", _ => extension), ("FirstFeature", _ => null),

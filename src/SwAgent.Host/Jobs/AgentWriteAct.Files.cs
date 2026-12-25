@@ -447,7 +447,7 @@ internal sealed partial class AgentWriteAct
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException("The live part changed after its unverified copy was saved.");
-            WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+            RequireOutputClosed(destination, null);
             siblings.RequireCoverage(report, cancel);
             StepOutputBackup.Check(siblings, folder, leaf, present: prior is not null, requireApproved: true, report, cancel);
             ClosedStepAct.RequireCompleteScriptObservation(outputWatch.Verify(cancel), report);

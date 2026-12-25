@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
@@ -188,12 +189,18 @@ public sealed partial class CheckedActRecheckTests
     {
         using var act = new ActHarness("create-assembly-input", bystanders: 1);
 
+        var atCreation = (Bystander: 0, Input: 0);
+        act.Creating = () =>
+        {
+            atCreation = (act.Bystanders[0].ContentReads, act.Input!.ContentReads);
+            throw new Reached();
+        };
+
         act.RunThrough();
 
         Assert.Equal(["recheck []", "acting", "newDocument"], act.Events);
         // The baseline, the check after the preflight, and one capture after the inputs opened, which is also the comparison.
-        Assert.Equal(3, act.Bystanders[0].ContentReads);
-        Assert.Equal(1, act.Input!.ContentReads);
+        Assert.Equal((3, 1), atCreation);
     });
 
     [Theory]

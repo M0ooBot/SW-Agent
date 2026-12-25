@@ -15,8 +15,12 @@ using Xunit;
 namespace SwAgent.Host.Tests.Jobs;
 
 /// <summary>SPEC/12: the cheap target check of a checked act, and the checkpoint capture as its own validation.</summary>
+[Collection(TestFrame)]
 public sealed partial class CheckedActRecheckTests
 {
+    /// <summary>The collection of the tests that show a window of this process as SolidWorks' frame: one at a time.</summary>
+    internal const string TestFrame = "test frame window";
+
     private static readonly string[] Configurations = ["Default"];
 
     public interface IPartModel : ModelDoc2, PartDoc;
@@ -295,7 +299,7 @@ public sealed partial class CheckedActRecheckTests
         }
 
         // A solid body whose copy keeps the face count it had; two bodies coincide in place, and topology tells them apart.
-        private Body2 Body(int faces) => StandIn.Create<Body2>(("Copy", _ => Body(faces)), ("GetFaceCount", _ => faces),
+        private static Body2 Body(int faces) => StandIn.Create<Body2>(("Copy", _ => Body(faces)), ("GetFaceCount", _ => faces),
             ("GetEdgeCount", _ => 12), ("GetVertexCount", _ => 8), ("get_Name", _ => "Body1"),
             ("GetCoincidenceTransform2", args =>
             {
@@ -321,12 +325,16 @@ public sealed partial class CheckedActRecheckTests
     {
         private string? _open;
 
+        /// <summary>The documents the copy refers to, which are open in their own windows.</summary>
+        internal string[] Loaded { get; set; } = [];
+
         public bool GetDocumentVisible(int type) => true;
         public void SetDocumentVisible(bool visible, int type) { }
         public IReadOnlyList<OpenDocument> OpenDocuments() =>
-            _open is null ? [] : [new OpenDocument(_open, System.IO.Path.GetFileName(_open), false)];
+            [.. Loaded.Select(path => new OpenDocument(path, System.IO.Path.GetFileName(path), true)),
+                .. _open is null ? Array.Empty<OpenDocument>() : [new OpenDocument(_open, System.IO.Path.GetFileName(_open), false)]];
         public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() => [];
-        public IReadOnlyList<string> Dependencies(string path) => [];
+        public IReadOnlyList<string> Dependencies(string path) => Loaded;
 
         public ModelDoc2? Open(string path, int type, out int errors, out int warnings)
         {
