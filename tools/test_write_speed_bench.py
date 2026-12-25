@@ -1,5 +1,11 @@
+import contextlib
 import importlib.util
+import io
+import json
 import os
+import re
+import shutil
+import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -135,7 +141,8 @@ class Warnings(unittest.TestCase):
     def test_three_alternated_rounds_call_only_a_tenth_the_same_way(self):
         rows = lambda values: list(enumerate(values))
         self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([8, 8, 8]), True), "faster")
-        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([9.5, 9.5, 9.5]), True), "too few runs")
+        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([9.3, 9.3, 9.3]), True), "too few runs")
+        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([10.2, 9.8, 10]), True), "within noise")
         self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([8, 8, 11]), True), "too few runs")
 
 
@@ -231,6 +238,8 @@ class Proof(unittest.TestCase):
         self.assertFalse(bench.mode_proof(self.lines("Off", "False"), self.JOBS, "reads")["proven"])
         self.assertFalse(bench.mode_proof(self.lines("Reads", "True"), self.JOBS, "reads")["proven"])
         self.assertFalse(bench.mode_proof([], self.JOBS, "off")["proven"])
+        self.assertFalse(bench.mode_proof(self.lines("Off", "unread"), self.JOBS, "off")["proven"])
+        self.assertFalse(bench.mode_proof(self.lines("Off", "False")[:2], self.JOBS, "off")["proven"])
 
     def test_a_segment_stays_open_until_every_write_is_settled(self):
         arm = lambda totals: [sample("u-part-edit-save", t) | dict(round=n) for n, t in enumerate(totals)]
@@ -238,6 +247,245 @@ class Proof(unittest.TestCase):
         self.assertFalse(bench.unsettled([arm([10, 10, 10]), arm([10.1, 9.9, 10])], 15))
         self.assertTrue(bench.unsettled([arm([10, 10, 10]), arm([9.2, 9.3, 9.2])], 15))
         self.assertTrue(bench.unsettled([arm([10, 10]), arm([8, 8])], 15))
+        self.assertTrue(bench.unsettled([arm([10, 10, 10]), arm([10, 10, 14])], 15))
+
+
+PID = 4711
+
+
+class World:
+    """A fake PC for the whole fast-mode command: a clock, a file system under a temporary folder for the Windows paths, the
+    PowerShell scripts the tool runs, the installed instances, the spike, the bridge and SolidWorks behind it."""
+
+    def __init__(self, test, probe_answers=True, spike="ready"):
+        folder = tempfile.TemporaryDirectory()
+        test.addCleanup(folder.cleanup)
+        self.root, self.time, self.probe_answers, self.spike_behaviour = Path(folder.name), 0.0, probe_answers, spike
+        self.changes, self.runs, self.flag_scripts = 0, [], []
+        replaced = dict(ps=self.ps, wsl=self.wsl, sleep=self.sleep, monotonic=lambda: self.time, Shim=self.shim, Popen=self.popen,
+                        Monitor=self.monitor, install=self.install, spawn_spike=self.spawn_spike,
+                        local_app_data=lambda: r"C:\Local")
+        for name, value in replaced.items():
+            test.addCleanup(setattr, bench, name, getattr(bench, name))
+            setattr(bench, name, value)
+        test.addCleanup(setattr, bench.Bench, "watch_memory_box", bench.Bench.watch_memory_box)
+        bench.Bench.watch_memory_box = lambda self: None
+        Path(self.wsl(bench.LOCK)).parent.mkdir(parents=True)
+        for number_ in (signal.SIGTERM, signal.SIGHUP):
+            test.addCleanup(signal.signal, number_, signal.getsignal(number_))
+
+    def wsl(self, path):
+        return str(self.root / path.replace(":", "").replace("\\", "/"))
+
+    def sleep(self, seconds):
+        self.time += seconds
+
+    def ps(self, script, timeout=300):
+        if "BenchRot" in script:
+            self.flag_scripts.append(script)
+            found = self.probe_answers and f'"SolidWorks_PID_{PID}"' in script
+            return json.dumps(dict(flag=False, frozen=[]) if found else dict(error="not in the running object table"))
+        if "Get-Process -Name SLDWORKS" in script:
+            return "0"
+        if script.startswith("New-Item"):
+            for path in re.findall(r"'([^']+)'", script):
+                Path(self.wsl(path)).mkdir(parents=True, exist_ok=True)
+        if script.startswith("robocopy"):
+            source, target = (Path(self.wsl(path)) for path in re.findall(r"'([^']+)'", script)[:2])
+            shutil.copytree(source, target, dirs_exist_ok=True) if source.exists() else target.mkdir(parents=True, exist_ok=True)
+        if "safety-mode" in script:
+            return '{"ok": true}'
+        return ""
+
+    def install(self, args):
+        app = Path(self.wsl(rf"C:\Local\SwAgent-{args.instance}\app"))
+        (app / "worker").mkdir(parents=True)
+        Path(self.wsl(rf"C:\Local\SwAgentData-{args.instance}")).mkdir(parents=True)
+        for name in ("SwAgent.Bridge.dll", "SwAgent.Core.dll", "worker/SwAgent.Host.dll", "worker/SwAgent.Kit.dll"):
+            (app / name).write_text(name)
+        stamp = dict(commit=args.commit, hashes=bench.installed_hashes(str(app)))
+        (app.parent / "bench-product.json").write_text(json.dumps(stamp))
+
+    def spawn_spike(self, mirror, log):
+        run = Path(self.wsl(bench.SPIKES_ROOT), "runs", "new-run")
+        world = self
+
+        class Spike:
+            def poll(self):
+                return 0 if (run / "release").exists() else None
+
+        if world.spike_behaviour == "late":
+            # The run folder appears only some time after the start, and ready.json never does.
+            original = world.sleep
+
+            def sleeping(seconds):
+                original(seconds)
+                if world.time > 1000:
+                    run.mkdir(parents=True, exist_ok=True)
+
+            bench.sleep = sleeping
+        else:
+            run.mkdir(parents=True)
+            (run / "ready.json").write_text(json.dumps(dict(pid=PID, startTicks=1, release=bench.SPIKES_ROOT + r"\runs\new-run\release")))
+        return Spike()
+
+    def released(self):
+        return Path(self.wsl(bench.SPIKES_ROOT), "runs", "new-run", "release").exists()
+
+    def popen(self, command, **_):
+        return SimpleNamespace(wait=lambda timeout=None: 0, poll=lambda: 0)
+
+    def monitor(self):
+        return SimpleNamespace(load=lambda *_: 10.0, builds=lambda *_: "", solidworks=lambda *_: {PID}, busy_now=lambda: "",
+                               close=lambda: None)
+
+    def shim(self, path, instance):
+        return Solid(self, instance)
+
+
+class Solid:
+    """The shim, bridge, worker and SolidWorks of one start of an instance: the worker reads its setting once, writes a change
+    record and its log lines as the real one does, and answers every snippet."""
+
+    def __init__(self, world, instance):
+        self.world = world
+        self.data = Path(world.wsl(rf"C:\Local\SwAgentData-{instance}"))
+        (self.data / "changes").mkdir(parents=True, exist_ok=True)
+        (self.data / "logs").mkdir(parents=True, exist_ok=True)
+        setting = self.data / "command-in-progress.txt"
+        self.mode = bench.ARMS[setting.read_text() if setting.exists() else "off"]
+        self.pending = {}
+
+    def close(self):
+        pass
+
+    def call(self, tool, **arguments):
+        if tool == "sw_status":
+            return dict(state="ready", solidWorks=dict(pid=PID, revision="34.0.0"))
+        if tool == "sw_change":
+            return self.pending.pop(arguments["id"], dict(ok=True))
+        if tool == "sw_cancel":
+            return dict(ok=True)
+        code, purpose = arguments["code"], arguments["purpose"]
+        self.world.changes += 1
+        change = f"c_{self.world.changes}"
+        if "a write that fails" in code:
+            return dict(ok=False, error=dict(code="query_failed"), changeId=change)
+        if "i < 120" in code:
+            self.pending[change] = dict(ok=False, error=dict(code="cancelled"), changeId=change)
+            return dict(pending=True, changeId=change)
+        if "generate" in purpose:
+            return dict(ok=True, result=dict(parts=1), changeId=change)
+        if "measure the saved files" in purpose:
+            return dict(ok=True, result=[], changeId=change)
+        if "setup" in purpose:
+            return dict(ok=True, result=arguments.get("params", {}).get("level", 0), changeId=change)
+        self.record(change)
+        result = "Part1" if arguments.get("newDocument") else dict(mass=1.0)
+        return dict(ok=True, result=result, changeId=change)
+
+    def record(self, change):
+        self.world.time += 2
+        at = lambda second: f"2026-12-25T10:00:{second:02d}.0000000+00:00"
+        stages = [dict(stage=name, at=at(second)) for second, name in enumerate(("queued", "acting", "verifying", "done"))]
+        jobs = [dict(jobId=f"j_{change}p", changeStage="preflight"), dict(jobId=f"j_{change}a", changeStage="act")]
+        (self.data / "changes" / f"{change}.json").write_text(json.dumps(dict(stages=stages, queueJobs=jobs, report={})))
+        held = str(self.mode == "ReadsAndSnippet")
+        with (self.data / "logs" / "worker-2026-12-25.log").open("a") as log:
+            for job in (f"j_{change}p", f"j_{change}a"):
+                log.write(f"t [1] job.commandInProgress {job} tool {self.mode}\n")
+                if job.endswith("a"):
+                    log.write(f"t [1] job.commandInProgressSnippet {job} {self.mode} start={held} end={held}\n")
+                log.write(f"t [1] job.done {job} tool run=1ms\n")
+
+
+class WholeCommand(unittest.TestCase):
+    def run_command(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = bench.main(["fast-mode"])
+        return code, output.getvalue()
+
+    def test_every_arm_runs_is_proven_and_reported_and_the_spike_released(self):
+        world = World(self)
+        code, output = self.run_command()
+        self.assertEqual(code, 0, output[-3000:])
+        report = next(Path(world.wsl(r"C:\SwAgentBench")).glob("*/fast-mode.md")).read_text()
+        for arm in ("off", "reads", "reads+snippet"):
+            row = next(line for line in report.splitlines() if line.startswith(f"| {arm} |"))
+            counted, unproven, flag, unknown = (cell.strip() for cell in row.split("|")[2:6])
+            self.assertGreater(int(counted), 30, row)
+            self.assertEqual((unproven, unknown), ("0", "0"), row)
+            self.assertEqual(flag, f"0 of {counted} read", row)
+            self.assertIn(f"- {arm}, killed worker: ", report)
+        self.assertNotIn("checkFailed", report)
+        self.assertNotIn("WARNING: failed", report)
+        self.assertIn("paired writes have equal receipts", report)
+        self.assertIn("INTERIM", output)
+        self.assertTrue(world.released())
+        self.assertFalse(Path(world.wsl(bench.LOCK)).exists())
+
+    def test_a_probe_that_cannot_read_stops_the_command_before_anything_is_timed(self):
+        world = World(self, probe_answers=False)
+        with self.assertRaises(bench.Failed) as caught:
+            self.run_command()
+        self.assertIn("probe cannot read", str(caught.exception))
+        self.assertTrue(world.released())
+
+    def test_a_spike_that_never_gets_ready_is_released_even_when_its_folder_is_late(self):
+        world = World(self, spike="late")
+        with self.assertRaises(bench.Failed):
+            self.run_command()
+        self.assertTrue(world.released())
+
+    def test_a_check_that_breaks_leaves_the_report_and_the_other_checks(self):
+        world = World(self)
+
+        written = []
+
+        def broken(self_, instance):
+            written.append(Path(world.wsl(self_.folder), "fast-mode.md").exists())
+            raise OSError("no such process")
+
+        self.addCleanup(setattr, bench.Bench, "kill_worker", bench.Bench.kill_worker)
+        bench.Bench.kill_worker = broken
+        code, output = self.run_command()
+        self.assertEqual(code, 0, output[-3000:])
+        report = next(Path(world.wsl(r"C:\SwAgentBench")).glob("*/fast-mode.md")).read_text()
+        self.assertIn('reads, killed worker: {"checkFailed": "OSError', report)
+        self.assertIn("reads, cancelled: ", report)
+        self.assertEqual(written, [True, True, True], "the report must be there before the checks")
+
+
+class KeptFixtures(unittest.TestCase):
+    def test_a_second_build_keeps_the_pristine_fixtures_and_takes_nothing_from_work(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        for name, value in dict(wsl=lambda path: folder.name, ps=lambda *_, **__: "1000").items():
+            self.addCleanup(setattr, bench, name, getattr(bench, name))
+            setattr(bench, name, value)
+        (root / ".bench-fixtures").write_text("")
+        (root / "work").mkdir()
+        (root / "pristine").mkdir()
+        sizes = {}
+        for _, name, _ in bench.real_files("smoke"):
+            megabytes = 20 if name.startswith("big") else 2 if name.startswith("mid") else 0
+            with (root / "pristine" / name).open("wb") as file:
+                file.truncate(megabytes * 1_000_000 + 1)
+            sizes[name] = (root / "pristine" / name).stat().st_size
+            (root / "work" / name).write_text("edited by a run")
+        manifest = json.dumps(dict(sizes=sizes))
+        (root / "pristine" / "manifest.json").write_text(manifest)
+        b, _, client = fake_bench(folder.name, "real")
+        b.scale, b.root = "smoke", "root"
+        b.real_fixtures()
+        self.assertEqual(client.calls, [])
+        self.assertEqual((root / "pristine" / "manifest.json").read_text(), manifest)
+        (root / "pristine" / "small-00.SLDPRT").write_text("changed")
+        with self.assertRaises(bench.Failed) as caught:
+            b.real_fixtures()
+        self.assertIn("--delete", str(caught.exception))
 
 
 class Lock(unittest.TestCase):

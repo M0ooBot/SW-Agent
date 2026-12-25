@@ -585,6 +585,15 @@ def table(result):
     return "\n".join(lines)
 
 
+def settled(moved, reference):
+    """What 3 or more alternated rounds already settle, by limits fixed in advance: "noise" when every pair is within 5 % of the
+    reference (or 0.2 s), "change" when every pair moves the same way and the median by more than 10 %, else None."""
+    if all(abs(d) <= max(0.2, 0.05 * reference) for d in moved):
+        return "noise"
+    same = all(d > 0 for d in moved) or all(d < 0 for d in moved)
+    return "change" if same and abs(quantile(moved, 0.5)) > max(0.2, 0.10 * reference) else None
+
+
 def verdict(one, two, alternated):
     """Whether two sets of (round, seconds) differ by more than runs do. Alternated runs are compared round by round: every round
     must move the same way. Runs made apart must not overlap and must differ by over a quarter, the drift seen between runs of
@@ -597,13 +606,8 @@ def verdict(one, two, alternated):
         old = dict(one)
         moved = [value - old[n] for n, value in two if n in old]
         if len(moved) < 5:
-            # Fixed in advance, for slow writes: 3 rounds settle it only when every pair moves the same way by more than 10 %.
-            if len(moved) >= 3 and (all(d > 0 for d in moved) or all(d < 0 for d in moved)) \
-                    and abs(quantile(moved, 0.5)) > max(0.2, 0.10 * before):
-                return "slower" if after > before else "faster"
-            return "too few runs"
-        old = dict(one)
-        moved = [value - old[n] for n, value in two if n in old]
+            found = settled(moved, before) if len(moved) >= 3 else None
+            return {"noise": "within noise", "change": "slower" if after > before else "faster", None: "too few runs"}[found]
         real = (len(moved) >= 5 and (all(d > 0 for d in moved) or all(d < 0 for d in moved))
                 and abs(quantile(moved, 0.5)) > max(0.2, 0.05 * before))
     else:
@@ -1349,7 +1353,9 @@ ARMS = dict(off="Off", reads="Reads", **{"reads+snippet": "ReadsAndSnippet"})
 
 def mode_proof(lines, jobs, arm):
     """What the worker log says about the mode a write's jobs ran in. jobs: (job id, stage) pairs of its change record. Proven
-    only when the act job names the arm's mode, no job names another, and around the snippet the flag read as that mode says."""
+    only when every act job names the arm's mode, no job names another, and every act job logged the flag around its snippet as
+    that mode says ("True" only for reads+snippet, never "unread"). For reads this proves the setting the worker ran with, not
+    that the flag was held during its reads."""
     expected, ids = ARMS[arm], {job for job, _ in jobs}
     modes, snippets = {}, {}
     for line in lines:
@@ -1360,24 +1366,20 @@ def mode_proof(lines, jobs, arm):
         if found and found[1] in ids:
             snippets[found[1]] = dict(mode=found[2], start=found[3], end=found[4])
     acts = [job for job, stage in jobs if stage != "preflight"]
-    proven = (bool(acts) and all(job in modes for job in acts) and all(mode == expected for mode in modes.values())
-              and all(s["mode"] == expected and s["start"] in ("unread", str(expected == "ReadsAndSnippet")) for s in snippets.values()))
+    held = str(expected == "ReadsAndSnippet")
+    proven = (bool(acts) and all(job in modes and job in snippets for job in acts) and all(mode == expected for mode in modes.values())
+              and all(s["mode"] == expected and s["start"] == held for s in snippets.values()))
     return dict(arm=arm, proven=proven, modes=sorted(set(modes.values())), snippets=list(snippets.values()))
 
 
 def unsettled(arms, level, rounds_needed=3):
-    """Whether any weighted write at a level is still open between the first arm and another: not within 5 % of it, and not every
-    round the same way by more than 10 %."""
+    """Whether any weighted write at a level is still open between the first arm and another (see settled)."""
     base = arms[0]
     for other in arms[1:]:
         for level_, name in {key(s) for s in base if s["level"] == level and (level, s["write"]) in WEIGHTS}:
             one = {s.get("round"): s["total"] for s in base if key(s) == (level_, name) and s["ok"]}
             moved = [s["total"] - one[s.get("round")] for s in other if key(s) == (level_, name) and s["ok"] and s.get("round") in one]
-            if len(moved) < rounds_needed:
-                return True
-            middle, reference = abs(quantile(moved, 0.5)), quantile(list(one.values()), 0.5)
-            same = all(d > 0 for d in moved) or all(d < 0 for d in moved)
-            if middle > max(0.2, 0.05 * reference) and not (same and middle > 0.10 * reference):
+            if len(moved) < rounds_needed or settled(moved, quantile(list(one.values()), 0.5)) is None:
                 return True
     return False
 
@@ -1422,7 +1424,7 @@ public static class BenchRot {
   }
 }
 '@
-$sw = [BenchRot]::Find("SolidWorks_PID_PID")
+$sw = [BenchRot]::Find("SolidWorks_PID___SWPID__")
 if ($null -eq $sw) { '{"error":"not in the running object table"}'; exit 0 }
 $frozen = @()
 foreach ($d in @($sw.GetDocuments())) {
@@ -1450,21 +1452,42 @@ $image.Save('FILE')
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
 
 
-def start_spike(mirror, log):
-    """Builds and starts spikes/Spike11.Safety from the mirror, which holds a disposable SolidWorks; returns its ready.json."""
+def spike_runs():
     runs = Path(wsl(SPIKES_ROOT), "runs")
-    before = {p.name for p in runs.iterdir()} if runs.exists() else set()
+    return {p.name for p in runs.iterdir()} if runs.exists() else set()
+
+
+def spawn_spike(mirror, log):
+    """Builds and starts spikes/Spike11.Safety from the mirror, which holds a disposable SolidWorks until released."""
     environment = dict(os.environ, SWAGENT_SPIKES_ROOT=SPIKES_ROOT,
                        WSLENV=":".join(filter(None, [os.environ.get("WSLENV"), "SWAGENT_SPIKES_ROOT"])))
-    Popen([*s4b.POWERSHELL[:-1], "-File", mirror + r"\spikes\run.ps1", "-Spike", "spike11", "2026", "s4b-session", "--hold-minutes", "600"],
-          cwd=wsl(mirror + r"\spikes"), env=environment, stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
-    deadline = monotonic() + 900
+    with open(log, "w") as out:
+        return Popen([*s4b.POWERSHELL[:-1], "-File", mirror + r"\spikes\run.ps1", "-Spike", "spike11", "2026", "s4b-session",
+                      "--hold-minutes", "600"], cwd=wsl(mirror + r"\spikes"), env=environment, stdout=out, stderr=subprocess.STDOUT,
+                     start_new_session=True)
+
+
+def wait_spike(process, before, log, seconds=900):
+    """The ready.json of the run the spike just made."""
+    deadline = monotonic() + seconds
     while monotonic() < deadline:
+        for new in sorted(spike_runs() - before):
+            if Path(wsl(SPIKES_ROOT), "runs", new, "ready.json").exists():
+                return SPIKES_ROOT + rf"\runs\{new}\ready.json"
+        require(process.poll() is None, f"The spike ended without holding a SolidWorks; see {log}")
         sleep(5)
-        for new in sorted(p for p in (runs.iterdir() if runs.exists() else []) if p.name not in before):
-            if (new / "ready.json").exists():
-                return SPIKES_ROOT + rf"\runs\{new.name}\ready.json"
-    raise Failed(f"The spike did not hold a SolidWorks in 15 minutes; see {log}")
+    raise Failed(f"The spike did not hold a SolidWorks in {seconds // 60} minutes; see {log}")
+
+
+def release_spike(process, before, seconds=1200):
+    """Writes "release" into every run folder made since before, also one that appears only later, until the spike has ended."""
+    deadline = monotonic() + seconds
+    while True:
+        for new in spike_runs() - before:
+            Path(wsl(SPIKES_ROOT), "runs", new, "release").write_text("released by write-speed-bench", encoding="utf-8")
+        if process.poll() is not None or monotonic() > deadline:
+            return
+        sleep(5)
 
 
 def fast_report(bench, safety):
@@ -1480,14 +1503,23 @@ def fast_report(bench, safety):
             lines += [f"Same results: {shared - len(differ)} of {shared} paired writes have equal receipts and recovery levels; "
                       f"differing: {differ[:20] or 'none'}. Saved files differ in: {outputs or 'no round'}.", ""]
     lines += ["## Mode proof and the flag afterwards", "",
-              "| Arm | Samples counted | Without proof, not counted | Flag set after a write | Windows with updating off | Probe errors |",
-              "|---|---|---|---|---|---|"]
+              "A sample counts only with its arm's mode in the worker log and the flag around its snippet as that mode says. For "
+              "**reads** the log proves the setting the worker ran with, not that the flag was held during its reads.", "",
+              "| Arm | Samples counted | Without proof, not counted | Flag set after a write | Flag not read (unknown) | "
+              "Windows with updating off |", "|---|---|---|---|---|---|"]
+    unknown = 0
     for instance in bench.instances:
         taken = instance.samples + instance.unproven
-        after = [s.get("after") or {} for s in taken]
-        lines.append(f"| {instance.fast} | {len(instance.samples)} | {len(instance.unproven)} | {sum(bool(a.get('flag')) for a in after)} | "
-                     f"{sum(bool(a.get('frozen')) for a in after)} | {sum('error' in a for a in after)} |")
+        after = [s.get("flagAfter") or {} for s in taken]
+        read = [a for a in after if "error" not in a and isinstance(a.get("flag"), bool)]
+        unknown += len(after) - len(read)
+        lines.append(f"| {instance.fast} | {len(instance.samples)} | {len(instance.unproven)} | {sum(a['flag'] for a in read)} of "
+                     f"{len(read)} read | {len(after) - len(read)} | {sum(bool(a.get('frozen')) for a in read)} |")
+    if unknown:
+        lines += ["", f"**WARNING: the flag could not be read after {unknown} writes. Those are unknown, not 'not left set'.**"]
     lines += ["", "## Failed, cancelled and killed writes", ""]
+    if not safety:
+        lines.append("Not run yet.")
     for arm, checks in safety.items():
         lines += [f"- {arm}, {name}: {json.dumps(row, default=str)}" for name, row in checks.items()]
     lines += ["", "The worker logs' journal.commandInProgress* and replay.commandInProgress lines:", ""]
@@ -1508,14 +1540,17 @@ def fast_mode(args):
     """The whole comparison: install one build, hold a disposable SolidWorks, run the three arms, check failures, report."""
     require(ps("@(Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue).Count") == "0" or args.beside,
             "A SolidWorks is open; it may be the owner's. Close it, or pass --beside to run next to another agent's idle one")
-    monitor_free = MeasuringLock(wsl(LOCK), lambda: "", wait=7200, rest=0)
     mirror = rf"C:\SwAgentBuild\bench-{args.instance}"
-    with monitor_free:
-        if not args.no_install:
-            install(argparse.Namespace(instance=args.instance, commit=args.commit, mirror=None))
-        ready = start_spike(mirror, f"/tmp/write-speed-spike-{os.getpid()}.txt")
-    bench = None
+    log = f"/tmp/write-speed-spike-{os.getpid()}.txt"
+    process = bench = None
+    before = spike_runs()
     try:
+        with MeasuringLock(wsl(LOCK), lambda: "", wait=7200, rest=0):
+            if not args.no_install:
+                install(argparse.Namespace(instance=args.instance, commit=args.commit, mirror=None))
+            before = spike_runs()
+            process = spawn_spike(mirror, log)
+            ready = wait_spike(process, before, log)
         bench = Bench(argparse.Namespace(
             ready=ready, instance=[f"{args.instance}:{arm}" for arm in ARMS], levels=args.levels, rounds=0, warmup=0, only=None,
             work=r"C:\SwAgentBench", keep_files=False, unlocked=False, release=True, rest=args.rest, plan=args.plan,
@@ -1527,22 +1562,39 @@ def fast_mode(args):
             Path(wsl(bench.folder), "interim.md").write_text(text + "\n", encoding="utf-8")
             print("INTERIM\n" + text + "\nINTERIM END", flush=True)
 
+        def report(safety):
+            text = fast_report(bench, safety)
+            Path(wsl(bench.folder), "fast-mode.md").write_text(text, encoding="utf-8")
+            return text
+
         bench.args.after_first = interim
-        bench.run()
         safety = {}
-        with bench.lock:
-            for instance in bench.instances:
-                safety[instance.fast] = bench.safety(instance)
-        report = fast_report(bench, safety)
-        Path(wsl(bench.folder), "fast-mode.md").write_text(report, encoding="utf-8")
-        print(report)
+        try:
+            bench.run()
+        except BaseException:
+            # What was measured up to the failure is reported before anything is closed.
+            if getattr(bench, "meta", None) and any(i.samples for i in bench.instances):
+                report(safety)
+            raise
+        report(safety)
+        try:
+            with bench.lock:
+                for instance in bench.instances:
+                    try:
+                        bench.safety(instance, safety.setdefault(instance.fast, {}))
+                    except Exception as error:  # noqa: BLE001 - an arm that cannot be set up is reported, the others still run
+                        safety[instance.fast]["set up"] = dict(checkFailed=f"{type(error).__name__}: {error}"[:600])
+        finally:
+            print(report(safety))
         print("results:", bench.folder)
         return 0
     finally:
-        if bench:
-            bench.shutdown()
-        else:
-            Path(wsl(json.loads(Path(wsl(ready)).read_text(encoding="utf-8-sig"))["release"])).write_text("released", encoding="utf-8")
+        try:
+            if bench:
+                bench.shutdown()
+        finally:
+            if process:
+                release_spike(process, before)
 
 
 def record_attempt(result):
@@ -1726,10 +1778,10 @@ class Bench:
             sample["error"] = json.dumps(result.get("error") or result, default=str)[:1500]
         if instance.fast:
             jobs = [(job.get("jobId"), job.get("changeStage")) for job in record.get("queueJobs") or []]
-            sample["mode"] = mode_proof(self.worker_lines(instance, [job for job, _ in jobs]), jobs, instance.fast)
-            sample["after"] = self.probe()
-            if not sample["mode"]["proven"]:
-                # A sample without proof of its mode does not count.
+            sample["mode"] = mode_proof(self.worker_lines(instance, jobs), jobs, instance.fast)
+            sample["flagAfter"] = self.probe()
+            if sample["ok"] and not sample["mode"]["proven"]:
+                # A sample without proof of its mode does not count. A failed write stays: it must not drop out of the report.
                 instance.unproven.append(sample)
                 self.record("write.unproven", instance=instance.spec, write=name, mode=sample["mode"])
                 return result
@@ -1738,12 +1790,14 @@ class Bench:
         return result
 
     def worker_lines(self, instance, jobs):
-        """The worker log lines that name any of these jobs; waits briefly for the act job's line to reach the file."""
+        """The worker log lines that name any of these (job id, stage) pairs; waits briefly for every act job's own end line."""
+        ids = [job for job, _ in jobs]
+        acts = [job for job, stage in jobs if stage != "preflight"]
         found = []
-        for _ in range(10):
+        for _ in range(40):
             found = [line for path in sorted(Path(wsl(instance.data), "logs").glob("worker-*.log"))[-2:]
-                     for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if any(job in line for job in jobs)]
-            if any("job.done" in line or "job.failed" in line for line in found):
+                     for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if any(job in line for job in ids)]
+            if all(any(f"job.done {job} " in line or f"job.failed {job} " in line for line in found) for job in acts):
                 break
             sleep(0.5)
         return found
@@ -1752,7 +1806,9 @@ class Bench:
         """Read from outside every job: whether SolidWorks has CommandInProgress set, and whether any open document's view or
         feature tree has updating switched off (a window that would not repaint)."""
         try:
-            return json.loads(ps(PROBE.replace("PID", str(self.pid)), timeout=120))
+            found = json.loads(ps(PROBE.replace("__SWPID__", str(self.pid)), timeout=120))
+            require("error" in found or isinstance(found.get("flag"), bool), "The probe answered without the flag", found)
+            return found
         except (Failed, ValueError, subprocess.TimeoutExpired) as error:
             return dict(error=str(error)[:300])
 
@@ -1767,43 +1823,54 @@ class Bench:
         return ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | Where-Object { $_.ExecutablePath -like "
                   f"'*\\SwAgent-{instance.name}\\app\\worker\\*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}")
 
-    def safety(self, instance):
-        """A failed, a cancelled and a killed write in one arm, and what the flag reads after each."""
+    def safety(self, instance, found):
+        """A failed, a cancelled and a killed write in one arm, and what the flag reads after each. Each check is caught on its
+        own, and lands in found as it finishes."""
         self.switch(instance)
         self.level = 1
         self.context("part")
         bench = self.files + r"\bench.SLDPRT"
         send = lambda **a: instance.client.call("sw_run_snippet", purpose="SPEC/12 benchmark safety check.", **a)
-        found = {}
         failing = 'ctx.Document!.EditRebuild3(); throw new InvalidOperationException("benchmark: a write that fails");'
-        for label_, arguments in (("failed unrestricted", dict(effects="unrestricted", code=failing, targets=[bench])),
-                                  ("failed checked", dict(effects="edits-open-document", writeContract="agent-v1",
-                                                          recoveryPolicy="agent-managed", code=failing, targets=[bench]))):
-            result = self.finish(send(**arguments))
-            found[label_] = dict(error=(result.get("error") or {}).get("code"), after=self.probe())
         # Slow enough to be cancelled or killed while it runs.
         slow = "for (var i = 0; i < 120; i++) { System.Threading.Thread.Sleep(500); ctx.Cancel.ThrowIfCancellationRequested(); } ctx.SetResult(true);"
-        pending = send(effects="unrestricted", code=slow)
-        during = self.probe()
-        instance.client.call("sw_cancel", id=pending.get("changeId") or pending.get("id"))
-        result = self.finish(pending)
-        found["cancelled"] = dict(error=(result.get("error") or {}).get("code"), during=during, after=self.probe())
-        answer = {}
-        running = Thread(target=lambda: answer.update(send(effects="unrestricted", code=slow)), daemon=True)
-        running.start()
-        sleep(8)
-        during = self.probe()
-        killed = self.kill_worker(instance)
-        at_death = self.probe()
-        running.join(timeout=120)
-        result = self.finish(dict(answer)) if answer else {}
-        deadline = monotonic() + 300
-        while instance.client.call("sw_status").get("state") != "ready" and monotonic() < deadline:
-            sleep(2)
-        found["killed worker"] = dict(killed=killed, error=(result.get("error") or {}).get("code"), during=during, atDeath=at_death,
-                                      afterNewWorker=self.probe())
-        for label_, row in found.items():
-            self.record("safety", instance=instance.spec, check=label_, **row)
+        code_of = lambda result: (result.get("error") or {}).get("code")
+
+        def failed_write(**arguments):
+            result = self.finish(send(code=failing, targets=[bench], **arguments))
+            return dict(error=code_of(result), after=self.probe())
+
+        def cancelled():
+            pending = send(effects="unrestricted", code=slow)
+            during = self.probe()
+            instance.client.call("sw_cancel", id=pending.get("changeId") or pending.get("id"))
+            return dict(error=code_of(self.finish(pending)), during=during, after=self.probe())
+
+        def killed_worker():
+            answer = {}
+            running = Thread(target=lambda: answer.update(send(effects="unrestricted", code=slow)), daemon=True)
+            running.start()
+            sleep(8)
+            during = self.probe()
+            killed = self.kill_worker(instance)
+            at_death = self.probe()
+            running.join(timeout=120)
+            result = self.finish(dict(answer)) if answer else {}
+            deadline = monotonic() + 300
+            while instance.client.call("sw_status").get("state") != "ready" and monotonic() < deadline:
+                sleep(2)
+            return dict(killed=killed, error=code_of(result), during=during, atDeath=at_death, afterNewWorker=self.probe())
+
+        checks = (("failed unrestricted", lambda: failed_write(effects="unrestricted")),
+                  ("failed checked", lambda: failed_write(effects="edits-open-document", writeContract="agent-v1",
+                                                          recoveryPolicy="agent-managed")),
+                  ("cancelled", cancelled), ("killed worker", killed_worker))
+        for label_, check in checks:
+            try:
+                found[label_] = check()
+            except Exception as error:  # noqa: BLE001 - one check's failure is its result; the others still run
+                found[label_] = dict(checkFailed=f"{type(error).__name__}: {error}"[:600])
+            self.record("safety", instance=instance.spec, check=label_, **found[label_])
         return found
 
     def real_context(self, documents, *open_):
@@ -1869,6 +1936,14 @@ class Bench:
         require(free >= REAL_FREE_GB, f"The fixtures need {REAL_FREE_GB} GB free on C:", free)
         folder = Path(wsl(self.root))
         require(not folder.exists() or (folder / ".bench-fixtures").exists(), "The fixture folder is not this tool's", self.root)
+        if (folder / "pristine" / "manifest.json").exists():
+            # Built already. work holds what the last run edited, so nothing is taken from it again: rebuild only after --delete.
+            try:
+                check_manifest(folder, self.scale)
+            except Failed as error:
+                raise Failed(f"The fixtures do not match their manifest; remove them with real-fixtures --delete. {error}") from error
+            self.record("fixtures.kept", root=self.root)
+            return
         # Built at the path the runs use, so that references point there; the pristine copy is taken from it.
         work = folder / "work"
         work.mkdir(parents=True, exist_ok=True)
@@ -1983,6 +2058,10 @@ class Bench:
         self.meta = meta
         self.switch(self.instances[0])
         meta["revision"] = self.revision
+        if self.instances[0].fast:
+            # One read before anything is timed: a probe that cannot read would report every flag as unknown.
+            first = self.probe()
+            require(first.get("flag") is False, "The probe cannot read CommandInProgress, or it is already set", first)
         # Generating is not timed, but it loads the PC: under the lock too, unless this run waits for a go file and so was told that
         # preparing may overlap other work.
         with nullcontext() if self.args.wait_for else self.lock:
