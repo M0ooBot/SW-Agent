@@ -22,7 +22,12 @@ out of scope.
 
 ## Baseline (this PC, timing logs and change records, 2026-12-07 to 2026-12-23)
 
-All writes, heavy jobs included. Seconds, median / p90.
+**Everyday writes, the figure the target is read against** (docs/spikes/write-real-gap.md): **16.8 / 65.9** over 301 writes. Left out
+of the 337 writes first counted as everyday, and reported apart: **18 batches** over 5 to about 100 files (149 / 340; the report does
+not show a file the script both opened and closed) and **18 extension jobs** (they carry no script). The classification script
+(tools/classify-real-writes.py) finds the 18 extension jobs and 16 of the batches by text, which gives 17.4 / 68.0 over 303.
+
+The table below is over all writes, heavy jobs included. Seconds, median / p90.
 
 | | Checked | Unrestricted |
 |---|---|---|

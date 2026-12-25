@@ -69,6 +69,15 @@ def group(record):
     return "many files" if len(files(record)) >= MANY_FILES else "everyday"
 
 
+def hidden_batch(record):
+    """An extension job, or a batch the report does not show: five or more files named by a script that opens files (those opened
+    and closed inside the script are not in the report). docs/spikes/write-real-gap.md picked these by hand: 18 and 18."""
+    if record["extension"]:
+        return "extension job"
+    named = {name.lower() for name in re.findall(r'[^\\"]+\.sld(?:prt|asm|drw)', record["code"], re.I)}
+    return "batch by text" if len(named) >= MANY_FILES and re.search(r"OpenDoc\d", record["code"]) else None
+
+
 def drawing(code):
     return bool(re.search(r"DrawingDoc|GetFirstView|GetNextView|\.slddrw|EditSheet", code, re.I))
 
@@ -119,7 +128,8 @@ def read(root, since, until):
         route = "checked" if original.get("writeContract") == "agent-v1" else \
             "unrestricted" if original.get("effects") == "unrestricted" else "other"
         records.append(dict(original=original, code=original.get("code") or "", report=data.get("report") or {}, stages=stages,
-                            route=route, documents=len(documents) if isinstance(documents, list) else None))
+                            route=route, documents=len(documents) if isinstance(documents, list) else None,
+                            extension=(data.get("request") or {}).get("extension")))
     return records
 
 
@@ -170,6 +180,10 @@ def main(argv=None):
                 row(f"{name}, {route}", chosen)
         row(f"{name}, all routes", [r for r in records if group(r) == name])
     everyday = [r for r in records if group(r) == "everyday"]
+    print("\nTaken out of the everyday writes for the corrected baseline (the weights above are not changed by this):")
+    for name in ("extension job", "batch by text"):
+        row(name, [r for r in everyday if hidden_batch(r) == name])
+    row("everyday, corrected", [r for r in everyday if not hidden_batch(r)])
     print("\nEveryday writes by kind: count, and for unrestricted by level of open documents (1 / 15 / 50)")
     for route in ("checked", "unrestricted"):
         for name in KINDS:
