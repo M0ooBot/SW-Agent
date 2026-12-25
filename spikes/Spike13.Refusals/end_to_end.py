@@ -87,6 +87,9 @@ var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(
 _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(first, "*Front", 0.12, 0.12, 0) ?? throw new InvalidOperationException("No model view.");
 var drawingPath = System.IO.Path.Combine(folder, "holder.SLDDRW");
 SaveAs(drawing, drawingPath);
+// A selection left in a drawing refuses every checked write (UiOwnership), a refusal of its own that this run is not about.
+drawing.ClearSelection2(true);
+holder.ClearSelection2(true);
 ctx.SetResult(new { assembly = assemblyPath, drawing = drawingPath });
 '''
 
@@ -111,7 +114,7 @@ foreach (var name in new[] { ctx.Params.GetString("assembly"), ctx.Params.GetStr
 ctx.SetResult(rows.ToArray());
 '''
 
-FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));'
+FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Document.GetTitle(), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
 
 # A box, a cut from a dimensioned sketch and a linear pattern of a small boss; saved and left open.
 BUILD_FEATURES = GUARD + NEW_BOX + SAVE_AS + r'''
