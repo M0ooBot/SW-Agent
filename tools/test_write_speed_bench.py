@@ -14,7 +14,7 @@ def sample(write, total, ok=True, level=15, **phases):
 
 
 def result(samples, **meta):
-    return dict(meta=dict(dict(commit="a" * 40, revision="34.0.0", rounds=5), **meta), summary=bench.summarize(samples))
+    return dict(meta=dict(dict(commit="a" * 40, revision="34.0.0", rounds=5), **meta), summary=bench.summarize(samples), samples=samples)
 
 
 class Quantiles(unittest.TestCase):
