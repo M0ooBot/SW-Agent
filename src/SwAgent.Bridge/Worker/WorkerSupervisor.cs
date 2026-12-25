@@ -61,6 +61,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// </summary>
     public TimeSpan? StopPickupWait { get; init; }
 
+    /// <summary>How long a kill has to end the worker before SW-Agent gives up on it, the worker taken to be running still.</summary>
+    public TimeSpan KillExitWait { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>The waits before each restart; their count is the restart cap.</summary>
     public IReadOnlyList<TimeSpan> RestartBackoff { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 
@@ -85,6 +88,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 
     /// <summary>Tests only: thrown from the kill of a worker, after its processes were ended.</summary>
     public Action? AfterKill { get; init; }
+
+    /// <summary>Tests only: true for a kill that Windows accepts and that ends nothing.</summary>
+    public Func<bool>? SpareOnKill { get; init; }
 #endif
 
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
@@ -242,6 +248,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     // still ahead would turn without ever yielding.
     private static readonly TimeSpan ShortestWait = TimeSpan.FromMilliseconds(1);
 
+    private const string KillFailedText = "SW-Agent could not stop its worker process";
+
     // How long a kill that reported a failure is given to show that the worker ended all the same.
     private static readonly TimeSpan KillCheck = TimeSpan.FromSeconds(5);
     private IReadOnlyList<string>? _writeCapabilities;
@@ -272,7 +280,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private (int Pid, DateTimeOffset Start)? _lastAttached;
     private volatile bool _killedAtStop;
     private volatile bool _lostJobAtStop;
-    private (JobId Job, WorkerEndKind Kind)? _kill; // the kill of this worker with that job in flight
+    private (JobId Job, WorkerEndKind Kind, bool InputHeld)? _kill; // the kill of this worker with that job in flight
+    private ResultMessage? _resultDuringKill; // a result set aside because a kill had claimed its job
     private string? _killFailure; // why the last kill left the worker running; read by the loop that asked for it
     private ConnectionState? _lastKnownConnection;
     private SelectionMessage _selection;
@@ -1155,15 +1164,17 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (outcome.End is { } end)
                 WorkerEnded?.Invoke(end);
             TaskCompletionSource<string?>? stopped;
+            bool stillRunning;
             lock (_gate)
             {
                 stopped = _stopNowDone;
                 _stopNowDone = null;
+                stillRunning = _previous is { Exited.IsCompleted: false };
                 if (outcome.End?.Kind == WorkerEndKind.DeadlineKill)
                     _unresponsiveAfterKill = true; // SPEC/02 §6: until the next worker's recovery stage or ready
             }
-            stopped?.TrySetResult(outcome.End?.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill
-                ? null : "the worker ended before it was stopped");
+            stopped?.TrySetResult(outcome.End?.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill ? null
+                : stillRunning ? KillFailedText : "the worker ended before it was stopped");
             switch (outcome.Kind)
             {
                 case OutcomeKind.Stopped:
@@ -1482,7 +1493,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var (kind, why) = _killedAtStop ? (WorkerEndKind.Stopped, "its worker was stopped by force")
             : killedBy is { } by ? (by, "its worker was stopped by force")
             : exitCode is not null ? (WorkerEndKind.Exited, "its worker exited")
-            : (WorkerEndKind.Stopped, "its worker had not finished");
+            : (WorkerEndKind.Stopped, worker.Exited.IsCompleted ? "its worker had not finished" : "its worker had not ended and may still be running");
+        if (_kill is { } stopped && stopped.Job == job)
+            inputHeld |= stopped.InputHeld;
         _log.Event("worker.jobLost", $"pid={worker.Pid} job={job}: {why}");
         if (_stopRequested)
             _lostJobAtStop = true;
@@ -1615,6 +1628,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private async Task<Outcome?> StopActAsync(WorkerProcess worker, JobId job, ActStop act)
     {
         var why = $"tray Stop now for job {job}";
+        _killFailure = null;
         bool Current() => JobInFlight(job);
         bool WaitingForCancel()
         {
@@ -1724,7 +1738,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         _log.Event("worker.recycle", $"pid={worker.Pid}: {why}");
         var killed = await StopWorkerAsync(worker, "recycling: " + why).ConfigureAwait(false);
         if (!worker.Exited.IsCompleted)
-            return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
+        {
+            if (_stopRequested)
+                return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
+            // It outlived its kill: a failed start, so that Retry works. No worker starts beside it, and the one that
+            // starts once it has ended recovers.
+            return FailedStart($"the worker (pid {worker.Pid}) could not be stopped to recycle it") with { HadJob = true };
+        }
         _log.Event("worker.recycled", $"pid={worker.Pid} exited with code {ExitText(await worker.Exited.ConfigureAwait(false))}{(killed ? " after a kill: the next worker recovers" : "")}; starting the new worker");
         return new Outcome(OutcomeKind.Recycled, Killed: killed);
     }
@@ -1828,7 +1848,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         JobId? deadlineJob = null, Action? onKill = null, WorkerEndKind kind = WorkerEndKind.Stopped)
     {
         _killFailure = null;
-        string? incomplete;
+        _resultDuringKill = null;
+        string? incomplete = null;
         Action? held = deadlineJob is { } job
             ? () => SetLateJobClock(job, _time.GetUtcNow() + afterHold, paused: true)
             : null;
@@ -1856,35 +1877,59 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 _log.Event("worker.kill", $"pid={worker.Pid}: {why}");
                 onKill?.Invoke();
                 // Kept should anything below throw: the end of the job in flight then still says this kill ended it.
-                _kill = _jobInFlight is { } ended ? (ended, kind) : null;
+                _kill = _jobInFlight is { } ended ? (ended, kind, _killingActJob is not null && _inputHeldAtActKill) : null;
                 Action? failure = null;
+                var spare = false;
 #if DEBUG
                 failure = _options.AfterKill;
+                spare = _options.SpareOnKill?.Invoke() == true;
 #endif
-                incomplete = worker.Kill(failure);
+                if (!spare)
+                    incomplete = worker.Kill(failure);
                 break;
             }
         }
         if (incomplete is not null)
-        {
             _log.Event("worker.killIncomplete", $"pid={worker.Pid}: {incomplete}");
-            if (!await WaitForExitAsync(worker, KillCheck).ConfigureAwait(false))
-            {
-                // Not ended, so not reported ended: its job stays in flight and its result is still taken.
-                lock (_gate)
-                {
-                    _kill = null;
-                    _killingActJob = null;
-                    if (_runSent is { } dispatch)
-                        dispatch.EndedByActKill = false;
-                }
-                _killFailure = "SW-Agent could not stop its worker process";
-                _log.Event("worker.killFailed", $"pid={worker.Pid}: {why}");
-                return false;
-            }
+        // Never without a limit: Windows can take a kill and still leave the process (stuck in a driver, say).
+        if (await WaitForExitAsync(worker, incomplete is null ? _options.KillExitWait : KillCheck).ConfigureAwait(false))
+            return true;
+        KillFailed(worker, why);
+        return false;
+    }
+
+    // The worker outlived its kill. It is not reported ended: its job stays in flight, its result is taken, and a stop can be
+    // asked again. _kill stays, so that the job still ends as stopped by this kill should the worker end later.
+    private void KillFailed(WorkerProcess worker, string why)
+    {
+        ResultMessage? late;
+        lock (_gate)
+        {
+            _killingActJob = null;
+            _deadlineKill = null;
+            if (_runSent is { } dispatch)
+                dispatch.EndedByActKill = false;
+            late = _resultDuringKill;
+            _resultDuringKill = null;
+            PulseHoldLocked();
         }
-        await worker.Exited.ConfigureAwait(false);
-        return true;
+        _killFailure = KillFailedText;
+        _log.Event("worker.killFailed", $"pid={worker.Pid}: {why}");
+        if (late is not null)
+            OnMessage(worker, late);
+        if (_stopRequested)
+            return;
+        string notice;
+        lock (_gate)
+        {
+            notice = _jobInFlight is null
+                ? KillFailedText + ". Quit SW-Agent to end it."
+                : KillFailedText + ". Press Stop now to try again, or quit SW-Agent to end it.";
+            _notice = notice;
+        }
+        Tell(notice);
+        RaiseChanged();
+        RaiseAvailability();
     }
 
     // SPEC/02 §6: while a dialog holds the running job's call, waits for it to close, with no limit, telling the user at
@@ -2067,6 +2112,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             readyAt = _readyAt;
             hadJob = _jobInFlight is not null;
             inputHeld = _killingActJob is not null && _inputHeldAtActKill;
+            // A worker that ends after outliving a kill still ends as that kill meant.
+            if (_kill is { } made && made.Job == _jobInFlight && worker.Exited.IsCompleted)
+                (kind, inputHeld) = (made.Kind, inputHeld || made.InputHeld);
             ranOn = _jobInFlight is { } job ? FaultedInstance(_jobRanOn, job, _connection, _lastAttached) : null;
         }
         var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
@@ -2232,8 +2280,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     // The act kill and result compete under this gate. Once the kill wins, the worker-end
                     // result must carry ownership reconciliation, even if a result was already buffered.
-                    if (!ReferenceEquals(sender, _worker) || _killingActJob == result.JobId)
+                    if (!ReferenceEquals(sender, _worker))
                         return;
+                    if (_killingActJob == result.JobId)
+                    {
+                        _resultDuringKill = result;
+                        return;
+                    }
                     // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for that SolidWorks when the
                     // job failed of it; a warning when the job caught it and carried on.
                     var failedOfFault = result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true;
