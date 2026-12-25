@@ -215,7 +215,7 @@ internal static class AgentWritePreflight
                     if (currentOutput is not null && request.Params["overwrite"]?.GetValue<bool>() != true)
                         throw Block(route, "The destination is occupied. Declare params.overwrite=true or choose a vacant native filename.",
                             SafetyRules.FloorOverwriteUndeclared);
-                    WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+                    _ = WritePreflight.RequireFirstSaveDestination(destination, instance, new(resolved.Model), cancel);
                     WritePreflight.RequireBackupCapability(data, outputIdentity, checked(outputTree.Sum(entry => entry.Length ?? 0) +
                         (currentOutput?.Length ?? 0)));
                     if (observations.Verify(cancel).Count != 0)

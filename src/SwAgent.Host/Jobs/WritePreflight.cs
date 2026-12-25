@@ -83,6 +83,39 @@ internal static class WritePreflight
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
 
+    /// <summary>
+    /// The destination check of a first native save, in preflight and again just before saving. A destination that exists is
+    /// checked as <see cref="RequireSplitOutputClosed"/> does. A file that does not exist cannot be loaded by any document, so
+    /// open documents whose unloaded sub-assemblies were not read do not refuse; <see cref="FirstSaveDestination.RequireUnheld"/>
+    /// then proves that none holds the unsaved document or has the new file name.
+    /// </summary>
+    /// <param name="path">The destination.</param>
+    /// <param name="instance">The attached SolidWorks.</param>
+    /// <param name="save">The document to be saved.</param>
+    /// <param name="cancel">Stops the inspection.</param>
+    /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
+    /// <returns>Null when the destination exists; otherwise the open documents whose unloaded sub-assemblies were not read.</returns>
+    internal static string[]? RequireFirstSaveDestination(string path, AttachedInstance instance, FirstSaveSource save,
+        CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null)
+    {
+        var vacant = !Path.Exists(path);
+        var paths = new HashSet<string>(PathIdentity.Comparer) { path };
+        var identities = vacant ? [] : new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) };
+        var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: true);
+        var unread = vacant ? new List<string>() : null;
+        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
+            inspectedUntitledAssembly: inspectedUntitledAssembly, unread: unread,
+            firstSaveTitle: vacant ? save.Source.GetTitle() : null);
+        if (!vacant && unresolved.Count != 0)
+            throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved) +
+                ". The destination exists; save under a new file name instead.");
+        RequireUnambiguousOwnership(unresolved);
+        if (vacant)
+            FirstSaveDestination.RequireUnheld((ISldWorks)instance.App, save, path, cancel);
+        RequireUnchangedOwnership(ownership, instance, cancel);
+        return unread is null ? null : [.. unread.Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
     /// <summary>The distinct keys of ownership gaps, in the order found.</summary>
     /// <param name="gaps">The gaps.</param>
     /// <returns>The keys.</returns>
@@ -311,11 +344,13 @@ internal static class WritePreflight
     /// </summary>
     internal sealed record OwnershipGap(string Key, bool OtherProcess);
 
-    private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
+    internal static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
         HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel,
         string? liveSource = null, int attachedPid = 0, OpenDocument? inspectedUntitledAssembly = null, string? exemptSource = null,
-        List<OwnershipGap>? gaps = null)
+        List<OwnershipGap>? gaps = null, List<string>? unread = null, string? firstSaveTitle = null)
     {
+        // unread: set for a first save to a file that does not exist, which no document can have loaded. A document whose indirect
+        // references were not read is then listed there and does not refuse, except the unsaved document itself.
         var unresolved = new List<string>(ownership.Problems);
         foreach (var pid in ownership.ProblemPids)
             gaps?.Add(new($"SolidWorks PID {pid}", OtherProcess: true));
@@ -351,6 +386,11 @@ internal static class WritePreflight
             cancel.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(path))
             {
+                if (unread is not null && (pid != attachedPid || title != firstSaveTitle))
+                {
+                    unread.Add(title);
+                    return;
+                }
                 unresolved.Add($"SolidWorks PID {pid}: '{title}' has no saved path; its complete reference ownership was not inspected.");
                 gaps?.Add(new($"SolidWorks PID {pid}: {title}", OtherProcess: false));
                 return;
@@ -382,6 +422,11 @@ internal static class WritePreflight
             }
             if (unloadedState is null && !closureKnown && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
             {
+                if (unread is not null)
+                {
+                    unread.Add(canonical);
+                    return;
+                }
                 unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
                 gaps?.Add(new(canonical, OtherProcess: false));
             }

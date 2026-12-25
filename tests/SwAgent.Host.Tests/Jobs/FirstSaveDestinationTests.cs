@@ -1,0 +1,144 @@
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+public sealed class FirstSaveDestinationTests
+{
+    public interface IAssemblyModel : ModelDoc2, AssemblyDoc;
+
+    private const string Destination = @"C:\work\new\bracket.sldprt";
+    private static readonly ModelDoc2 Source = Model("Part7", "");
+
+    [Fact]
+    public void An_open_assembly_that_only_holds_other_saved_files_does_not_hold_the_new_part()
+    {
+        Require(Assembly("", Component(@"C:\work\other.sldprt", model: null), Component(@"C:\work\loaded.sldprt", Model("loaded", @"C:\work\loaded.sldprt"))));
+    }
+
+    [Theory]
+    [InlineData("", false, "without a complete file path")]
+    [InlineData("Part7", false, "without a complete file path")]
+    [InlineData(@"C:\work\stale.sldprt", true, "holds it as the component")]
+    public void A_component_that_is_or_may_be_the_unsaved_part_refuses(string path, bool loaded, string expected)
+    {
+        var refusal = Assert.Throws<IOException>(() => Require(Assembly("", Component(path, loaded ? Source : null))));
+
+        Assert.Contains(expected, refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_save_sets_own_assembly_may_hold_its_unsaved_parts()
+    {
+        var own = Assembly("", Component("", Source));
+
+        Require(own, ownAssembly: own);
+    }
+
+    [Fact]
+    public void The_file_name_in_another_folder_refuses_as_a_component_and_as_a_document()
+    {
+        foreach (var holder in new[]
+        {
+            Assembly("", Component(@"C:\work\old\Bracket.SLDPRT", model: null)),
+            Model("Bracket", @"C:\work\old\bracket.sldprt"),
+        })
+        {
+            var refusal = Assert.Throws<IOException>(() => Require(holder));
+            Assert.Equal(SafetyRules.FloorSameNameDocument, SafetyRules.RuleOf(refusal));
+        }
+    }
+
+    [Theory]
+    [InlineData("Part7", "")]
+    [InlineData("Part7", @"C:\nowhere-at-all\Part7.sldprt")]
+    public void A_document_that_lists_the_unsaved_part_as_a_reference_refuses(string name, string path)
+    {
+        var refusal = Assert.Throws<IOException>(() => Require(Model("derived", "", name, path)));
+
+        Assert.Contains("lists it as a reference", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_missing_component_refuses()
+    {
+        var holder = StandIn.Create<IAssemblyModel>(("GetTitle", _ => "Holder"), ("GetPathName", _ => ""),
+            ("GetComponents", _ => Array.Empty<object>()), ("GetComponentCount", _ => 1));
+
+        Assert.Throws<IOException>(() => Require(holder));
+    }
+
+    [Fact]
+    public void A_new_file_lists_unread_assemblies_and_an_existing_one_still_refuses_for_them()
+    {
+        var folder = Path.GetTempPath();
+        var destination = Path.Combine(folder, "vacant-" + Guid.NewGuid().ToString("N") + ".sldprt");
+        var assembly = Path.Combine(folder, "holder-" + Guid.NewGuid().ToString("N") + ".sldasm");
+        var ownership = Ownership([new(assembly, "holder", true), new("", "Untitled assembly", true), new("", "Part7", true)],
+            unloaded: [], problems: []);
+        var unread = new List<string>();
+
+        var refused = WritePreflight.InspectOwnership(ownership, Set(destination), [], output: null, CancellationToken.None,
+            attachedPid: 1, unread: unread, firstSaveTitle: "Part7");
+        var strict = WritePreflight.InspectOwnership(ownership, Set(destination), [], output: null, CancellationToken.None,
+            attachedPid: 1);
+
+        // The unsaved part itself is standalone or it refuses, as before.
+        Assert.Contains("'Part7'", Assert.Single(refused), StringComparison.Ordinal);
+        Assert.Equal(2, unread.Count);
+        Assert.Equal(3, strict.Count);
+    }
+
+    [Fact]
+    public void A_listed_component_of_the_new_path_and_an_uninspected_process_still_refuse()
+    {
+        var destination = Path.Combine(Path.GetTempPath(), "vacant-" + Guid.NewGuid().ToString("N") + ".sldprt");
+        var listed = Ownership([], unloaded: [new(destination, "holder", "suppressed")], problems: []);
+        var other = Ownership([], unloaded: [], problems: ["SolidWorks PID 2: not inspected."]);
+
+        Assert.Throws<IOException>(() => WritePreflight.InspectOwnership(listed, Set(destination), [], output: null,
+            CancellationToken.None, unread: []));
+        Assert.Single(WritePreflight.InspectOwnership(other, Set(destination), [], output: null, CancellationToken.None,
+            unread: []));
+    }
+
+    private static HashSet<string> Set(string path) => new(PathIdentity.Comparer) { WritePreflight.Resolve(path) };
+
+    private static WriteOwnership Ownership(OpenDocument[] documents, WriteOwnership.UnloadedReference[] unloaded,
+        string[] problems) =>
+        new([new(1, DateTimeOffset.UnixEpoch, documents, [], [], unloaded)], problems, [.. problems.Select(_ => 2)]);
+
+    private static void Require(ModelDoc2 holder, ModelDoc2? ownAssembly = null)
+    {
+        object[] documents = [Source, holder];
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => documents), ("GetDocumentCount", _ => documents.Length),
+            ("IsSame", args => ReferenceEquals(args[0], args[1]) ? 1 : 0));
+
+        FirstSaveDestination.RequireUnheld(app, new(Source, ownAssembly), Destination, CancellationToken.None);
+    }
+
+    private static ModelDoc2 Model(string title, string path, string? reference = null, string referencePath = "")
+    {
+        var extension = Extension(reference, referencePath);
+        return StandIn.Create<ModelDoc2>(("GetTitle", _ => title), ("GetPathName", _ => path), ("get_Extension", _ => extension));
+    }
+
+    private static IAssemblyModel Assembly(string path, params Component2[] components)
+    {
+        var extension = Extension(null, "");
+        object[] listed = [.. components];
+        return StandIn.Create<IAssemblyModel>(("GetTitle", _ => "Holder"), ("GetPathName", _ => path),
+            ("get_Extension", _ => extension), ("GetComponents", _ => listed), ("GetComponentCount", _ => listed.Length));
+    }
+
+    private static ModelDocExtension Extension(string? reference, string path) =>
+        StandIn.Create<ModelDocExtension>(("GetDependencies", _ => reference is null ? null : new[] { reference, path }));
+
+    private static Component2 Component(string path, ModelDoc2? model) =>
+        StandIn.Create<Component2>(("get_Name2", _ => "Component-1"), ("GetPathName", _ => path), ("GetModelDoc2", _ => model));
+}

@@ -374,7 +374,12 @@ internal sealed partial class AgentWriteAct
             {
                 if (parent is not null)
                     _ = AgentFirstSaveSet.ReadComponents(_app, (AssemblyDoc)parent.Model, scope, privateRoot, cancel);
-                AgentFirstSaveSet.RequireDestinationClosed(path, instance, parent?.State, cancel);
+                if (AgentFirstSaveSet.RequireDestinationClosed(path, instance, new(live.Model, parent?.Model), parent?.State, cancel)
+                    is { } unread)
+                {
+                    file["destinationWasVacant"] = true;
+                    file["unreadDocuments"] = new JsonArray([.. unread.Select(name => (JsonNode?)JsonValue.Create(name))]);
+                }
             }
             ownedStages?.Start("workspaceBeforeSave");
             timing.Time("treeBeforeSave", RequireTree);
