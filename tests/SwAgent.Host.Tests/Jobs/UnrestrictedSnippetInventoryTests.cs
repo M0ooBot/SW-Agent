@@ -213,6 +213,50 @@ public sealed class UnrestrictedSnippetInventoryTests
     });
 
     [Fact]
+    public void Many_late_files_are_one_finding_and_all_are_in_the_manifest() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target", "dirty");
+        session["dirty"].Dirty = true;
+        session["dirty"].OnSave = () =>
+        {
+            for (var index = 0; index < 25; index++)
+                session.Add("late" + index);
+        };
+
+        session.Act(session.Request("target"), _ => { });
+
+        var finding = Assert.Single(session.Findings, finding => finding.Kind == "diskCopyFailed");
+        Assert.StartsWith("25 not copied (late0.SLDPRT, late1.SLDPRT, late2.SLDPRT and 22 more)", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal(25, session.Manifest()["diskFailures"]!.AsArray().Count);
+    });
+
+    [Fact]
+    public void Many_documents_dirtied_too_late_are_one_finding_and_all_are_in_the_manifest() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target", "late0");
+        var copies = 0;
+        void Next()
+        {
+            // The third round's copy brings in five more dirty documents, which no round is left for.
+            for (var index = 0; index < (copies == 3 ? 5 : copies < 3 ? 1 : 0); index++)
+            {
+                var next = session.Add($"late{copies + 1}-{index}");
+                next.Dirty = true;
+                next.OnSave = Next;
+            }
+            copies++;
+        }
+        session["late0"].Dirty = true;
+        session["late0"].OnSave = Next;
+
+        session.Act(session.Request("target"), _ => { });
+
+        var finding = Assert.Single(session.Findings, finding => finding.Kind == "liveCopyFailed");
+        Assert.StartsWith("5 not copied (", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal(5, session.Manifest()["live"]!.AsArray().Count(copy => copy!["copy"] is null));
+    });
+
+    [Fact]
     public void A_document_that_appears_during_the_tight_room_disk_copies_is_advised() => SolidWorksEventsTests.OnSta(() =>
     {
         using var session = new FakeSession("target", "dirty");

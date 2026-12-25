@@ -89,10 +89,17 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         var copies = new UnrestrictedCopies(request.ChangeId, [.. live], disk, diskFiles.Limited, diskFailures, liveSkipped, diskSkipped,
             outputBefore?.Files, outputBefore?.Truncated ?? false);
         AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
-        foreach (var failed in copies.Live.Where(copy => copy.Copy is null))
+        // What was found too late is one finding each for live and disk copies, however many: the manifest lists every one.
+        foreach (var failed in copies.Live.Where(copy => copy.Copy is null && copy.Error != FoundTooLateForLive))
             report(new("liveCopyFailed", failed.Path.Length != 0 ? failed.Path : "doc:" + failed.Title, failed.Error ?? "The live copy failed."));
-        foreach (var failed in copies.DiskFailures)
+        ReportLate("liveCopyFailed", "(unsaved documents)", [.. copies.Live.Where(copy => copy.Error == FoundTooLateForLive)
+            .Select(copy => copy.Path.Length != 0 ? Path.GetFileName(copy.Path) : copy.Title)], FoundTooLateForLive);
+        var lateSuffix = ": " + FoundTooLateForDisk;
+        foreach (var failed in copies.DiskFailures.Where(failed => !failed.EndsWith(lateSuffix, StringComparison.Ordinal)))
             report(new("diskCopyFailed", "(saved file)", failed));
+        ReportLate("diskCopyFailed", "(saved file)", [.. copies.DiskFailures
+            .Where(failed => failed.EndsWith(lateSuffix, StringComparison.Ordinal))
+            .Select(failed => Path.GetFileName(failed[..^lateSuffix.Length]))], FoundTooLateForDisk);
         if (copies.DiskSkipped is { } skipped)
             report(new("diskCopySkipped", "(backup volume)", skipped));
         RequireHolding();
@@ -158,6 +165,21 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         var outputAfter = OutputListing.Read(Plan.Request.OutputFolder, CancellationToken.None);
         return Receipt(request, work.Path, before, after, copies, notices, overflowed, veto, declared, result, scriptError, cancelled,
             restored, gaps, OutputListing.Compare(copies, outputAfter), report);
+    }
+
+    /// <summary>The most files a finding about late copies names.</summary>
+    private const int LateNames = 3;
+
+    private void ReportLate(string kind, string identity, string[] names, string reason)
+    {
+        if (names.Length == 0)
+            return;
+        var more = names.Length > LateNames
+            ? string.Create(CultureInfo.InvariantCulture, $" and {names.Length - LateNames} more")
+            : "";
+        report(new(kind, identity, SnippetWireLimits.Clip(string.Create(CultureInfo.InvariantCulture,
+            $"{names.Length} not copied ({string.Join(", ", names.Take(LateNames))}{more}), listed in {UnrestrictedCopies.FileName}. {reason}"),
+            SnippetWireLimits.DetailLength)));
     }
 
     // The declared targets' paths, the only existing files a save-as may replace (floor.overwrite-undeclared).
@@ -575,7 +597,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 saved.Add(row);
                 if (veto.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorSaveWritesBystanders,
-                        "A save of this document's unsaved changes got past the veto. Its earlier saved file and unsaved state are in the copies named here."));
+                        "A save of this document's unsaved changes got past the veto. " + Recovery(state)));
             }
             else if (current is not null && state.Dirty && !current.State.Dirty)
             {
@@ -583,14 +605,14 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 savedOrDiscarded.Add(Row(state, EarlierState(state)));
                 if (veto.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorAskDiscardUnsaved,
-                        "This document's unsaved changes were saved or discarded without a save notice. Its earlier saved file and unsaved state are in the copies named here."));
+                        "This document's unsaved changes were saved or discarded without a save notice. " + Recovery(state)));
             }
             if (isClosed)
             {
                 closed.Add(Row(state, EarlierState(state)));
                 if (state.Dirty && !declared.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorAskDiscardUnsaved,
-                        "The snippet closed this document with unsaved changes, which SolidWorks discarded. Open the live copy to recover them."));
+                        "The snippet closed this document with unsaved changes, which SolidWorks discarded. " + Recovery(state)));
                 continue;
             }
             if (current is null)
@@ -702,6 +724,20 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         if (scriptError is not null)
             receipt["scriptError"] = new JsonObject { ["message"] = scriptError, ["cancelled"] = cancelled };
         return receipt;
+
+        // What the copies that really exist can give back.
+        string Recovery(AgentDocumentState state)
+        {
+            var unsaved = live.GetValueOrDefault(state.DocumentRef)?.Copy is not null;
+            var saved = state.Path.Length != 0 && disk.ContainsKey(state.Path);
+            return (unsaved, saved) switch
+            {
+                (true, true) => "The live copy named here holds the unsaved changes, and the disk copy the earlier saved file.",
+                (true, false) => "The live copy named here holds the unsaved changes. There is no copy of the saved file.",
+                (false, true) => "There is no live copy, so SW-Agent cannot recover the unsaved changes. The disk copy named here holds only the earlier saved file.",
+                _ => "There is no copy of it, live or of a saved file, so SW-Agent cannot recover the unsaved changes.",
+            };
+        }
 
         JsonObject? EarlierState(AgentDocumentState state)
         {
