@@ -136,24 +136,31 @@ internal static class Tamper
             if (doc.GetSaveFlag())
                 continue;
             var visible = doc.Visible;
-            Probe.Activate(app, doc);
-            doc.ClearSelection2(true);
-            if (doc.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+            void Edit()
             {
-                // A drawing has no planes, and moving its view by the API leaves the save flag as it was.
-                Probe.Require(doc.InsertNote("dirtied") is not null, "insert a note in " + Observer.NameOf(doc));
+                Probe.Activate(app, doc);
+                doc.ClearSelection2(true);
+                if (doc.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+                {
+                    // A drawing has no planes, and moving its view by the API leaves the save flag as it was.
+                    Probe.Require(doc.InsertNote("dirtied") is not null, "insert a note in " + Observer.NameOf(doc));
             }
-            else
-            {
-                Probe.Require(Probe.Plane(doc, 0).Select2(false, 0), "select a plane");
-                Probe.Require(doc.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance,
-                    0.05, 0, 0, 0, 0) is not null, "insert a plane in " + Observer.NameOf(doc));
+                else
+                {
+                    Probe.Require(Probe.Plane(doc, 0).Select2(false, 0), "select a plane");
+                    Probe.Require(doc.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance,
+                        0.05, 0, 0, 0, 0) is not null, "insert a plane in " + Observer.NameOf(doc));
             }
-            doc.ClearSelection2(true);
-            var inserted = doc.GetSaveFlag();
+                doc.ClearSelection2(true);
+            }
+
+            Edit();
             if (!visible)
-                app.CloseDoc(doc.GetTitle());
-            Probe.Require(doc.GetSaveFlag(), $"dirty {Observer.NameOf(doc)} (flag after the edit {inserted}, then {doc.GetSaveFlag()})");
+                doc.Visible = false;
+            // Hiding a hidden document's window again can take the change with it (CloseDoc does); it then keeps its window.
+            if (!doc.GetSaveFlag())
+                Edit();
+            Probe.Require(doc.GetSaveFlag(), "dirty " + Observer.NameOf(doc));
         }
         // Nothing is left waiting for a rebuild: that is a case of its own.
         foreach (var doc in documents)

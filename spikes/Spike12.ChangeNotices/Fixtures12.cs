@@ -27,7 +27,8 @@ internal sealed class Fixtures12(string root)
 
     public string PathOf(string name) => Path.Combine(Work, FileName(name));
 
-    public void Build(Probe p, ISldWorks app)
+    /// <param name="victims">The victims the run will open: each gets its pristine read.</param>
+    public void Build(Probe p, ISldWorks app, IEnumerable<string> victims)
     {
         _probe = p;
         Directory.CreateDirectory(Work);
@@ -94,7 +95,7 @@ internal sealed class Fixtures12(string root)
         Copy(Work, Pristine);
 
         // What each document reads as when nothing has been done to it.
-        foreach (var victim in Case.All.Select(c => c.Victim).Distinct())
+        foreach (var victim in victims.Distinct())
         {
             Reset();
             Open(app, victim);

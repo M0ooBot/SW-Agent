@@ -152,7 +152,9 @@ try
     if (command != "cost")
     {
         var fixtures = new Fixtures12(folder);
-        await probe.Run("fixtures.build", app => fixtures.Build(probe, app), minutes: 20);
+        // Delivery opens the part's session.
+        var victims = runs.Select(r => r.Test.Victim).Append("part").ToList();
+        await probe.Run("fixtures.build", app => fixtures.Build(probe, app, victims), minutes: 20);
         child = ChildProcess.Start(System.Environment.ProcessPath!,
             ["tamper-child", session.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), folder], log, "tamper");
         if (command is "all" or "delivery")
