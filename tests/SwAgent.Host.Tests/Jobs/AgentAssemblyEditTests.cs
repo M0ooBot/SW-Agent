@@ -2,7 +2,6 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
