@@ -431,7 +431,7 @@ internal sealed partial class AgentWriteAct
         using var outputWatch = FileWriteObservation.ArmDirectories(outputTree.Where(item => item.IsDirectory)
             .Select(item => Path.Combine(folder, item.RelativePath)).Prepend(folder), cancel);
         outputWatch.CaptureBaseline(cancel);
-        string[]? unreadDocuments = null;
+        FirstSaveDestinationResult? checkedDestination = null;
         runtime.FirstSavePart = (title, path) =>
         {
             RequireHolding();
@@ -441,7 +441,7 @@ internal sealed partial class AgentWriteAct
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException("The live part changed after its unverified copy was saved.");
-            unreadDocuments = WritePreflight.RequireFirstSaveDestination(destination, instance, new(live.Model), cancel);
+            checkedDestination = WritePreflight.RequireFirstSaveDestination(destination, instance, new(live.Model), cancel);
             siblings.RequireCoverage(report, cancel);
             StepOutputBackup.Check(siblings, folder, leaf, present: prior is not null, requireApproved: true, report, cancel);
             ClosedStepAct.RequireCompleteScriptObservation(outputWatch.Verify(cancel), report);
@@ -515,10 +515,10 @@ internal sealed partial class AgentWriteAct
                 ["previousDocumentRef"] = live.State.DocumentRef,
                 ["nativePath"] = destination,
                 ["nativeSha256"] = savedDisk.Sha256,
-                ["destinationWasVacant"] = unreadDocuments is not null,
-                ["unreadDocuments"] = unreadDocuments is null ? null :
-                    new JsonArray([.. unreadDocuments.Select(name => (JsonNode?)JsonValue.Create(name))]),
-                ["unreadRisk"] = unreadDocuments is { Length: > 0 } ? WritePreflight.UnreadRisk : null,
+                ["destinationWasVacant"] = checkedDestination!.Vacant,
+                ["unreadDocuments"] = new JsonArray([.. checkedDestination.Unread.Select(name => (JsonNode?)JsonValue.Create(name))]),
+                ["unreadRisk"] = checkedDestination.Unread.Length != 0 ? WritePreflight.UnreadRisk : null,
+                ["destinationNotes"] = new JsonArray([.. checkedDestination.Notes.Select(note => (JsonNode?)JsonValue.Create(note))]),
                 ["previousDestinationBackup"] = archived is null ? null : priorArchivePath,
                 ["savedVerificationCopy"] = verifiedCopy,
                 ["verification"] = new JsonObject

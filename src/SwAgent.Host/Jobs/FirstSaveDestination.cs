@@ -10,6 +10,12 @@ namespace SwAgent.Host.Jobs;
 /// <param name="OwnAssembly">The save set's own assembly, which holds the set's unsaved parts and has its own checked inventory.</param>
 internal sealed record FirstSaveSource(ModelDoc2 Source, ModelDoc2? OwnAssembly = null);
 
+/// <summary>What a first save's receipt says about its destination.</summary>
+/// <param name="Vacant">Whether no file was there.</param>
+/// <param name="Unread">The open documents with a sub-assembly that was not read, where the proof replaced the ownership check.</param>
+/// <param name="Notes">Holders of the new file's name, found where the ownership check passed, so nothing was refused.</param>
+internal sealed record FirstSaveDestinationResult(bool Vacant, string[] Unread, string[] Notes);
+
 /// <summary>
 /// What makes a first save to a file that does not exist safe beside open documents whose unloaded sub-assemblies were not read
 /// (docs/spikes/checked-write-refusals.md section 2): no open document holds the unsaved document, and none has the new file's
@@ -17,6 +23,72 @@ internal sealed record FirstSaveSource(ModelDoc2 Source, ModelDoc2? OwnAssembly 
 /// </summary>
 internal static class FirstSaveDestination
 {
+    /// <summary>
+    /// Which open documents hold or list another file of the new file's name, as a path. It refuses nothing: what cannot be read
+    /// is noted too.
+    /// </summary>
+    /// <param name="app">The attached SolidWorks.</param>
+    /// <param name="destination">The file about to be saved.</param>
+    /// <param name="cancel">Stops the inspection.</param>
+    /// <returns>One sentence per finding.</returns>
+    internal static string[] NameNotes(ISldWorks app, string destination, CancellationToken cancel)
+    {
+        var leaf = Path.GetFileName(destination);
+        var notes = new List<string>();
+        object?[] documents = [];
+#pragma warning disable CA1031 // A note never fails a save that the ownership check passed.
+        try
+        {
+            documents = ComObjects.AsArray(app.GetDocuments());
+            foreach (var document in documents.OfType<ModelDoc2>())
+            {
+                cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    var holder = document.GetTitle();
+                    Note(document.GetPathName() ?? "", holder);
+                    if (document is AssemblyDoc assembly)
+                        foreach (var component in ComObjects.AsArray(assembly.GetComponents(false)))
+                        {
+                            if (component is Component2 occurrence)
+                                Note(occurrence.GetPathName() ?? "", holder);
+                            ComObjects.Release(component);
+                        }
+                    var extension = document.Extension;
+                    try
+                    {
+                        var pairs = ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false));
+                        for (var index = 1; index < pairs.Length; index += 2)
+                            Note(pairs[index], holder);
+                    }
+                    finally { ComObjects.Release(extension); }
+                }
+                catch (Exception unread) when (unread is not OperationCanceledException)
+                {
+                    notes.Add($"An open document could not be checked for the file name '{leaf}': {unread.Message}");
+                }
+            }
+        }
+        catch (Exception unread) when (unread is not OperationCanceledException)
+        {
+            notes.Add($"The open documents could not be checked for the file name '{leaf}': {unread.Message}");
+        }
+        finally
+        {
+            foreach (var document in documents)
+                ComObjects.Release(document);
+        }
+#pragma warning restore CA1031
+        return [.. notes.Distinct(StringComparer.Ordinal)];
+
+        void Note(string path, string holder)
+        {
+            if (path.Length != 0 && string.Equals(Path.GetFileName(path), leaf, StringComparison.OrdinalIgnoreCase))
+                notes.Add($"'{holder}' holds or lists '{path}', which has the same file name as the new file. SolidWorks keeps one " +
+                    "document per file name.");
+        }
+    }
+
     /// <summary>Requires both, over every open document, visible or not.</summary>
     /// <returns>The open documents, by path or title, with a sub-assembly that is not loaded and so was not read.</returns>
     /// <param name="app">The attached SolidWorks.</param>

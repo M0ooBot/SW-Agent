@@ -113,6 +113,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     }
 
     // The last feature is rolled back exactly when the rollback bar is above it (the pair the Kit health read uses).
+    // Open until experiment 2b: a rolled-back part may have passed before, when SolidWorks did not report it as suppressed.
     private static void RequireNotRolledBack(ModelDoc2 model)
     {
         var last = model.FeatureByPositionReverse(0);

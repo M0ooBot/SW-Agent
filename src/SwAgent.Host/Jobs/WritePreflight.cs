@@ -84,19 +84,21 @@ internal static class WritePreflight
     }
 
     /// <summary>
-    /// The destination check of a first native save, in preflight and again just before saving. A destination that exists is
-    /// checked as <see cref="RequireSplitOutputClosed"/> does. A file that does not exist cannot be loaded by any document, so
-    /// open documents whose unloaded sub-assemblies were not read do not refuse; <see cref="FirstSaveDestination.RequireUnheld"/>
-    /// then proves that none holds the unsaved document or has the new file name.
+    /// The destination check of a first native save, in preflight and again just before saving: the ownership check of
+    /// <see cref="RequireSplitOutputClosed"/>, and only where that refuses for a file that does not exist, a proof in its place.
+    /// Such a file cannot be loaded by any document, so open documents whose indirect references were not read do not have to
+    /// refuse; <see cref="FirstSaveDestination.RequireUnheld"/> then proves that none holds the unsaved document or has the new
+    /// file name. Where the ownership check passes, nothing refuses that did not before, and holders of the file name are only
+    /// noted.
     /// </summary>
     /// <param name="path">The destination.</param>
     /// <param name="instance">The attached SolidWorks.</param>
     /// <param name="save">The document to be saved.</param>
     /// <param name="cancel">Stops the inspection.</param>
     /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
-    /// <returns>Null when the destination exists; otherwise the open documents with a sub-assembly that was not read.</returns>
-    internal static string[]? RequireFirstSaveDestination(string path, AttachedInstance instance, FirstSaveSource save,
-        CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null) =>
+    /// <returns>What the receipt says about the destination.</returns>
+    internal static FirstSaveDestinationResult RequireFirstSaveDestination(string path, AttachedInstance instance,
+        FirstSaveSource save, CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null) =>
         RequireFirstSaveDestination(path, () => WriteOwnership.Capture(instance, cancel, observeUntitledParts: true),
             (ISldWorks)instance.App, instance.Pid, save, cancel, inspectedUntitledAssembly);
 
@@ -109,25 +111,36 @@ internal static class WritePreflight
     /// <param name="cancel">Stops the inspection.</param>
     /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
     /// <returns>As above.</returns>
-    internal static string[]? RequireFirstSaveDestination(string path, Func<WriteOwnership> capture, ISldWorks app, int pid,
-        FirstSaveSource save, CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null)
+    internal static FirstSaveDestinationResult RequireFirstSaveDestination(string path, Func<WriteOwnership> capture, ISldWorks app,
+        int pid, FirstSaveSource save, CancellationToken cancel, OpenDocument? inspectedUntitledAssembly = null)
     {
         var vacant = !Path.Exists(path);
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = vacant ? [] : new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) };
         var ownership = capture();
-        var passed = vacant ? new List<string>() : null;
         var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: pid,
-            inspectedUntitledAssembly: inspectedUntitledAssembly, unread: passed,
-            firstSaveTitle: vacant ? save.Source.GetTitle() : null);
-        if (!vacant && unresolved.Count != 0)
-            throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved) +
-                ". The destination exists; save under a new file name instead.");
-        RequireUnambiguousOwnership(unresolved);
-        var unread = vacant ? FirstSaveDestination.RequireUnheld(app, save, path, cancel) : null;
+            inspectedUntitledAssembly: inspectedUntitledAssembly);
+        FirstSaveDestinationResult result;
+        if (!vacant)
+        {
+            if (unresolved.Count != 0)
+                throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved) +
+                    ". The destination exists; save under a new file name instead.");
+            result = new(Vacant: false, Unread: [], Notes: []);
+        }
+        else if (unresolved.Count == 0)
+            result = new(Vacant: true, Unread: [], FirstSaveDestination.NameNotes(app, path, cancel));
+        else
+        {
+            // Only what concerns documents that cannot have loaded a missing file is replaced; anything else still refuses.
+            if (InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: pid,
+                    inspectedUntitledAssembly: inspectedUntitledAssembly, unread: [], firstSaveTitle: save.Source.GetTitle()).Count != 0)
+                RequireUnambiguousOwnership(unresolved);
+            result = new(Vacant: true, FirstSaveDestination.RequireUnheld(app, save, path, cancel), Notes: []);
+        }
         if (!ownership.Matches(capture()))
             throw new IOException("The SolidWorks document or reference inventory changed during preflight.");
-        return unread;
+        return result;
     }
 
     /// <summary>What a first save's receipt says when a sub-assembly was not read.</summary>

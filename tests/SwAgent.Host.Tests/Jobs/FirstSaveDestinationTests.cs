@@ -146,8 +146,8 @@ public sealed class FirstSaveDestinationTests
             object[] documents = [Source];
             var app = App(documents);
 
-            Assert.NotNull(WritePreflight.RequireFirstSaveDestination(destination, () => ownership, app, 1, new(Source),
-                CancellationToken.None));
+            Assert.True(WritePreflight.RequireFirstSaveDestination(destination, () => ownership, app, 1, new(Source),
+                CancellationToken.None).Vacant);
             File.WriteAllText(destination, "appeared");
             var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireFirstSaveDestination(destination, () => ownership,
                 app, 1, new(Source), CancellationToken.None));
@@ -155,6 +155,43 @@ public sealed class FirstSaveDestinationTests
             Assert.Contains("save under a new file name", refusal.Message, StringComparison.Ordinal);
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    // The ownership check passes with only parts open: a broken reference and another file of the name refused nothing before.
+    [Fact]
+    public void Where_the_ownership_check_passes_a_first_save_is_not_refused_and_the_name_is_noted()
+    {
+        var leaf = "bracket-" + Guid.NewGuid().ToString("N") + ".sldprt";
+        var destination = WritePreflight.Resolve(Path.Combine(Path.GetTempPath(), leaf));
+        var twin = @"C:\elsewhere\" + leaf;
+        var ownership = Ownership([new(twin, "bracket", true)], unloaded: [], problems: []);
+        object[] documents = [Source, Model("bracket", twin), Model("broken", "", "base", "")];
+
+        var result = WritePreflight.RequireFirstSaveDestination(destination, () => ownership, App(documents), 1, new(Source),
+            CancellationToken.None);
+
+        Assert.True(result.Vacant);
+        Assert.Empty(result.Unread);
+        Assert.Contains(twin, Assert.Single(result.Notes), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("broken")]
+    [InlineData("twin")]
+    public void Where_the_ownership_check_refuses_the_proof_in_its_place_is_strict(string other)
+    {
+        var leaf = "bracket-" + Guid.NewGuid().ToString("N") + ".sldprt";
+        var destination = WritePreflight.Resolve(Path.Combine(Path.GetTempPath(), leaf));
+        var ownership = Ownership([new(@"C:\elsewhere\holder.sldasm", "holder", true)], unloaded: [], problems: []);
+        object[] documents = [Source, other == "twin"
+            ? Model("bracket", @"C:\elsewhere\" + leaf)
+            : Model("broken", "", "base", "")];
+
+        var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireFirstSaveDestination(destination, () => ownership,
+            App(documents), 1, new(Source), CancellationToken.None));
+
+        Assert.Contains(other == "twin" ? "already the file name" : "without a complete path", refusal.Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]

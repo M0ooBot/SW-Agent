@@ -256,7 +256,7 @@ internal static class AgentFirstSaveSet
     internal static AgentDocumentState RecheckState(AgentDocumentState observed, AgentDocumentState approved) =>
         observed.Type == 1 ? observed with { Dirty = approved.Dirty, Stamp = approved.Stamp } : observed;
 
-    internal static string[]? RequireDestinationClosed(string path, AttachedInstance instance, FirstSaveSource save,
+    internal static FirstSaveDestinationResult RequireDestinationClosed(string path, AttachedInstance instance, FirstSaveSource save,
         AgentDocumentState? inspectedAssembly, CancellationToken cancel)
     {
         // The exact owned assembly has a checked component inventory even before SaveAs gives it a path.
