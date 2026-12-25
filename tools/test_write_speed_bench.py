@@ -239,6 +239,8 @@ class Proof(unittest.TestCase):
         self.assertFalse(bench.mode_proof(self.lines("Reads", "True"), self.JOBS, "reads")["proven"])
         self.assertFalse(bench.mode_proof([], self.JOBS, "off")["proven"])
         self.assertFalse(bench.mode_proof(self.lines("Off", "unread"), self.JOBS, "off")["proven"])
+        left = [line.replace("end=False", "end=True") for line in self.lines("Reads", "False")]
+        self.assertFalse(bench.mode_proof(left, self.JOBS, "reads")["proven"])
         self.assertFalse(bench.mode_proof(self.lines("Off", "False")[:2], self.JOBS, "off")["proven"])
 
     def test_a_segment_stays_open_until_every_write_is_settled(self):
@@ -262,6 +264,9 @@ class World:
         test.addCleanup(folder.cleanup)
         self.root, self.time, self.probe_answers, self.spike_behaviour = Path(folder.name), 0.0, probe_answers, spike
         self.changes, self.runs, self.flag_scripts = 0, [], []
+        self.switches = dict(CommandInProgress=False, EnableGraphicsUpdate=True, EnableFeatureTree=True)
+        # A write whose code holds this, in this mode, leaves CommandInProgress set.
+        self.sticks = None
         replaced = dict(ps=self.ps, wsl=self.wsl, sleep=self.sleep, monotonic=lambda: self.time, Shim=self.shim, Popen=self.popen,
                         Monitor=self.monitor, install=self.install, spawn_spike=self.spawn_spike,
                         local_app_data=lambda: r"C:\Local")
@@ -283,8 +288,14 @@ class World:
     def ps(self, script, timeout=300):
         if "BenchRot" in script:
             self.flag_scripts.append(script)
-            found = self.probe_answers and f'"SolidWorks_PID_{PID}"' in script
-            return json.dumps(dict(flag=False, frozen=[]) if found else dict(error="not in the running object table"))
+            if not (self.probe_answers and f'"SolidWorks_PID_{PID}"' in script):
+                return json.dumps(dict(error="not in the running object table"))
+            for switch in self.switches:
+                for value in re.findall(rf"(?:\$sw|\$o) '{switch}' \$(true|false)", script):
+                    self.switches[switch] = value == "true"
+            frozen = [f"{kind}: bench" for kind, switch in (("graphics", "EnableGraphicsUpdate"), ("tree", "EnableFeatureTree"))
+                      if not self.switches[switch]]
+            return json.dumps(dict(flag=self.switches["CommandInProgress"], frozen=frozen))
         if "Get-Process -Name SLDWORKS" in script:
             return "0"
         if script.startswith("New-Item"):
@@ -381,6 +392,8 @@ class Solid:
         if "setup" in purpose:
             return dict(ok=True, result=arguments.get("params", {}).get("level", 0), changeId=change)
         self.record(change)
+        if self.world.sticks == (self.mode, code):
+            self.world.switches["CommandInProgress"] = True
         result = "Part1" if arguments.get("newDocument") else dict(mass=1.0)
         return dict(ok=True, result=result, changeId=change)
 
@@ -411,19 +424,35 @@ class WholeCommand(unittest.TestCase):
         code, output = self.run_command()
         self.assertEqual(code, 0, output[-3000:])
         report = next(Path(world.wsl(r"C:\SwAgentBench")).glob("*/fast-mode.md")).read_text()
-        for arm in ("off", "reads", "reads+snippet"):
+        for arm in ("off", "reads"):
             row = next(line for line in report.splitlines() if line.startswith(f"| {arm} |"))
             counted, unproven, flag, unknown = (cell.strip() for cell in row.split("|")[2:6])
             self.assertGreater(int(counted), 30, row)
             self.assertEqual((unproven, unknown), ("0", "0"), row)
             self.assertEqual(flag, f"0 of {counted} read", row)
-            self.assertIn(f"- {arm}, killed worker: ", report)
+        self.assertIn("- reads, killed worker: ", report)
+        self.assertNotIn("- off, killed worker: ", report)
+        self.assertIn("set back from outside: 0 times", report)
         self.assertNotIn("checkFailed", report)
         self.assertNotIn("WARNING: failed", report)
         self.assertIn("paired writes have equal receipts", report)
         self.assertIn("INTERIM", output)
         self.assertTrue(world.released())
         self.assertFalse(Path(world.wsl(bench.LOCK)).exists())
+
+    def test_a_flag_left_set_is_recorded_reset_and_its_sample_not_counted(self):
+        world = World(self)
+        world.sticks = ("Reads", bench.DIMENSION)
+        code, output = self.run_command()
+        self.assertEqual(code, 0, output[-3000:])
+        folder = next(Path(world.wsl(r"C:\SwAgentBench")).glob("*/fast-mode.md")).parent
+        reads = json.loads((folder / "result-wsfast-reads.json").read_text())
+        stuck = [s for s in reads["unproven"] if s["flagAfter"]["flag"]]
+        self.assertTrue(stuck)
+        self.assertEqual({s["write"] for s in stuck}, {"c-part-dimension", "c-loaded-part-dimension"} & {s["write"] for s in stuck})
+        self.assertFalse(any(s["flagAfter"]["flag"] for s in reads["samples"]))
+        self.assertFalse(world.switches["CommandInProgress"])
+        self.assertNotIn("set back from outside: 0 times", (folder / "fast-mode.md").read_text())
 
     def test_a_probe_that_cannot_read_stops_the_command_before_anything_is_timed(self):
         world = World(self, probe_answers=False)
@@ -454,7 +483,7 @@ class WholeCommand(unittest.TestCase):
         report = next(Path(world.wsl(r"C:\SwAgentBench")).glob("*/fast-mode.md")).read_text()
         self.assertIn('reads, killed worker: {"checkFailed": "OSError', report)
         self.assertIn("reads, cancelled: ", report)
-        self.assertEqual(written, [True, True, True], "the report must be there before the checks")
+        self.assertEqual(written, [True, True], "the report must be there before the checks")
 
 
 class KeptFixtures(unittest.TestCase):
