@@ -341,6 +341,12 @@ public sealed partial class CheckedActRecheckTests
                 var files = new List<AssemblyEditFile>();
                 if (component)
                     files.Add(new(Component!.Part.Path, LivePartWritePreflight.ReadFile(Component.Part.Path)));
+                // As the real preflight does, a declared input's file is listed too.
+                if (withInput)
+                {
+                    var input = Path.Combine(_root, "input.sldprt");
+                    files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
+                }
                 evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
                 evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
                 Assembly.SnapshotReads = 0;

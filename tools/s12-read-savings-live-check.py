@@ -23,8 +23,7 @@ Cases (each runs even when an earlier one fails):
                  then to the target itself: each refused as "changed during export", with no file.
   firstsave      a checked first save of a new part with a solid body: the checkpoint's geometry matches.
   inputunused    a checked assembly edit that opens a declared part and does not insert it.
-  input          a checked assembly edit that opens a declared part and inserts it. It fails the same way without this
-                 branch (the saved-file observation of the inserted part is broken), as of 2026-12-25.
+  input          a checked assembly edit that opens a declared part and inserts it.
   loose          a checked edit of an assembly with a floating component, with a declared transform tolerance.
   dirtycomponent a checked edit of the assembly while a component's part has unsaved changes.
   tree           the treeRead test job over every open document, with a folder and a suppressed feature among them.
@@ -319,7 +318,11 @@ def check(args, chosen):
                 if changed is None:
                     expect(name, result.get("ok") and result.get("checkpointId") and written, result)
                 else:
-                    expect(name, refused_for(result, Path(changed.replace("\\", "/")).stem) and not written, result)
+                    # The headline is the cause; nothing was published, and the changed document is to be inspected.
+                    headline = (result.get("error") or {}).get("message", "")
+                    led = ("changed during export" in headline and "Nothing was published." in headline
+                           and headline.endswith("inspect the changed document first."))
+                    expect(name, refused_for(result, Path(changed.replace("\\", "/")).stem) and led and not written, result)
 
         def firstsave():
             title = r.ok("a new part", NEW_PART)["result"]

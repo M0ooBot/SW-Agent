@@ -1347,7 +1347,11 @@ internal static class Program
                 var stage = _stepRecovery == "retryable-then-restored"
                     ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
                     : _stepRecovery ?? "restored";
-                return WithWorkerLog(Value(run, new { stage, changeId = interrupted.ChangeId,
+                // "restored-unpublished": the recovery found the destination untouched.
+                var untouched = stage == "restored-unpublished";
+                if (untouched)
+                    stage = "restored";
+                return WithWorkerLog(Value(run, new { stage, changeId = interrupted.ChangeId, nothingPublished = untouched,
                     destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
                     detail = stage == "conflict" ? "The destination is open in SolidWorks." : null }));
             case "test_owned_stop_hold":

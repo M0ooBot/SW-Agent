@@ -620,6 +620,54 @@ public sealed partial class CheckedActRecheckTests
     });
 
     [Fact]
+    public Task A_capture_is_repeated_with_a_declared_closed_input() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        // As SolidWorks' own open would, this fails against an observation still armed on the input.
+        act.Opening = () => new FileStream(act.Input!.Path, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        Assert.NotNull(act.Input);
+    });
+
+    [Theory]
+    [InlineData("other-bytes")]
+    [InlineData("time-only")]
+    public Task An_input_written_during_the_repeat_is_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        var input = Path.Combine(Path.GetDirectoryName(act.Source)!, "input.sldprt");
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (phase != "repeat")
+                return;
+            if (change == "other-bytes")
+                File.WriteAllText(input, "someone else's");
+            else
+                File.SetLastWriteTimeUtc(input, DateTime.UtcNow.AddMinutes(1));
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains(act.Findings, finding => finding.Kind == "protectedFileChanged");
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
     public Task A_moved_stamp_with_another_change_is_not_repeated() => OnSta(() =>
     {
         using var act = new ActHarness("empty-assembly", realPreflight: true);
@@ -883,6 +931,46 @@ public sealed partial class CheckedActRecheckTests
             Assert.Contains("could not be verified", error!.Message, StringComparison.Ordinal);
         else
             Assert.Null(error);
+    });
+
+    // SolidWorks' read-only open of a declared input breaks an observation of its file, as the stand-in's exclusive open does.
+    [Fact]
+    public Task An_assembly_edit_is_not_refused_for_the_workers_own_open_of_an_input() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        act.Opening = () => new FileStream(act.Input!.Path, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+
+        Assert.Null(act.RunThrough());
+    });
+
+    [Theory]
+    [InlineData("opening")]
+    [InlineData("snippet")]
+    public Task An_assembly_edit_is_still_refused_when_someone_writes_an_input(string moment) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        void Write() => File.WriteAllText(act.Input!.Path, "someone else's");
+        if (moment == "opening")
+            act.Opening = Write;
+        else
+            act.Snippet = Write;
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains(act.Findings, finding => finding.Kind == "protectedFileChanged");
+        Assert.Null(act.Result);
+    });
+
+    [Fact]
+    public Task An_assembly_creation_refuses_an_input_rewritten_with_the_same_bytes_while_it_opens() => OnSta(() =>
+    {
+        using var act = new ActHarness("create-assembly-input");
+        act.Opening = () => File.SetLastWriteTimeUtc(act.Input!.Path, DateTime.UtcNow.AddMinutes(1));
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("was written during assembly creation", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("newDocument", act.Events);
     });
 
     private static void Tamper(Part part, string change)

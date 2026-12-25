@@ -445,14 +445,24 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             };
             var wireCode = record.Interruption?["error"]?["code"]?.GetValue<string>();
             var cause = ErrorCodes.TryParse(wireCode, out var original) ? original : ErrorCode.BridgeRestarted;
-            var message = state switch
+            var recoveredNote = state switch
             {
+                // The worker found the destination untouched: there was nothing to recover, so recovery is not mentioned.
+                "restored" when result["nothingPublished"] is JsonValue untouched && untouched.TryGetValue<bool>(out var nothing) && nothing =>
+                    // The change the comparison found may still be unsaved in the user's document.
+                    selectedRestoredOnly
+                        ? "Nothing was published. Other watched state remains unresolved: inspect the changed document first."
+                        : "Nothing was published.",
                 "restored" when selectedRestoredOnly =>
                     "The approved destinations were reconciled. Other watched state remains unresolved.",
                 "restored" => "The requested file change did not complete. Recovery restored and verified its original baseline.",
                 "conflict" => "Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.",
                 _ => "A completed publication receipt was found and its output was retained.",
             };
+            // Why the change failed leads; what recovery found follows.
+            var failure = record.Interruption?["error"]?["message"]?.GetValue<string>()?.TrimEnd();
+            var message = string.IsNullOrEmpty(failure) ? recoveredNote :
+                $"{failure}{(failure[^1] is '.' or '!' or '?' ? "" : ".")} {recoveredNote}";
             var report = ToolResult.Failure(cause, message).WithField("recovery", result);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());

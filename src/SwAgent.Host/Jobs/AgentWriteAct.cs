@@ -184,6 +184,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
         var assemblyInputs = createAssembly ? AgentAssemblyCreate.Inputs(_plan) : [];
+        // Taken before anything opens an input: a rewrite of the same bytes changes only the time.
+        var inputTimes = assemblyInputs.ToDictionary(input => input.Path, input => File.GetLastWriteTimeUtc(input.Path), PathIdentity.Comparer);
         var openedInputs = new List<UiDocument>();
         ClosedStepAct.SessionState? inputSession = null;
         var presentedInputs = false;
@@ -315,7 +317,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                             report(new("componentInputUnverified", input.Path, "SolidWorks did not return an exact opened input identity."));
                         throw;
                     }
-                    AgentAssemblyCreate.RequireInputDisk(input);
+                    RequireInput(input);
                 }
                 if (openedInputs.Count != 0)
                 {
@@ -604,8 +606,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             if (disk is not null)
                 LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
             foreach (var input in assemblyInputs)
-                AgentAssemblyCreate.RequireInputDisk(input);
+                RequireInput(input);
             liveDiskBackup?.VerifyCopies();
+        }
+
+        void RequireInput(AgentAssemblyCreate.Input input)
+        {
+            AgentAssemblyCreate.RequireInputDisk(input);
+            if (File.GetLastWriteTimeUtc(input.Path) != inputTimes[input.Path])
+                throw new IOException($"Input '{input.Path}' was written during assembly creation.");
         }
 
         void VerifyUnchangedSession()
