@@ -1719,7 +1719,8 @@ check:
   the checkpoint is validated just before the save.
 - A declared input a live assembly edit opens itself is observed up to SolidWorks' open, compared
   across it (identity, length, content hash and modification time), and observed again once loaded:
-  SolidWorks' own open ends an observation, so none can span it.
+  SolidWorks' own open ends an observation, so none can span it (an exception to SPEC/05 §3,
+  awaiting the owner's acceptance).
 - A live assembly edit starts from the repeated preflight's read of the assembly. From that read to
   the checkpoint's own copy, each component's save state and its position to the default tolerance
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the

@@ -535,7 +535,7 @@ public sealed class WriteUndoTests
     // is mentioned only where there was something to recover.
     [Theory]
     [InlineData("restored-unpublished", false, "Act failed. Nothing was published.")]
-    [InlineData("restored-unpublished", true, "Act failed. Nothing was published.")]
+    [InlineData("restored-unpublished", true, "Act failed. Nothing was published. Other watched state remains unresolved: inspect the changed document first.")]
     [InlineData("restored", false, "Act failed. The requested file change did not complete. Recovery restored and verified its original baseline.")]
     [InlineData("conflict", false, "Act failed. Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.")]
     public async Task An_interrupted_change_leads_with_why_it_failed(string receipt, bool unreconciled, string headline)

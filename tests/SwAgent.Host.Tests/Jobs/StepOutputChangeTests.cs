@@ -86,6 +86,35 @@ public sealed class StepOutputChangeTests : IDisposable
         Assert.Equal(existing, File.Exists(destination));
     }
 
+    // The worker died after renaming the new file into place and before recording it, and the file was then moved away: the
+    // destination is empty again, but something was published.
+    [Fact]
+    public void A_recovery_whose_prepared_file_left_the_work_folder_does_not_say_nothing_was_published()
+    {
+        const string name = "part.step";
+        var data = new DataRoot(_root.CreateSubdirectory("data").FullName);
+        using var output = NewDirectory("output");
+        var backup = Path.Combine(data.BackupsDir, "export");
+        Directory.CreateDirectory(backup);
+        using var work = OutputDirectory.Pin(backup, FileObjectIdentity.ReadDirectory(backup));
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", null);
+        var prepared = Path.Combine(work.Path, StepOutputChange.StagedLeaf);
+        File.WriteAllText(prepared, "exported");
+        Assert.Throws<IOException>(() => transaction.Publish(before, static () => throw new IOException("changed")));
+        File.Move(prepared, Path.Combine(_root.FullName, "moved-away.step"));
+        var identity = FileObjectIdentity.ReadDirectory(output.Path);
+        var request = new WriteRecoveryRequest("export", new InstanceRef(1, DateTimeOffset.UnixEpoch), output.Path,
+            new WriteFileIdentity(identity.Volume, identity.Low, identity.High), name);
+        var asked = 0;
+
+        var report = StepRestoreAct.Replay(request, data, static () => { }, () => asked++, static () => { },
+            TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(0, asked);
+        Assert.Null(report["nothingPublished"]);
+    }
+
     // Anything else at the destination is something to look into, with the ownership check as before.
     [Theory]
     [InlineData(false)]

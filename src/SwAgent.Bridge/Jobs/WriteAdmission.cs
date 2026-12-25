@@ -449,7 +449,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             {
                 // The worker found the destination untouched: there was nothing to recover, so recovery is not mentioned.
                 "restored" when result["nothingPublished"] is JsonValue untouched && untouched.TryGetValue<bool>(out var nothing) && nothing =>
-                    "Nothing was published.",
+                    // The change the comparison found may still be unsaved in the user's document.
+                    selectedRestoredOnly
+                        ? "Nothing was published. Other watched state remains unresolved: inspect the changed document first."
+                        : "Nothing was published.",
                 "restored" when selectedRestoredOnly =>
                     "The approved destinations were reconciled. Other watched state remains unresolved.",
                 "restored" => "The requested file change did not complete. Recovery restored and verified its original baseline.",

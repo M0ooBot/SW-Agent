@@ -22,6 +22,7 @@ Cases (each runs even when an earlier one fails):
   export         a checkpointed STEP export of the standalone part: it passes; with the snippet adding a property to a bystander,
                  then to the target itself: each refused as "changed during export", with no file.
   firstsave      a checked first save of a new part with a solid body: the checkpoint's geometry matches.
+  create         a checked assembly creation that opens a declared part and inserts it.
   inputunused    a checked assembly edit that opens a declared part and does not insert it.
   input          a checked assembly edit that opens a declared part and inserts it.
   loose          a checked edit of an assembly with a floating component, with a declared transform tolerance.
@@ -170,7 +171,7 @@ FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("title"), Path.Com
 LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 
 # firstsave runs last, in a SolidWorks of its own.
-CASES = ["clean", "selection", "export", "inputunused", "input", "loose", "dirtycomponent", "tree", "firstsave"]
+CASES = ["clean", "selection", "export", "create", "inputunused", "input", "loose", "dirtycomponent", "tree", "firstsave"]
 
 
 class Run(drawing_check.Run):
@@ -199,11 +200,13 @@ class Run(drawing_check.Run):
         self.record("described", path=path, answer=answer)
         return answer["documentRef"]
 
-    def checked(self, label, code, effects="edits-open-document", targets=(), params=None, output=None):
+    def checked(self, label, code, effects="edits-open-document", targets=(), params=None, output=None, new_document=None):
         arguments = dict(code=code, purpose=f"SPEC/12 read savings: {label}.", effects=effects, targets=list(targets),
                          params=params or {}, writeContract="agent-v1", recoveryPolicy="agent-managed")
         if output:
             arguments["outputFolder"] = output
+        if new_document:
+            arguments["newDocument"] = new_document
         result = self.call("sw_run_snippet", timeout=600, **arguments)
         while result.get("pending"):
             sleep(2)
@@ -318,9 +321,10 @@ def check(args, chosen):
                 if changed is None:
                     expect(name, result.get("ok") and result.get("checkpointId") and written, result)
                 else:
-                    # The headline is the cause, and nothing was published, so no recovery is mentioned.
+                    # The headline is the cause; nothing was published, and the changed document is to be inspected.
                     headline = (result.get("error") or {}).get("message", "")
-                    led = "changed during export" in headline and headline.endswith("Nothing was published.")
+                    led = ("changed during export" in headline and "Nothing was published." in headline
+                           and headline.endswith("inspect the changed document first."))
                     expect(name, refused_for(result, Path(changed.replace("\\", "/")).stem) and led and not written, result)
 
         def firstsave():
@@ -331,6 +335,11 @@ def check(args, chosen):
 
         def inputunused():
             assembly_edit("inputunused", "ctx.SetResult(1);", targets=[extra])
+
+        def create():
+            result = r.checked("create an assembly from a closed part", INSERT, targets=[extra], params=dict(input=extra),
+                               new_document="assembly")
+            expect("create", result.get("ok"), result)
 
         def with_input():
             assembly_edit("input", INSERT, targets=[extra], params=dict(input=extra))
@@ -350,7 +359,7 @@ def check(args, chosen):
             print(json.dumps(compared, indent=1))
             expect("tree", '"identical": false' not in json.dumps(compared) and '"error"' not in json.dumps(compared), compared)
 
-        cases = dict(clean=clean, selection=selection, export=export, firstsave=firstsave, inputunused=inputunused, input=with_input, loose=loose,
+        cases = dict(clean=clean, selection=selection, export=export, firstsave=firstsave, inputunused=inputunused, input=with_input, create=create, loose=loose,
                      dirtycomponent=dirtycomponent, tree=tree)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.

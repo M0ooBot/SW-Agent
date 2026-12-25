@@ -724,6 +724,18 @@ public sealed partial class CheckedActRecheckTests
         Assert.Null(act.Result);
     });
 
+    [Fact]
+    public Task An_assembly_creation_refuses_an_input_rewritten_with_the_same_bytes_while_it_opens() => OnSta(() =>
+    {
+        using var act = new ActHarness("create-assembly-input");
+        act.Opening = () => File.SetLastWriteTimeUtc(act.Input!.Path, DateTime.UtcNow.AddMinutes(1));
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("was written during assembly creation", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("newDocument", act.Events);
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")

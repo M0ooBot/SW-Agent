@@ -59,12 +59,17 @@ internal sealed class OpenedInputWatch : IDisposable
             LiveEditDiskVerification.RequireUnchanged([path], [], report);
     }
 
-    /// <summary>Requires every observed file to be unchanged so far.</summary>
+    /// <summary>
+    /// Requires every observed file to be unchanged so far. A file whose observation has ended keeps its modification time: the
+    /// act's saved-file check compares the rest, and a rewrite of the same bytes would pass that.
+    /// </summary>
     internal void Verify(Action<JobFinding> report)
     {
-        foreach (var watched in _watched.Values)
+        foreach (var (path, watched) in _watched)
             if (watched.Observation is { } observation)
                 LiveEditDiskVerification.RequireUnchanged([], observation.Verify(CancellationToken.None), report);
+            else if (File.GetLastWriteTimeUtc(path) != watched.Modified)
+                LiveEditDiskVerification.RequireUnchanged([path], [], report);
     }
 
     /// <summary>Verifies and ends the observation of one file, before the worker closes its document.</summary>

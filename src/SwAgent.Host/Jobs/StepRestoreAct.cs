@@ -230,6 +230,17 @@ internal static class StepRestoreAct
             var manifest = new StepOutputChange(output, work, request.FileName).Read();
             if (manifest.ChangeId != request.ChangeId || manifest.Stage is not (OutputChangeStage.BackedUp or OutputChangeStage.Staged))
                 return (false, null);
+            // At Staged, a new file may already have been renamed into place, and moved away again since, before the manifest could
+            // say so: only the prepared file still lying in the work folder shows that it never left.
+            if (manifest.Stage == OutputChangeStage.Staged && manifest.Staged is { } prepared)
+            {
+                var leaf = StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, request.FileName);
+                if (work.Find(leaf) != prepared.Identity)
+                    return (false, null);
+                using var waiting = work.Open(leaf);
+                if (waiting.State != prepared)
+                    return (false, null);
+            }
             var occupant = output.Find(request.FileName);
             if (manifest.Original is not { } original)
                 return (occupant is null, null);

@@ -75,6 +75,23 @@ public sealed class OpenedInputWatchTests : IDisposable
         Assert.ThrowsAny<IOException>(() => watch.Verify(_findings.Add));
     }
 
+    [Theory]
+    [InlineData("same-bytes")]
+    [InlineData("time-only")]
+    public void A_write_after_the_watch_ended_still_shows_in_the_time(string change)
+    {
+        using var watch = Armed();
+        watch.BeforeOpen(Part, _findings.Add);
+        SolidWorksOpens();
+        watch.AfterOpen(Part, _findings.Add, CancellationToken.None);
+        watch.Close(Part, _findings.Add);
+        watch.Verify(_findings.Add);
+
+        Change(change);
+
+        Assert.Throws<LiveEditDiskVerification.ChangedException>(() => watch.Verify(_findings.Add));
+    }
+
     private OpenedInputWatch Armed()
     {
         File.WriteAllText(Part, "saved part");
