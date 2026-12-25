@@ -1,0 +1,209 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core.Safety;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>SPEC/12: the cheap target check of a checked act, and the checkpoint capture as its own validation.</summary>
+public sealed class CheckedActRecheckTests
+{
+    private static readonly string[] Configurations = ["Default"];
+
+    public interface IPartModel : ModelDoc2, PartDoc;
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("stamp")]
+    [InlineData("dirty")]
+    [InlineData("title")]
+    [InlineData("path")]
+    public Task The_approved_document_must_still_be_in_its_observed_state(string drift) => OnSta(() =>
+    {
+        var part = new Part();
+        var app = App(part);
+        var approved = (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(app).Single(), AgentWritePreflight.Wire)!;
+        part.Drift(drift);
+
+        var error = Record.Exception(() => AgentWriteAct.RequireApprovedTarget(app, busy: null, approved));
+
+        if (drift == "none")
+            Assert.Null(error);
+        else
+            Assert.Equal(SafetyRules.PlumbingScopeDrift, SafetyRules.RuleOf(Assert.IsType<IOException>(error)));
+    });
+
+    [Fact]
+    public Task A_busy_user_is_refused_before_the_document_is_read() => OnSta(() =>
+    {
+        var app = StandIn.Create<ISldWorks>();
+        Assert.Throws<WritePreflight.BusyException>(() => AgentWriteAct.RequireApprovedTarget(app, "active sketch", approved: null));
+        AgentWriteAct.RequireApprovedTarget(app, busy: null, approved: null);
+    });
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("property-during-save")]
+    [InlineData("property-during-reopen")]
+    [InlineData("source-file-during-reopen")]
+    [InlineData("copy-file-during-reopen")]
+    [InlineData("stamp-after-final-read")]
+    public async Task A_change_injected_during_the_checkpoint_capture_is_refused(string injection)
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var source = Path.Combine(root, "source.sldprt");
+            File.WriteAllText(source, "saved part");
+            await OnSta(() =>
+            {
+                var live = new Part { Path = source };
+                var copy = new Part();
+                var copyPath = "";
+                var activeReads = 0;
+                var app = App(live, () =>
+                {
+                    // The second active-document read follows the capture's final content read.
+                    if (injection == "stamp-after-final-read" && ++activeReads == 2)
+                        live.Drift("stamp");
+                });
+                live.Saving = path =>
+                {
+                    copyPath = path;
+                    File.WriteAllText(path, "native checkpoint");
+                    if (injection == "property-during-save")
+                        live.Properties = ["Added"];
+                };
+                var host = new ReopenedCopy(copy.Model, () =>
+                {
+                    if (injection == "property-during-reopen")
+                        live.Properties = ["Added"];
+                    if (injection == "source-file-during-reopen")
+                        File.WriteAllText(source, "changed on disk");
+                    if (injection == "copy-file-during-reopen")
+                        File.WriteAllText(copyPath, "changed copy");
+                });
+                var hidden = new HiddenDoc<ModelDoc2>(host, new RecordingJournal([]), new LeftoverDocuments(),
+                    new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
+                var expected = AgentDocuments.Inventory(app).Single();
+
+                var error = Record.Exception(() => AgentDocuments.CaptureCheckpoint(app, expected, root, hidden,
+                    TestContext.Current.CancellationToken));
+
+                var manifests = Directory.EnumerateFiles(root, "checkpoint.json", SearchOption.AllDirectories);
+                if (injection == "none")
+                {
+                    Assert.Null(error);
+                    Assert.Single(manifests);
+                }
+                else
+                {
+                    Assert.IsAssignableFrom<IOException>(error);
+                    Assert.Empty(manifests);
+                }
+            });
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task OnSta(Action body)
+    {
+        using var sta = new StaRunner("checked act STA", new ComMessageFilter());
+        await sta.RunAsync(body);
+    }
+
+    private static ISldWorks App(Part part, Action? activeRead = null) => StandIn.Create<ISldWorks>(
+        ("GetDocuments", _ => new object[] { part.Model }),
+        ("get_ActiveDoc", _ =>
+        {
+            activeRead?.Invoke();
+            return part.Model;
+        }));
+
+    /// <summary>An empty visible part whose observed state and custom properties a test can change.</summary>
+    private sealed class Part
+    {
+        private int _stamp = 20;
+        private bool _dirty;
+        private string _title = "Bracket";
+
+        internal string Path { get; set; } = "";
+        internal string[] Properties { get; set; } = [];
+        internal Action<string>? Saving { get; set; }
+        internal IPartModel Model { get; }
+
+        internal Part()
+        {
+            var manager = StandIn.Create<CustomPropertyManager>(("GetNames", _ => Properties),
+                ("get_Count", _ => Properties.Length),
+                ("Get6", args =>
+                {
+                    args[2] = args[3] = "value";
+                    args[4] = args[5] = false;
+                    return (int)swCustomInfoGetResult_e.swCustomInfoGetResult_ResolvedValue;
+                }),
+                ("GetType2", _ => (int)swCustomInfoType_e.swCustomInfoText));
+            var extension = StandIn.Create<ModelDocExtension>(
+                ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
+                ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
+                ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
+                ("SaveAs3", args =>
+                {
+                    Saving!((string)args[0]!);
+                    return true;
+                }));
+            var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
+            var configurations = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
+            Model = StandIn.Create<IPartModel>(
+                ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
+                ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
+                ("GetPathName", _ => Path), ("GetTitle", _ => _title), ("GetSaveFlag", _ => _dirty),
+                ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
+                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null));
+        }
+
+        internal void Drift(string kind)
+        {
+            if (kind == "stamp")
+                _stamp++;
+            else if (kind == "dirty")
+                _dirty = true;
+            else if (kind == "title")
+                _title = "Renamed";
+            else if (kind == "path")
+                Path = @"C:\elsewhere\Bracket.sldprt";
+        }
+    }
+
+    /// <summary>A hidden-open host whose one open returns the reopened copy.</summary>
+    private sealed class ReopenedCopy(ModelDoc2 copy, Action opening) : IHiddenDocHost<ModelDoc2>
+    {
+        private string? _open;
+
+        public bool GetDocumentVisible(int type) => true;
+        public void SetDocumentVisible(bool visible, int type) { }
+        public IReadOnlyList<OpenDocument> OpenDocuments() =>
+            _open is null ? [] : [new OpenDocument(_open, System.IO.Path.GetFileName(_open), false)];
+        public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() => [];
+        public IReadOnlyList<string> Dependencies(string path) => [];
+
+        public ModelDoc2? Open(string path, int type, out int errors, out int warnings)
+        {
+            opening();
+            errors = warnings = 0;
+            _open = path;
+            return copy;
+        }
+
+        public string PathOf(ModelDoc2 document) => _open!;
+        public void Release(ModelDoc2 document) { }
+        public void QuitDoc(string name) => _open = null;
+        public void CollectReleasedWrappers() { }
+    }
+}

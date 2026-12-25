@@ -100,7 +100,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             return Complete(setWork, FirstSaveSet(setWork));
         }
         RequireHolding();
-        Recheck();
+        // Every route that reaches the recheck below repeats the whole preflight there, after its backups and before Acting. Until
+        // then it only reads the session and saves private copies, so here the busy check and the approved document's state are
+        // enough to refuse a request that is already stale. A route that returns before that recheck takes the whole preflight here.
+        if (ReturnsBeforeSecondRecheck())
+            Recheck();
+        else
+            RequireApprovedTarget(_app, InteractivePrecheck.FindBusy(_app, instance.Pid), _plan.Document);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
@@ -170,7 +176,6 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["checkpointId"] = checkpoint.CheckpointId;
             _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
             report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
-            AgentDocuments.ValidateCheckpoint(_app, checkpoint, Reparse?.Final);
         }
         Recheck();
         ClosedStepAct.RequireSession(_app, ui, session, cancel, journal);
@@ -728,9 +733,39 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
-            throw SafetyRules.Attach(new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
-                SafetyRules.PlumbingScopeDrift);
+            throw ScopeDrift();
     }
+
+    private bool ReturnsBeforeSecondRecheck()
+    {
+        var returns = _plan.Route == AgentWritePlan.LiveAssemblyEdit;
+#if DEBUG
+        returns |= _plan.Route == AgentWritePlan.CreatePart && AgentAcceptanceFixture.R3HeavyLease(_plan.Request) is not null;
+#endif
+        return returns;
+    }
+
+    /// <summary>
+    /// The cheap check that stands in for the first recheck on a route that repeats the whole preflight before Acting: the user is
+    /// not busy, and the approved open document, when the plan has one, is in the state preflight observed.
+    /// </summary>
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="busy">What the busy precheck observed, or null.</param>
+    /// <param name="approved">The plan's document state, or null when the plan targets no open document.</param>
+    internal static void RequireApprovedTarget(ISldWorks app, string? busy, JsonObject? approved)
+    {
+        if (busy is not null)
+            throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        if (approved?.Deserialize<AgentDocumentState>(Wire) is not { } expected)
+            return;
+        using var current = AgentDocuments.Resolve(app, expected.DocumentRef);
+        if (current.State != expected)
+            throw ScopeDrift();
+    }
+
+    private static IOException ScopeDrift() => SafetyRules.Attach(
+        new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
+        SafetyRules.PlumbingScopeDrift);
 
     private void RequireHolding() =>
         CleanupStageBudget.RequireAvailable(null, () => hold.IsHolding, () => hold.WasReleasedByUser, cancel);
