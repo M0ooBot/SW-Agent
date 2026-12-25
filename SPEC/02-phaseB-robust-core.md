@@ -339,6 +339,10 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 - **Stop now** (tray, shown while a job runs): kills the running job's worker and runs recovery as a
   deadline kill does; the job ends `cancelled` with "stopped from the tray". It is the tray's
   equivalent of a deadline kill, not of `sw_cancel` (which stays cooperative).
+- **A kill the worker outlives** (30 s; 5 s when the kill itself reports a failure): the worker is not taken as
+  ended. Its job stays in flight and its result is still taken, the tray says SW-Agent could not stop its worker,
+  and Stop now may be asked again. A recycle ends as a failed start (Retry), a quit goes on, and no second worker
+  starts beside the first. Should it end later, its job ends as stopped by that kill.
 - `Unresponsive` (§5.1 rows 5 and 11) runs from a deadline passing until the new worker's `recovery`
   stage or `ready`.
 - **A recovering worker holds while a dialog of the SolidWorks it waited for is up, even with nothing to
