@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using SwAgent.Core.Ipc;
 
@@ -23,6 +24,7 @@ internal sealed class UnrestrictedDiskCopier : IDisposable
     private readonly CancellationTokenSource _stop;
     private readonly Task _workers;
     private int _next = -1;
+    private ExceptionDispatchInfo? _error;
 
     internal UnrestrictedDiskCopier(Item[] items, CancellationToken cancel, Func<Item, UnrestrictedDiskCopy>? copy = null)
     {
@@ -39,12 +41,8 @@ internal sealed class UnrestrictedDiskCopier : IDisposable
     /// <summary>The copies and the failures, each in the order of the files. Throws when the job was cancelled.</summary>
     internal (UnrestrictedDiskCopy[] Copies, string[] Failures) Wait()
     {
-        try { _workers.GetAwaiter().GetResult(); }
-        catch (OperationCanceledException)
-        {
-            _cancel.ThrowIfCancellationRequested();
-            throw;
-        }
+        _workers.GetAwaiter().GetResult();
+        _error?.Throw();
         _cancel.ThrowIfCancellationRequested();
         return ([.. _copies.OfType<UnrestrictedDiskCopy>()], [.. _failures.OfType<string>()]);
     }
@@ -52,9 +50,8 @@ internal sealed class UnrestrictedDiskCopier : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
-        // Waits without throwing: a failure here must not replace the exception that is unwinding the act.
-        ((IAsyncResult)_workers).AsyncWaitHandle.WaitOne();
-        _ = _workers.Exception;
+        // The workers never fault, so this cannot replace the exception that is unwinding the act.
+        _workers.GetAwaiter().GetResult();
         _stop.Dispose();
     }
 
@@ -62,17 +59,20 @@ internal sealed class UnrestrictedDiskCopier : IDisposable
     {
         for (var index = Interlocked.Increment(ref _next); index < _items.Length; index = Interlocked.Increment(ref _next))
         {
-            _stop.Token.ThrowIfCancellationRequested();
+            if (_stop.IsCancellationRequested)
+                return;
             var item = _items[index];
             try { _copies[index] = _copy(item); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 _failures[index] = $"{item.Source}: {error.Message}";
             }
-            catch
+#pragma warning disable CA1031 // Kept and thrown from Wait: the first real error, not the cancellation it causes in the others.
+            catch (Exception error)
+#pragma warning restore CA1031
             {
+                Interlocked.CompareExchange(ref _error, ExceptionDispatchInfo.Capture(error), null);
                 _stop.Cancel();
-                throw;
             }
         }
     }

@@ -57,6 +57,30 @@ public sealed class UnrestrictedDiskCopierTests
     }
 
     [Fact]
+    public void The_first_real_error_is_reported_not_the_cancellation_it_causes()
+    {
+        // Which worker takes the failing file is up to the thread pool, so it is tried many times.
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            using var others = new CountdownEvent(Parallelism - 1);
+            using var copier = new UnrestrictedDiskCopier(Items(40), CancellationToken.None, item =>
+            {
+                if (item.Source == "source3")
+                {
+                    others.Wait(TestContext.Current.CancellationToken);
+                    throw new InvalidOperationException("broken");
+                }
+                if (item.Source is "source0" or "source1" or "source2")
+                    others.Signal();
+                Thread.Sleep(5);
+                return Done(item);
+            });
+
+            Assert.Equal("broken", Assert.ThrowsAny<Exception>(() => copier.Wait()).Message);
+        }
+    }
+
+    [Fact]
     public void Disposing_without_waiting_leaves_no_copy_running()
     {
         var started = 0;

@@ -32,6 +32,9 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
 
     private UnrestrictedSnippetPlan Plan => request.Plan;
 
+    /// <summary>The free bytes on a path's volume; tests replace it.</summary>
+    internal Func<string, long> FreeSpace { get; init; } = DriveFree;
+
     internal JsonObject Run()
     {
         RequireHolding();
@@ -42,22 +45,42 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         var outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
-        // Both space checks are made before anything is written, the disk copies' with the live copies' size set aside.
-        var liveBytes = open.Documents.Where(document => document.State.Dirty).Sum(document => SizeOf(document.State.Path));
-        var liveSkipped = NoRoom(work.Path, liveBytes, "live copies");
+        // The live copies' space is checked before anything is written. Their size is unknown until SolidWorks writes them: the
+        // saved files stand in for it, and an untitled document has none.
+        var dirtySizes = open.Documents.Where(document => document.State.Dirty).Select(document => SizeOf(document.State.Path)).ToArray();
+        var liveSkipped = NoRoom(work.Path, dirtySizes.Sum(), "live copies", FreeSpace);
+        var diskFiles = SelectDiskFiles([.. open.Documents.Select(document => document.State)], outputBefore);
+        // Disk copies may go first, off the STA while it reads the session, only when they cannot take the space a live copy
+        // needs. Otherwise the live copies are written first and the disk copies' room is measured after them.
+        var ample = AmpleRoom(work.Path, dirtySizes, diskFiles.Files.Sum(SizeOf), FreeSpace);
+        var live = new List<UnrestrictedLiveCopy>();
+        var liveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UnrestrictedDiskCopy[] disk;
+        string[] diskFailures;
+        string? diskSkipped = null;
         Session before;
-        UnrestrictedCopies copies;
-        var diskPlan = PlanDiskCopies(work.Path, [.. open.Documents.Select(document => document.State)], outputBefore,
-            liveSkipped is null ? liveBytes : 0);
-        using (var copier = new UnrestrictedDiskCopier(diskPlan.Files, cancel))
+        using (var copier = ample ? StartDiskCopies(work.Path, diskFiles) : null)
         {
-            // The saved files are copied off the STA while it reads the session. All are done before the live copies are saved,
-            // so SolidWorks never writes a copy while a saved file is being read.
             before = Session.Capture(_app, open.Documents, report, cancel);
-            var (disk, failures) = copier.Wait();
-            copies = new(request.ChangeId, TakeLiveCopies(work.Path, open.Documents, liveSkipped), disk, diskPlan.Limited, failures,
-                liveSkipped, diskPlan.Skipped, outputBefore?.Files, outputBefore?.Truncated ?? false);
+            // Done before the live copies are saved, so SolidWorks never writes a copy while a saved file is being read.
+            (disk, diskFailures) = copier?.Wait() ?? ([], []);
         }
+        TakeLiveCopies(work.Path, [.. open.Documents.Where(document => document.State.Dirty)], liveSkipped, live, liveNames);
+        before = CatchUp(open, before, work.Path, live, liveNames);
+        if (!ample)
+        {
+            diskFiles = SelectDiskFiles([.. before.Documents.Select(document => document.State)], outputBefore);
+            diskSkipped = NoRoom(work.Path, diskFiles.Files.Sum(SizeOf), "disk copies", FreeSpace);
+            if (diskSkipped is null)
+            {
+                using var copier = StartDiskCopies(work.Path, diskFiles);
+                (disk, diskFailures) = copier.Wait();
+                // The copies took a while: look once more, so that this stays the last look before the act boundary.
+                before = CatchUp(open, before, work.Path, live, liveNames);
+            }
+        }
+        var copies = new UnrestrictedCopies(request.ChangeId, [.. live], disk, diskFiles.Limited, diskFailures, liveSkipped, diskSkipped,
+            outputBefore?.Files, outputBefore?.Truncated ?? false);
         AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
         foreach (var failed in copies.Live.Where(copy => copy.Copy is null))
             report(new("liveCopyFailed", failed.Path.Length != 0 ? failed.Path : "doc:" + failed.Title, failed.Error ?? "The live copy failed."));
@@ -231,18 +254,16 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
 
     private static string Display(AgentDocumentState state) => state.Path.Length != 0 ? state.Path : "doc:" + state.Title;
 
-    private UnrestrictedLiveCopy[] TakeLiveCopies(string root, IReadOnlyList<AgentDocument> open, string? liveSkipped)
+    private void TakeLiveCopies(string root, AgentDocument[] dirty, string? skipped, List<UnrestrictedLiveCopy> live,
+        HashSet<string> used)
     {
-        // Live copies (§7.3 item 1). Their size is unknown until SolidWorks writes them: the saved files stand in for it,
-        // checked like every backup route's (twice the expected size free on the backup volume).
-        var live = new List<UnrestrictedLiveCopy>();
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var document in open.Where(document => document.State.Dirty))
+        // Live copies (§7.3 item 1), checked like every backup route's (twice the expected size free on the backup volume).
+        foreach (var document in dirty)
         {
             RequireHolding();
-            if (liveSkipped is not null)
+            if (skipped is not null)
             {
-                live.Add(new(document.State.DocumentRef, document.State.Title, document.State.Path, null, liveSkipped, document.State.Type));
+                live.Add(new(document.State.DocumentRef, document.State.Title, document.State.Path, null, skipped, document.State.Type));
                 continue;
             }
             var folder = Path.Combine(root, UnrestrictedCopies.LiveFolder);
@@ -250,38 +271,80 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             var path = Path.Combine(folder, UniqueLeaf(used, LiveLeaf(document.State)));
             live.Add(SaveCopy(document, path));
         }
-        return [.. live.Select(Repoint)];
+        for (var index = 0; index < live.Count; index++)
+            live[index] = Repoint(live[index], live);
+    }
 
-        // An assembly or drawing copy still names the original files; point it at the live copies of the documents it references
-        // that had unsaved changes too, so opening the copy shows the unsaved state of the whole set (§7.3 item 1).
-        UnrestrictedLiveCopy Repoint(UnrestrictedLiveCopy copy)
+    // An assembly or drawing copy still names the original files; point it at the live copies of the documents it references
+    // that had unsaved changes too, so opening the copy shows the unsaved state of the whole set (§7.3 item 1). Run again after
+    // later copies, it adds only the references not yet listed.
+    private UnrestrictedLiveCopy Repoint(UnrestrictedLiveCopy copy, IReadOnlyList<UnrestrictedLiveCopy> live)
+    {
+        if (copy.Copy is not { } path || copy.Type is not ((int)swDocumentTypes_e.swDocASSEMBLY or (int)swDocumentTypes_e.swDocDRAWING))
+            return copy;
+        var references = new List<UnrestrictedCopyReference>(copy.References ?? []);
+        var copied = live.Where(other => other.Copy is not null && other.Path.Length != 0 && !ReferenceEquals(other, copy) &&
+                !references.Any(done => PathIdentity.Comparer.Equals(done.Original, other.Path)))
+            .ToDictionary(other => other.Path, other => other.Copy!, PathIdentity.Comparer);
+        if (copied.Count == 0)
+            return copy;
+        var found = references.Count;
+        foreach (var referenced in References(path))
         {
-            if (copy.Copy is not { } path || copy.Type is not ((int)swDocumentTypes_e.swDocASSEMBLY or (int)swDocumentTypes_e.swDocDRAWING))
-                return copy;
-            var copied = live.Where(other => other.Copy is not null && other.Path.Length != 0 && !ReferenceEquals(other, copy))
-                .ToDictionary(other => other.Path, other => other.Copy!, PathIdentity.Comparer);
-            var references = new List<UnrestrictedCopyReference>();
-            foreach (var referenced in References(path))
+            if (!copied.TryGetValue(referenced, out var target))
+                continue;
+            bool repointed;
+            try { repointed = _app.ReplaceReferencedDocument(path, referenced, target); }
+            catch (System.Runtime.InteropServices.COMException error)
             {
-                if (!copied.TryGetValue(referenced, out var target))
-                    continue;
-                bool repointed;
-                try { repointed = _app.ReplaceReferencedDocument(path, referenced, target); }
-                catch (System.Runtime.InteropServices.COMException error)
-                {
-                    report(new("liveCopyReference", path, $"{referenced}: {error.Message}"));
-                    repointed = false;
-                }
-                references.Add(new(referenced, target, repointed));
+                report(new("liveCopyReference", path, $"{referenced}: {error.Message}"));
+                repointed = false;
             }
-            return references.Count == 0 ? copy : copy with { References = [.. references] };
+            references.Add(new(referenced, target, repointed));
+        }
+        return references.Count == found ? copy : copy with { References = [.. references] };
+    }
+
+    // The last look before the act boundary: a document that appeared since the inventory, or that became dirty (the health
+    // reads and our own copies can do that), joins the baseline and, when dirty, gets its live copy. It costs one GetDocuments
+    // call, and one GetSaveFlag call per document that was clean; only a found document is read in full. Copying can change the
+    // list again, so one more look follows a copy, and a further change is refused.
+    private Session CatchUp(OpenModels open, Session before, string root, List<UnrestrictedLiveCopy> live, HashSet<string> used)
+    {
+        for (var copied = false; ; copied = true)
+        {
+            var dirtyByRef = before.Documents.ToDictionary(document => document.State.DocumentRef, document => document.State.Dirty,
+                StringComparer.Ordinal);
+            var found = AgentDocuments.OpenDocuments(_app,
+                (reference, model) => !dirtyByRef.TryGetValue(reference, out var dirty) || (!dirty && model.GetSaveFlag()));
+            if (found.Length == 0)
+                return before;
+            var unsaved = found.Where(document => document.State.Dirty).ToArray();
+            open.Take(found);
+            if (copied)
+                throw SafetyRules.Attach(new IOException(
+                    "Open documents kept appearing or changing while the copies were taken. Nothing was run. Submit a fresh request."),
+                    SafetyRules.PlumbingScopeDrift);
+            var documents = before.Documents.ToList();
+            foreach (var document in found)
+            {
+                var index = documents.FindIndex(known => known.State.DocumentRef == document.State.DocumentRef);
+                if (index < 0)
+                    documents.Add(new(document.State, null));
+                else
+                    documents[index] = documents[index] with { State = document.State };
+            }
+            before = before with { Documents = [.. documents] };
+            if (unsaved.Length == 0)
+                return before;
+            TakeLiveCopies(root, unsaved, NoRoom(root, unsaved.Sum(document => SizeOf(document.State.Path)), "live copies", FreeSpace),
+                live, used);
         }
     }
 
     // Every open document's saved file, every declared closed target and every file already in the output folder; above
-    // 2 GB only targets, dirty documents and output files; nothing when the backup volume lacks room.
-    private (UnrestrictedDiskCopier.Item[] Files, bool Limited, string? Skipped) PlanDiskCopies(string root, AgentDocumentState[] open,
-        OutputListing.Snapshot? output, long liveBytes)
+    // 2 GB only targets, dirty documents and output files.
+    private DiskSelection SelectDiskFiles(AgentDocumentState[] open, OutputListing.Snapshot? output)
     {
         var targets = Plan.OpenTargets.Where(target => target.Path.Length != 0).Select(target => target.Path)
             .Concat(Plan.ClosedTargets).ToHashSet(PathIdentity.Comparer);
@@ -293,15 +356,20 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         var limited = files.Sum(SizeOf) > UnrestrictedCopies.DiskLimitBytes;
         if (limited)
             files = [.. files.Where(file => targets.Contains(file) || dirty.Contains(file) || outputs.Contains(file))];
-        var skipped = NoRoom(root, files.Sum(SizeOf), "disk copies", liveBytes);
-        if (skipped is not null)
-            files = [];
+        return new(files, targets, outputs, limited);
+    }
+
+    private sealed record DiskSelection(string[] Files, IReadOnlySet<string> Targets, IReadOnlySet<string> Outputs, bool Limited);
+
+    private UnrestrictedDiskCopier StartDiskCopies(string root, DiskSelection selection)
+    {
         var folder = Path.Combine(root, UnrestrictedCopies.DiskFolder);
-        if (files.Length != 0)
+        if (selection.Files.Length != 0)
             Directory.CreateDirectory(folder);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return ([.. files.Select(file => new UnrestrictedDiskCopier.Item(file, Path.Combine(folder, UniqueLeaf(used, Path.GetFileName(file))),
-            targets.Contains(file), outputs.Contains(file)))], limited, skipped);
+        return new([.. selection.Files.Select(file => new UnrestrictedDiskCopier.Item(file,
+            Path.Combine(folder, UniqueLeaf(used, Path.GetFileName(file))), selection.Targets.Contains(file),
+            selection.Outputs.Contains(file)))], cancel);
     }
 
     // The files a closed copy references, as SolidWorks reads them from the file (pairs of name and path).
@@ -320,20 +388,40 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     }
 
     // Twice the expected size free on the backup volume, like the other backup routes (WritePreflight.RequireBackupCapability).
-    internal static string? NoRoom(string root, long bytes, string what, long setAside = 0)
+    internal static string? NoRoom(string root, long bytes, string what, Func<string, long>? freeSpace = null)
     {
         long free;
-        try { free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))!).AvailableFreeSpace; }
+        try { free = (freeSpace ?? DriveFree)(root); }
         catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
         {
             return $"The free space of the backup volume could not be read, so no {what} were taken: {error.Message}";
         }
-        free = Math.Max(0, free - setAside);
         return bytes > free / 2
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The backup volume has {free / (1024 * 1024)} MB free, less than twice the {bytes / (1024 * 1024)} MB expected, so no {what} were taken.")
             : null;
     }
+
+    /// <summary>The room the disk copies must leave before they may be written ahead of the live copies.</summary>
+    internal const long AmpleSpareBytes = 5L * 1024 * 1024 * 1024;
+
+    // Clearly ample: every dirty document has a saved size to estimate its live copy from (an untitled one has none), and after
+    // the disk copies there is still 5 GB, and ten times that estimate, to spare.
+    internal static bool AmpleRoom(string root, IReadOnlyList<long> dirtySizes, long diskBytes, Func<string, long>? freeSpace = null)
+    {
+        if (dirtySizes.Contains(0))
+            return false;
+        long free;
+        try { free = (freeSpace ?? DriveFree)(root); }
+        catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        var live = dirtySizes.Sum();
+        return free - diskBytes >= Math.Max(AmpleSpareBytes, 10 * live) && diskBytes <= (free - live) / 2;
+    }
+
+    private static long DriveFree(string root) => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))!).AvailableFreeSpace;
 
     // A file that vanished or cannot be read counts as empty; the copy itself reports it.
     internal static long SizeOf(string path)
@@ -691,11 +779,29 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     /// <summary>Holds every open document's model for the length of the job, and releases them.</summary>
     private sealed class OpenModels(AgentDocument[] documents) : IDisposable
     {
-        internal IReadOnlyList<AgentDocument> Documents => documents;
+        private readonly List<AgentDocument> _documents = [.. documents];
+
+        internal IReadOnlyList<AgentDocument> Documents => _documents;
+
+        /// <summary>Takes over newer wrappers: each replaces the one of the same document, or is added.</summary>
+        internal void Take(IEnumerable<AgentDocument> newer)
+        {
+            foreach (var document in newer)
+            {
+                var index = _documents.FindIndex(held => held.State.DocumentRef == document.State.DocumentRef);
+                if (index < 0)
+                    _documents.Add(document);
+                else
+                {
+                    _documents[index].Dispose();
+                    _documents[index] = document;
+                }
+            }
+        }
 
         public void Dispose()
         {
-            foreach (var document in documents)
+            foreach (var document in _documents)
                 document.Dispose();
         }
     }
