@@ -1700,6 +1700,27 @@ of the act. A checkpoint capture ends by reading the live content again and chec
 state, the saved file, the copy, the active document and the open inventory. That end of the capture
 is its validation before `Acting`; it is not repeated right after.
 
+**No read is repeated where nothing lies between the two** (SPEC/12). Each comparison is against the
+same fixed baseline, so the last one before a step with an effect (the snippet, a save, a publish)
+and the last one of the write find everything an earlier one would. None of these changes a
+baseline, the last check before `Acting`, the last check before a save or publication, or the final
+check:
+
+- A bystander check does not read the target's content, which it does not compare.
+- A live assembly edit reads, before the snippet, only the inputs the worker opened; an assembly
+  creation compares the capture it takes after opening its inputs.
+- An export checks the session, the source, the private copies and the checkpoint inside the
+  publication, after the snippet, the repeated preflight and the ownership walk; a batch compares
+  the session inside each publication, and once on its own when nothing gets that far.
+- The repeated preflight does not probe the content of a target the act holds a verified checkpoint
+  of, in the state the checkpoint was taken. A change since then is refused by the session
+  comparison that follows.
+- A first save compares its saved file with the content and geometry its checkpoint capture read;
+  the checkpoint is validated just before the save.
+- A live assembly edit starts from the repeated preflight's read of the assembly. The checkpoint
+  compares the source with it before `Acting`, including each component's save state and position
+  to the default tolerance, whatever tolerance the edit allows.
+
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the
 bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
