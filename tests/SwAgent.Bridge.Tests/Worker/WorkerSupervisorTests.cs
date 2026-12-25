@@ -907,6 +907,8 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
         {
             StopJobWait = TimeSpan.FromSeconds(30),
+            // This clock is moved half a minute at a time, which must not use up the time the kill has to end the worker.
+            KillExitWait = TimeSpan.FromMinutes(10),
         }, clock);
         await Ready();
         var generation = supervisor.Snapshot().WorkerGeneration!;
@@ -1461,6 +1463,29 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         {
             old.Kill();
         }
+    }
+
+    [Fact]
+    public async Task A_result_that_arrives_while_a_kill_ends_nothing_is_still_taken()
+    {
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            KillExitWait = TimeSpan.FromSeconds(8),
+            SpareOnKill = static () => true,
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"sleep:3000"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the running job");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // its run is written before the kill claims it
+
+        var answer = await supervisor.ForceStopAsync(job.Id, supervisor.Snapshot().WorkerGeneration!)
+            .WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal("the call had finished", answer);
+        var result = (await Done(job)).Result!;
+        Assert.True(result.Ok, result.ToJson().ToJsonString());
+        Assert.True(_log.Has("worker.killFailed"));
+        Assert.Null(supervisor.Snapshot().Notice);
     }
 
     [Fact]

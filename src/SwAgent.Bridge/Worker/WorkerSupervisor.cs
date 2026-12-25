@@ -1408,6 +1408,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     return await EndedAsync(worker, WorkerEndKind.Exited, why ?? "it closed its pipe and exited").ConfigureAwait(false);
                 _log.Event("worker.pipeClosed", why ?? "the worker closed its pipe but is still running");
                 await StopWorkerAsync(worker, why ?? "it closed its pipe").ConfigureAwait(false);
+                if (!worker.Exited.IsCompleted)
+                {
+                    // It outlived its kill, so it has not ended. No result can come from it now: its job is reported lost.
+                    var lost = LostJob(worker);
+                    return FailedStart($"the worker (pid {worker.Pid}) closed its pipe and could not be stopped") with { End = lost, HadJob = true };
+                }
                 return await EndedAsync(worker, WorkerEndKind.Stopped, why ?? "it closed its pipe").ConfigureAwait(false);
             }
 
@@ -1917,6 +1923,17 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         _log.Event("worker.killFailed", $"pid={worker.Pid}: {why}");
         if (late is not null)
             OnMessage(worker, late);
+        bool finished;
+        lock (_gate)
+            finished = _kill is { } made && _jobInFlight != made.Job;
+        if (finished)
+        {
+            // The job finished while the kill was given its time: there is nothing left to stop, or to tell.
+            _killFailure = "the call had finished";
+            RaiseChanged();
+            RaiseAvailability();
+            return;
+        }
         if (_stopRequested)
             return;
         string notice;
