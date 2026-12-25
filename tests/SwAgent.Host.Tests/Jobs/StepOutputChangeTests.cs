@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
 using SwAgent.Win32.Files;
@@ -42,6 +44,61 @@ public sealed class StepOutputChangeTests : IDisposable
         again = secondRestore.Verify(secondRestore.Publish(again, static () => { }), static () => { });
         Assert.Equal("exported", File.ReadAllText(destination));
         Assert.Equal(OutputChangeStage.Verified, again.Stage);
+    }
+
+    [Fact]
+    public void A_repeated_recovery_of_a_file_another_program_is_writing_is_retryable()
+    {
+        const string name = "part.step";
+        var data = new DataRoot(_root.CreateSubdirectory("data").FullName);
+        using var output = NewDirectory("output");
+        Directory.CreateDirectory(Path.Combine(data.BackupsDir, "export"));
+        var backup = Path.Combine(data.BackupsDir, "export");
+        using var work = OutputDirectory.Pin(backup, FileObjectIdentity.ReadDirectory(backup));
+        var destination = Path.Combine(output.Path, name);
+        File.WriteAllText(destination, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", ReadPinned(output, name));
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        transaction.Publish(before, static () => { });
+        var identity = FileObjectIdentity.ReadDirectory(output.Path);
+        var request = new WriteRecoveryRequest("export", new InstanceRef(1, DateTimeOffset.UnixEpoch), output.Path,
+            new WriteFileIdentity(identity.Volume, identity.Low, identity.High), name);
+        JsonObject Replay() => StepRestoreAct.Replay(request, data, static () => { }, static () => { }, static () => { },
+            TestContext.Current.CancellationToken);
+        Assert.Equal("restored", Replay()["stage"]!.GetValue<string>());
+
+        using (new FileStream(destination, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            Assert.Equal("retryable", Replay()["stage"]!.GetValue<string>());
+
+        Assert.Equal("restored", Replay()["stage"]!.GetValue<string>());
+        Assert.Equal("original", File.ReadAllText(destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_repeated_recovery_reports_a_later_edit_as_a_conflict_and_leaves_it(bool existing)
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var initial = existing ? ReadPinned(output, name) : null;
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", initial);
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        transaction.Publish(before, static () => { });
+        var restored = transaction.Recover(transaction.Read());
+        Assert.Equal(OutputChangeStage.Restored, restored.Stage);
+        File.WriteAllText(destination, "edited between two starts");
+
+        var repeated = transaction.Recover(transaction.Read());
+
+        Assert.Equal(OutputChangeStage.Conflict, repeated.Stage);
+        Assert.Equal("edited between two starts", File.ReadAllText(destination));
     }
 
     [Theory]
