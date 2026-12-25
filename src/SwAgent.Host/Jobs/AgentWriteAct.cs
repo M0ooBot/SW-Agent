@@ -191,8 +191,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
         // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself. SPEC/11 §6.5: a plan
         // with a weaker recovery level takes what its level says instead (TakeWeakerRecovery).
+        using var held = _plan.Route == AgentWritePlan.FirstSave ? new CheckpointBaseline() : null;
         var checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final);
+            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final, keep: held);
         var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)
         {
@@ -210,7 +211,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly => Create(),
             AgentWritePlan.LiveEdit => Edit(),
             AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint, runtime, parameters, RequireBystanders),
-            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint, unverifiedCopy, runtime, parameters, RequireBystanders),
+            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint, held!, unverifiedCopy, runtime, parameters, RequireBystanders),
             AgentWritePlan.Export when _plan.Evidence[AgentWritePreflight.BatchEvidence] is not null =>
                 FilesBatch(work, runtime, parameters, VerifyUnchangedSession),
             AgentWritePlan.ClosedEdit or AgentWritePlan.Export =>

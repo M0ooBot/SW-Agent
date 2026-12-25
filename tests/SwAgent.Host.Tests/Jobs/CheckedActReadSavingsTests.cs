@@ -1,4 +1,5 @@
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -407,6 +408,42 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Contains(act.Part.Title, error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
+    public Task A_first_save_does_not_read_the_part_again_after_its_checkpoint() => OnSta(() =>
+    {
+        using var act = new ActHarness("first-save-run");
+        var rechecked = 0;
+        act.Rechecking = () => rechecked = act.Part.ContentReads;
+
+        act.Run(stopAtRecheck: false);
+
+        Assert.Equal(["recheck [checkpoint]", "acting"], act.Events);
+        // Only the session comparison before Acting, which walks the features once.
+        Assert.Equal(rechecked + 1, act.Part.ContentReads);
+    });
+
+    [Theory]
+    [InlineData("in-preflight", "property")]
+    [InlineData("in-preflight", "stamp")]
+    [InlineData("in-snippet", "property")]
+    [InlineData("in-snippet", "stamp")]
+    public Task A_first_save_of_a_part_changed_after_its_checkpoint_saves_nothing(string moment, string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("first-save-run");
+        if (moment == "in-preflight")
+            act.Rechecking = () => Tamper(act.Part, change);
+        act.Snippet = () =>
+        {
+            if (moment == "in-snippet")
+                Tamper(act.Part, change);
+            act.Runtime!.FirstSaveOpenPart(act.Part.Title, SwPath.From(act.NativeDestination!, CallerContext.Windows));
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.False(File.Exists(act.NativeDestination));
     });
 
     private static void Tamper(Part part, string change)

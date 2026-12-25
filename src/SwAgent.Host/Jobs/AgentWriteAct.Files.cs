@@ -366,8 +366,8 @@ internal sealed partial class AgentWriteAct
     // SPEC/11 §6.5: a first save starts from the verified checkpoint, or, at recovery level unverified-copy, from the unverified copy;
     // then the reduced verification compares the copy and the saved file by body count and solid only, since the content reader is
     // what could not cover this part.
-    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, AgentUnverifiedCopy? unverified,
-        Runtime runtime, ScriptParams parameters, Action verifyBystanders)
+    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, CheckpointBaseline held,
+        AgentUnverifiedCopy? unverified, Runtime runtime, ScriptParams parameters, Action verifyBystanders)
     {
         var reduced = _plan.VerificationReduced;
         var source = (checkpoint, unverified) switch
@@ -403,9 +403,12 @@ internal sealed partial class AgentWriteAct
         ClosedPartSnapshot.Copy(source.Copy, staged);
         var configuration = live.State.Configuration
             ?? throw new IOException("The live native configuration could not be established.");
-        var expectedContent = reduced ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
-        var bodyCount = AgentDocuments.BodyCount((PartDoc)live.Model);
-        using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        // SPEC/12: with a checkpoint, the saved file is compared with what the capture read, as in a first-save set; the check just
+        // before the save compares the live part with that checkpoint again. Without one, the part is read here.
+        var expectedContent = reduced ? null : held.Content ?? throw new IOException("The checkpoint kept no content to compare.");
+        var bodyCount = checkpoint is null ? AgentDocuments.BodyCount((PartDoc)live.Model) : held.BodyCount;
+        using var read = checkpoint is not null || bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        var geometry = checkpoint is null ? read : held.Geometry;
         using var reservation = work.Open(reservationLeaf);
         if (!string.Equals(reservation.State.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The native recovery copy and first-save reservation differ.");

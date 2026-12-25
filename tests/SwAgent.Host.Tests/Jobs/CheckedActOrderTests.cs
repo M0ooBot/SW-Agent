@@ -141,13 +141,14 @@ public sealed partial class CheckedActRecheckTests
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
             var exporting = name == "export-run" || batch;
+            var saving = name == "first-save-run";
             var withInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
             Source = Path.Combine(_root, "source.sldprt");
             File.WriteAllText(Source, "saved part");
 
-            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "empty-assembly";
+            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "first-save-run" or "empty-assembly";
             var open = name is not ("export-batch" or "export-batch-run" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
                 "create-assembly-input" or "heavy-fixture");
             Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
@@ -219,7 +220,7 @@ public sealed partial class CheckedActRecheckTests
             {
                 "live-edit" or "live-edit-untitled" or "live-edit-referenced" or "live-edit-disk-backup" => AgentWritePlan.LiveEdit,
                 "live-save" or "live-save-disk-backup" => AgentWritePlan.LiveSave,
-                "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
+                "first-save" or "first-save-unverified" or "first-save-run" => AgentWritePlan.FirstSave,
                 "export-live" or "export-closed" or "export-batch" or "export-loaded" or "export-run" or
                     "export-batch-run" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
@@ -241,6 +242,14 @@ public sealed partial class CheckedActRecheckTests
                 ? (JsonObject)JsonSerializer.SerializeToNode(inventory[0], AgentWritePreflight.Wire)!
                 : null;
             var evidence = new JsonObject();
+            if (saving)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                NativeDestination = Path.Combine(folder, "part.sldprt");
+                evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)),
+                    AgentWritePreflight.Wire);
+                evidence["outputTree"] = new JsonArray();
+            }
             if (exporting && !batch)
             {
                 var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
@@ -319,11 +328,14 @@ public sealed partial class CheckedActRecheckTests
             SafetyWaiver[]? waivers = exporting
                 ? [new(SafetyRules.ScopeStepExternalReferences, [Source], "test"), new(SafetyRules.ScopeStepEquations, [Source], "test")]
                 : null;
-            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, Destination, document,
+            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, Destination ?? NativeDestination, document,
                 evidence, waivers, RecoveryLevel: weaker);
         }
 
         internal Part Part { get; }
+        /// <summary>The native file of the "first-save-run" route.</summary>
+        internal string? NativeDestination { get; private set; }
+        internal AgentWriteAct.Runtime? Runtime { get; private set; }
         /// <summary>The sources and STEP files of the "export-batch-run" route.</summary>
         internal List<(string Source, string Destination)> Batch { get; } = [];
         /// <summary>The STEP file of the "export-run" route.</summary>
@@ -387,6 +399,7 @@ public sealed partial class CheckedActRecheckTests
                 },
                 (runtime, _, _) =>
                 {
+                    Runtime = (AgentWriteAct.Runtime)runtime;
                     IEnumerable<(string, string)> exports = Destination is { } step ? [(Source, step)] : Batch;
                     foreach (var (source, destination) in exports)
                         ((AgentWriteAct.Runtime)runtime).Export(SwPath.From(source, CallerContext.Windows),

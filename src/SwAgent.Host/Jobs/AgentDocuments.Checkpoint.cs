@@ -17,6 +17,22 @@ using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
+/// <summary>
+/// What a checkpoint capture read of the live part before its copy, which the capture itself proved the part still held afterwards.
+/// A first save compares its saved file against it instead of reading the part again (SPEC/12).
+/// </summary>
+internal sealed class CheckpointBaseline : IDisposable
+{
+    internal string? Content { get; private set; }
+    internal LiveStepGeometry? Geometry { get; private set; }
+    internal int BodyCount { get; private set; }
+
+    internal void Retain(string content, LiveStepGeometry? geometry, int bodyCount) =>
+        (Content, Geometry, BodyCount) = (content, geometry, bodyCount);
+
+    public void Dispose() => Geometry?.Dispose();
+}
+
 internal static partial class AgentDocuments
 {
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
@@ -27,7 +43,7 @@ internal static partial class AgentDocuments
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Action<string>? requireHold, Action<string, Action>? saveCopy,
         CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, OwnedCleanupCheckpoint? staging = null,
-        FirstSavePartProof? saveSetProof = null, string? diskPath = null) =>
+        FirstSavePartProof? saveSetProof = null, string? diskPath = null, CheckpointBaseline? keep = null) =>
         CaptureCheckpointWithInput(requireHold, checkInput =>
         {
             using var phase = JobMeasurements.Phase("backup");
@@ -131,6 +147,8 @@ internal static partial class AgentDocuments
                 staging.Publish(checkpoint);
             if (saveSetProof is not null)
                 saveSetProof.Retain(checkpoint, baseline, baselineGeometry.Take(), kind, rebased);
+            else
+                keep?.Retain(baseline, baselineGeometry.Take(), kind);
             return checkpoint;
 
             WriteFileState FlushAndReadCopy()
