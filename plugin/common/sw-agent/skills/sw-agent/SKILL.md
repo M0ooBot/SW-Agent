@@ -78,6 +78,21 @@ others, by API member or by topic.
 
 {{ALWAYS}}
 
+## Speed
+
+SolidWorks calls from a snippet are slow, one by one. In any snippet, unrestricted ones above all:
+
+- Read a model once with `Kit.Read.Model(path, parts, filter)`, or `Kit.Docs.ReadModel(ctx.Document!)`
+  for one in hand (features, dimensions, bodies, components; `kit_help` gives the limits). Do not walk
+  the tree yourself, and do not dump it before and after each step: one walk, at the end if at all.
+- Rebuild with `EditRebuild3`; use `ForceRebuild3` only when `EditRebuild3` is not enough.
+- Only reading a file: use `Kit.Read`, which opens a closed one hidden, or open it read-only and hidden.
+- No `ActivateDoc3`, view change or redraw per file unless an operation needs it.
+- Do not re-check what the result already reports (documents changed, saved, opened or closed, health
+  changes).
+- Put one document's small steps in one call. Do not pile heavy work on many files into one call
+  without need.
+
 ## Working
 
 - **Look things up before writing SolidWorks code.** `db_search` first, then `db_entry` for the
