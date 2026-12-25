@@ -24,9 +24,9 @@ public static class AgentDocumentTools
     public const string AssemblyEditReceiptName = "assembly-edit-created.json";
 }
 
-/// <summary>Scoped live identity and observation.</summary>
-public sealed record AgentDocumentState(string DocumentRef, string Path, string Title, string? Configuration,
-    bool Dirty, int Stamp, int Type, bool Visible);
+/// <summary>Scoped live identity and observation. <c>Configuration</c> is null for a drawing, which has none.</summary>
+public sealed record AgentDocumentState(string DocumentRef, string Path, string Title,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Configuration, bool Dirty, int Stamp, int Type, bool Visible);
 
 /// <summary>Evidence of a verified checkpoint copy for manual recovery.</summary>
 public sealed record AgentDocumentCheckpoint(string CheckpointId, AgentDocumentState Document,
@@ -245,7 +245,8 @@ public sealed record AgentCleanupDisposition(string ArtifactRef, string Copy,
 }
 
 /// <summary>A requested artifact excluded from close with its reason.</summary>
-public sealed record AgentCleanupRetention(string ArtifactRef, string? Title, string Reason);
+public sealed record AgentCleanupRetention(string ArtifactRef,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Title, string Reason);
 
 /// <summary>Approval bound to an exact cleanup scope and durable change.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

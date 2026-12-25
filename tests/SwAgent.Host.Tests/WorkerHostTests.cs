@@ -49,6 +49,40 @@ public sealed class WorkerHostTests : IAsyncDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task An_idle_worker_retries_a_CommandInProgress_restore_that_did_not_take()
+    {
+        var flag = false;
+        var rejecting = false;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("get_CommandInProgress", _ => Volatile.Read(ref flag)),
+            ("set_CommandInProgress", args =>
+            {
+                if (Volatile.Read(ref rejecting))
+                    throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
+                Volatile.Write(ref flag, (bool)args[0]!);
+                return null;
+            }));
+        var instance = FakeFinder.Instance() with { App = app };
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        _finder.Next(instance);
+        await StartAsync(states: states, configure: services => services with { ReadStatus = _ => new StatusMessage(0, DateTimeOffset.UtcNow) });
+        Assert.Equal(instance.Pid, (await AttachedReadyAsync()).SwPid);
+
+        await _sta.RunAsync(() =>
+        {
+            var journal = states.For(instance).Journal;
+            var scope = CommandInProgressScope.Enter(new SldWorksSettings(app), journal)!;
+            Volatile.Write(ref rejecting, true);
+            scope.Dispose();
+            Volatile.Write(ref rejecting, false);
+            Assert.True(Volatile.Read(ref flag));
+        }).WaitAsync(Generous, Ct);
+
+        await Until(() => !Volatile.Read(ref flag), "the idle retry");
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task Ready_comes_first_and_carries_the_kit_version_and_state()
     {
         await StartAsync();

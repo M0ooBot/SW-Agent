@@ -42,8 +42,8 @@ public sealed class UnrestrictedSnippetActTests
         new(state.DocumentRef, state.Title, kind, file, At);
 
     private static JsonObject Receipt(Session before, Session? after, UnrestrictedEvents.Notice[] notices, OutputListing.Changes? output = null,
-        List<JobFinding>? findings = null) =>
-        UnrestrictedSnippetAct.Receipt(Act(), @"C:\b", before, after, Copies, notices, false,
+        List<JobFinding>? findings = null, UnrestrictedCopies? copies = null) =>
+        UnrestrictedSnippetAct.Receipt(Act(), @"C:\b", before, after, copies ?? Copies, notices, false,
             new HashSet<string>([Bystander.DocumentRef], StringComparer.Ordinal), new HashSet<string>([Target.DocumentRef], StringComparer.Ordinal),
             null, null, false, (false, false), [], output ?? OutputListing.Changes.None, finding => findings?.Add(finding));
 
@@ -68,6 +68,24 @@ public sealed class UnrestrictedSnippetActTests
         var vetoed = Assert.Single(receipt["vetoedSaves"]!.AsArray())!;
         Assert.Equal((SafetyRules.FloorSaveWritesBystanders, "save"), (vetoed["ruleId"]!.GetValue<string>(), vetoed["call"]!.GetValue<string>()));
         Assert.Null(vetoed["stillUnsaved"]); // closed: no document to read
+    }
+
+    [Theory]
+    [InlineData(true, true, "The live copy named here holds the unsaved changes, and the disk copy")]
+    [InlineData(true, false, "There is no copy of the saved file")]
+    [InlineData(false, true, "There is no live copy")]
+    [InlineData(false, false, "There is no copy of it")]
+    public void A_closed_dirty_document_is_told_only_of_the_copies_that_exist(bool live, bool saved, string sentence)
+    {
+        var copies = new UnrestrictedCopies("c_01M94WR4QPB5WRQMK53ZA9QY14",
+            [new(Bystander.DocumentRef, Bystander.Title, Bystander.Path, live ? @"C:\b\live\bystander.SLDPRT" : null, Type: 1)],
+            saved ? Copies.Disk : [], false, []);
+
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(), [], copies: copies);
+
+        var message = Assert.Single(receipt["floorBreached"]!.AsArray())!["message"]!.GetValue<string>();
+        Assert.Contains(sentence, message, StringComparison.Ordinal);
+        Assert.Equal(live, message.Contains("The live copy named here", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -11,6 +11,7 @@ using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Win32.Processes;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -270,6 +271,7 @@ internal static class AgentAssemblyCheckpoint
 
     internal static string[] Features(ModelDoc2 model, CancellationToken cancel)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var names = new List<string>();
         for (var feature = reads.Keep(model.FirstFeature() as Feature); feature is not null;

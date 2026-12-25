@@ -209,7 +209,8 @@ public sealed record UnrestrictedCopyReference(string Original, string Copy, boo
 /// <param name="Length">Its length.</param>
 /// <param name="LastWriteUtc">Its last write time.</param>
 /// <param name="Sha256">Its hash, when it is small enough to hash.</param>
-public sealed record UnrestrictedOutputFile(string RelativePath, long Length, DateTime LastWriteUtc, string? Sha256);
+public sealed record UnrestrictedOutputFile(string RelativePath, long Length, DateTime LastWriteUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Sha256 = null);
 
 /// <summary>A plain file copy of a saved document.</summary>
 /// <param name="Source">The saved file.</param>

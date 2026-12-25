@@ -5,7 +5,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>
 /// Source-generated JSON metadata for the pipe messages (AOT-safe; no reflection). camelCase
 /// properties, enums as names only (<see cref="StrictStringEnumConverter{TEnum}"/>), nulls omitted,
-/// constructor parameters without defaults required. <see cref="IpcSerializer"/> validates every
+/// constructor parameters without defaults required, so a nullable one must be marked
+/// <c>[JsonIgnore(Condition = JsonIgnoreCondition.Never)]</c> to be read back when null. <see cref="IpcSerializer"/> validates every
 /// message after reading it.
 /// </summary>
 [JsonSourceGenerationOptions(

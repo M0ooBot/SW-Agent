@@ -65,6 +65,18 @@ public sealed class UnrestrictedSnippetTests
         Assert.Null(bridge.Host.Changes.SlotStatus);
     }
 
+    [Theory]
+    [InlineData("drawing-bystander")]
+    [InlineData("drawing-target")]
+    public async Task An_open_drawing_does_not_fail_the_preflight(string mode)
+    {
+        await using var bridge = await Ready(Setup(mode, SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Snippet(mode)));
+
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+    }
+
     [Fact]
     public async Task A_floor_breach_is_reported_and_shown_once_in_the_owning_sessions_status()
     {

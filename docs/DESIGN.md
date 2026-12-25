@@ -754,7 +754,7 @@ and the next worker read it. Entries:
 | Entry | Replay |
 |---|---|
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
-| `CommandInProgress` set (`Kit.Batch`, the open-session capture's reads, #60) | reset |
+| `CommandInProgress` set (`Kit.Batch`; the open-session capture's reads, #60; with the development setting, a write's other reads and the snippet, SPEC/12) | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
@@ -1108,6 +1108,9 @@ writable (P5-5 above; P5-4's hint when that fails).
     (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
     read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
+  - *(SPEC/12, off by default until a live test passes)* the same scope (`CommandInProgressScope`) can be held in named read
+    sections around a write's other reads, never over SW-Agent's own document writes, and, as a further development setting,
+    over the snippet. `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the
@@ -1685,6 +1688,18 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; verify each open source's path, disk file and dirty flag. For first save, verify the approved identity transition, destination, resulting saved state and preserved live content (SPEC/05 §6). |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
+**The checked agent-v1 act** (SPEC/11, SPEC/12). The act repeats the whole preflight after its
+backups and before `Acting`, so drift before or during the backup is refused with nothing changed.
+Before the backups, where it only reads the session and saves private copies, it checks only that
+the user is not busy and, when the plan targets an open document, that it is still in the state
+preflight observed (a request with `expectedState` is refused as stale). A document that no oplock
+can observe, opened after preflight, is waived at act time in Auto mode and backed up, and the later
+preflight then always refuses the change, because it finds a preflight waiver the plan lacks.
+The live assembly edit route has no later preflight, so it repeats the whole preflight at the start
+of the act. A checkpoint capture ends by reading the live content again and checking the document
+state, the saved file, the copy, the active document and the open inventory. That end of the capture
+is its validation before `Acting`; it is not repeated right after.
+
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the
 bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
@@ -2085,6 +2100,7 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
   - `phases`: exclusive times that add up to the job's worker time (`workerMs`). A phase inside
     another takes its time out of it. `compile`, `staQueue` (waiting for the STA thread),
     `preflight`, `recheck` (scope checked again), `snapshot`, `backup`,
+    `lastLook` (an unrestricted act's looks for late documents before Acting, SPEC/11 §7.3),
     `reopenedCopy` (hidden opens of copies, including their comparison), `fileCheck` (saved files
     unchanged), `inputHold`, `boundary` (the bridge commits the change stage), `ownership`,
     `snippet`, `rebuild`, `save`, `verify`, `snapshotDiff` (the session compared after the

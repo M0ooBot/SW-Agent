@@ -1014,8 +1014,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
-            if (reportBackupDirectory && Directory.Exists(backup))
-                findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
+            if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
+                findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
 #if DEBUG
             // Development builds keep where the failure came from; the message alone often names a Win32 status only.
@@ -1027,6 +1027,23 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 entered, run.Tool, classifySaveSetFailure);
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
+    }
+
+    // A change refused before its first backup leaves an empty folder, which retains nothing. This runs while another failure is
+    // being reported, so a folder that cannot be read is reported as retained instead of replacing that failure.
+    internal static JobFinding? RetainedBackupFinding(string backup)
+    {
+        using var phase = JobMeasurements.Phase("report");
+        try
+        {
+            if (!Directory.Exists(backup) || !Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories).Any())
+                return null;
+        }
+        catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException)
+        {
+            return new("backupRetained", backup, "The folder could not be read, so it is treated as retaining the work for this change.");
+        }
+        return new("backupRetained", backup, "The work and manifest are retained for this change.");
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
@@ -2228,6 +2245,27 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private void NoteServerFault() => Interlocked.Increment(ref _faultsSeen);
 
+    /// <summary>The jobs whose reads around a write, and whose snippet, may hold <c>CommandInProgress</c> (SPEC/12).</summary>
+    internal static bool IsWriteTool(string? tool) =>
+        tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool or AgentWriteRequest.Tool or AgentWriteActRequest.Tool
+            or AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct or AgentDocumentTools.Checkpoint;
+
+    // On the STA, around one job's work. Every job first retries a flag restore that did not take.
+    private JobCommandScope? CommandScope(RunMessage run)
+    {
+        if (services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        CommandInProgressScope.RetryAbandoned(services.StateFor, instance, services.SettingsFor);
+        if (!IsWriteTool(run.Tool))
+            return null;
+        var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
+        services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
+        // A test instance also logs what the flag really read around the snippet, so an A/B run can discard mismatches.
+        Action<string>? observed = services.DataRoot.Instance is null ? null :
+            seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
+        return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
+    }
+
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
         var queued = Stopwatch.StartNew();
@@ -2267,6 +2305,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                                 0, lost ? instance : null);
                         }
                     }
+                    using var command = CommandScope(run);
                     var outcome = execute();
                     outcome = outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
                     // Only a write names its route, and only a write reports where its time went.

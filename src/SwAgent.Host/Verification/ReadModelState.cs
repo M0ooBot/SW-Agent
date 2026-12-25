@@ -1,6 +1,7 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Verification;
 
@@ -9,6 +10,7 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
 {
     internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         cancel.ThrowIfCancellationRequested();
         var type = DocTypes.FromSolidWorks(model.GetType());
         var stamp = model.GetUpdateStamp();

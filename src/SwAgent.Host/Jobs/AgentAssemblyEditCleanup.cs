@@ -9,6 +9,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -36,6 +37,7 @@ internal static class AgentAssemblyEditCleanup
     internal static AgentCleanupPlan Inspect(ISldWorks app, DataRoot data, AgentCleanupRequest request,
         string? workerGeneration, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var (receipt, hash) = Read(data, request);
         using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
         var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);
@@ -294,6 +296,7 @@ internal static class AgentAssemblyEditCleanup
 
     private static Removals PlanRemovals(ModelDoc2 model, AgentAssemblySnapshot baseline, Receipt receipt)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var ext = reads.Keep(model.Extension);
         if (CleanupGraphBlocker(baseline) is { } reason)
