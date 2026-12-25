@@ -738,11 +738,12 @@ class Bench:
                    params=dict(path=path(f"asm-{self.level}.SLDDRW"), round=n, pdf=out + r"\drawing.pdf"))
         self.timed("u-open-read-close", n, code=OPEN_READ_CLOSE, params=dict(path=path("spare.SLDPRT")))
         self.timed("u-assembly-inspect", n, code=ASSEMBLY_INSPECT, params=dict(path=asm))
-        self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
-                   params=dict(metres=0.012 + 0.001 * (n % 2)))
-        # The saving write first: the checked suppression stays in memory and the next context discards it.
+        # The saving write first: a modified loaded part would have the save vetoed. The checked writes' changes stay in memory and
+        # the next context discards them.
         last = self.level - 3
         self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=asm, component=f"part-{last - 1:02d}-2"))
+        self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
+                   params=dict(metres=0.012 + 0.001 * (n % 2)))
         self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[asm], batch=True,
                    params=dict(component=f"part-{last:02d}-2"))
         if self.level == 15:
@@ -794,7 +795,16 @@ class Bench:
         if not self.client:
             return
         try:
-            self.setup("close everything", 'ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());')
+            # A run stopped mid-write still has that write in the slot; wait for it.
+            deadline = monotonic() + 600
+            while True:
+                try:
+                    self.setup("close everything", 'ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());')
+                    break
+                except Failed as error:
+                    if "write_busy" not in str(error) or monotonic() > deadline:
+                        raise
+                    sleep(10)
             if not self.args.keep_files:
                 ps(f"Remove-Item -LiteralPath '{self.files}' -Recurse -Force")
         except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
