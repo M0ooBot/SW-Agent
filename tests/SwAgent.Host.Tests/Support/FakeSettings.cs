@@ -12,7 +12,11 @@ namespace SwAgent.Host.Tests.Support;
 /// </summary>
 internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
 {
-    private bool _commandInProgress;
+    /// <summary>How many `true` sets have not had their `false`: SolidWorks counts the flag, and reads true while any is left.</summary>
+    public int Holds { get; private set; }
+
+    /// <summary>How many of the next <c>CommandInProgress</c> sets are refused, as a rejected call is; the value stays.</summary>
+    public int RejectSets { get; set; }
 
     public Dictionary<(PreferenceType Type, int Id), JsonElement> Preferences { get; } = [];
 
@@ -38,13 +42,18 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
         get
         {
             Fail();
-            return _commandInProgress;
+            return Holds > 0;
         }
         set
         {
             Fail();
+            if (RejectSets > 0)
+            {
+                RejectSets--;
+                throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
+            }
             if (!StickyCommand)
-                _commandInProgress = value;
+                Holds = value ? Holds + 1 : Math.Max(0, Holds - 1);
             Record($"commandInProgress {value}");
         }
     }

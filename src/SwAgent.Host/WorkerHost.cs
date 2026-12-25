@@ -738,7 +738,7 @@ internal sealed class WorkerHost
             var status = await _services.Sta.RunAsync(() =>
             {
                 // Also the idle retry of a CommandInProgress restore that did not take (SPEC/12).
-                CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App));
+                CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idleLimit: CommandInProgressScope.IdleRetryFor);
                 return _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time);
             }).ConfigureAwait(false) with
             {

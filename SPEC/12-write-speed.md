@@ -70,18 +70,18 @@ Built; not yet measured or proven against SolidWorks. **Off by default** until t
   them, and a call added later is outside unless it is put inside one. Restores, splits and package dry runs are not covered.
 - **Snippet** (`reads+snippet`): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes, and lifted
   over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads).
-  `Kit.Batch`'s own rebuild stays under it. A `Kit` write called inside a `Kit.Batch` leaves the flag off for the rest of the snippet.
+  `Kit.Batch`'s own rebuild stays under it: inside the hold a batch does not touch the flag.
 - **Cost:** each read section that is not nested makes five flag calls and two journal writes. Against a stand-in with one
   document, one new part costs 72 extra calls with `reads` and 77 with `reads+snippet`; an unrestricted act 42 and 57, plus 5 in its
   preflight; a checkpoint with its validation 50. (Counted before the holder, assembly feature, protected-setting and assembly
   comparison sections were added.) One section was measured at 4.2 to 4.4 ms.
 - **Later, after the A/B:** one journal entry per job, the flag toggled under it, would drop the two journal writes per section.
   Not built: the A/B comes first.
-- A flag that was already on is left alone. A flag off before the snippet is set off after it, also when the snippet left it on
-  (`journal.commandInProgressCleared`). The flag cannot be told apart by who set it, so this also clears one an add-in set during
-  the snippet. A killed worker's journal entry sets it back.
-- A restore that did not take is retried at the start of the next job and on the idle status tick. A restore whose call took
-  more than 2 s (the message filter's own retries of a rejected call) is not retried at once.
+- A flag that was already on is left alone. Only what SW-Agent set is given back (below): a `true` the snippet or an add-in
+  set and left stays theirs.
+- Every write job's result carries a `commandInProgressOn` finding, which the tray also shows, when the flag reads true after
+  it, saying whether it was on before, is still to be given back by SW-Agent, or came on and is not SW-Agent's, and that
+  restarting SolidWorks clears it.
 - Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the snippet ends.
   Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
   (spike 6).
@@ -96,3 +96,46 @@ Built; not yet measured or proven against SolidWorks. **Off by default** until t
 
 A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
 the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
+
+### The flag is counted
+
+SolidWorks does not keep a boolean: each `true` set needs its own `false`, and the flag reads true until the last one, also
+after the process that set it has ended. Seen on SolidWorks 2026 on 2026-12-25 (the first live run of `reads+snippet`,
+change `c-part-dimension`): `Kit.Batch` inside the snippet's hold set `true` over `true` twice, the hold gave back one `false`
+and one retry, the flag stayed on for every later job and worker, and the journal entry was dropped. A third party reports the
+same on SolidWorks 2023 (github.com/soheil-mp/solidworks-mcp issue 14). The live check below must confirm it.
+
+The rule, everywhere SW-Agent touches the flag:
+
+- set `true` only while it reads false; give back exactly one `false` for it; never set `false` for anything else;
+- the journal entry, keyed by the SolidWorks process and start time, is the debt. A `false` that fails (a rejected call) leaves
+  it, and it is given at the next read section or batch, at the start and end of a job, on the idle status tick (for 2 minutes
+  from the first failure), or by the next worker's replay;
+- a `false` that returns is given, whatever the flag reads afterwards. Still true means another holder; setting `false` again
+  would take theirs (`journal.commandInProgressStillOn`). A SolidWorks that silently ignored a `false` would look the same and
+  is not retried: none has been seen, and the receipt says the flag is on;
+- a flag that reads false owes nothing;
+- `Kit.Batch` an unrestricted snippet never disposes is restored when the snippet ends (`batchLeftOpen`).
+
+A snippet's own `var old = app.CommandInProgress; app.CommandInProgress = true; …; app.CommandInProgress = old;` leaks one
+count whenever `old` was true, which under `reads+snippet` it is. SW-Agent cannot tell that count from an add-in's, so it
+reports it and does not clear it. Snippets should not touch the flag.
+
+Versions before this change, including the installed `7303395` and `main`: the open-session capture's hold (#60) and
+`Kit.Batch` each set `true` only over `false` and give back one, so neither leaves the flag on by itself. It can stay on there
+when a snippet sets it itself without a matching `false` (the pattern above inside `Kit.Batch`, for one), and when an
+unrestricted snippet leaves `Kit.Batch` undisposed, until a later worker replays the journal.
+
+**Live check** (a disposable SolidWorks, a test instance, an outside process reading `CommandInProgress`):
+
+1. With SW-Agent idle and the flag false: set `true` twice, `false` once; it must read true. Set `false` once more; it must read
+   false.
+2. `reads+snippet`: an `agent-v1` dimension edit of a visible part inside `Kit.Batch(ctx.Document!)`, with a checkpoint. After
+   the job the outside read is false, the result has no `commandInProgressOn` finding, the worker log has
+   `job.commandInProgressAfter … before=False after=False` and no `journal.commandInProgress*` line. Repeat with a STEP export, a
+   first save, an assembly suppression in `Kit.Batch`, and an unrestricted snippet that uses `Kit.Batch` and `Kit.Docs.SaveOpenPart`.
+3. The same in `reads` and `off`, after restarting the worker.
+4. An unrestricted snippet that begins `Kit.Batch` and does not dispose it: false afterwards, with `batchLeftOpen`.
+5. Kill the worker during a snippet in `reads+snippet`: the recovering worker leaves it false.
+6. Set `true` once from outside, run a write, read true with the "already on" finding; set `false` once from outside, read false.
+

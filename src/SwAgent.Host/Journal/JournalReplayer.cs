@@ -280,15 +280,23 @@ internal sealed class JournalReplayer<TDoc>(
         }
         var settings = settingsFor(instance);
 
-        if (commands.Count > 0 && Step(left, "CommandInProgress", () =>
-            {
-                settings.CommandInProgress = commands[0].Old;
-                if (settings.CommandInProgress != commands[0].Old)
-                    throw new IOException($"CommandInProgress did not read back as {commands[0].Old}.");
-                journal.Remove([.. commands.Select(e => e.Id)]);
-                log.Event("replay.commandInProgress", $"set back to {commands[0].Old}");
-            }))
-            return Lost("CommandInProgress was being set back");
+        // SolidWorks counts the flag (SPEC/12): each entry that found it off owes one `false`, given once. One that reads true after
+        // that is another holder's, and one that reads false owes nothing.
+        foreach (var command in commands)
+        {
+            if (Step(left, "CommandInProgress", () =>
+                {
+                    var given = false;
+                    if (!command.Old && settings.CommandInProgress)
+                    {
+                        settings.CommandInProgress = false;
+                        given = true;
+                    }
+                    journal.Remove([command.Id]);
+                    log.Event("replay.commandInProgress", given ? "gave back the one SW-Agent had set" : "nothing to give back");
+                }))
+                return Lost("CommandInProgress was being set back");
+        }
 
         foreach (var group in preferences)
         {

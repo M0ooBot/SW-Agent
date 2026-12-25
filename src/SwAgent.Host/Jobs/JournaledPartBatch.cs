@@ -90,17 +90,21 @@ internal sealed class JournaledPartBatch : IDisposable
                     throw new IOException($"The hidden feature-tree window flag changed for '{_document}'.");
             });
         }
-        // The job may be holding the flag itself (SPEC/12): the batch then journals as if it did not, so a nested batch is refused
-        // in every mode. Its replay value is the flag from before the job's hold, off.
-        var held = _settings.CommandInProgress;
-        if (!held || CommandInProgressScope.IsHolding(_journal))
+        // SolidWorks counts the flag (SPEC/12): the batch sets it only while it reads false, and gives back exactly that one. Inside
+        // the job's own hold it leaves the flag alone.
+        if (CommandInProgressScope.BorrowForBatch(_journal) is { } borrowed)
+        {
+            _restore.Add(borrowed.Dispose);
+        }
+        else if (!_settings.CommandInProgress)
         {
             var command = _journal.BeforeCommandInProgress(false);
             _restore.Add(() =>
             {
-                // Back on only while the job's hold is still there: it can end before the batch does (left open, or lifted for a write).
-                SetCommand(held && CommandInProgressScope.IsHolding(_journal));
-                _journal.Restored(command);
+                if (CommandInProgressScope.TryGiveBack(_settings, _journal, command))
+                    return;
+                CommandInProgressScope.Owe(_journal, command);
+                throw new IOException("CommandInProgress could not be set back; its journal entry is retried later.");
             });
             SetCommand(true);
         }
@@ -153,6 +157,16 @@ internal sealed class JournaledPartBatch : IDisposable
 #pragma warning restore CA1031
         CompleteOrThrow(failed, Restore());
         _completed(findings);
+    }
+
+    /// <summary>Restores a batch the snippet left open, without rebuilding.</summary>
+    /// <returns>False when it had been closed.</returns>
+    internal bool Abandon()
+    {
+        if (!TryFinish())
+            return false;
+        CompleteOrThrow(null, Restore());
+        return true;
     }
 
     internal void Abort(Exception primary)

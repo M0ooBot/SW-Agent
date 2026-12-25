@@ -182,6 +182,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        findings.AddRange(result.Findings ?? []); // what the STA wrapper itself found
         result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
         return findings.Count > 0 ? result with { Findings = findings } : result;
     }
@@ -1224,7 +1225,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
+            return WithCommandFlag(FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds), outcome);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1241,8 +1242,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var value = ToElement(shaped.Value);
         var timing = outcome.Timing(compileMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters };
+        return WithCommandFlag(
+            ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters }, outcome);
     }
+
+    private static ResultMessage WithCommandFlag(ResultMessage result, Outcome outcome) =>
+        outcome.CommandFlag is { } finding ? result with { Findings = [finding] } : result;
 
 #if HOLD_OFF_PROBE
     private static string? PrivateWriteProbeCode(JsonElement payload)
@@ -2255,7 +2260,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     {
         if (services.Connection.Instance is not { App: ISldWorks } instance)
             return null;
-        CommandInProgressScope.RetryAbandoned(services.StateFor, instance, services.SettingsFor);
+        RetryCommandFlag();
         if (!IsWriteTool(run.Tool))
             return null;
         var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
@@ -2265,6 +2270,42 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
         return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
     }
+
+    private void RetryCommandFlag()
+    {
+        if (services.Connection.Instance is { App: ISldWorks } instance)
+            CommandInProgressScope.RetryAbandoned(services.StateFor, instance, services.SettingsFor);
+    }
+
+    // Null for a job that is no write, or when the flag cannot be read. Any write job may hold the flag: the open-session
+    // capture does in every mode (#60).
+    private bool? ReadCommandFlag(RunMessage run)
+    {
+        if (!IsWriteTool(run.Tool) || services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        try { return services.SettingsFor(instance).CommandInProgress; }
+#pragma warning disable CA1031 // Only for the receipt: it never fails the job, whose own calls report a lost SolidWorks.
+        catch (Exception) { return null; }
+#pragma warning restore CA1031
+    }
+
+    private JobFinding? CommandFlagFinding(RunMessage run, bool? before)
+    {
+        var after = ReadCommandFlag(run);
+        if (services.DataRoot.Instance is not null && after is not null)
+            services.Log.Event("job.commandInProgressAfter", $"{run.JobId} before={before?.ToString() ?? "unread"} after={after}");
+        var owed = IsWriteTool(run.Tool) && services.Connection.Instance is { App: ISldWorks } instance &&
+            CommandInProgressScope.HasAbandoned(services.StateFor(instance).Journal);
+        if (!owed && after != true)
+            return null;
+        var what = owed ? "SW-Agent could not switch it off yet and goes on trying." :
+            before == true ? "It was already on before this write, and SW-Agent holds nothing now." :
+            "It came on during this write and SW-Agent holds nothing now: the snippet or an add-in set it, or SolidWorks kept it.";
+        return new(CommandFlagFindingKind, "", "SolidWorks' CommandInProgress flag is on, so parts of its screen and menus may not update. " +
+            what + " If SolidWorks behaves oddly, restart SolidWorks: that clears it.");
+    }
+
+    internal const string CommandFlagFindingKind = "commandInProgressOn";
 
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
@@ -2306,7 +2347,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     using var command = CommandScope(run);
+                    var flagBefore = ReadCommandFlag(run);
                     var outcome = execute();
+                    // The retry once the job's SolidWorks calls have returned, then what the flag really is, for the receipt.
+                    RetryCommandFlag();
+                    outcome = outcome with { CommandFlag = CommandFlagFinding(run, flagBefore) };
                     outcome = outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
                     // Only a write names its route, and only a write reports where its time went.
                     return job.Route is null ? outcome : outcome with
@@ -2382,6 +2427,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         MeasurementState? Measurement = null)
     {
         public bool ExecutionSkipped { get; init; }
+
+        /// <summary>What a write's receipt says when SolidWorks' <c>CommandInProgress</c> is left on (SPEC/12).</summary>
+        public JobFinding? CommandFlag { get; init; }
 
         /// <summary>The relaxable rules a successful job continued past (SPEC/11 §2.3): an observed read's waiver.</summary>
         public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }

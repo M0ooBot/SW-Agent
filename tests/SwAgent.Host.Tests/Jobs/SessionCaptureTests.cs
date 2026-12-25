@@ -182,33 +182,22 @@ public sealed class SessionCaptureTests : IDisposable
     }
 
     [Fact]
-    public void A_leftover_flag_that_read_back_true_and_still_does_is_released_without_touching_it()
+    public void A_flag_another_holder_set_meanwhile_is_left_with_exactly_their_hold()
     {
         var log = new TestLog();
         var journal = OpenJournal(log: log);
         var events = new List<string>();
         var settings = new FakeSettings(events);
-        var stuck = CommandInProgressScope.Enter(settings, journal)!;
-        // The setter runs but the flag reads back true: something else (an add-in, a macro) may hold it now.
-        settings.StickyCommand = true;
-        stuck.Dispose();
-        Assert.True(log.Has("journal.commandInProgressLeft"));
-        Assert.Single(journal.Entries);
-        settings.StickyCommand = false;
+        var scope = CommandInProgressScope.Enter(settings, journal)!;
+        settings.CommandInProgress = true; // an add-in's own
         events.Clear();
 
-        var rebuilt = false;
-        using (JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => rebuilt = true, () => { }, _ => { },
-            TestContext.Current.CancellationToken, suppressGraphics: false))
-        {
-        }
+        scope.Dispose();
 
-        // Neither the recovery nor the batch (which leaves a flag that is already true alone) set it.
-        Assert.True(rebuilt);
-        Assert.Empty(events);
-        Assert.True(settings.CommandInProgress);
+        Assert.Equal(["commandInProgress False"], events); // one, never a second
+        Assert.Equal(1, settings.Holds);
         Assert.Empty(journal.Entries);
-        Assert.True(log.Has("journal.commandInProgressReleased"));
+        Assert.True(log.Has("journal.commandInProgressStillOn"));
     }
 
     [Fact]

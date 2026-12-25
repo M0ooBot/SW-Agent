@@ -317,7 +317,7 @@ public sealed class WriteCommandFlagTests : IDisposable
     }
 
     [Fact]
-    public void A_batch_closed_after_a_write_lifted_the_hold_leaves_the_flag_off()
+    public void A_write_lifted_inside_a_batch_is_outside_the_flag_and_the_hold_comes_back()
     {
         var journal = OpenJournal();
         var settings = new FakeSettings([]);
@@ -326,14 +326,17 @@ public sealed class WriteCommandFlagTests : IDisposable
         JobCommandScope.Snippet(() =>
         {
             using (Batch(settings, journal))
-            using (JobCommandScope.Write())
-                Assert.False(settings.CommandInProgress);
-            Assert.False(settings.CommandInProgress);
-            Assert.Empty(journal.Entries);
+            {
+                using (JobCommandScope.Write())
+                    Assert.False(settings.CommandInProgress);
+                Assert.Equal(1, settings.Holds);
+                Assert.Throws<IOException>(() => Batch(settings, journal));
+            }
+            Assert.Equal(1, settings.Holds);
             return 0;
         });
 
-        Assert.False(settings.CommandInProgress);
+        Assert.Equal(0, settings.Holds);
         Assert.Empty(journal.Entries);
     }
 
@@ -397,6 +400,66 @@ public sealed class WriteCommandFlagTests : IDisposable
         _sw.Expect(call, true);
         Assert.False(_sw.CommandInProgress);
         Assert.Empty(journal.Entries);
+    });
+
+    [Theory]
+    [InlineData(1, "already on before this write")]
+    [InlineData(0, null)]
+    public async Task A_write_jobs_receipt_says_when_the_flag_is_on(int holds, string? said)
+    {
+        var data = TestInstance("off");
+        _sw.Part("Part1");
+        _sw.Holds = holds;
+        using var sta = new StaRunner("receipt STA", new ComMessageFilter());
+        using var frame = new Frame();
+        var finder = new FakeFinder();
+        var instance = new AttachedInstance(System.Environment.ProcessId, DateTimeOffset.UnixEpoch.AddDays(1), "34.0.0", _sw.App);
+        finder.Next(instance);
+        var connection = new SolidWorksConnection(sta, finder, null, _log, (_, _) => null);
+        await sta.RunAsync(connection.TryAttach).WaitAsync(Ct);
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(sta, connection, states.For, new Dictionary<string, IToolHandler>(), _log,
+            TimeProvider.System, data, _ => { })
+        {
+            Queries = new QueryCache(Query.Queries.Compiler),
+            AgentWriteGeneration = "test-worker",
+            AcknowledgeWriteBoundary = (_, _, _, _) => Task.CompletedTask,
+        });
+        var request = new UnrestrictedSnippetRequest(new(instance.Pid, instance.Started), "test-worker", "ctx.SetResult(1);", "Fixture.",
+            [], null, [], 10, "session-1");
+
+        var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Tool,
+            JsonSerializer.SerializeToElement(request, JsonSerializerOptions.Web), CallerInfo.Windows,
+            new JobDeadlines(30_000, 600_000), UnrestrictedSnippetRequest.Tool), Ct).WaitAsync(Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        var finding = result.Findings?.SingleOrDefault(item => item.Kind == JobRunner.CommandFlagFindingKind);
+        if (said is null)
+            Assert.Null(finding);
+        else
+            Assert.Contains(said, finding!.Detail, StringComparison.Ordinal);
+        Assert.Equal(holds, _sw.Holds); // somebody else's is never touched
+    }
+
+    [Fact]
+    public Task A_batch_an_unrestricted_snippet_never_disposed_is_restored() => OnSta(() =>
+    {
+        var part = _sw.Part("part");
+        var state = AgentDocuments.Observe(_sw.App, part);
+        var request = new UnrestrictedSnippetRequest(new(42, DateTimeOffset.UnixEpoch), "test-worker", "-", "Fixture.", [], null, [],
+            10, "session-1");
+        var journal = OpenJournal();
+        var findings = new List<JobFinding>();
+        var kit = new UnrestrictedKitRuntime(null!, _sw.App, new(request, "34.0.0", [state], [], [state]), journal, () => true,
+            findings.Add, Ct);
+
+        _ = kit.BeginBatch(part);
+        Assert.Equal(1, _sw.Holds);
+        kit.CloseBatches();
+
+        Assert.Equal(0, _sw.Holds);
+        Assert.Empty(journal.Entries);
+        Assert.Equal("batchLeftOpen", Assert.Single(findings).Kind);
     });
 
     [Fact]
@@ -501,21 +564,19 @@ public sealed class WriteCommandFlagTests : IDisposable
     }
 
     [Theory]
-    [InlineData((int)Reads)]
-    [InlineData((int)Both)]
-    public void A_flag_left_on_by_the_snippet_is_set_off_and_logged(int number)
+    [InlineData((int)Reads, 1)]
+    [InlineData((int)Both, 1)]
+    public void A_true_the_snippet_sets_and_leaves_is_not_cleared(int number, int left)
     {
         var settings = new FakeSettings([]);
-        var log = new TestLog();
-        var journal = OpenJournal(log);
-        var seen = new List<string>();
-        using var job = JobCommandScope.Begin(settings, journal, (CommandInProgressMode)number, seen.Add);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(settings, journal, (CommandInProgressMode)number);
 
         JobCommandScope.Snippet(() => settings.CommandInProgress = true);
 
-        Assert.False(settings.CommandInProgress);
-        Assert.Equal(number == (int)Both, !log.Has("journal.commandInProgressCleared"));
-        Assert.Equal(number == (int)Both ? ["ReadsAndSnippet start=True end=True"] : ["Reads start=False end=True"], seen);
+        // Only SW-Agent's own hold is given back: what is left belongs to whoever set it, and the job's result says so.
+        Assert.Equal(left, settings.Holds);
+        Assert.Empty(journal.Entries);
     }
 
     [Fact]
@@ -680,7 +741,7 @@ public sealed class WriteCommandFlagTests : IDisposable
         {
             App = StandIn.Create<IApp>(
                 ("get_CommandInProgress", _ => CommandInProgress),
-                ("set_CommandInProgress", args => { CommandInProgress = (bool)args[0]!; return null; }),
+                ("set_CommandInProgress", args => { Holds = (bool)args[0]! ? Holds + 1 : Math.Max(0, Holds - 1); return null; }),
                 ("GetDocuments", _ => { Record("inventory"); return _open.Cast<object>().ToArray(); }),
                 ("get_ActiveDoc", _ => _active),
                 ("RevisionNumber", _ => "34.0.0"),
@@ -713,7 +774,9 @@ public sealed class WriteCommandFlagTests : IDisposable
         }
 
         internal ISldWorks App { get; }
-        internal bool CommandInProgress { get; set; }
+        /// <summary>SolidWorks counts the flag: every true set needs its own false.</summary>
+        internal int Holds { get; set; }
+        internal bool CommandInProgress => Holds > 0;
         internal bool VisibleDefault { get; set; } = true;
         internal string WorkingDirectory { get; set; } = @"C:\Work";
         internal string Template { get; set; } = "";
