@@ -648,7 +648,6 @@ public sealed class WriteCommandFlagTests : IDisposable
     [InlineData("on", (int)Off)]
     [InlineData("OFF", (int)Off)]
     [InlineData("Reads\r\n", (int)Reads)]
-    [InlineData("READS+SNIPPET", (int)Both)]
     public void The_setting_is_reads_unless_the_file_says_otherwise(string? content, int expected)
     {
         var data = TestInstance(content);
@@ -656,6 +655,16 @@ public sealed class WriteCommandFlagTests : IDisposable
         Assert.Equal((CommandInProgressMode)expected, CommandInProgressSetting.For(data, _log.Event));
         // A normal install has the same setting.
         Assert.Equal((CommandInProgressMode)expected, CommandInProgressSetting.For(new DataRoot(data.Root), _log.Event));
+    }
+
+    [Fact]
+    public void Reads_and_snippet_is_accepted_in_a_test_instance_only()
+    {
+        var data = TestInstance("READS+SNIPPET");
+
+        Assert.Equal(Reads, CommandInProgressSetting.For(new DataRoot(data.Root), _log.Event));
+        Assert.True(_log.Has("job.commandInProgressSetting"));
+        Assert.Equal(Both, CommandInProgressSetting.For(data, _log.Event));
     }
 
     [Fact]

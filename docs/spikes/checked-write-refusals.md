@@ -240,3 +240,11 @@ Experiment 3a is the most important one: if SolidWorks does not name the compone
 For information, no decision needed: case 1 no longer notices a hidden, already broken reference to the new file's path.
 
 Suggested order: case 3 step A and experiments 1 to 3; case 1; case 2; case 3 steps B to D together.
+
+## Seen later, not looked into (for later)
+
+**Suppressing a component's only instance.** With the assembly open and the component's part not open by itself, a checked
+`edits-open-document` write on the assembly that calls `SetSuppression2(0)` on the part's only instance unloads the part, and the
+assembly route then refuses with `verify_failed`: the part "identifies 0 live documents" and the open document inventory changed
+outside the declared component inputs. A user can hit this. Seen 2026-12-25 on SolidWorks 2026
+(`tools/s12-command-flag-live-check.py`, which now keeps the part open).

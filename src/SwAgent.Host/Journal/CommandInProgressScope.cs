@@ -25,7 +25,7 @@ namespace SwAgent.Host.Journal;
 /// holder's.</para>
 /// <para>The journal entry is the debt: written before the <c>true</c>, removed once the <c>false</c> is given or the flag reads
 /// false. A call that fails leaves it, and it is paid later: at the next scope or part batch, at the start and end of a job, while
-/// the worker is idle (for <see cref="IdleRetryFor"/>), or by the next worker's replay, which knows the SolidWorks process and
+/// the worker is idle (backing off to <see cref="LongestIdleDelay"/>, until it is given), or by the next worker's replay, which knows the SolidWorks process and
 /// start time it belongs to. A <c>false</c> that returns is paid, whatever the flag reads afterwards: if it still reads true,
 /// someone else holds it.</para>
 /// </remarks>
@@ -39,8 +39,14 @@ internal sealed class CommandInProgressScope : IDisposable
 
     private static readonly TimeSpan RetryWithin = TimeSpan.FromSeconds(2);
 
-    /// <summary>How long an idle worker goes on retrying a give-back that fails. Jobs and the replay go on trying after it.</summary>
-    internal static readonly TimeSpan IdleRetryFor = TimeSpan.FromMinutes(2);
+    /// <summary>How long one idle try is retried while SolidWorks rejects calls.</summary>
+    internal static readonly TimeSpan IdleTryWindow = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>The wait after the first idle try that fails; it doubles up to <see cref="LongestIdleDelay"/>.</summary>
+    internal static readonly TimeSpan FirstIdleDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest wait between two idle tries. They go on as long as a `false` is owed: a dialog may stay up for hours.</summary>
+    internal static readonly TimeSpan LongestIdleDelay = TimeSpan.FromMinutes(1);
 
     private readonly ISolidWorksSettings _settings;
     private readonly WorkerJournal _journal;
@@ -141,13 +147,15 @@ internal sealed class CommandInProgressScope : IDisposable
 
     /// <summary>Whether a `false` is still to be given, not only a settled entry still to leave the journal.</summary>
     internal static bool OwesFalse(WorkerJournal journal) =>
-        Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Keys.Any(id => !tracking.Paid.Contains(id));
+        Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Any(id => !tracking.Paid.Contains(id));
 
     /// <summary>Records that the entry's `false` is still to be given, by any of the retries.</summary>
     internal static void Owe(WorkerJournal journal, CommandInProgressEntry entry)
     {
-        if (!Journals.GetOrCreateValue(journal).Owed.TryAdd(entry.Id, Stopwatch.GetTimestamp()))
+        var tracking = Journals.GetOrCreateValue(journal);
+        if (!tracking.Owed.Add(entry.Id))
             return;
+        tracking.ResetIdle();
         journal.Log?.Event("journal.commandInProgressLeft",
             $"CommandInProgress is not yet given back: the call or the journal failed. Entry {entry.Id} is retried later.");
     }
@@ -156,17 +164,32 @@ internal sealed class CommandInProgressScope : IDisposable
     /// Retries a give-back that failed, at the start and end of a job and while the worker is idle. Nothing is asked of
     /// SolidWorks when there is none. On the STA.
     /// </summary>
+    /// <param name="states">The journal of an attached instance.</param>
+    /// <param name="instance">The attached instance.</param>
+    /// <param name="settings">Its application settings.</param>
+    /// <param name="idle">The clock of the idle tick, which tries only when the back-off is due; null tries now.</param>
     internal static void RetryAbandoned(Func<AttachedInstance, InstanceState> states, AttachedInstance instance,
-        Func<AttachedInstance, ISolidWorksSettings> settings, TimeSpan? idleLimit = null)
+        Func<AttachedInstance, ISolidWorksSettings> settings, TimeProvider? idle = null)
     {
         if (instance.App is not ISldWorks)
             return;
         var journal = states(instance).Journal;
-        if (!HasAbandoned(journal) ||
-            idleLimit is { } limit && Journals.GetOrCreateValue(journal).Owed.Values.All(since => Stopwatch.GetElapsedTime(since) >= limit))
+        if (!HasAbandoned(journal))
+            return;
+        var tracking = Journals.GetOrCreateValue(journal);
+        if (idle is not null && idle.GetUtcNow() < tracking.IdleDueAt)
             return;
         using var phase = JobMeasurements.Phase(PhaseName);
-        _ = RecoverAbandoned(settings(instance), journal);
+        if (RecoverAbandoned(settings(instance), journal))
+        {
+            tracking.ResetIdle();
+        }
+        else if (idle is not null)
+        {
+            var next = tracking.IdleDelay == TimeSpan.Zero ? FirstIdleDelay : tracking.IdleDelay * 2;
+            tracking.IdleDelay = next < LongestIdleDelay ? next : LongestIdleDelay;
+            tracking.IdleDueAt = idle.GetUtcNow() + tracking.IdleDelay;
+        }
     }
 
     /// <summary>
@@ -182,15 +205,14 @@ internal sealed class CommandInProgressScope : IDisposable
         var owed = tracking.Owed;
         if (owed.Count == 0 || tracking.Live is not null)
             return true;
-        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => owed.ContainsKey(entry.Id)).ToArray())
+        foreach (var entry in journal.Entries.OfType<CommandInProgressEntry>().Where(entry => owed.Contains(entry.Id)).ToArray())
         {
             if (!TryGiveBack(settings, journal, entry))
                 return false;
             owed.Remove(entry.Id);
             journal.Log?.Event("journal.commandInProgressRecovered", $"The leftover CommandInProgress entry {entry.Id} was paid.");
         }
-        foreach (var gone in owed.Keys.Where(id => journal.Entries.All(entry => entry.Id != id)).ToArray())
-            owed.Remove(gone);
+        _ = owed.RemoveWhere(id => journal.Entries.All(entry => entry.Id != id));
         return true;
     }
 
@@ -281,8 +303,14 @@ internal sealed class CommandInProgressScope : IDisposable
 
     private sealed class Tracking
     {
-        // Entry id → when its give-back first failed.
-        internal Dictionary<string, long> Owed { get; } = new(StringComparer.Ordinal);
+        // The entries whose give-back failed.
+        internal HashSet<string> Owed { get; } = new(StringComparer.Ordinal);
+
+        // The idle retry's back-off.
+        internal TimeSpan IdleDelay { get; set; }
+        internal DateTimeOffset IdleDueAt { get; set; }
+
+        internal void ResetIdle() => (IdleDelay, IdleDueAt) = (TimeSpan.Zero, default);
         internal CommandInProgressScope? Live { get; set; }
 
         // Entries whose `false` was given, or was never owed, and that only have to leave the journal.

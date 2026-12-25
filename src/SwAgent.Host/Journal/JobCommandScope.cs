@@ -20,7 +20,8 @@ internal enum CommandInProgressMode
 
 /// <summary>
 /// The setting of <see cref="CommandInProgressMode"/>: the file <see cref="FileName"/> in the data root holding <c>off</c>,
-/// <c>reads</c> or <c>reads+snippet</c> (any case). No file is <see cref="CommandInProgressMode.Reads"/>; a file that cannot be
+/// <c>reads</c> or, in a test instance (which only Debug builds have), <c>reads+snippet</c> (any case); a normal install treats
+/// that last one as <c>reads</c>. No file is <see cref="CommandInProgressMode.Reads"/>; a file that cannot be
 /// read or holds anything else is <see cref="CommandInProgressMode.Off"/>, since someone set out to change the default. The
 /// worker reads it once, so a write's preflight and act, which run on one worker generation, cannot differ; restart the worker to
 /// change it.
@@ -52,7 +53,12 @@ internal static class CommandInProgressSetting
         if (text.Equals("reads", StringComparison.OrdinalIgnoreCase))
             return CommandInProgressMode.Reads;
         if (text.Equals("reads+snippet", StringComparison.OrdinalIgnoreCase))
-            return CommandInProgressMode.ReadsAndSnippet;
+        {
+            if (data.Instance is not null)
+                return CommandInProgressMode.ReadsAndSnippet;
+            log("job.commandInProgressSetting", $"{path}: reads+snippet is for test instances only, so it is reads.");
+            return CommandInProgressMode.Reads;
+        }
         if (!text.Equals("off", StringComparison.OrdinalIgnoreCase))
             log("job.commandInProgressSetting", $"{path} must hold off, reads or reads+snippet, so it is off.");
         return CommandInProgressMode.Off;
