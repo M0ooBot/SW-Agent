@@ -1,4 +1,6 @@
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
@@ -192,6 +194,30 @@ public sealed class FirstSaveDestinationTests
 
         Assert.Contains(other == "twin" ? "already the file name" : "without a complete path", refusal.Message,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Destination_advice_is_shown_and_does_not_bind_the_plan()
+    {
+        var result = new FirstSaveDestinationResult(true, [@"C:\work\top.sldasm"], ["A note."]);
+        Assert.Equal(2, result.Advice().Length);
+        var request = new AgentWriteRequest(new InstanceRef(1, DateTimeOffset.UnixEpoch), "code", "writes-new-files", [], null,
+            new JsonObject(), null, null, "agent-managed", "purpose", "generation");
+        AgentWritePlan Plan(params (string Key, string Value)[] rows)
+        {
+            var evidence = new JsonObject();
+            foreach (var (key, value) in rows)
+                evidence[key] = key == AgentWritePlan.DestinationAdviceEvidence ? new JsonArray(value) : JsonValue.Create(value);
+            return new(request, AgentWritePlan.FirstSave, "34.1.1", true, "manual-checked-copy", null, null, null, evidence);
+        }
+
+        var bare = Plan(("outputTree", "same"));
+        var advised = Plan(("outputTree", "same"), (AgentWritePlan.DestinationAdviceEvidence, "A note."));
+
+        Assert.True(advised.BindsAs(bare));
+        Assert.False(advised.BindsAs(Plan(("outputTree", "other"))));
+        Assert.Equal(" A note.", advised.DestinationAdvice());
+        Assert.Equal("", bare.DestinationAdvice());
     }
 
     [Fact]

@@ -132,6 +132,34 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     // route a weaker recovery than its verified checkpoint, or fewer comparisons. Null keeps the route's usual recovery and full
     // verification, so a Guarded plan and its hash are unchanged. The bridge accepts only the declared level in the receipt.
 
+    /// <summary>
+    /// The evidence key of what a first save says about its destination before approval: sentences for the user. It binds nothing,
+    /// so it may differ between preflight and the act-time recheck.
+    /// </summary>
+    public const string DestinationAdviceEvidence = "destinationAdvice";
+
+    /// <summary>The destination advice of the plan as one passage, starting with a space; empty without any.</summary>
+    /// <returns>The passage.</returns>
+    public string DestinationAdvice() => Evidence[DestinationAdviceEvidence] is JsonArray { Count: > 0 } advice
+        ? " " + string.Join(" ", advice.Select(sentence => sentence!.GetValue<string>()))
+        : "";
+
+    /// <summary>Whether another reading of the plan binds the same scope: everything but the destination advice.</summary>
+    /// <param name="other">The other plan.</param>
+    /// <returns>Whether it does.</returns>
+    public bool BindsAs(AgentWritePlan other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return JsonNode.DeepEquals(Binding(this), Binding(other));
+
+        static JsonNode? Binding(AgentWritePlan plan)
+        {
+            var evidence = (JsonObject)plan.Evidence.DeepClone();
+            evidence.Remove(DestinationAdviceEvidence);
+            return (plan with { Evidence = evidence }).ToJson();
+        }
+    }
+
     /// <summary>The recovery guarantee of a live route that keeps its verified checkpoint.</summary>
     public const string CheckedCopyGuarantee = "manual-checked-copy";
 

@@ -14,7 +14,13 @@ internal sealed record FirstSaveSource(ModelDoc2 Source, ModelDoc2? OwnAssembly 
 /// <param name="Vacant">Whether no file was there.</param>
 /// <param name="Unread">The open documents with a sub-assembly that was not read, where the proof replaced the ownership check.</param>
 /// <param name="Notes">Holders of the new file's name, found where the ownership check passed, so nothing was refused.</param>
-internal sealed record FirstSaveDestinationResult(bool Vacant, string[] Unread, string[] Notes);
+internal sealed record FirstSaveDestinationResult(bool Vacant, string[] Unread, string[] Notes)
+{
+    /// <summary>What the user should know before approving: the risk below sub-assemblies that were not read, and the notes.</summary>
+    /// <returns>One sentence each.</returns>
+    internal string[] Advice() => Unread.Length == 0 ? Notes
+        : [$"{WritePreflight.UnreadRisk} Not read: {string.Join(", ", Unread.Select(name => $"'{name}'"))}.", .. Notes];
+}
 
 /// <summary>
 /// What makes a first save to a file that does not exist safe beside open documents whose unloaded sub-assemblies were not read

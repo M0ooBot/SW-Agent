@@ -764,7 +764,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
-        if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
+        if (!observed.BindsAs(_plan))
             throw ScopeDrift();
     }
 

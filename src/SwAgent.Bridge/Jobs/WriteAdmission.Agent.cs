@@ -217,6 +217,7 @@ internal sealed partial class WriteAdmission
         var skipped = plan.Waivers is { Length: > 0 } recorded && mode == SafetyMode.Auto
             ? " Checks skipped under Auto: " + string.Join(" ", recorded.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
             : "";
+        recoverySummary += plan.DestinationAdvice();
         var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}{skipped}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
             request.Extension is null ? request.Code : null, paths, outputFolder, hash);

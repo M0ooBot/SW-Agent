@@ -166,6 +166,7 @@ internal static class AgentFirstSaveSet
                 AgentAssemblySnapshot.Read(live.Model, cancel), AgentWritePreflight.Wire);
         }
 
+        var advice = new List<string>();
         for (var index = 0; index < targets.Length; index++)
         {
             stages?.Start("inspectDestination", OwnedStagePlan.TargetRef(index));
@@ -173,8 +174,11 @@ internal static class AgentFirstSaveSet
             observingMember?.Invoke(target);
             using var source = AgentDocuments.Resolve(app, target.Document.DocumentRef);
             using var parent = assembly is null ? null : AgentDocuments.Resolve(app, assembly.Document.DocumentRef);
-            _ = RequireDestinationClosed(target.Destination, instance, new(source.Model, parent?.Model), assembly?.Document, cancel);
+            advice.AddRange(RequireDestinationClosed(target.Destination, instance, new(source.Model, parent?.Model), assembly?.Document,
+                cancel).Advice());
         }
+        if (advice.Count != 0)
+            evidence[AgentWritePlan.DestinationAdviceEvidence] = new JsonArray([.. advice.Distinct(StringComparer.Ordinal).Select(line => (JsonNode?)JsonValue.Create(line))]);
         observingMember?.Invoke(null);
         stages?.Start("writeManifest");
 
