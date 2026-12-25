@@ -264,11 +264,11 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
             .Concat(package.Entries.Take(15).Select(e => e.Title))
             .Concat(package.Ledger.SelectMany(r => r.Names).Select(n => n.Member).Distinct(StringComparer.Ordinal).Take(15))
             .ToList();
+        var ranked = LookupPy.Search(python, lookup, queries, 5);
         var differences = new List<string>();
-        foreach (var query in queries)
+        foreach (var (query, theirs) in queries.Zip(ranked))
         {
             var ours = KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.DbSearch(query, 5))).Select(r => (string)r[0]!).ToList();
-            var theirs = LookupPy.Search(python, lookup, query, 5);
             if (!ours.SequenceEqual(theirs))
                 differences.Add($"'{query}': db_search {string.Join(", ", ours)}; lookup.py {string.Join(", ", theirs)}");
         }
@@ -375,22 +375,58 @@ internal static class LookupPy
         return null;
     }
 
-    /// <summary>The ids <c>lookup.py --json -k &lt;k&gt;</c> ranks for a query.</summary>
-    public static List<string> Search((string File, string[] Args) python, string lookup, string query, int k)
+    /// <summary>
+    /// Runs <c>lookup.py</c>'s own <c>main</c> once per query inside one Python process, so the test starts Python once
+    /// rather than once per query. Reads the queries from stdin as JSON; writes each run's exit code and output as JSON.
+    /// </summary>
+    private const string Driver = """
+        import contextlib, importlib.util, io, json, sys, traceback
+        sys.dont_write_bytecode = True
+        path, k = sys.argv[1], sys.argv[2]
+        spec = importlib.util.spec_from_file_location("lookup", path)
+        lookup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lookup)
+        runs = []
+        for query in json.loads(sys.stdin.buffer.read().decode("utf-8")):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = lookup.main([query, "-k", k, "--json"])
+                except SystemExit as exc:
+                    code = exc.code
+                except Exception:
+                    traceback.print_exc()
+                    code = 1
+            runs.append({"exit": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
+        sys.stdout.write(json.dumps(runs))
+        """;
+
+    /// <summary>The ids <c>lookup.py --json -k &lt;k&gt;</c> ranks for each query, in the queries' order.</summary>
+    public static List<List<string>> Search((string File, string[] Args) python, string lookup, IReadOnlyList<string> queries, int k)
     {
-        var (exit, output) = Run(python, ["-I", lookup, query, "-k", k.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"]);
-        Assert.True(exit == 0, $"lookup.py exited {exit} for '{query}': {output}");
-        var json = JsonNode.Parse(output)!;
-        Assert.Equal(1, (int)json["format"]!);
-        return [.. json["results"]!.AsArray().Select(r => (string)r!["id"]!)];
+        var (exit, output) = Run(python, ["-I", "-c", Driver, lookup, k.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+            System.Text.Json.JsonSerializer.Serialize(queries));
+        Assert.True(exit == 0, $"Running lookup.py exited {exit}: {output}");
+        var runs = JsonNode.Parse(output)!.AsArray();
+        Assert.Equal(queries.Count, runs.Count);
+        return [.. queries.Zip(runs, (query, run) =>
+        {
+            var code = (int?)run!["exit"];
+            Assert.True(code == 0, $"lookup.py exited {code} for '{query}': {run["stdout"]}{run["stderr"]}");
+            var json = JsonNode.Parse((string)run["stdout"]!)!;
+            Assert.Equal(1, (int)json["format"]!);
+            return json["results"]!.AsArray().Select(r => (string)r!["id"]!).ToList();
+        })];
     }
 
-    private static (int Exit, string Output) Run((string File, string[] Args) python, IEnumerable<string> args)
+    private static (int Exit, string Output) Run((string File, string[] Args) python, IEnumerable<string> args, string? input = null)
     {
         var start = new ProcessStartInfo(python.File)
         {
+            RedirectStandardInput = input is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardInputEncoding = input is null ? null : new System.Text.UTF8Encoding(false),
             UseShellExecute = false,
             CreateNoWindow = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8,
@@ -401,7 +437,20 @@ internal static class LookupPy
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         var stderr = process.StandardError.ReadToEndAsync();
-        var stdout = process.StandardOutput.ReadToEnd();
+        var reading = process.StandardOutput.ReadToEndAsync();
+        if (input is not null)
+        {
+            try
+            {
+                process.StandardInput.Write(input);
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // Python ended without reading its input; the exit code and stderr below say why.
+            }
+        }
+        var stdout = reading.Result;
         if (!process.WaitForExit(60_000))
         {
             process.Kill(entireProcessTree: true);
