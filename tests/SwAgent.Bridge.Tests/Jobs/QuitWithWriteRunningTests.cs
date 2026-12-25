@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
@@ -157,6 +158,82 @@ public sealed class QuitWithWriteRunningTests
         Assert.True(report["workerTerminated"]!.GetValue<bool>(), report.ToJsonString());
         Assert.Contains(report["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray(),
             row => row!["artifactRef"]!.GetValue<string>() == artifactRef);
+    }
+
+#if DEBUG
+    // Process.Kill of a whole tree throws when a child cannot be ended. The first row is that failure, which the kill takes
+    // itself; the second stands for anything else that escapes it, which ends the serving of that worker.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stop_now_whose_kill_throws_is_answered_and_lists_what_may_be_open(bool childSurvived)
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var started = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero);
+        var thrown = 0;
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            ExistingDataRoot = data,
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", started.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0", "--fake-hang-write", "acting", "--fake-ignore-cancel"],
+            InlineWindow = TimeSpan.FromMilliseconds(200),
+            KillEnabled = true,
+            Supervisor = options => options with
+            {
+                StopJobWait = TimeSpan.FromSeconds(1),
+                AfterKill = () =>
+                {
+                    if (Interlocked.Exchange(ref thrown, 1) == 0)
+                        throw childSurvived ? new AggregateException("A child could not be ended.")
+                            : new NotSupportedException("The kill failed.");
+                },
+            },
+            WriteApprovalPresenter = new Approves(),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var artifact = await CreatedPart(client, "Left open by the stop");
+        var artifactRef = artifact["artifactRef"]!.GetValue<string>();
+        await client.CallAsync("sw_cleanup_change",
+            new { changeId = artifact["changeId"]!.GetValue<string>(), artifactRefs = new[] { artifactRef } });
+        var supervisor = bridge.Host.Supervisor;
+        await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus?.Stage == "acting" && supervisor.Snapshot().RunningJob is not null,
+            TimeSpan.FromSeconds(15), "the cleanup act");
+        var id = bridge.Host.Changes.SlotStatus!.ChangeId;
+        var snapshot = supervisor.Snapshot();
+
+        await supervisor.StopNowAsync(snapshot.RunningJob!.Value, snapshot.WorkerGeneration).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await FakeWorkers.Until(() => bridge.Host.Changes.Find(id)!.Stage == ChangeStage.Done, TimeSpan.FromSeconds(15), "the change to end");
+
+        Assert.Equal(1, thrown);
+        var record = bridge.Host.Changes.Find(id)!;
+        var report = record.ToResult().ToJson();
+        Assert.Equal(ErrorCode.Cancelled, record.ReportError);
+        Assert.True(report["workerTerminated"]!.GetValue<bool>(), report.ToJsonString());
+        Assert.Contains(report["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray(),
+            row => row!["artifactRef"]!.GetValue<string>() == artifactRef);
+        await FakeWorkers.Until(() => bridge.Log.Lines.Count(line => line.StartsWith("worker.started ", StringComparison.Ordinal)) == 2,
+            TimeSpan.FromSeconds(15), "the next worker");
+        Assert.Contains("recovering=True", bridge.Log.Lines.Last(line => line.StartsWith("worker.started ", StringComparison.Ordinal)),
+            StringComparison.Ordinal);
+    }
+#endif
+
+    // A part the session owns, as a creation reports it.
+    private static async Task<JsonNode> CreatedPart(BridgeUnderTest.Client client, string title)
+    {
+        var (created, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Create an isolated study part.", effects = "edits-open-document",
+            newDocument = "part", writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fixtureTitle = title },
+        });
+        for (var poll = 0; poll < 10 && created["pending"] is not null; poll++)
+            (created, _) = await client.CallAsync("sw_change", new { id = created["id"]!.GetValue<string>(), waitSeconds = 5 });
+        Assert.True(created["artifacts"] is not null, created.ToJsonString());
+        return created["artifacts"]![0]!;
     }
 
     [Fact]
