@@ -131,7 +131,10 @@ internal static class StepRestoreAct
             var recovered = transaction.Recover(manifest, CheckOwnership);
             if (recovered.Stage == OutputChangeStage.Restored)
                 CheckClosureDestination();
-            return transaction.Report(recovered);
+            var outcome = transaction.Report(recovered);
+            if (manifest.Stage == OutputChangeStage.Restored && recovered.Stage == OutputChangeStage.Conflict)
+                outcome["detail"] = "A later writer changed the previously restored path.";
+            return outcome;
         }
         catch (Exception error) when (error is RecoveryOwnershipException or WritePreflight.BusyException ||
             (!replayStarted && error is (IOException or Win32Exception or UnauthorizedAccessException or JsonException)))

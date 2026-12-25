@@ -47,6 +47,32 @@ public sealed class StepOutputChangeTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void A_repeated_recovery_reports_a_later_edit_as_a_conflict_and_leaves_it(bool existing)
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var initial = existing ? ReadPinned(output, name) : null;
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", initial);
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        transaction.Publish(before, static () => { });
+        var restored = transaction.Recover(transaction.Read());
+        Assert.Equal(OutputChangeStage.Restored, restored.Stage);
+        File.WriteAllText(destination, "edited between two starts");
+
+        var repeated = transaction.Recover(transaction.Read());
+
+        Assert.Equal(OutputChangeStage.Conflict, repeated.Stage);
+        Assert.Equal("edited between two starts", File.ReadAllText(destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Interrupted_publication_recovers_an_owned_output_and_retains_backup(bool existing)
     {
         using var output = NewDirectory("output");
