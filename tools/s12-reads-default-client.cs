@@ -42,7 +42,7 @@ public static class Client
     {
         for (var attempt = 0; ; attempt++)
         {
-            try { File.AppendAllText(log, DateTime.UtcNow.Ticks + "|" + text + Environment.NewLine); return; }
+            try { File.AppendAllText(log, DateTime.UtcNow.Ticks + "|" + text + System.Environment.NewLine); return; }
             catch (IOException) { if (attempt > 50) throw; Thread.Sleep(10); }
         }
     }
@@ -65,12 +65,19 @@ public static class Client
         "RegenPostNotify2", "UserSelectionPostNotify", "NewSelectionNotify", "FileSaveNotify", "FileSavePostNotify", "DestroyNotify2",
     };
 
+    // The watched objects, kept for as long as the watch lasts: a wrapper nothing refers to is collected, and its subscriptions
+    // end without a word, which would read as notices SolidWorks did not raise.
+    static readonly List<object> Kept = new List<object>();
+
     // Watches the part and the assembly until the stop file appears, pumping messages so that SolidWorks' calls arrive.
     static void Observe(ISldWorks sw, string part, string assembly, string folder)
     {
         var log = Path.Combine(folder, "notices.log");
         object partDoc = (PartDoc)Doc(sw, part);
         object assemblyDoc = (AssemblyDoc)Doc(sw, assembly);
+        Kept.Add(sw);
+        Kept.Add(partDoc);
+        Kept.Add(assemblyDoc);
         foreach (var name in Events)
         {
             Hook((DPartDocEvents_Event)partDoc, typeof(DPartDocEvents_Event), name, log, "part");

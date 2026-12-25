@@ -106,9 +106,16 @@ ctx.SetResult(new[] { Path("solo.SLDPRT"), Path("other.SLDPRT"), Path("one.SLDAS
 VETO = r'''
 int errors = 0, warnings = 0;
 var bystander = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
-bystander.SetSaveFlag();
 var saved = bystander.Save3(1, ref errors, ref warnings);
 ctx.SetResult(new { saved, stillDirty = bystander.GetSaveFlag() });
+'''
+# Unsaved changes in a part before the write that saves it: only those are what the veto keeps from the file (SPEC/11 §9).
+DIRTY = r'''
+var doc = ctx.Document!;
+var dimension = (Dimension)doc.Parameter("D1@Boss-Extrude1");
+dimension.SystemValue += 0.004;
+doc.EditRebuild3();
+ctx.SetResult(doc.GetSaveFlag());
 '''
 # Setting the flag here is what a test does and a snippet must not: it reads false in a snippet in both modes tested.
 DIALOG = r'''
@@ -202,7 +209,7 @@ class Run(flag_check.Run):
         # An empty argument can be lost on the way to Windows, so only the ones given are passed.
         return line + [item for name, value in (("-A", a), ("-B", b), ("-C", c)) if value for item in (name, value)]
 
-    def client(self, action, a="", b="", c=""):
+    def second(self, action, a="", b="", c=""):
         done = subprocess.run(self.command(action, a, b, c), capture_output=True, text=True, timeout=300)
         self.record("client", action=action, exit=done.returncode, out=done.stdout.strip()[-500:], error=done.stderr.strip()[-1500:])
         require(done.returncode == 0, f"The second client's '{action}' failed", done.stderr.strip()[-1500:])
@@ -311,7 +318,7 @@ def check(args):
                 open_fresh(solo)
                 r.clear()
                 r.window(9)
-                r.client("view", solo)
+                r.second("view", solo)
                 if held:
                     require(r.flag("true"), "The flag could not be set")
                 done = r.folder + f"\\done-{number}"
@@ -335,7 +342,7 @@ def check(args):
             r.clear()
             r.window(4)
             for path in (assembly, solo):
-                r.client("view", path)
+                r.second("view", path)
             before = r.screenshot(f"before-{window}-{held}")
             require(r.window(6 if window == "minimised" else 4) == (window == "minimised"), "The window is not " + window)
             observer = subprocess.Popen(r.command("observe", solo, assembly, where), stdout=subprocess.PIPE,
@@ -345,12 +352,12 @@ def check(args):
             def phase(action):
                 nonlocal proven
                 if not held:
-                    r.client(action, solo + "|" + assembly, steps)
+                    r.second(action, solo + "|" + assembly, steps)
                     proven = proven and not r.flag()
                     return
                 proven = r.flag("true") and proven
                 try:
-                    r.client(action, solo + "|" + assembly, steps)
+                    r.second(action, solo + "|" + assembly, steps)
                     proven = r.flag() and proven
                 finally:
                     r.flag("false")
@@ -365,7 +372,7 @@ def check(args):
                 sleep(2)
                 # Nothing is activated or redrawn between the change and this picture. Minimised, it is taken right after restoring.
                 shown = r.screenshot(f"after-{window}-{held}")
-                r.client("redraw", solo)
+                r.second("redraw", solo)
                 redrawn = r.screenshot(f"redrawn-{window}-{held}")
                 changed, stale = r.difference(before, redrawn), r.difference(shown, redrawn)
                 label = "right after restoring" if window == "minimised" else window
@@ -374,6 +381,7 @@ def check(args):
                        dict(changed=changed, stale=stale, flagProven=proven, pictures=r.folder))
                 phase("close")
                 sleep(2)
+                require(observer.poll() is None, "The observer ended before the changes did")
             finally:
                 Path(wsl(where + r"\stop")).write_text("stop", encoding="utf-8")
                 try:
@@ -427,11 +435,14 @@ def check(args):
 
         def veto(mode):
             open_fresh(solo, other)
+            dirtied = r.ok("unsaved changes in the bystander", DIRTY, targets=[other])
+            require(dirtied.get("result") is True, "The bystander has no unsaved changes", dirtied)
             digest, before = r.sha(other), r.flag_lines()
             result = r.snippet("save an undeclared part", VETO, params=dict(path=other))
             refused = [row for row in result.get("vetoedSaves") or [] if (row.get("path") or "").lower() == other.lower()]
             expect(f"{mode}: veto", bool(ran_as(mode, before) and result.get("ok") and refused
-                   and not (result.get("result") or {}).get("saved") and r.sha(other) == digest), result)
+                   and (result.get("result") or {}).get("saved") is False and (result.get("result") or {}).get("stillDirty")
+                   and r.sha(other) == digest), result)
 
         def busy(mode):
             def one(kind, begin, state, end):
@@ -442,17 +453,20 @@ def check(args):
                 r.flag("true")
                 try:
                     if kind == "dialog":
-                        dialog = subprocess.Popen(r.command("dialog"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        sleep(8)
-                        during = bool(r.dialogs())
+                        dialog = subprocess.Popen(r.command("dialog"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                        deadline = monotonic() + 60
+                        while not (during := bool(r.dialogs())) and dialog.poll() is None and monotonic() < deadline:
+                            sleep(2)
                     else:
-                        r.client(begin, solo)
-                        during = r.client("state")
+                        r.second(begin, solo)
+                        during = r.second("state")
                 finally:
                     r.flag("false")
-                after = bool(r.dialogs()) if kind == "dialog" else r.client("state")
+                after = bool(r.dialogs()) if kind == "dialog" else r.second("state")
                 if (during is not True) if kind == "dialog" else (state not in during):
-                    expect(f"{mode}: busy, {kind}", "unknown", dict(why="it did not start from outside", during=during))
+                    failure = dialog.stderr.read()[-800:] if dialog is not None and dialog.poll() is not None else None
+                    expect(f"{mode}: busy, {kind}", "unknown",
+                           dict(why="it did not start from outside", during=during, clientError=failure, windows=r.dialogs()))
                 else:
                     before = r.flag_lines()
                     refused = write(f"under an open {kind}", 0.014, reference)
@@ -464,7 +478,7 @@ def check(args):
                     ps(ANSWER.replace("__PID__", str(r.sw[0])))
                     dialog.wait(timeout=60)
                 else:
-                    r.client(end, solo)
+                    r.second(end, solo)
                 done = write(f"after the {kind}", 0.016)
                 expect(f"{mode}: busy, the write works after the {kind}", bool(done.get("ok")), done)
 
@@ -500,10 +514,10 @@ def check(args):
             open_fresh(solo)
             r.clear()
             done = write("before the command", 0.018)
-            r.client("command")
-            started = r.client("state")
-            r.client("cancel")
-            ended = r.client("state")
+            r.second("command")
+            started = r.second("state")
+            r.second("cancel")
+            ended = r.second("state")
             expect(f"{mode}: ui, a command starts and ends after a write",
                    bool(done.get("ok") and "command=True" in started and "command=False" in ended),
                    dict(write=done, started=started, ended=ended))
