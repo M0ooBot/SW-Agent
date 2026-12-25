@@ -227,7 +227,7 @@ class Rounds(unittest.TestCase):
         self.assertEqual(len(export["refused"]), 1)
         fallback = next(a for a in sent if a.get("code") == bench.EXPORT_UNRESTRICTED)
         self.assertEqual(fallback["effects"], "unrestricted")
-        self.assertTrue(fallback["params"]["destination"].endswith(r"export\splines.step"))
+        self.assertTrue(fallback["params"]["destination"].endswith(r"export\curves.step"))
 
     def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:

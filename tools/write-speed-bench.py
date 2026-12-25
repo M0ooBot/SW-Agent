@@ -1253,33 +1253,48 @@ var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 ctx.SetResult(doc.Extension.get_CustomPropertyManager("").Get("Description"));
 """
 
-# A new part of 100 closed spline sketches and a block: untimed preparation of the first save and export.
-REAL_SPLINES = r"""
+# The part the checked first save and export work on, built from the mix the real parts' scripts used: 156 curves through XYZ points
+# (profiles of two curves joined into composites, plus guides) and a loft. No sketch splines. Untimed preparation.
+REAL_CURVES = r"""
 var doc = ctx.Document!;
-for (var i = 0; i < 100; i++)
+const int Sections = 30, Half = 40;
+double[] At(int section, double t, double side)
+{
+    var chord = 0.2 - 0.002 * section;
+    var x = chord * (1 + Math.Cos(t)) / 2;
+    return new[] { x, side * 0.06 * chord * Math.Sin(t) * (1 + (1 - x / chord)), 0.008 * section };
+}
+Feature Curve(IEnumerable<double[]> points)
 {
     doc.ClearSelection2(true);
-    doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-    doc.SketchManager.InsertSketch(true);
-    var points = new double[3 * 13];
-    for (var p = 0; p < 13; p++)
-    {
-        var radius = 0.01 + 0.0001 * i + (p % 2) * 0.001;
-        // Thirteen different points, so the spline stays open: a closed one cannot be verified for a checked export.
-        var angle = 2 * Math.PI * p / 14;
-        points[3 * p] = radius * Math.Cos(angle);
-        points[3 * p + 1] = radius * Math.Sin(angle);
-    }
-    _ = doc.SketchManager.CreateSpline2(points, false) ?? throw new InvalidOperationException("Spline failed.");
-    doc.SketchManager.InsertSketch(true);
+    doc.InsertCurveFileBegin();
+    foreach (var p in points)
+        if (!doc.InsertCurveFilePoint(p[0], p[1], p[2])) throw new InvalidOperationException("Curve point failed.");
+    if (!doc.InsertCurveFileEnd()) throw new InvalidOperationException("Curve failed.");
+    return (Feature)doc.Extension.GetLastFeatureAdded();
 }
-doc.ClearSelection2(true);
-doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-doc.SketchManager.InsertSketch(true);
-doc.SketchManager.CreateCornerRectangle(-0.03, -0.03, 0, 0.03, 0.03, 0);
-doc.SketchManager.InsertSketch(true);
-_ = doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false,
-    false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("Extrude failed.");
+var profiles = new List<Feature>();
+using (Kit.Batch(doc))
+{
+    for (var s = 0; s < Sections; s++)
+    {
+        var upper = Curve(Enumerable.Range(0, Half + 1).Select(i => At(s, Math.PI * i / Half, 1)));
+        var lower = Curve(Enumerable.Range(0, Half + 1).Select(i => At(s, Math.PI * (Half - i) / Half, -1)));
+        doc.ClearSelection2(true);
+        if (!upper.Select2(false, 1) || !lower.Select2(true, 1) || !doc.InsertCompositeCurve())
+            throw new InvalidOperationException("Composite curve failed.");
+        profiles.Add((Feature)doc.Extension.GetLastFeatureAdded());
+    }
+    // Guides through the same station of every section, as curve files of their own.
+    foreach (var side in new[] { 1.0, -1.0 })
+        for (var g = 1; g <= 18; g++)
+            _ = Curve(Enumerable.Range(0, Sections).Select(s => At(s, Math.PI * (2 * g) / Half, side)));
+    doc.ClearSelection2(true);
+    foreach (var profile in profiles)
+        if (!profile.Select2(true, 1)) throw new InvalidOperationException("Profile selection failed.");
+    _ = doc.FeatureManager.InsertProtrusionBlend2(false, true, false, 1, 0, 0, 1, 1, false, false, false, 0, 0, 0, true, true, true,
+        (int)swGuideCurveInfluence_e.swGuideCurveInfluenceNextGuide) ?? throw new InvalidOperationException("Loft failed.");
+}
 ctx.SetResult(doc.GetTitle());
 """
 
@@ -2053,16 +2068,16 @@ class Bench:
         self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
         for windows in (1, 8):
             self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
-            made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of spline sketches.",
-                                                        code=REAL_SPLINES, effects="edits-open-document", newDocument="part",
+            made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of curve features and a loft.",
+                                                        code=REAL_CURVES, effects="edits-open-document", newDocument="part",
                                                         writeContract="agent-v1", recoveryPolicy="agent-managed", timeoutMinutes=30), 1800)
-            require(made.get("ok"), "The spline part was not created", made)
+            require(made.get("ok"), "The curve part was not created", made)
             self.timed("r-first-save", n, code=s4b.FIRST_SAVE, effects="writes-new-files", targets=[f"doc:{made['result']}"],
-                       outputFolder=out, params=dict(fileName=f"splines-{windows}.SLDPRT", overwrite=False))
+                       outputFolder=out, params=dict(fileName=f"curves-{windows}.SLDPRT", overwrite=False))
             if windows == 1:
                 self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
-                           effects="writes-new-files", targets=[out + r"\splines-1.SLDPRT"], outputFolder=out + r"\export",
-                           params=dict(fileName="splines.step"))
+                           effects="writes-new-files", targets=[out + r"\curves-1.SLDPRT"], outputFolder=out + r"\export",
+                           params=dict(fileName="curves.step"))
         for documents in (10, 33):
             self.real_context(documents, f"asm-{documents}.SLDASM")
             self.timed("r-loaded-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("mid-03.SLDPRT")], batch=True,
