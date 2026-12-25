@@ -1,5 +1,4 @@
 using SolidWorks.Interop.sldworks;
-using SwAgent.Core;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
