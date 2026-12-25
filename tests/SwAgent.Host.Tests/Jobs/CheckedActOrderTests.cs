@@ -133,16 +133,24 @@ public sealed partial class CheckedActRecheckTests
         private readonly string _root = Directory.CreateTempSubdirectory().FullName;
         private readonly ISldWorks _app;
         private readonly AgentWritePlan _plan;
+        private readonly bool _real;
         private Part? _activated;
         private readonly DataRoot _data;
 
-        internal ActHarness(string name, int bystanders = 0)
+        /// <param name="name">The route and its setup.</param>
+        /// <param name="bystanders">Other open parts.</param>
+        /// <param name="realPreflight">Plan with the real preflight and repeat it in the act.</param>
+        /// <param name="component">The "empty-assembly" route with one loaded component.</param>
+        /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
+        /// <param name="parameters">The request's parameters.</param>
+        internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
+            bool withInput = false, JsonObject? parameters = null)
         {
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
             var exporting = name == "export-run" || batch;
             var saving = name == "first-save-run";
-            var withInput = name == "create-assembly-input";
+            var creationInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
             Source = Path.Combine(_root, "source.sldprt");
@@ -151,7 +159,13 @@ public sealed partial class CheckedActRecheckTests
             var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "first-save-run" or "empty-assembly";
             var open = name is not ("export-batch" or "export-batch-run" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
                 "create-assembly-input" or "heavy-fixture");
-            Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
+            Part = new Part { Path = untitled ? "" : Source };
+            Part.Saving = path =>
+            {
+                File.WriteAllText(path, "native copy");
+                if (path == NativeDestination)
+                    Part.Path = path;
+            };
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
             var derived = name == "live-edit-referenced" ? new Part() : null;
             var commandInProgress = false;
@@ -161,6 +175,14 @@ public sealed partial class CheckedActRecheckTests
             {
                 Assembly = new Assembly();
                 Target = Assembly.Model;
+                if (component)
+                {
+                    var path = Path.Combine(_root, "component.sldprt");
+                    File.WriteAllText(path, "saved component");
+                    Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
+                    Assembly.Components.Add(Component);
+                    Open.Add(Component.Part);
+                }
             }
             else if (open)
                 Target = Part.Model;
@@ -180,6 +202,12 @@ public sealed partial class CheckedActRecheckTests
                     return _activated.Model;
                 }),
                 ("GetCurrentWorkingDirectory", _ => _root),
+                ("RevisionNumber", _ => "34.0.0"),
+                ("GetRunningCommandInfo", args =>
+                {
+                    (args[0], args[1], args[2]) = (NoCommand, "", false);
+                    return true;
+                }),
                 ("SetCurrentWorkingDirectory", _ => true),
                 ("OpenDoc6", args =>
                 {
@@ -206,6 +234,8 @@ public sealed partial class CheckedActRecheckTests
                         Open.Remove(copy);
                         _activated = null;
                     }
+                    if (Input is { } input && input.Title == (string)args[0]!)
+                        Open.Remove(input);
                     Closing?.Invoke();
                     return null;
                 }),
@@ -228,7 +258,7 @@ public sealed partial class CheckedActRecheckTests
                 "create-assembly" or "create-assembly-input" => AgentWritePlan.CreateAssembly,
                 _ => AgentWritePlan.LiveAssemblyEdit,
             };
-            var parameters = new JsonObject();
+            parameters ??= new JsonObject();
             var purpose = "Test order";
 #if DEBUG
             if (name == "heavy-fixture")
@@ -295,21 +325,25 @@ public sealed partial class CheckedActRecheckTests
                 evidence["disk"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(Source), AgentWritePreflight.Wire);
             if (name == "create-assembly")
                 evidence["componentInputs"] = new JsonArray();
-            if (assembly)
-            {
-                evidence["componentInputs"] = new JsonArray();
-                evidence["assemblyFiles"] = new JsonArray();
-                evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
-                Assembly.SnapshotReads = 0;
-            }
-            if (withInput)
+            if (creationInput || withInput)
             {
                 var input = Path.Combine(_root, "input.sldprt");
                 File.WriteAllText(input, "saved component");
                 evidence["componentInputs"] = JsonSerializer.SerializeToNode(
                     new[] { new AgentAssemblyCreate.Input(input, LivePartWritePreflight.ReadFile(input), null) }, AgentWritePreflight.Wire);
             }
-            if (name == "create-part" || withInput)
+            if (assembly)
+            {
+                if (!withInput)
+                    evidence["componentInputs"] = new JsonArray();
+                var files = new List<AssemblyEditFile>();
+                if (component)
+                    files.Add(new(Component!.Part.Path, LivePartWritePreflight.ReadFile(Component.Part.Path)));
+                evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
+                evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
+                Assembly.SnapshotReads = 0;
+            }
+            if (name == "create-part" || creationInput)
             {
                 var template = Path.Combine(_root, "part.prtdot");
                 File.WriteAllText(template, "template");
@@ -330,8 +364,34 @@ public sealed partial class CheckedActRecheckTests
                 : null;
             _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, Destination ?? NativeDestination, document,
                 evidence, waivers, RecoveryLevel: weaker);
+            _real = realPreflight;
+            if (realPreflight)
+            {
+                request = request with
+                {
+                    Effect = "edits-open-document",
+                    Targets = [inventory[0].DocumentRef],
+                    Waivable = ["backup"],
+                };
+                _plan = AgentWritePreflight.Inspect(request, Instance(), _data, CancellationToken.None, standalone: _ => (false, null, null));
+                if (Assembly is not null)
+                    Assembly.SnapshotReads = 0;
+            }
         }
 
+        private static readonly int NoCommand = Convert.ToInt32(Enum.Parse(System.Reflection.Assembly.Load("SolidWorks.Interop.swcommands")
+            .GetType("SolidWorks.Interop.swcommands.swCommands_e", throwOnError: true)!, "swCommands_NoCommand"),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        private AttachedInstance Instance() => new(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app);
+
+        internal ISldWorks App => _app;
+        /// <summary>The document the plan approved.</summary>
+        internal JsonObject? Approved => _plan.Document;
+        /// <summary>The component of an "empty-assembly" route that has one.</summary>
+        internal AssemblyComponent? Component { get; private set; }
+        /// <summary>What happens as the real repeated preflight looks for the target's holders.</summary>
+        internal Action? AtPreflight { get; set; }
         internal Part Part { get; }
         /// <summary>The native file of the "first-save-run" route.</summary>
         internal string? NativeDestination { get; private set; }
@@ -385,12 +445,12 @@ public sealed partial class CheckedActRecheckTests
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
-            var copy = Assembly is null ? new Part().Model : new Assembly().Model;
+            var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
             var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(copy, () => { }), new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
             AgentWriteAct? act = null;
-            act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
+            act = new AgentWriteAct(request, Instance(),
                 _data, CallerContext.Windows, hidden, journal, new Holding(),
                 boundary =>
                 {
@@ -412,7 +472,12 @@ public sealed partial class CheckedActRecheckTests
             {
                 BusyWith = () => null,
                 OutputClosedWith = _ => Publishing?.Invoke(),
-                RecheckWith = checkpointed =>
+                StandaloneWith = _ =>
+                {
+                    AtPreflight?.Invoke();
+                    return (false, null, null);
+                },
+                RecheckWith = _real ? null : checkpointed =>
                 {
                     Checkpointed = checkpointed;
                     if (Assembly is not null)
@@ -428,6 +493,8 @@ public sealed partial class CheckedActRecheckTests
             };
             return Record.Exception(() => Result = act.Run());
         }
+
+        private ModelDoc2 CopyPart() => new Part { Faces = Part.Faces }.Model;
 
         private string Backups()
         {

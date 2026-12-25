@@ -32,6 +32,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     // Test seams for the order of the act's checks: the whole-preflight recheck and the busy precheck need a running SolidWorks.
     internal Action<AgentDocumentState?>? RecheckWith { get; init; }
+    // Stands in, inside the real repeated preflight, for the walk that asks every running SolidWorks who holds the target.
+    internal Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? StandaloneWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
     // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
     internal AgentAssemblySnapshot? RecheckedAssembly { get; set; }
@@ -798,7 +800,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed,
-            observeAssembly: snapshot => RecheckedAssembly = snapshot));
+            observeAssembly: snapshot => RecheckedAssembly = snapshot, standalone: StandaloneWith));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw ScopeDrift();
     }

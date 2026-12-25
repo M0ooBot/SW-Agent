@@ -21,7 +21,8 @@ internal static class AgentWritePreflight
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
         Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null,
         IStepScopeProbe? stepScope = null, AgentDocumentState? checkpointed = null,
-        Action<AgentAssemblySnapshot>? observeAssembly = null)
+        Action<AgentAssemblySnapshot>? observeAssembly = null,
+        Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? standalone = null)
     {
         // SPEC/11 §2.3 item 1: where a check can continue past a relaxable rule that the request's waivable set allows, it records
         // a waiver here instead of throwing. The plan carries them, in its hash.
@@ -103,8 +104,9 @@ internal static class AgentWritePreflight
         var weakened = false;
         if (resolved is not null)
         {
-            (loadedExport, reparse, referencing) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance,
-                stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
+            // standalone: tests stand in for the walk, which needs running SolidWorks processes.
+            (loadedExport, reparse, referencing) = standalone?.Invoke(resolved) ?? RequireStandaloneLive(resolved.Model, resolved.State.Path,
+                instance, stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
                 request.Effect == "edits-open-document" ? waivers : null, cancel, request.Effect == "edits-open-document" ? request.Code : null);
             if (!loadedExport)
                 weakened = RequireCheckpointPart(resolved, stepExport ? waivers : null, backupRoute, ref loadedExport);

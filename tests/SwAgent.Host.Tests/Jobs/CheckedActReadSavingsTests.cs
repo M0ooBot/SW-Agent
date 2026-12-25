@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -482,7 +485,10 @@ public sealed partial class CheckedActRecheckTests
             return new("Default", [new("id", "part-1", @"C:\a.sldprt", "Default", 3, false, false, frame, dirty)], [], []);
         }
 
-        var drift = AgentAssemblyCheckpoint.SourceDrift(With(0, false), With(change == "nudged" ? 1e-6 : 0, change == "dirtied"));
+        var current = With(change == "nudged" ? 1e-6 : 0, change == "dirtied").Components[0];
+
+        var drift = AgentAssemblyCheckpoint.SourceDrift(With(0, false),
+            [new(current.Name, current.Transform, current.DocumentDirty)]);
 
         if (expected is null)
             Assert.Null(drift);
@@ -504,6 +510,183 @@ public sealed partial class CheckedActRecheckTests
         }
 
         Assert.Equal(ListingsAfterTheSnippet(1), ListingsAfterTheSnippet(3));
+    });
+
+    // The snippet's edit of its own target makes the repeated preflight refuse too; the comparison's refusal is the one reported.
+    // The bridge answers stale-state, and tells the agent to run the same snippet again, only for a StaleMeasurementException.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("state:measured")]
+    public Task An_export_that_changed_its_target_is_refused_for_that_and_not_as_a_stale_scope(string? expectedState) => OnSta(() =>
+    {
+        using var act = new ActHarness("export-run");
+        act.Snippet = () => act.Part.Drift("stamp");
+        var rechecks = 0;
+        act.Rechecking = () =>
+        {
+            if (++rechecks == 2)
+                AgentWriteAct.RequireApprovedTarget(act.App, busy: null, act.Approved, Request(expectedState));
+        };
+
+        var error = act.RunThrough()!;
+
+        RequireSessionRefusal(error, "Bracket");
+        Assert.False(File.Exists(act.Destination));
+    });
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("state:measured")]
+    public Task A_batch_whose_snippet_changed_a_document_is_refused_for_that_and_not_as_a_stale_scope(string? expectedState) => OnSta(() =>
+    {
+        using var act = new ActHarness("export-batch-run", bystanders: 1);
+        var bystander = act.Bystanders[0];
+        var approved = (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(act.App).Single(), AgentWritePreflight.Wire)!;
+        act.Snippet = () => bystander.Drift("stamp");
+        var rechecks = 0;
+        act.Rechecking = () =>
+        {
+            if (++rechecks == 2)
+                AgentWriteAct.RequireApprovedTarget(act.App, busy: null, approved, Request(expectedState));
+        };
+
+        var error = act.RunThrough()!;
+
+        RequireSessionRefusal(error, "Bystander0");
+        Assert.All(act.Batch, item => Assert.False(File.Exists(item.Destination)));
+    });
+
+    [Theory]
+    [InlineData("export-run")]
+    [InlineData("export-batch-run")]
+    public Task A_repeated_preflights_refusal_stands_when_the_comparison_finds_nothing(string route) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+        var refusal = new IOException("The output folder is gone.");
+        var rechecks = 0;
+        act.Rechecking = () =>
+        {
+            if (++rechecks == 2)
+                throw refusal;
+        };
+
+        Assert.Same(refusal, act.RunThrough());
+    });
+
+    private static void RequireSessionRefusal(Exception error, string title)
+    {
+        Assert.Equal($"The open SolidWorks model '{title}' changed during export.", error.Message);
+        Assert.IsNotType<StaleMeasurementException>(error);
+        var refusal = JobRunner.ClassifyControlledWriteFailure(error, cancelled: false, lost: false, ChangeBoundary.Acting,
+            AgentWriteActRequest.Tool, false);
+        Assert.Equal((ErrorCode.QueryFailed, default(string)), (refusal.Code, refusal.RuleId));
+    }
+
+    // The real preflight runs here, at planning and again in the act.
+    [Fact]
+    public Task The_act_takes_the_assembly_read_from_the_real_repeated_preflight() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        var atSnippet = 0;
+        act.Snippet = () => atSnippet = act.Assembly!.SnapshotReads;
+
+        Assert.Null(act.RunThrough());
+
+        // The preflight's read and the checkpoint's comparison of the source with it.
+        Assert.Equal(2, atSnippet);
+    });
+
+    [Fact]
+    public Task The_real_repeated_preflight_is_told_of_the_checkpoint_and_does_not_probe_the_content_again() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", realPreflight: true);
+        var atPreflight = 0;
+        act.AtPreflight = () => atPreflight = act.Part.ContentReads;
+
+        act.Run(stopAtRecheck: false);
+
+        Assert.Equal(["acting"], act.Events);
+        // Only the session comparison before Acting; a probe would walk the features twice more.
+        Assert.Equal(atPreflight + 1, act.Part.ContentReads);
+    });
+
+    [Fact]
+    public Task An_assembly_edit_with_a_component_runs_through() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", component: true);
+
+        Assert.Null(act.RunThrough());
+    });
+
+    // Both pass Compare under the edit's tolerance; only the strict check before SW-Agent's own save-copy sees them.
+    [Theory]
+    [InlineData("moved", "moved")]
+    [InlineData("dirtied", "save state")]
+    public Task A_component_changed_after_the_repeated_preflight_is_refused_whatever_the_edits_tolerance(string change, string says) =>
+        OnSta(() =>
+        {
+            using var act = new ActHarness("empty-assembly", component: true,
+                parameters: new JsonObject { ["transformTolerance"] = 0.001 });
+            act.AfterRecheckRead = () =>
+            {
+                if (change == "moved")
+                    act.Component!.X += 1e-6;
+                else
+                    act.Component!.Part.Drift("dirty");
+            };
+
+            var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+            // "changed after" before Acting is what the bridge reports as scope-drift.
+            Assert.StartsWith("The live assembly state changed after approval: ", error.Message, StringComparison.Ordinal);
+            Assert.Contains(says, error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("acting", act.Events);
+        });
+
+    [Fact]
+    public Task A_move_within_the_tolerance_during_the_save_copy_still_passes() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", component: true,
+            parameters: new JsonObject { ["transformTolerance"] = 0.001 });
+        act.Assembly!.Saving = () => act.Component!.X += 1e-6;
+
+        Assert.Null(act.RunThrough());
+    });
+
+    [Fact]
+    public Task An_assembly_edit_with_an_opened_input_reads_that_input_and_no_bystander_at_its_start() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, withInput: true);
+        var atSnippet = (Input: 0, Bystander: 0);
+        act.Snippet = () => atSnippet = (act.Input!.ContentReads, act.Bystanders[0].ContentReads);
+
+        Assert.Null(act.RunThrough());
+
+        // The input: its starting state, and the protected read (features walked twice). The bystander: the baseline and the check
+        // after the checkpoint, as without an input.
+        Assert.Equal((3, 2), atSnippet);
+        Assert.DoesNotContain(act.Input!, act.Open);
+    });
+
+    // The checkpoint's geometry is what the saved file is compared with: a solid changed since, in a way no content read sees, is
+    // still refused. Reading the geometry again after the checkpoint would pass it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task A_first_save_compares_the_saved_part_with_the_checkpoints_geometry(bool changedSince) => OnSta(() =>
+    {
+        using var act = new ActHarness("first-save-run");
+        act.Part.Faces = 6;
+        if (changedSince)
+            act.Rechecking = () => act.Part.Faces = 7;
+        act.Snippet = () => act.Runtime!.FirstSaveOpenPart(act.Part.Title, SwPath.From(act.NativeDestination!, CallerContext.Windows));
+
+        var error = act.RunThrough();
+
+        if (changedSince)
+            Assert.Contains("could not be verified", error!.Message, StringComparison.Ordinal);
+        else
+            Assert.Null(error);
     });
 
     private static void Tamper(Part part, string change)

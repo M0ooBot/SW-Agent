@@ -8,11 +8,30 @@ public sealed partial class CheckedActRecheckTests
 {
     public interface IAssemblyModel : ModelDoc2, AssemblyDoc;
 
-    /// <summary>An untitled, visible assembly with no components, which a test can read, copy and change.</summary>
+    /// <summary>One resolved component of an assembly, where a test put it.</summary>
+    internal sealed class AssemblyComponent
+    {
+        internal AssemblyComponent(Part part)
+        {
+            Part = part;
+            Model = StandIn.Create<Component2>(("GetSuppression2", _ => (int)swComponentSuppressionState_e.swComponentResolved),
+                ("get_Transform2", _ => StandIn.Create<MathTransform>(("get_ArrayData",
+                    _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, X, 0, 0, 1, 0, 0, 0 }))),
+                ("GetModelDoc2", _ => Part.Model), ("GetPathName", _ => Part.Path), ("get_IsVirtual", _ => false),
+                ("get_ReferencedConfiguration", _ => "Default"), ("IsFixed", _ => false), ("get_Name2", _ => "component-1"));
+        }
+
+        internal Part Part { get; }
+        internal Component2 Model { get; }
+        internal double X { get; set; }
+    }
+
+    /// <summary>An untitled, visible assembly, which a test can read, copy and change.</summary>
     internal sealed class Assembly
     {
-        internal Assembly()
+        internal Assembly(List<AssemblyComponent>? components = null)
         {
+            Components = components ?? [];
             var manager = StandIn.Create<CustomPropertyManager>(("GetNames", _ => Properties),
                 ("get_Count", _ => Properties.Length),
                 ("Get6", args =>
@@ -24,8 +43,16 @@ public sealed partial class CheckedActRecheckTests
                 ("GetType2", _ => (int)swCustomInfoType_e.swCustomInfoText));
             var extension = StandIn.Create<ModelDocExtension>(
                 ("get_CustomPropertyManager", _ => manager),
+                ("GetDependencies", _ => null),
+                ("GetPersistReference3", args => new byte[] { 1, (byte)Components.FindIndex(item => ReferenceEquals(item.Model, args[0])) }),
+                ("GetObjectByPersistReference3", args =>
+                {
+                    args[1] = 0;
+                    return Components[((byte[])args[0]!)[1]].Model;
+                }),
                 ("SaveAs3", args =>
                 {
+                    Saving?.Invoke();
                     File.WriteAllText((string)args[0]!, "native assembly copy");
                     return true;
                 }));
@@ -42,17 +69,23 @@ public sealed partial class CheckedActRecheckTests
                 ("get_ConfigurationManager", _ => configurations), ("GetActiveConfiguration", _ => configuration),
                 ("GetConfigurationNames", _ => Configurations), ("GetConfigurationCount", _ => Configurations.Length),
                 ("get_Extension", _ => extension), ("FirstFeature", _ => null),
-                ("GetLightSourceCount", _ => 0), ("GetEquationMgr", _ => equations),
-                ("GetLightWeightComponentCount", _ => 0), ("GetComponentCount", _ => 0),
-                ("GetComponents", _ =>
+                ("GetLightSourceCount", _ =>
                 {
+                    // Only a full structure read asks for the lights.
                     SnapshotReads++;
-                    return Array.Empty<object>();
-                }),
+                    return 0;
+                }), ("GetEquationMgr", _ => equations),
+                ("GetLightWeightComponentCount", _ => 0), ("GetComponentCount", _ => Components.Count),
+                ("GetComponents", _ => Components.Select(item => (object)item.Model).ToArray()),
                 ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))));
         }
 
         internal IAssemblyModel Model { get; }
+        internal List<AssemblyComponent> Components { get; }
+        /// <summary>What happens during a save-copy.</summary>
+        internal Action? Saving { get; set; }
+        /// <summary>The assembly a reopened copy shows: the same components.</summary>
+        internal Assembly Copy() => new(Components);
         internal string[] Properties { get; set; } = [];
         internal string[] Configurations { get; set; } = ["Default"];
 

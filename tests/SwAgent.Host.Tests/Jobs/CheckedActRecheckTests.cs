@@ -214,6 +214,9 @@ public sealed partial class CheckedActRecheckTests
         private int _stamp = 20;
         private bool _dirty;
         internal string Title { get; set; } = "Bracket";
+        internal bool Visible { get; set; } = true;
+        /// <summary>The faces of its one solid body; zero for a part without a body.</summary>
+        internal int Faces { get; set; }
         internal bool ReadOnly { get; set; }
 
         /// <summary>How often its feature tree was walked: one per content read.</summary>
@@ -249,7 +252,7 @@ public sealed partial class CheckedActRecheckTests
                     return first == second || SameEntities.Contains((first, second))
                         ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
                 }),
-                ("HasDesignTable", _ => false),
+                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ => 0),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
@@ -264,8 +267,20 @@ public sealed partial class CheckedActRecheckTests
                 ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
-                ("get_Visible", _ => true), ("IsOpenedReadOnly", _ => ReadOnly), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("GetBodies2", _ => null), ("ClearSelection2", _ => null),
+                ("get_Visible", _ => Visible), ("IsOpenedReadOnly", _ => ReadOnly),
+                ("set_Visible", args =>
+                {
+                    Visible = (bool)args[0]!;
+                    return null;
+                }),
+                ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true), ("get_MaterialPropertyValues", _ => null),
+                ("GetMaterialPropertyName2", args =>
+                {
+                    args[1] = "";
+                    return "";
+                }), ("GetConfigurationNames", _ => Configurations),
+                ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
+                ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
                 ("FirstFeature", _ =>
                 {
                     ContentReads++;
@@ -275,6 +290,15 @@ public sealed partial class CheckedActRecheckTests
                     ("GetSelectedObject6", args => Picks[(int)args[0]! - 1]),
                     ("GetSelectedObjectType3", _ => 2), ("GetSelectedObjectMark", _ => 0))));
         }
+
+        // A solid body whose copy keeps the face count it had; two bodies coincide in place, and topology tells them apart.
+        private Body2 Body(int faces) => StandIn.Create<Body2>(("Copy", _ => Body(faces)), ("GetFaceCount", _ => faces),
+            ("GetEdgeCount", _ => 12), ("GetVertexCount", _ => 8), ("get_Name", _ => "Body1"),
+            ("GetCoincidenceTransform2", args =>
+            {
+                args[1] = StandIn.Create<MathTransform>(("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }));
+                return true;
+            }));
 
         internal void Drift(string kind)
         {
