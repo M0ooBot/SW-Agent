@@ -1733,7 +1733,12 @@ check:
   stamp, the live assembly edit discards the copy, repeats the whole preflight and captures once
   more, before `Acting`. That preflight must observe exactly the new stamp and otherwise bind as
   approved, so this is at least as strict as sending the request again. A second movement or any
-  other difference refuses. The report names the repeat, the stamps and the step after which the new
+  other difference refuses. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
+  request sent again would ask them again, and neither is one without compute time left for the
+  repeat and the verification (three times what the first preflight and capture took). The file
+  observation is interrupted for the repeated preflight, before `Acting`: the approved files are
+  compared by the preflight, and every watched file's identity, length and modification time across
+  the gap. The report names the repeat, the stamps and the step after which the new
   one was first read. A first save that saves an assembly captures it after `Acting` and is not
   repeated.
 - When the repeated preflight refuses an export before its publication, the session and checkpoint
