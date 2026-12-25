@@ -509,24 +509,27 @@ def check(args):
                    dict(write=done, started=started, ended=ended))
 
         def times(mode):
-            seconds = {"dimension": [], "first save": []}
-            open_fresh(solo)
-            require(not r.window(4), "The window is minimised")
-            for sample in range(3):
-                started = monotonic()
-                done = write("timed", 0.02 + sample / 1000)
-                seconds["dimension"].append(monotonic() - started)
-                require(done.get("ok"), "The timed write failed", done)
-                title = r.ok("a new part", flag_check.NEW_PART)["result"]
-                reference = r.describe("doc:" + title)
-                started = monotonic()
-                done = r.checked("timed first save", flag_check.FIRST_SAVE, effects="writes-new-files", targets=[reference],
-                                 params=dict(title=title, fileName="first.SLDPRT"), output=folder("first"))
-                seconds["first save"].append(monotonic() - started)
-                require(done.get("ok"), "The timed first save failed", done)
-            summary = {name: round(median(values), 2) for name, values in seconds.items()}
-            print(f"{mode}: median seconds, window visible: {summary}")
-            expect(f"{mode}: times with a visible window", True, dict(median=summary, all=seconds))
+            for window, how in (("visible", 4), ("minimised", 6)):
+                seconds = {"dimension": [], "first save": []}
+                open_fresh(solo)
+                require(r.window(how) == (window == "minimised"), "The window is not " + window)
+                for sample in range(3):
+                    started = monotonic()
+                    done = write("timed", 0.02 + sample / 1000)
+                    seconds["dimension"].append(monotonic() - started)
+                    require(done.get("ok"), "The timed write failed", done)
+                    title = r.ok("a new part", flag_check.NEW_PART)["result"]
+                    reference = r.describe("doc:" + title)
+                    started = monotonic()
+                    done = r.checked("timed first save", flag_check.FIRST_SAVE, effects="writes-new-files", targets=[reference],
+                                     params=dict(title=title, fileName="first.SLDPRT"), output=folder("first"))
+                    seconds["first save"].append(monotonic() - started)
+                    require(done.get("ok"), "The timed first save failed", done)
+                require(r.window(how) == (window == "minimised"), "The window did not stay " + window)
+                summary = {name: round(median(values), 2) for name, values in seconds.items()}
+                print(f"{mode}: median seconds, window {window}: {summary}")
+                expect(f"{mode}: times with the window {window}", True, dict(median=summary, all=seconds))
+            r.window(4)
 
         if "notices" in args.cases:
             r.mode("off")
