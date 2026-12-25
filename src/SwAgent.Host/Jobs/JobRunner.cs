@@ -1051,6 +1051,13 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
     {
         var diagnosis = ClassifyFailure(error, cancelled, lost, entered, tool, classifySaveSetFailure);
+        // SPEC/11 §6.4 item 6: what unsaved changes a failed assembly edit dropped goes with its failure, under the code it has anyway.
+        for (Exception? carrier = error; carrier is not null; carrier = carrier.InnerException)
+            if (carrier.Data[AgentWriteAct.DroppedChangesKey] is string dropped)
+            {
+                diagnosis = diagnosis with { Message = $"{diagnosis.Message} {dropped}" };
+                break;
+            }
         // SPEC/11 §2.3 item 4: the act waivers recorded before the failure (AgentWriteAct.Run) go with it on every classification.
         return diagnosis.Waivers is null && error.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers
             ? diagnosis with { Waivers = waivers } : diagnosis;

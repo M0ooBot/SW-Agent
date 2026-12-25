@@ -155,7 +155,8 @@ internal sealed partial class JobRunner
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         JobMeasurements.SetRoute("agent-v1/" + request.Plan.Route);
-        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        AgentWriteAct? act = null;
+        var outcome = ExecuteControlledWrite(run, identity, (instance, boundary) =>
         {
             StartOwnedSetup(run, stages, total);
             var app = (ISldWorks)instance.App;
@@ -169,10 +170,11 @@ internal sealed partial class JobRunner
                 services.Send, findings.Add, hold =>
                 {
                     stages?.BindHold(hold);
-                    return new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                    act = new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal, stages).Run();
+                        captureJournal, stages);
+                    return act.Run();
                 },
                 services.ReleaseInput, cancel, services.BridgeClock);
 
@@ -200,5 +202,9 @@ internal sealed partial class JobRunner
                 return context.TryGetResult(out var result) ? result : null;
             }
         }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet);
+        // Only now that the act has wholly succeeded are the component copies it did not need deleted.
+        if (outcome.Error is null)
+            act?.RemoveUnneededCopies();
+        return outcome;
     }
 }

@@ -340,7 +340,7 @@ holder = (ModelDoc2)ctx.Sw.OpenDoc6(assemblyPath, 2, 1, "", ref errors, ref warn
 var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(paths[1]) ?? throw new InvalidOperationException("The part was not loaded.");
 changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
 changed.SetSaveFlag();
-if (changed.Extension.GetModelViewCount() != 0 || !changed.GetSaveFlag()) throw new InvalidOperationException("The part is not windowless and changed.");
+if (changed.Visible && changed.Extension.GetModelViewCount() != 0 || !changed.GetSaveFlag()) throw new InvalidOperationException("The part is not windowless and changed.");
 holder.ClearSelection2(true);
 ctx.SetResult(new { assembly = assemblyPath, changed = paths[1], clean = paths[2] });
 '''
@@ -367,7 +367,8 @@ if (changed != null)
     changed.SetSaveFlag();
 }
 holder.ClearSelection2(true);
-ctx.SetResult(new { assembly = assemblyPath, changed = basePath, derived = derivedPath, loaded = changed != null });
+ctx.SetResult(new { assembly = assemblyPath, changed = basePath, derived = derivedPath,
+    ready = changed != null && (!changed.Visible || changed.Extension.GetModelViewCount() == 0) && changed.GetSaveFlag() });
 '''
 
 COMPONENT = r'''
@@ -424,18 +425,20 @@ def windowless(r):
         found = re.search(r"'([^']*\.before-[0-9a-f]+\.sldprt)'", find(answer, "message") or "", re.IGNORECASE)
         return found.group(1) if found else None
 
-    def one_dropped(experiment, question, answer):
+    def one_dropped(experiment, question, answer, verified=True):
         rows = find(answer, "droppedUnsavedChanges") or []
         r.verdict(experiment, question, bool(answer.get("ok")) and len(rows) == 1, answer)
         if rows:
             r.verdict(experiment, "Does the named copy hold the unsaved property?", holds_mark(rows[0]["copy"]), rows)
-            r.verdict(experiment, "Was the copy reopened and found equal to the part as read before?", rows[0]["copyVerified"], rows)
+            r.verdict(experiment, "Was the copy reopened and compared with the part as read before?" if verified
+                      else "Is the copy of a part that was not read before called unverified?", rows[0]["copyVerified"] == verified, rows)
 
     built = build("suppress")
+    edited = edit("suppress the changed part", SUPPRESS_COMPONENT, built, part=built["changed"])
     one_dropped("e2e-windowless", "Does suppressing a changed windowless part of a freshly opened assembly succeed and name its copy?",
-                edit("suppress the changed part", SUPPRESS_COMPONENT, built, part=built["changed"]))
+                edited)
     loaded = r.ok("is the changed part loaded", LOADED, params=dict(part=built["changed"]))
-    r.verdict("e2e-windowless", "Did SolidWorks close the part?", loaded is False, loaded)
+    r.verdict("e2e-windowless", "Did SolidWorks close the part?", loaded is False if edited.get("ok") else None, loaded)
     clean = edit("suppress the clean part", SUPPRESS_COMPONENT, built, part=built["clean"])
     r.verdict("e2e-windowless", "Does suppressing a clean windowless part succeed and drop nothing?",
               bool(clean.get("ok")) and not find(clean, "droppedUnsavedChanges"), clean)
@@ -446,14 +449,18 @@ def windowless(r):
         built = build(name)
         answer = edit(name, code, built, part=built["changed"])
         path = named_copy(answer)
-        r.verdict("e2e-" + name, question, not answer.get("ok") and path is not None and holds_mark(path), answer)
+        # The question is asked only if the edit failed where it should: by the snippet's own throw, or after Acting.
+        reached = ("Spike 13 fails after suppressing." in json.dumps(answer) if name == "failure"
+                   else find(answer, "code") == "verify_failed")
+        r.verdict("e2e-" + name, question, False if answer.get("ok") else
+                  path is not None and holds_mark(path) if reached else None, answer)
 
     built = build("base", BUILD_BASE)
-    if built["loaded"]:
+    if built["ready"]:
         one_dropped("e2e-base", "Does suppressing the derived part copy the base part held only by reference, and name it?",
-                    edit("suppress the derived part", SUPPRESS_COMPONENT, built, part=built["derived"]))
+                    edit("suppress the derived part", SUPPRESS_COMPONENT, built, part=built["derived"]), verified=False)
     else:
-        r.verdict("e2e-base", "Does SolidWorks keep the closed base part loaded through the reference?", None, built)
+        r.verdict("e2e-base", "Is the base part loaded without a window and marked changed through the reference?", None, built)
 
     built = build("mate")
     mated = edit("mate two planes", MATE, built, first="Front Plane@kept-1@windowless", second="Front Plane@changed-1@windowless")

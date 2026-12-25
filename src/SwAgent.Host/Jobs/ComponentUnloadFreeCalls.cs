@@ -12,11 +12,14 @@ namespace SwAgent.Host.Jobs;
 /// mean copy. It is not a list of dangerous calls, and it must stay an allow list: an entry is justified on every type that has
 /// a member of that name and that the other entries can reach. Deleting, suppressing, replacing, loading, closing, equations and
 /// configurations have no entry, nor does anything that hands out their manager. Values an assembly's existing equations act on
-/// are not visible here, so an assembly with equations is never skipped.
+/// are not visible here, so an assembly with equations or a design table is never skipped. The list is safe only together with
+/// the checks of the live assembly route: one assembly configuration, no sub-assemblies, and a short list of feature types.
 /// </summary>
 internal static class ComponentUnloadFreeCalls
 {
     private const string Read = "Reads; changes nothing.";
+    private const string Rename = "Reads or sets a name; renaming unloads none.";
+    private const string Array = "Reads or sets a math object's numbers, which moves nothing until assigned.";
     private const string Script = "The snippet's own input and output.";
     private const string Linq = "Works on a collection the snippet already holds.";
     private const string Pick = "Changes the selection only.";
@@ -29,12 +32,12 @@ internal static class ComponentUnloadFreeCalls
     internal static readonly FrozenDictionary<string, string> Members = new (string Name, string Reason)[]
     {
         ("Document", Script), ("Params", Script), ("SetResult", Script), ("GetString", Script), ("GetDouble", Script),
-        ("GetInt", Script), ("GetBool", Script),
-        ("GetComponents", Read), ("GetPathName", Read), ("GetTitle", Read), ("Name", Read), ("Name2", Read),
+        ("GetInt", Script), ("GetBool", Script), ("GetNumber", Script), ("GetFile", Script), ("GetFolder", Script),
+        ("GetComponents", Read), ("GetPathName", Read), ("GetTitle", Read), ("Name", Rename), ("Name2", Rename),
         ("GetSuppression2", Read), ("IsSuppressed", Read), ("IsFixed", Read), ("GetBox", Read), ("GetMates", Read),
         ("GetTypeName2", Read), ("GetNextFeature", Read), ("GetSpecificFeature2", Read), ("Extension", Read),
         ("SelectionManager", Read), ("GetSelectedObjectCount2", Read), ("GetMateEntity", Read), ("MateEntity", Read),
-        ("GetErrorCode2", Read), ("ArrayData", Read), ("GetNames", Read), ("Get5", Read), ("Get6", Read),
+        ("GetErrorCode2", Read), ("ArrayData", Array), ("GetNames", Read), ("Get5", Read), ("Get6", Read),
         ("Cast", Linq), ("OfType", Linq), ("Single", Linq), ("SingleOrDefault", Linq), ("First", Linq), ("FirstOrDefault", Linq),
         ("Where", Linq), ("Select", Linq), ("ToArray", Linq), ("ToList", Linq), ("Count", Linq), ("Any", Linq), ("All", Linq),
         ("OrderBy", Linq), ("Length", Linq), ("Equals", Read), ("ToString", Read), ("Abs", Read), ("PI", Read), ("Sqrt", Read),
@@ -46,11 +49,12 @@ internal static class ComponentUnloadFreeCalls
         ("Transform2", Move), ("SetTransformAndSolve2", Move), ("GetMathUtility", Move), ("CreateTransform", Move), ("Sw", Move),
         ("Parameter", Value), ("SystemValue", Value), ("SetSystemValue3", Value), ("CustomPropertyManager", Value),
         ("get_CustomPropertyManager", Value), ("Add3", Value), ("Set2", Value),
-        ("EditRebuild3", Draw), ("ForceRebuild3", Draw), ("GraphicsRedraw2", Draw),
+        ("EditRebuild3", Draw), ("GraphicsRedraw2", Draw),
     }.ToFrozenDictionary(item => item.Name, item => item.Reason, StringComparer.Ordinal);
 
     // Types whose construction runs nothing but their own code.
-    private static readonly FrozenSet<string> Constructed = new[] { "List", "Dictionary", "HashSet" }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> Constructed =
+        new[] { "List", "Dictionary", "HashSet", "InvalidOperationException" }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Whether every name the snippet uses is one that cannot unload or reload a document.</summary>
     /// <param name="code">The snippet's code.</param>
@@ -67,12 +71,19 @@ internal static class ComponentUnloadFreeCalls
         var local = nodes.OfType<LocalFunctionStatementSyntax>().Select(item => item.Identifier.ValueText)
             .Concat(nodes.OfType<MethodDeclarationSyntax>().Select(item => item.Identifier.ValueText))
             .ToHashSet(StringComparer.Ordinal);
+        // Every name the snippet declares, so that a variable cannot pass for a SolidWorks constants type.
+        var declared = root.DescendantTokens().Where(token => token.IsKind(SyntaxKind.IdentifierToken) && token.Parent is
+                VariableDeclaratorSyntax or SingleVariableDesignationSyntax or ParameterSyntax or ForEachStatementSyntax or
+                CatchDeclarationSyntax or LocalFunctionStatementSyntax or MethodDeclarationSyntax or PropertyDeclarationSyntax)
+            .Select(token => token.ValueText).ToHashSet(StringComparer.Ordinal);
         return nodes.All(node => node switch
         {
+            // A property or positional pattern reads members by name without a member access, and an attribute can bind native code.
             UsingDirectiveSyntax or QueryExpressionSyntax or AwaitExpressionSyntax or ImplicitObjectCreationExpressionSyntax or
-                BaseTypeDeclarationSyntax or DelegateDeclarationSyntax => false,
+                BaseTypeDeclarationSyntax or DelegateDeclarationSyntax or RecursivePatternSyntax or ListPatternSyntax or
+                AttributeListSyntax => false,
             IdentifierNameSyntax { Identifier.ValueText: "dynamic" } => false,
-            MemberAccessExpressionSyntax member => Allowed(member),
+            MemberAccessExpressionSyntax member => Members.ContainsKey(member.Name.Identifier.ValueText) || IsConstant(member, declared),
             MemberBindingExpressionSyntax binding => Members.ContainsKey(binding.Name.Identifier.ValueText),
             InvocationExpressionSyntax { Expression: IdentifierNameSyntax called } =>
                 local.Contains(called.Identifier.ValueText) || called.Identifier.ValueText == "nameof",
@@ -82,12 +93,17 @@ internal static class ComponentUnloadFreeCalls
         });
     }
 
-    // An enum member of the SolidWorks constants is a value, whatever it is called.
-    private static bool Allowed(MemberAccessExpressionSyntax member) =>
-        Members.ContainsKey(member.Name.Identifier.ValueText) ||
-        member.Expression is IdentifierNameSyntax type && type.Identifier.ValueText.StartsWith("sw", StringComparison.Ordinal) &&
-        type.Identifier.ValueText.EndsWith("_e", StringComparison.Ordinal) ||
-        member.Expression is IdentifierNameSyntax { Identifier.ValueText: "System" } && member.Name.Identifier.ValueText == "Math";
+    // A member of a SolidWorks constants type, or System.Math: a value that is read, never called or assigned, of a name the
+    // snippet does not declare itself.
+    private static bool IsConstant(MemberAccessExpressionSyntax member, HashSet<string> declared)
+    {
+        if (member.Expression is not IdentifierNameSyntax { Identifier.ValueText: var type } || declared.Contains(type) ||
+            member.Parent is InvocationExpressionSyntax call && call.Expression == member ||
+            member.Parent is AssignmentExpressionSyntax assignment && assignment.Left == member)
+            return false;
+        return type.StartsWith("sw", StringComparison.Ordinal) && type.EndsWith("_e", StringComparison.Ordinal) ||
+            type == "System" && member.Name.Identifier.ValueText == "Math";
+    }
 
     private static string TypeName(TypeSyntax type) => type switch
     {

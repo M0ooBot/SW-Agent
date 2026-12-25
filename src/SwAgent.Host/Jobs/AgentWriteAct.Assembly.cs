@@ -46,8 +46,8 @@ internal sealed partial class AgentWriteAct
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
         using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
         observer?.CaptureBaseline(cancel);
-        // The documents without a model view before the edit: only these can be closed by it. A document can be reported visible and
-        // have none, so the view count decides.
+        // The documents hidden or without a model view before the edit: only these can be closed by it. A document can be reported
+        // visible and have no view, and the view count of a loaded hidden part is not recorded anywhere, so either counts.
         var windowless = new HashSet<Guid>();
         foreach (var document in AgentDocuments.OpenDocuments(_app))
             using (document)
@@ -55,7 +55,7 @@ internal sealed partial class AgentWriteAct
                 var extension = document.Model.Extension;
                 try
                 {
-                    if (extension.GetModelViewCount() == 0)
+                    if (!document.State.Visible || extension.GetModelViewCount() == 0)
                         windowless.Add(ui.Identify(document.Model).Identity);
                 }
                 finally { ComObjects.Release(extension); }
@@ -303,7 +303,7 @@ internal sealed partial class AgentWriteAct
                 }
                 if (dirtiedInContext.Count != 0)
                     receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
-                RemoveUnneededCopies(lost);
+                ForgetUnneededCopies(lost);
                 return receipt;
             }
             catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
@@ -323,17 +323,26 @@ internal sealed partial class AgentWriteAct
             catch (Exception pass) { report(new("protectedPartUnverified", target.Path, "The restore pass failed: " + pass.Message)); }
 #pragma warning restore CA1031
             // Every failure says which unsaved changes the edit dropped, and where their copies are.
-            var said = "";
+            string said;
 #pragma warning disable CA1031 // Failing to establish the loss must not replace the failure.
             try { said = string.Join(" ", Dropped().Select(DroppedMessage)); }
-            catch (Exception unknown) { report(new("componentCopyUnchecked", target.Path, unknown.Message)); }
+            catch (Exception unknown)
+            {
+                report(new("componentCopyUnchecked", target.Path, unknown.Message));
+                said = componentCopies.Count == 0 ? "" : "Whether the edit dropped unsaved changes could not be established. Copies taken " +
+                    "before it: " + string.Join(", ", componentCopies.Values.Select(entry => $"'{entry.Copy.CopyPath}'")) + ".";
+            }
 #pragma warning restore CA1031
+            // Every copy is kept after a failure.
+            foreach (var entry in componentCopies.Values)
+                report(new("backupRetained", entry.Copy.CopyPath, $"A live copy of '{entry.Title}' from before the edit."));
             // Review finding 2: a control failure (cancelled, interrupted, input released, SolidWorks lost) keeps its own classification;
             // what the restore pass did is in its events.
             var reported = outcome is null || outcome.Quiet || IsControlFailure(error)
                 ? error : LoadedPartRefusal(outcome, error, _plan.Request.Waivable);
-            if (said.Length != 0 && WithDropped(reported, said) is var told && !ReferenceEquals(told, reported))
-                throw told;
+            // Added to the message where the failure is classified, so its type and error code stay what they were.
+            if (said.Length != 0)
+                reported.Data[DroppedChangesKey] = said;
             if (ReferenceEquals(reported, error))
                 throw;
             throw reported;
@@ -560,7 +569,8 @@ internal sealed partial class AgentWriteAct
             {
                 var entry = save();
                 componentCopies.Add(entry.Path.Length != 0 ? entry.Path : "doc:" + entry.Title, entry);
-                report(new("backupRetained", entry.Copy.CopyPath, $"A live copy of '{name}', which has unsaved changes, before the snippet ran."));
+                // The folder, not the file: a successful edit removes the copies it turns out not to need.
+                report(new("backupRetained", work.Path, $"A live copy of '{name}', which has unsaved changes, was saved here before the snippet ran."));
             }
             catch (Exception failed) when (!IsControlFailure(failed))
             {
@@ -584,10 +594,10 @@ internal sealed partial class AgentWriteAct
         }
 
         // Whether the document no longer holds the unsaved changes it had: closed, loaded again from disk (suppressing and
-        // unsuppressing in one snippet does that) or no longer marked changed. What cannot be established counts as lost.
-        bool Lost(ComponentCopy entry)
+        // unsuppressing in one snippet does that) or no longer marked changed. Null when SolidWorks cannot be read.
+        bool? Lost(ComponentCopy entry)
         {
-#pragma warning disable CA1031 // A document that cannot be read is not claimed to be kept.
+#pragma warning disable CA1031 // A document that cannot be read is claimed neither kept nor dropped.
             try
             {
                 if (entry.Identity is not { } identity)
@@ -596,7 +606,7 @@ internal sealed partial class AgentWriteAct
                 using var release = new Releasing(found);
                 return found.Length != 1 || !found[0].State.Dirty;
             }
-            catch (Exception) { return true; }
+            catch (Exception) { return null; }
 #pragma warning restore CA1031
         }
 
@@ -631,8 +641,9 @@ internal sealed partial class AgentWriteAct
         {
             if (dropped is null)
             {
-                dropped = [.. componentCopies.Values.Where(Lost).Select(entry =>
-                    new DroppedPart(entry.Path.Length != 0 ? entry.Path : entry.Title, entry.Copy.CopyPath, CopyHolds(entry)))];
+                dropped = [.. componentCopies.Values.Select(entry => (Entry: entry, Gone: Lost(entry))).Where(item => item.Gone != false)
+                    .Select(item => new DroppedPart(item.Entry.Path.Length != 0 ? item.Entry.Path : item.Entry.Title,
+                        item.Entry.Copy.CopyPath, item.Gone == true && CopyHolds(item.Entry), item.Gone == true))];
                 if (dropped.Length != 0)
                     _result["droppedUnsavedChanges"] = DroppedRows(dropped);
                 foreach (var part in dropped)
@@ -642,22 +653,18 @@ internal sealed partial class AgentWriteAct
         }
 
         // After a successful edit the copy of a document shown to be still open and unchanged serves nothing: the session checks
-        // passed for every listed document. A copy of an unlisted one is kept, since nothing showed it unchanged.
-        void RemoveUnneededCopies(DroppedPart[] lost)
+        // passed for every listed document. A copy of an unlisted one is kept, since nothing showed it unchanged. The files are
+        // removed once the act has ended (RemoveUnneededCopies); the result no longer names them.
+        void ForgetUnneededCopies(DroppedPart[] lost)
         {
             foreach (var (key, entry) in componentCopies.Where(item => item.Value.Identity is not null &&
                          !lost.Any(part => part.Copy == item.Value.Copy.CopyPath)).ToArray())
             {
-#pragma warning disable CA1031 // A copy that cannot be removed stays listed; the edit succeeded.
-                try
-                {
-                    File.Delete(entry.Copy.CopyPath);
-                    File.Delete(entry.Copy.CopyPath + AgentUnverifiedCopy.RecordSuffix);
-                    componentCopies.Remove(key);
-                }
-                catch (Exception kept) { report(new("componentCopyKept", entry.Copy.CopyPath, kept.Message)); }
-#pragma warning restore CA1031
+                _unneededCopies.Add(entry.Copy.CopyPath);
+                componentCopies.Remove(key);
             }
+            foreach (var entry in componentCopies.Values)
+                report(new("backupRetained", entry.Copy.CopyPath, $"A live copy of '{entry.Title}' from before the edit."));
             if (_result.ContainsKey("componentCopies"))
                 _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
         }
@@ -964,23 +971,33 @@ internal sealed partial class AgentWriteAct
         return found;
     }
 
-    /// <summary>A failure with the dropped changes added to its message, keeping its rule and waivers.</summary>
-    /// <param name="failure">The failure.</param>
-    /// <param name="said">What was dropped.</param>
-    /// <returns>The failure to report; a control failure other than a cancel keeps its own type and is returned as it is.</returns>
-    internal static Exception WithDropped(Exception failure, string said)
+    /// <summary>The key under which a failure carries what unsaved changes the edit dropped.</summary>
+    internal const string DroppedChangesKey = "SwAgent.DroppedUnsavedChanges";
+
+    // The copies of the last successful assembly edit that nothing needs.
+    private readonly List<string> _unneededCopies = [];
+
+    /// <summary>Deletes the copies a successful edit did not need. Called only once the whole act has succeeded.</summary>
+    internal void RemoveUnneededCopies()
     {
-        Exception told = failure is OperationCanceledException cancelled
-            ? new OperationCanceledException($"{failure.Message} {said}", failure, cancelled.CancellationToken)
-            : IsControlFailure(failure) ? failure : new AssemblyVerificationException($"{failure.Message} {said}", failure);
-        if (!ReferenceEquals(told, failure))
-            foreach (System.Collections.DictionaryEntry entry in failure.Data)
-                told.Data[entry.Key] = entry.Value;
-        return told;
+        foreach (var path in _unneededCopies)
+        {
+#pragma warning disable CA1031 // A copy that cannot be deleted stays on disk; the edit succeeded.
+            try
+            {
+                File.Delete(path);
+                File.Delete(path + AgentUnverifiedCopy.RecordSuffix);
+            }
+            catch (Exception) { }
+#pragma warning restore CA1031
+        }
+        _unneededCopies.Clear();
     }
 
     private static string DroppedMessage(DroppedPart part) =>
-        $"The edit dropped the unsaved changes of '{part.Path}': SolidWorks closed it or loaded it again from disk. " +
+        (part.Established
+            ? $"The edit dropped the unsaved changes of '{part.Path}': SolidWorks closed it or loaded it again from disk. "
+            : $"Whether the edit dropped the unsaved changes of '{part.Path}' could not be established. ") +
         (part.Verified ? $"The part as it was is in '{part.Copy}' (reopened and compared with the part as read before the edit)."
             : $"An unverified copy of it is at '{part.Copy}'.");
 
@@ -989,12 +1006,13 @@ internal sealed partial class AgentWriteAct
         ["path"] = part.Path,
         ["copy"] = part.Copy,
         ["copyVerified"] = part.Verified,
+        ["established"] = part.Established,
     })]);
 
     // A live copy taken before the snippet: of a listed document by its identity, or of an unlisted component's model.
     private sealed record ComponentCopy(string Path, string Title, Guid? Identity, AgentUnverifiedCopy Copy);
 
-    internal sealed record DroppedPart(string Path, string Copy, bool Verified);
+    internal sealed record DroppedPart(string Path, string Copy, bool Verified, bool Established);
 
     /// <summary>The components the edit suppressed: suppressed now and not before.</summary>
     /// <param name="before">The components before the edit.</param>

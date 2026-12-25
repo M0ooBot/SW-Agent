@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -947,7 +948,7 @@ public sealed class AgentAssemblyEditTests
         ];
 
         var (copies, unlisted) = AgentAssemblyEditPreflight.ComponentCopies(components, inventory,
-            reference => reference == "document:clean" || !visible, reaches, unloads: true);
+            reference => reference == "document:clean" || !visible, [@"C:\work\Pin.sldprt"], reaches, unloads: true);
 
         Assert.Empty(unlisted);
         string[] expected = copied ? ["document:pin"] : [];
@@ -960,7 +961,7 @@ public sealed class AgentAssemblyEditTests
         AssemblyOccurrence[] components =
             [new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", 2, false, false, null, true)];
 
-        var (listed, unlisted) = AgentAssemblyEditPreflight.ComponentCopies(components, [], _ => true, reaches: false, unloads: true);
+        var (listed, unlisted) = AgentAssemblyEditPreflight.ComponentCopies(components, [], _ => true, [], reaches: false, unloads: true);
 
         Assert.Empty(listed);
         Assert.Equal([@"C:\work\Pin.sldprt"], unlisted);
@@ -968,13 +969,17 @@ public sealed class AgentAssemblyEditTests
 
     // A base part loaded only through a reference is no component, and is closed with the component that loads it.
     [Fact]
-    public void A_changed_windowless_document_that_is_no_component_is_copied_unless_nothing_can_unload()
+    public void A_changed_windowless_document_the_components_load_is_copied_unless_nothing_can_unload()
     {
         AgentDocumentState[] inventory = [new("document:base", @"C:\work\Base.sldprt", "Base", "Default", true, 5, 1, true)];
 
-        Assert.Single(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, reaches: false, unloads: true).Listed);
-        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, reaches: false, unloads: false).Listed);
-        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => false, reaches: false, unloads: true).Listed);
+        string[] loaded = [@"C:\work\Base.sldprt"];
+
+        Assert.Single(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, loaded, reaches: false, unloads: true).Listed);
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, loaded, reaches: false, unloads: false).Listed);
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => false, loaded, reaches: false, unloads: true).Listed);
+        // Another assembly's part, which this edit cannot close.
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, [], reaches: false, unloads: true).Listed);
     }
 
     [Fact]
@@ -991,15 +996,19 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
-    public void A_failure_that_dropped_changes_says_so_and_keeps_its_rule()
+    public void A_failure_that_dropped_changes_says_so_under_the_code_it_had()
     {
-        var failure = SafetyRules.Attach(new IOException("The snippet failed."), SafetyRules.ScopeAssemblyEditLoadedPart);
+        var plain = new IOException("The snippet failed.");
+        var carrying = new IOException("The snippet failed.");
+        carrying.Data[AgentWriteAct.DroppedChangesKey] = "Dropped.";
 
-        var told = AgentWriteAct.WithDropped(failure, "Dropped.");
+        var before = JobRunner.ClassifyControlledWriteFailure(plain, cancelled: false, lost: false, ChangeBoundary.Acting,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: false);
+        var after = JobRunner.ClassifyControlledWriteFailure(carrying, cancelled: false, lost: false, ChangeBoundary.Acting,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: false);
 
-        Assert.Equal("The snippet failed. Dropped.", told.Message);
-        Assert.Equal(SafetyRules.ScopeAssemblyEditLoadedPart, SafetyRules.RuleOf(told));
-        Assert.IsType<OperationCanceledException>(AgentWriteAct.WithDropped(new OperationCanceledException(), "Dropped."));
+        Assert.Equal(before.Code, after.Code);
+        Assert.Equal(before.Message + " Dropped.", after.Message);
     }
 
     [Fact]

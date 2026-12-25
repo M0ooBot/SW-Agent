@@ -124,10 +124,14 @@ internal static class AgentAssemblyEditPreflight
         var reaching = ComponentDocumentAccess.Find(request.Code);
         var inventory = AgentDocuments.Inventory(app);
         var windowless = Windowless(app, inventory);
-        // An assembly's equations can suppress a component from a value the snippet sets.
-        var unloads = snapshot.Equations.Length != 0 || !ComponentUnloadFreeCalls.Only(request.Code);
-        var (copied, unlisted) = ComponentCopies(snapshot.Components, inventory, windowless.Contains, reaching.Length != 0, unloads);
-        var skipped = unloads ? 0 : ComponentCopies(snapshot.Components, inventory, windowless.Contains, reaching.Length != 0, true)
+        // Only what this assembly's components are or load can be closed by the edit: another assembly's parts stay.
+        IReadOnlyCollection<string> closable = windowless.Count == 0 ? [] :
+            AgentWriteAct.Unloadable(snapshot.Components.Where(component => !component.Virtual).Select(component => component.Path),
+                LoadedPartEdit.ReadDependencies(app, cancel).Select(node => (node.State.Path, node.Dependencies)));
+        // An assembly's equations or design table can suppress a component from a value the snippet sets.
+        var unloads = !ComponentUnloadFreeCalls.Only(request.Code) || snapshot.Equations.Length != 0 || HasDesignTable(resolved.Model);
+        var (copied, unlisted) = ComponentCopies(snapshot.Components, inventory, windowless.Contains, closable, reaching.Length != 0, unloads);
+        var skipped = unloads ? 0 : ComponentCopies(snapshot.Components, inventory, windowless.Contains, closable, reaching.Length != 0, true)
             .Listed.Length - copied.Length;
         // Twice the expected size free on the backup volume, like the other backup routes.
         var copyBytes = copied.Select(document => document.Path).Concat(unlisted).Sum(UnrestrictedSnippetAct.SizeOf);
@@ -183,7 +187,16 @@ internal static class AgentAssemblyEditPreflight
     /// <summary>How many copies of windowless documents were left out because the snippet can unload nothing.</summary>
     internal const string SkippedCopiesEvidence = "componentCopiesSkipped";
 
-    /// <summary>The changed open documents without a model view. A document can be reported visible and have none.</summary>
+    private static bool HasDesignTable(ModelDoc2 model)
+    {
+        var extension = model.Extension;
+        try { return extension.HasDesignTable(); }
+        finally { ComObjects.Release(extension); }
+    }
+
+    /// <summary>
+    /// The changed open documents that are hidden or have no model view. A document can be reported visible and have none.
+    /// </summary>
     private static HashSet<string> Windowless(ISldWorks app, AgentDocumentState[] inventory)
     {
         var dirty = inventory.Where(document => document.Dirty).Select(document => document.DocumentRef).ToHashSet(StringComparer.Ordinal);
@@ -196,7 +209,7 @@ internal static class AgentAssemblyEditPreflight
                 var extension = opened.Model.Extension;
                 try
                 {
-                    if (extension.GetModelViewCount() == 0)
+                    if (!opened.State.Visible || extension.GetModelViewCount() == 0)
                         windowless.Add(opened.State.DocumentRef);
                 }
                 finally { ComObjects.Release(extension); }
@@ -206,18 +219,20 @@ internal static class AgentAssemblyEditPreflight
 
     /// <summary>
     /// The documents with unsaved changes that get a live copy before the snippet runs. Unless the snippet can unload nothing:
-    /// every one without a window, a component or not, since deleting, suppressing or replacing a component closes its part and
-    /// what only that part loads, and their changes with them (experiment 3b). With a snippet that names a way to reach a
+    /// every one without a window that the assembly's components are or load, since deleting, suppressing or replacing a
+    /// component closes its part and what only that part loads, and their changes with them (experiment 3b). With a snippet that names a way to reach a
     /// component's document: every component's part as well. A virtual part is inside the assembly, whose own copy holds it.
     /// </summary>
     /// <param name="components">The assembly's occurrences, at every level.</param>
     /// <param name="inventory">The open documents.</param>
     /// <param name="windowless">Whether the document of this reference has no window.</param>
+    /// <param name="closable">The paths of the components and of what they load.</param>
     /// <param name="reaches">Whether the snippet names a way to reach a component's document.</param>
     /// <param name="unloads">Whether the edit may close or reload a document.</param>
     /// <returns>The listed documents to copy, and the changed components' paths that are missing from the list.</returns>
     internal static (AgentDocumentState[] Listed, string[] Unlisted) ComponentCopies(IEnumerable<AssemblyOccurrence> components,
-        IReadOnlyList<AgentDocumentState> inventory, Func<string, bool> windowless, bool reaches, bool unloads)
+        IReadOnlyList<AgentDocumentState> inventory, Func<string, bool> windowless, IReadOnlyCollection<string> closable, bool reaches,
+        bool unloads)
     {
         var occurrences = components.Where(component => component.Path.Length != 0).ToArray();
         var embedded = occurrences.Where(component => component.Virtual).Select(component => component.Path)
@@ -225,7 +240,8 @@ internal static class AgentAssemblyEditPreflight
         var changed = occurrences.Where(component => !component.Virtual && component.DocumentDirty == true)
             .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
         AgentDocumentState[] listed = [.. inventory.Where(document => document.Dirty && !embedded.Contains(document.Path) &&
-                (reaches && changed.Contains(document.Path) || unloads && windowless(document.DocumentRef)))
+                (reaches && changed.Contains(document.Path) ||
+                    unloads && windowless(document.DocumentRef) && closable.Contains(document.Path, PathIdentity.Comparer)))
             .OrderBy(document => document.Path, PathIdentity.Comparer)];
         string[] unlisted = !reaches && !unloads ? [] :
             [.. changed.Where(path => !inventory.Any(document => PathIdentity.Comparer.Equals(document.Path, path)))
