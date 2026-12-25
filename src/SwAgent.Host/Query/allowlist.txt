@@ -40,6 +40,11 @@ T:SwAgent.BodyFaceInfo
 T:SwAgent.CylindricalFaceInfo
 T:SwAgent.PlanarFaceInfo
 T:SwAgent.FaceSurfaceCount
+T:SwAgent.ModelParts
+T:SwAgent.ModelInfo
+T:SwAgent.DimensionInfo
+T:SwAgent.BodyInfo
+T:SwAgent.ComponentInfo
 T:SwAgent.DocType
 T:SwAgent.Traverse
 T:SwAgent.SwPath

@@ -26,6 +26,68 @@ public enum Traverse
     All,
 }
 
+/// <summary>What <see cref="Kit.Read.Model"/> and <see cref="Kit.Docs.ReadModel"/> read; combine to read only what is needed.</summary>
+[Flags]
+public enum ModelParts
+{
+    /// <summary>The feature tree.</summary>
+    Features = 1,
+
+    /// <summary>The display dimensions of the features in the tree.</summary>
+    Dimensions = 2,
+
+    /// <summary>A part's solid and surface bodies.</summary>
+    Bodies = 4,
+
+    /// <summary>An assembly's components, at every level.</summary>
+    Components = 8,
+
+    /// <summary>Everything that applies to the document.</summary>
+    All = Features | Dimensions | Bodies | Components,
+}
+
+/// <summary>One dimension, as <see cref="Kit.Read.Model"/> reads it.</summary>
+/// <param name="Name">Its full name, as <c>ModelDoc2.Parameter</c> takes it.</param>
+/// <param name="Feature">The first feature in the tree that shows it (a sketch comes before the feature that consumes it).</param>
+/// <param name="Value">Its value in the active configuration: metres, or radians for an angle.</param>
+public sealed record DimensionInfo(string Name, string Feature, double Value);
+
+/// <summary>One body of a part.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Solid">True for a solid body, false for a surface or other body.</param>
+/// <param name="Visible">Whether it is shown.</param>
+/// <param name="FaceCount">Its number of faces.</param>
+/// <param name="MinMetres">The low corner of its approximate model-axis-aligned box.</param>
+/// <param name="MaxMetres">The high corner.</param>
+public sealed record BodyInfo(string Name, bool Solid, bool Visible, int FaceCount, PointMetres? MinMetres, PointMetres? MaxMetres);
+
+/// <summary>One component of an assembly.</summary>
+/// <param name="Name">Its instance name, with its parents' for a lower level (<c>Name2</c>).</param>
+/// <param name="Path">The referenced file; null when SolidWorks gives none.</param>
+/// <param name="Configuration">The referenced configuration.</param>
+/// <param name="Suppressed">Whether it is suppressed.</param>
+/// <param name="Fixed">Whether it is fixed.</param>
+/// <param name="Hidden">Whether it is hidden.</param>
+public sealed record ComponentInfo(string Name, SwPath? Path, string? Configuration, bool Suppressed, bool Fixed, bool Hidden);
+
+/// <summary>A document read in one pass. Each list is cut at a limit; its total counts every match.</summary>
+/// <param name="Path">The document's path; null for a document never saved.</param>
+/// <param name="Title">Its title.</param>
+/// <param name="Type">Its type.</param>
+/// <param name="Configuration">Its active configuration; null for a drawing.</param>
+/// <param name="Features">Up to 500 features in tree order; sub-features, such as a mate group's mates, are not walked.</param>
+/// <param name="TotalFeatures">The features that matched.</param>
+/// <param name="Dimensions">Up to 500 dimensions.</param>
+/// <param name="TotalDimensions">The dimensions that matched.</param>
+/// <param name="Bodies">Up to 100 bodies, hidden ones included.</param>
+/// <param name="TotalBodies">The bodies that matched.</param>
+/// <param name="Components">Up to 500 components.</param>
+/// <param name="TotalComponents">The components that matched.</param>
+/// <param name="Truncated">Whether any list was cut.</param>
+public sealed record ModelInfo(SwPath? Path, string Title, DocType Type, string? Configuration,
+    IReadOnlyList<FeatureInfo> Features, int TotalFeatures, IReadOnlyList<DimensionInfo> Dimensions, int TotalDimensions,
+    IReadOnlyList<BodyInfo> Bodies, int TotalBodies, IReadOnlyList<ComponentInfo> Components, int TotalComponents, bool Truncated);
+
 /// <summary>An open document.</summary>
 /// <param name="Path">Its path; null for a document never saved.</param>
 /// <param name="Title">Its title as SolidWorks shows it.</param>

@@ -306,7 +306,8 @@ internal static partial class KitReader
     /// Sub-features are not walked: that puts absorbed features inside folders and the tags stop
     /// lining up (GOTCHAS §37).
     /// </summary>
-    private static List<FeatureInfo> WalkFeatures(ModelDoc2 doc, IKitRuntime runtime)
+    private static List<FeatureInfo> WalkFeatures(ModelDoc2 doc, IKitRuntime runtime, bool details = true,
+        Action<Feature, string>? visit = null)
     {
         var rows = new List<FeatureInfo>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -331,7 +332,8 @@ internal static partial class KitReader
                     }
                     else
                     {
-                        rows.Add(new FeatureInfo(name, type, IsSuppressed(feature), feature.GetErrorCode2(out _), depth));
+                        rows.Add(new FeatureInfo(name, type, details && IsSuppressed(feature), details ? feature.GetErrorCode2(out _) : 0, depth));
+                        visit?.Invoke(feature, name);
                         seen.Add(name);
                         if (type == FolderType)
                             depth++;
