@@ -1081,10 +1081,12 @@ class Bench:
                     pair=self.run_id if len(self.instances) == 2 else None)
         self.switch(self.instances[0])
         meta["revision"] = self.revision
-        for instance in self.instances:
-            self.switch(instance)
-            meta["fixtures"] = self.fixtures()
-            self.record("fixtures", instance=instance.spec, **meta["fixtures"])
+        # Generating is not timed, but it loads the PC: held under the lock too, so it stays out of another measurer's timings.
+        with self.lock:
+            for instance in self.instances:
+                self.switch(instance)
+                meta["fixtures"] = self.fixtures()
+                self.record("fixtures", instance=instance.spec, **meta["fixtures"])
         for n in range(-self.args.warmup, self.args.rounds):
             for level in self.levels:
                 self.level = level
