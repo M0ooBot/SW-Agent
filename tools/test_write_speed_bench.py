@@ -101,6 +101,28 @@ class Plans(unittest.TestCase):
         self.assertEqual(bench.plan(None, [1, 15], 6), [([1, 15], 6)])
 
 
+class RealSet(unittest.TestCase):
+    def test_every_real_write_is_weighted_or_apart_and_the_weights_are_the_reports(self):
+        weighted = {name for _, name in bench.REAL_WEIGHTS}
+        for name, spec in bench.REAL_WRITES.items():
+            self.assertNotEqual(name in weighted, "apart" in spec, name)
+        self.assertAlmostEqual(sum(bench.REAL_WEIGHTS.values()), 61 + 62 + 72 + 38 + 23 + 18 + 18 + 9)
+
+    def test_the_set_is_summarized_with_its_own_weights_and_judged_by_acceptance(self):
+        samples = [sample("r-tiny-unsaved", 16.0, level=6), sample("r-dump-suppress", 17.0, level=9)]
+        summary = bench.summarize(samples, "real")
+        self.assertEqual(summary["overall"]["total"]["median"], 17.0)
+        self.assertIn("FAIL", bench.acceptance(dict(summary=summary)))
+
+    def test_every_fixture_an_assembly_names_is_built_before_it(self):
+        built = set()
+        for step, name, params in bench.real_files():
+            for part in params.get("parts", "").split("|"):
+                if part:
+                    self.assertIn(part, built, name)
+            built.add(name)
+
+
 class Lock(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

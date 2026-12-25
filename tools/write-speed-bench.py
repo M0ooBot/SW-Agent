@@ -494,15 +494,16 @@ def failed(samples):
     return sorted({key(s) for s in samples if not s["ok"]})
 
 
-def weighted(samples, pairs, route=None):
+def weighted(samples, pairs, route=None, name="small"):
     """Weighted median and p90 of the total and each phase over the successful samples of the given pairs."""
-    chosen = [pair for pair in pairs if pair in WEIGHTS and route in (None, WRITES[pair[1]]["route"])]
+    writes_of, weights = sets()[name]
+    chosen = [pair for pair in pairs if pair in weights and route in (None, writes_of[pair[1]]["route"])]
     result = {}
     for part in ("total",) + PHASES:
         values = []
         for pair in chosen:
             mine = [s[part] for s in samples if key(s) == pair and s["ok"] and s.get(part) is not None]
-            values.extend((value, WEIGHTS[pair] / len(mine)) for value in mine)
+            values.extend((value, weights[pair] / len(mine)) for value in mine)
         result[part] = dict(median=weighted_quantile(values, 0.5), p90=weighted_quantile(values, 0.9))
     return result
 
@@ -510,33 +511,38 @@ def weighted(samples, pairs, route=None):
 GROUPS = (("everyday", None), ("checked", "checked"), ("unrestricted", "unrestricted"))
 
 
-def summarize(samples):
+def sets():
+    return dict(small=(WRITES, WEIGHTS), **({"real": (REAL_WRITES, REAL_WEIGHTS)} if "REAL_WRITES" in globals() else {}))
+
+
+def summarize(samples, name="small"):
     """Per open-document level and write: median, p90, minimum and maximum of the total and each phase over the successful
     samples. Weighted figures per level and over all levels, withheld altogether when a weighted write failed: a write that
     starts failing must not improve them."""
+    writes_of, weights = sets()[name]
     pairs = {key(s) for s in samples}
     broken = failed(samples)
-    withheld = any(pair in WEIGHTS for pair in broken)
+    withheld = any(pair in weights for pair in broken)
     levels = {}
-    for level in LEVELS:
+    for level in sorted({pair[0] for pair in pairs}):
         writes = {}
-        for name, spec in WRITES.items():
-            mine = [s for s in samples if key(s) == (level, name)]
+        for write, spec in writes_of.items():
+            mine = [s for s in samples if key(s) == (level, write)]
             if not mine:
                 continue
-            row = dict(spec, weight=WEIGHTS.get((level, name), 0), runs=len(mine), failed=sum(not s["ok"] for s in mine),
+            row = dict(spec, weight=weights.get((level, write), 0), runs=len(mine), failed=sum(not s["ok"] for s in mine),
                        docs=max((s.get("docs") or 0 for s in mine), default=0))
             for part in ("total",) + PHASES:
                 values = [s[part] for s in mine if s["ok"] and s.get(part) is not None]
                 row[part] = dict(median=quantile(values, 0.5), p90=quantile(values, 0.9), min=min(values, default=None),
                                  max=max(values, default=None))
-            writes[name] = row
+            writes[write] = row
         if writes:
             at = [pair for pair in pairs if pair[0] == level]
-            groups = {} if withheld else {group: weighted(samples, at, route) for group, route in GROUPS}
+            groups = {} if withheld else {group: weighted(samples, at, route, name) for group, route in GROUPS}
             levels[level] = dict(writes=writes, groups=groups)
-    return dict(levels=levels, overall=None if withheld else weighted(samples, pairs), failed=broken,
-                notRun=sorted(set(WEIGHTS) - pairs), covered=sum(WEIGHTS.get(pair, 0) for pair in pairs) / sum(WEIGHTS.values()))
+    return dict(levels=levels, overall=None if withheld else weighted(samples, pairs, None, name), failed=broken, set=name,
+                notRun=sorted(set(weights) - pairs), covered=sum(weights.get(pair, 0) for pair in pairs) / sum(weights.values()))
 
 
 def number(value):
@@ -552,7 +558,8 @@ def product_name(meta):
 
 def table(result):
     meta, summary = result["meta"], result["summary"]
-    total = sum(WEIGHTS.values())
+    weights = sets()[summary.get("set", "small")][1]
+    total = sum(weights.values())
     lines = [f"Product {product_name(meta)}, SolidWorks {meta.get('revision')}, {meta.get('rounds')} rounds, Windows CPU median "
              f"{number((meta.get('cpu') or {}).get('median'))} %. Seconds, median / p90. Added is the total less the Acting to "
              "Verifying phase. Share is the write's part of real everyday writes.", ""]
@@ -572,7 +579,9 @@ def table(result):
     if summary["overall"] is not None:
         lines.append(f"| all | **everyday, weighted** | | | {cells(summary['overall'])} | |")
     lines += ["", f"Covered: {100 * summary['covered']:.1f} % of real everyday writes. Not run: "
-              + (", ".join(f"{label(p)} ({100 * WEIGHTS[tuple(p)] / total:.1f} %)" for p in summary["notRun"]) or "nothing") + "."]
+              + (", ".join(f"{label(p)} ({100 * weights[tuple(p)] / total:.1f} %)" for p in summary["notRun"]) or "nothing") + "."]
+    if summary.get("set") == "real":
+        lines += ["", acceptance(result)]
     return "\n".join(lines)
 
 
@@ -596,6 +605,8 @@ def verdict(one, two, alternated):
 
 def compare(old, new):
     sides = (("before", old), ("after", new))
+    set_name = old["meta"].get("set", "small")
+    weights = sets()[set_name][1]
     lines = [f"{name.capitalize()}: {product_name(result['meta'])}." for name, result in sides]
     for name, result in sides:
         meta = result["meta"]
@@ -622,7 +633,7 @@ def compare(old, new):
     for index, (name, _) in enumerate(sides):
         lines += [f"WARNING: failed {name}: {label(pair)}" for pair in sorted(broken[index])]
         lines += [f"WARNING: not run {name}: {label(pair)}" for pair in sorted(ran[1 - index] - ran[index])]
-    withheld = any(pair in WEIGHTS for pair in broken[0] | broken[1])
+    withheld = any(pair in weights for pair in broken[0] | broken[1])
     common = (ran[0] & ran[1]) - broken[0] - broken[1]
 
     def values(result, pair, part):
@@ -653,8 +664,9 @@ def compare(old, new):
     if withheld:
         lines += ["", "WARNING: WEIGHTED ROWS WITHHELD, a weighted write failed."]
         return "\n".join(lines)
-    weighted_pairs = sorted(pair for pair in common if pair in WEIGHTS)
-    scopes = [(str(level), [p for p in weighted_pairs if p[0] == level]) for level in LEVELS] + [("all", weighted_pairs)]
+    weighted_pairs = sorted(pair for pair in common if pair in weights)
+    scopes = [(str(level), [p for p in weighted_pairs if p[0] == level]) for level in sorted({p[0] for p in weighted_pairs})]
+    scopes += [("all", weighted_pairs)]
     lines += ["", "| Docs | Weighted, over the writes both ran | Median | p90 | Change by rounds |", "|---|---|---|---|---|"]
     for scope, pairs in scopes:
         if not pairs:
@@ -663,8 +675,8 @@ def compare(old, new):
             totals, rounds_ = [], []
             for _, result in sides:
                 chosen = [s for s in result["samples"] if key(s) in pairs]
-                totals.append(weighted(chosen, pairs)[part])
-                rounds_.append([(n, weighted([s for s in chosen if s.get("round") == n], pairs)[part]["median"])
+                totals.append(weighted(chosen, pairs, None, set_name)[part])
+                rounds_.append([(n, weighted([s for s in chosen if s.get("round") == n], pairs, None, set_name)[part]["median"])
                                 for n in sorted({s.get("round") for s in chosen}, key=str)])
             rounds_ = [[(n, v) for n, v in found if v is not None] for found in rounds_]
             lines.append(f"| {scope} | **everyday, weighted, {part}** | {arrow(totals[0]['median'], totals[1]['median'])} | "
@@ -696,7 +708,7 @@ def without_overlap(old, new, intervals):
     trimmed = []
     for result in (old, new):
         samples = [s for s in result["samples"] if (key(s), s.get("round")) not in hit]
-        trimmed.append(dict(result, samples=samples, summary=summarize(samples)))
+        trimmed.append(dict(result, samples=samples, summary=summarize(samples, result["meta"].get("set", "small"))))
     return trimmed, sorted(hit, key=str)
 
 
@@ -707,7 +719,7 @@ def merge(results, append=False):
     first = results[0]["meta"]
     built = lambda meta: (meta.get("product") or {}).get("hashes")
     for result in results[1:]:
-        for field in ("revision", "productDirty", "unlocked"):
+        for field in ("revision", "productDirty", "unlocked", "set"):
             require(result["meta"].get(field) == first.get(field), f"The runs differ in {field}",
                     [first.get(field), result["meta"].get(field)])
         require(built(result["meta"]) == built(first), "The runs measured different installed binaries",
@@ -725,7 +737,8 @@ def merge(results, append=False):
                 pair="+".join(sorted(set(pairs))) if all(pairs) else None)
     loads = [sample["cpu"] for sample in samples if sample.get("cpu") is not None]
     meta["cpu"] = dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None), max=max(loads, default=None))
-    return dict(meta=meta, summary=summarize(samples), samples=samples, warmup=[s for result in results for s in result.get("warmup", [])])
+    return dict(meta=meta, summary=summarize(samples, first.get("set", "small")), samples=samples,
+                warmup=[s for result in results for s in result.get("warmup", [])])
 
 
 # Total CPU load and the builds or tests that would distort a timing, every 5 seconds from one long-lived PowerShell: a test host,
@@ -881,8 +894,10 @@ class Instance:
 
     def __init__(self, spec, local):
         self.name, _, option = spec.partition(":")
-        require(option in ("", "notiming"), "Unknown instance option", spec)
+        require(option in ("", "notiming", "guided"), "Unknown instance option", spec)
         self.spec, self.timing_off = spec.replace(":", "-"), option == "notiming"
+        # Guided scripts use Kit.Docs.ReadModel, which only a build with the new guidance has.
+        self.guided = option == "guided"
         self.app = wsl(local + rf"\SwAgent-{self.name}\app")
         self.data = local + rf"\SwAgentData-{self.name}"
         self.shim = wsl(self.data + r"\bin\SwAgent.Shim.exe")
@@ -892,6 +907,363 @@ class Instance:
         require(installed_hashes(self.app) == self.product["hashes"], "The instance changed since it was installed", self.name)
         self.bridge = self.client = None
         self.samples, self.warmup, self.measured = [], [], []
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The "real" set (docs/spikes/write-real-gap.md, section 4): writes as heavy as the real ones. Never yet compiled or run in
+# SolidWorks. It may back a claim only after its acceptance test passes: the old build gives about 16.8 / 66 on it.
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The level of a sample is the number of documents open for that write. Weights are the real counts among 301 everyday writes.
+REAL_WRITES = {
+    "r-drawing-pdf": dict(route="unrestricted"),
+    "r-dump-suppress": dict(route="unrestricted"),
+    "r-dump-suppress-guided": dict(route="unrestricted", apart="guided"),
+    "r-open-errors": dict(route="unrestricted"),
+    "r-open-errors-unsaved": dict(route="unrestricted"),
+    "r-open-errors-guided": dict(route="unrestricted", apart="guided"),
+    "r-tiny-unsaved": dict(route="unrestricted"),
+    "r-first-save": dict(route="checked"),
+    "r-export-step": dict(route="checked"),
+    "r-loaded-dimension": dict(route="checked"),
+    "r-create-part": dict(route="checked"),
+    "r-assembly-suppress": dict(route="checked"),
+}
+REAL_WEIGHTS = {
+    (1, "r-drawing-pdf"): 53.4, (81, "r-drawing-pdf"): 7.6,
+    (9, "r-dump-suppress"): 62.0,
+    (1, "r-open-errors"): 48.0, (2, "r-open-errors-unsaved"): 24.0,
+    (6, "r-tiny-unsaved"): 38.0,
+    (1, "r-first-save"): 11.5, (8, "r-first-save"): 11.5,
+    (1, "r-export-step"): 18.0,
+    (10, "r-loaded-dimension"): 9.0, (33, "r-loaded-dimension"): 9.0,
+    (1, "r-create-part"): 4.5, (10, "r-assembly-suppress"): 4.5,
+}
+REAL_TARGET = dict(median=16.8, p90=65.9)
+REAL_ROOT = r"C:\SwAgentBench\real-fixtures"
+# What the fixtures and two weeks of runs can take: the big parts twice (pristine and working), 32 parts of 15 MB twice, and each
+# instance's backups (10 GB of retained copies each).
+REAL_FREE_GB = 40
+BIG_MB, MID_MB = 350, 15
+
+# A part of many features whose file grows with configurations, each keeping its own display data, until it reaches the size asked.
+REAL_FIXTURES = r"""
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+var sw = ctx.Sw;
+var folder = ctx.Params.GetString("folder");
+var step = ctx.Params.GetString("step");
+ModelDoc2 New(int preference)
+{
+    var template = sw.GetUserPreferenceStringValue(preference);
+    return (ModelDoc2)(sw.NewDocument(template, 12, 0.42, 0.297) ?? throw new InvalidOperationException("No template."));
+}
+void Save(ModelDoc2 d, string path)
+{
+    if (d.SaveAs3(path, 0, (int)swSaveAsOptions_e.swSaveAsOptions_Silent) != 0 || !System.IO.File.Exists(path))
+        throw new InvalidOperationException("Save failed " + path);
+}
+void Plane(ModelDoc2 d) { d.ClearSelection2(true); d.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0); }
+void Box(ModelDoc2 d, double width, double height, double depth)
+{
+    Plane(d);
+    d.SketchManager.InsertSketch(true);
+    d.SketchManager.CreateCornerRectangle(0, 0, 0, width, height, 0);
+    d.SketchManager.InsertSketch(true);
+    _ = d.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, depth, 0, false, false, false, false, 0, 0, false, false, false,
+        false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("Extrude failed.");
+}
+void Holes(ModelDoc2 d, double width, double height, int cut, int cuts, int perCut)
+{
+    Plane(d);
+    d.SketchManager.InsertSketch(true);
+    d.SketchManager.AddToDB = true;
+    var columns = cuts * perCut > 0 ? (int)Math.Ceiling(Math.Sqrt(cuts * perCut)) : 1;
+    var pitch = Math.Min(width, height) / (columns + 1);
+    for (var i = 0; i < perCut; i++)
+    {
+        var at = cut * perCut + i;
+        d.SketchManager.CreateCircleByRadius(pitch * (at % columns + 1), pitch * (at / columns + 1), 0, pitch * 0.3);
+    }
+    d.SketchManager.AddToDB = false;
+    d.SketchManager.InsertSketch(true);
+    _ = d.FeatureManager.FeatureCut4(false, false, false, 1, 1, 0.05, 0.05, false, false, false, false, 0, 0, false, false, false,
+        false, false, true, true, true, true, false, 0, 0, false, false) ?? throw new InvalidOperationException("Cut failed.");
+}
+if (step == "part")
+{
+    // features cuts of perCut holes each on a block, then configurations until the file holds targetMb.
+    var path = folder + "\\" + ctx.Params.GetString("name");
+    var features = ctx.Params.GetInt("features"); var perCut = ctx.Params.GetInt("perCut"); var target = ctx.Params.GetInt("targetMb");
+    var d = New((int)swUserPreferenceStringValue_e.swDefaultTemplatePart);
+    d.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swImageQualityShadedDeviation, 0, 0.000002);
+    Box(d, 0.3, 0.3, 0.02);
+    for (var i = 0; i < features; i++) Holes(d, 0.3, 0.3, i, features, perCut);
+    d.ForceRebuild3(false);
+    Save(d, path);
+    var configurations = 1;
+    while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 80)
+    {
+        _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
+            ?? throw new InvalidOperationException("No configuration.");
+        d.ForceRebuild3(false);
+        var errors = 0; var warnings = 0;
+        if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+    }
+    if (configurations > 1) d.ShowConfiguration2("Default");
+    var e = 0; var w = 0;
+    d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w);
+    sw.CloseDoc(d.GetTitle());
+    ctx.SetResult(new { path, megabytes = new System.IO.FileInfo(path).Length / 1000000, configurations });
+}
+else if (step == "assembly")
+{
+    // The named parts, each placed as often as asked; the last occurrence stays unmated for suppression.
+    var path = folder + "\\" + ctx.Params.GetString("name");
+    var parts = ctx.Params.GetString("parts").Split('|').Select(n => folder + "\\" + n).ToList();
+    var occurrences = ctx.Params.GetInt("occurrences");
+    var asm = New((int)swUserPreferenceStringValue_e.swDefaultTemplateAssembly);
+    Save(asm, path);
+    var errors = 0; var warnings = 0;
+    sw.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
+    try { foreach (var part in parts) sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings); }
+    finally { sw.DocumentVisible(true, (int)swDocumentTypes_e.swDocPART); }
+    sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+    var assembly = (AssemblyDoc)asm;
+    var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
+    for (var i = 0; i < occurrences; i++)
+    {
+        var component = (Component2)(assembly.AddComponent5(parts[i % parts.Count], 0, "", false, "", 0.4 * (i % 10), 0.4 * (i / 10), 0)
+            ?? throw new InvalidOperationException("AddComponent failed."));
+        if (i == 0 || i == occurrences - 1) continue;
+        asm.ClearSelection2(true);
+        var first = asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + name, "PLANE", 0, 0, 0, false, 1, null, 0);
+        var second = asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
+        var mate = 0;
+        if (first && second) assembly.AddMate5(0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out mate);
+    }
+    asm.ClearSelection2(true);
+    asm.ForceRebuild3(false);
+    var save = 0; var saved = 0;
+    if (!asm.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref save, ref saved)) throw new InvalidOperationException("Assembly save " + save);
+    sw.CloseAllDocuments(true);
+    ctx.SetResult(new { path, components = occurrences });
+}
+else
+{
+    // Four views of the assembly with a parts list, balloons and a note.
+    var asmPath = folder + "\\" + ctx.Params.GetString("parts");
+    var drawing = New((int)swUserPreferenceStringValue_e.swDefaultTemplateDrawing);
+    var sheet = (DrawingDoc)drawing;
+    var errors = 0; var warnings = 0;
+    sw.OpenDoc6(asmPath, 2, 1, "", ref errors, ref warnings);
+    sw.ActivateDoc3(drawing.GetTitle(), false, 0, ref errors);
+    View? front = null;
+    foreach (var view in new[] { ("*Front", 0.12, 0.18), ("*Top", 0.12, 0.07), ("*Right", 0.24, 0.18), ("*Isometric", 0.33, 0.1) })
+    {
+        var made = sheet.CreateDrawViewFromModelView3(asmPath, view.Item1, view.Item2, view.Item3, 0)
+            ?? throw new InvalidOperationException("View " + view.Item1);
+        front ??= made;
+    }
+    drawing.ClearSelection2(true);
+    drawing.Extension.SelectByID2(front!.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+    var table = front.InsertBomTable4(false, 0.41, 0.28, 2, (int)swBomType_e.swBomType_PartsOnly, "", "", false,
+        (int)swNumberingType_e.swNumberingType_Flat, false);
+    drawing.ClearSelection2(true);
+    drawing.Extension.SelectByID2(front.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+    var options = sheet.CreateAutoBalloonOptions();
+    var balloons = (object[]?)sheet.AutoBalloon5(options);
+    drawing.ClearSelection2(true);
+    _ = drawing.InsertNote("Benchmark note 0");
+    drawing.ForceRebuild3(false);
+    Save(drawing, folder + "\\" + ctx.Params.GetString("name"));
+    sw.CloseAllDocuments(true);
+    ctx.SetResult(new { table = table is not null, balloons = balloons?.Length ?? 0 });
+}
+"""
+
+# Closes everything and opens what a real write of this kind found open. Unsaved parts are edited in memory and never saved.
+REAL_CONTEXT = r"""
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+var sw = ctx.Sw;
+sw.CloseAllDocuments(true);
+var folder = ctx.Params.GetString("folder"); var errors = 0; var warnings = 0;
+foreach (var entry in ctx.Params.GetString("open").Split('|').Where(s => s.Length > 0))
+{
+    var fields = entry.Split(':');
+    var type = fields[0].EndsWith(".SLDASM") ? 2 : fields[0].EndsWith(".SLDDRW") ? 3 : 1;
+    var d = (ModelDoc2)(sw.OpenDoc6(folder + "\\" + fields[0], type, 1, "", ref errors, ref warnings)
+        ?? throw new InvalidOperationException("Open " + fields[0] + " " + errors));
+    if (fields.Length > 1)
+    {
+        d.Extension.get_CustomPropertyManager("").Add3("Unsaved", (int)swCustomInfoType_e.swCustomInfoText, "yes",
+            (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
+        d.SetSaveFlag();
+    }
+}
+ctx.SetResult(sw.GetDocumentCount());
+"""
+
+REAL_DRAWING = r"""
+var errors = 0; var warnings = 0;
+var path = ctx.Params.GetString("path");
+var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(path, 3, 0, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Open " + errors));
+try
+{
+    var drawing = (DrawingDoc)doc;
+    var view = (View)((View)drawing.GetFirstView()).GetNextView();
+    var position = (double[])view.Position;
+    position[0] += ctx.Params.GetInt("round") % 2 == 0 ? 0.002 : -0.002;
+    view.Position = position;
+    for (var v = (View?)drawing.GetFirstView(); v is not null; v = (View?)v.GetNextView())
+    {
+        for (var note = (Note?)v.GetFirstNote(); note is not null; note = (Note?)note.GetNext())
+            if (note.GetText().StartsWith("Benchmark note")) note.SetText("Benchmark note " + ctx.Params.GetInt("round"));
+        foreach (var table in (object[]?)v.GetTableAnnotations() ?? [])
+        {
+            var annotation = ((TableAnnotation)table).GetAnnotation();
+            var at = (double[])annotation.GetPosition();
+            annotation.SetPosition2(at[0], at[1] - 0.001, 0);
+        }
+    }
+    doc.ForceRebuild3(false);
+    if (!doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+    var pdf = ctx.Params.GetString("pdf");
+    if (doc.SaveAs3(pdf, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0)
+        throw new InvalidOperationException("PDF export failed.");
+    ctx.SetResult(new { bytes = new System.IO.FileInfo(pdf).Length });
+}
+finally { ctx.Sw.CloseDoc(doc.GetTitle()); }
+"""
+
+# As agents wrote it: every feature, sub-feature, dimension and body one call at a time, before and after, with a forced rebuild.
+REAL_DUMP = r"""
+var errors = 0;
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
+List<string> Dump()
+{
+    var rows = new List<string>();
+    for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature())
+    {
+        rows.Add(f.Name + "|" + f.GetTypeName2() + "|" + f.IsSuppressed() + "|" + f.GetErrorCode2(out var warning));
+        for (var s = (Feature?)f.GetFirstSubFeature(); s is not null; s = (Feature?)s.GetNextSubFeature()) rows.Add(s.Name + "|" + s.GetTypeName2());
+        for (var display = (DisplayDimension?)f.GetFirstDisplayDimension(); display is not null; display = (DisplayDimension?)f.GetNextDisplayDimension(display))
+        {
+            var dimension = display.GetDimension2(0);
+            rows.Add(dimension.FullName + "=" + dimension.SystemValue);
+        }
+    }
+    foreach (var body in ((object[])((PartDoc)doc).GetBodies2(0, false)).Cast<Body2>())
+        rows.Add(body.Name + " faces " + body.GetFaceCount() + " volume " + ((double[])body.GetMassProperties(1))[3]);
+    return rows;
+}
+var before = Dump();
+var cut = (Feature)((PartDoc)doc).FeatureByName("Cut-Extrude1");
+cut.SetSuppression2(0, 1, null);
+doc.ForceRebuild3(false);
+var after = Dump();
+cut.SetSuppression2(1, 1, null);
+doc.ForceRebuild3(false);
+ctx.SetResult(new { before = before.Count, after = after.Count });
+"""
+
+# The same work following the guidance: one bounded read, EditRebuild3, and a narrow second read.
+REAL_DUMP_GUIDED = r"""
+var errors = 0;
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
+var before = Kit.Docs.ReadModel(doc);
+var cut = (Feature)((PartDoc)doc).FeatureByName("Cut-Extrude1");
+cut.SetSuppression2(0, 1, null);
+doc.EditRebuild3();
+var after = Kit.Docs.ReadModel(doc, ModelParts.Bodies);
+cut.SetSuppression2(1, 1, null);
+doc.EditRebuild3();
+ctx.SetResult(new { before = before.Features.Count, after = after.Bodies.Count });
+"""
+
+REAL_OPEN_ERRORS = r"""
+var errors = 0; var warnings = 0;
+var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 0, "", ref errors, ref warnings)
+    ?? throw new InvalidOperationException("Open " + errors));
+var broken = new List<string>();
+for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature())
+    if (f.GetErrorCode2(out var warning) != 0) broken.Add(f.Name);
+if (ctx.Params.GetInt("round") % 2 == 0) doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+ctx.Sw.CloseDoc(doc.GetTitle());
+ctx.SetResult(broken);
+"""
+
+REAL_OPEN_ERRORS_GUIDED = r"""
+var errors = 0; var warnings = 0;
+var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 0, "", ref errors, ref warnings)
+    ?? throw new InvalidOperationException("Open " + errors));
+var broken = Kit.Docs.ReadModel(doc, ModelParts.Features).Features.Where(f => f.ErrorCode != 0).Select(f => f.Name).ToList();
+if (ctx.Params.GetInt("round") % 2 == 0) doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+ctx.Sw.CloseDoc(doc.GetTitle());
+ctx.SetResult(broken);
+"""
+
+REAL_TINY = r"""
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+ctx.SetResult(doc.Extension.get_CustomPropertyManager("").Get("Description"));
+"""
+
+# A new part of 100 closed spline sketches and a block: untimed preparation of the first save and export.
+REAL_SPLINES = r"""
+var doc = ctx.Document!;
+for (var i = 0; i < 100; i++)
+{
+    doc.ClearSelection2(true);
+    doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    doc.SketchManager.InsertSketch(true);
+    var points = new double[3 * 13];
+    for (var p = 0; p < 13; p++)
+    {
+        var angle = 2 * Math.PI * (p % 12) / 12;
+        var radius = 0.01 + 0.0001 * i + (p % 2) * 0.001;
+        points[3 * p] = radius * Math.Cos(angle);
+        points[3 * p + 1] = radius * Math.Sin(angle);
+    }
+    _ = doc.SketchManager.CreateSpline2(points, false) ?? throw new InvalidOperationException("Spline failed.");
+    doc.SketchManager.InsertSketch(true);
+}
+doc.ClearSelection2(true);
+doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+doc.SketchManager.InsertSketch(true);
+doc.SketchManager.CreateCornerRectangle(-0.03, -0.03, 0, 0.03, 0.03, 0);
+doc.SketchManager.InsertSketch(true);
+_ = doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false,
+    false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("Extrude failed.");
+ctx.SetResult(doc.GetTitle());
+"""
+
+
+def real_files():
+    """Every file of the real set's fixtures: name, what builds it, and its parameters."""
+    mids = [f"mid-{i:02d}.SLDPRT" for i in range(32)]
+    small = [f"small-{i:02d}.SLDPRT" for i in range(40)]
+    unsaved = [f"unsaved-{i}.SLDPRT" for i in range(8)]
+    steps = [("part", name, dict(features=90, perCut=60, targetMb=BIG_MB)) for name in ("big.SLDPRT", "big2.SLDPRT")]
+    steps += [("part", name, dict(features=10, perCut=30, targetMb=MID_MB)) for name in mids]
+    steps += [("part", name, dict(features=6, perCut=6, targetMb=0)) for name in small + unsaved]
+    steps += [("assembly", "drawn.SLDASM", dict(parts="|".join(small), occurrences=80)),
+              ("assembly", "asm-10.SLDASM", dict(parts="|".join(mids[:9]), occurrences=18)),
+              ("assembly", "asm-33.SLDASM", dict(parts="|".join(mids), occurrences=40)),
+              ("drawing", "drawn.SLDDRW", dict(parts="drawn.SLDASM"))]
+    return steps
+
+
+def acceptance(result):
+    """Whether the old build, on the real set, gives the real figure within a quarter; the set backs no claim until it has."""
+    found = result["summary"]["overall"]
+    if not found or found["total"]["median"] is None:
+        return "Acceptance: not judged, no weighted figures."
+    ok = all(abs(found["total"][k] - REAL_TARGET[k]) <= 0.25 * REAL_TARGET[k] for k in ("median", "p90"))
+    return (f"Acceptance ({'PASS' if ok else 'FAIL'}): {found['total']['median']:.1f} / {found['total']['p90']:.1f} against "
+            f"{REAL_TARGET['median']} / {REAL_TARGET['p90']} within a quarter. Only the old build's result can accept the set.")
+
+
+SETS = dict(small=(WRITES, WEIGHTS), real=(REAL_WRITES, REAL_WEIGHTS))
 
 
 class Bench:
@@ -920,6 +1292,9 @@ class Bench:
     @property
     def files(self):
         """Each instance writes its own copy of the fixtures, so both go through the same states."""
+        if self.args.set == "real":
+            # One working copy at one path, restored from the pristine fixtures before each instance's turn.
+            return REAL_ROOT + r"\work"
         return self.folder + rf"\files-{self.current.spec}"
 
     def watch_memory_box(self):
@@ -1039,6 +1414,85 @@ class Bench:
         self.record("write", instance=instance.spec, **{k: v for k, v in sample.items() if k != "receipt"})
         return result
 
+    def real_context(self, documents, *open_):
+        """Opens what this write finds open; "name:unsaved" is modified in memory. The sample's level is the documents open."""
+        self.level = documents
+        self.docs = self.setup("open " + str(documents), REAL_CONTEXT, open="|".join(open_))
+
+    def real_round(self, n):
+        self.close_documents()
+        ps(f"robocopy '{REAL_ROOT}\\pristine' '{REAL_ROOT}\\work' /MIR /NFL /NDL /NJH /NJS | Out-Null; exit 0", timeout=1800)
+        out = rf"{self.folder}\out\{self.current.spec}\r{n}"
+        ps(f"New-Item -ItemType Directory -Force '{out}' | Out-Null")
+        path = lambda name: self.files + "\\" + name
+        guided = self.current.guided
+        unsaved = [f"unsaved-{i}.SLDPRT:unsaved" for i in range(8)]
+        drawing = dict(path=path("drawn.SLDDRW"), round=n)
+        self.real_context(1)
+        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
+        self.real_context(81, "drawn.SLDASM")
+        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
+        nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
+        self.real_context(9, *nine)
+        self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
+        if guided:
+            self.real_context(9, *nine)
+            self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
+        opened = dict(path=path("big.SLDPRT"), round=n)
+        self.real_context(1)
+        self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
+        if guided:
+            self.real_context(1)
+            self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
+        self.real_context(2, "big2.SLDPRT:unsaved")
+        self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
+        self.real_context(6, *unsaved[:6])
+        self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
+        for windows in (1, 8):
+            self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
+            made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of spline sketches.",
+                                                        code=REAL_SPLINES, effects="edits-open-document", newDocument="part",
+                                                        writeContract="agent-v1", recoveryPolicy="agent-managed", timeoutMinutes=30), 1800)
+            require(made.get("ok"), "The spline part was not created", made)
+            self.timed("r-first-save", n, code=s4b.FIRST_SAVE, effects="writes-new-files", targets=[f"doc:{made['result']}"],
+                       outputFolder=out, params=dict(fileName=f"splines-{windows}.SLDPRT", overwrite=False))
+            if windows == 1:
+                self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
+                           effects="writes-new-files", targets=[out + r"\splines-1.SLDPRT"], outputFolder=out,
+                           params=dict(fileName="splines.step"))
+        for documents in (10, 33):
+            self.real_context(documents, f"asm-{documents}.SLDASM")
+            self.timed("r-loaded-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("mid-03.SLDPRT")], batch=True,
+                       params=dict(metres=0.022 + 0.001 * (n % 2)))
+        self.real_context(1)
+        self.timed("r-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
+        self.real_context(10, "asm-10.SLDASM")
+        self.timed("r-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("asm-10.SLDASM")],
+                   batch=True, params=dict(component="mid-08-2"))
+
+    def real_fixtures(self):
+        """Builds the real set's fixtures once, outside the repository; refuses without the disk room."""
+        free = float(ps("(Get-PSDrive C).Free / 1e9"))
+        require(free >= REAL_FREE_GB, f"The fixtures need {REAL_FREE_GB} GB free on C:", free)
+        folder = Path(wsl(REAL_ROOT))
+        require(not folder.exists() or (folder / ".bench-fixtures").exists(), "The fixture folder is not this tool's", REAL_ROOT)
+        (folder / "pristine").mkdir(parents=True, exist_ok=True)
+        (folder / ".bench-fixtures").write_text("write-speed-bench", encoding="utf-8")
+        self.switch(self.instances[0])
+        built = {}
+        with self.lock:
+            for step, name, params in real_files():
+                if (folder / "pristine" / name).exists():
+                    continue
+                result = self.finish(self.current.client.call(
+                    "sw_run_snippet", effects="unrestricted", purpose=f"SPEC/12 real fixtures: {name}.", code=REAL_FIXTURES,
+                    params=dict(params, step=step, name=name, pid=self.pid, folder=REAL_ROOT + r"\pristine"), timeoutMinutes=120), 7200)
+                require(result.get("ok"), f"Fixture failed: {name}", result)
+                built[name] = result.get("result")
+                self.record("fixture", name=name, result=built[name])
+        sizes = {p.name: p.stat().st_size for p in (folder / "pristine").iterdir() if p.suffix.lower().startswith(".sld")}
+        (folder / "pristine" / "manifest.json").write_text(json.dumps(dict(sizes=sizes, built=built), default=str), encoding="utf-8")
+
     def fixtures(self):
         count = max((level - 2 for level in self.levels if level > 1), default=0)
         self.setup("generate the bench, spare and batch parts", FIXTURES, step="parts", batch=BATCH_FILES, **{"from": -1})
@@ -1115,6 +1569,7 @@ class Bench:
 
     def run(self):
         meta = dict(started=datetime.now().astimezone().isoformat(timespec="seconds"), rounds=self.args.rounds, warmup=self.args.warmup,
+                    set=self.args.set,
                     unlocked=self.args.unlocked, only=self.args.only, pid=self.pid,
                     pair=self.run_id if len(self.instances) == 2 else None)
         self.switch(self.instances[0])
@@ -1122,10 +1577,14 @@ class Bench:
         # Generating is not timed, but it loads the PC: under the lock too, unless this run waits for a go file and so was told that
         # preparing may overlap other work.
         with nullcontext() if self.args.wait_for else self.lock:
-            for instance in self.instances:
-                self.switch(instance)
-                meta["fixtures"] = self.fixtures()
-                self.record("fixtures", instance=instance.spec, **meta["fixtures"])
+            if self.args.set == "real":
+                require(Path(wsl(REAL_ROOT), "pristine", "manifest.json").exists(), "Generate the fixtures first: real-fixtures")
+                meta["fixtures"] = json.loads(Path(wsl(REAL_ROOT), "pristine", "manifest.json").read_text(encoding="utf-8"))
+            else:
+                for instance in self.instances:
+                    self.switch(instance)
+                    meta["fixtures"] = self.fixtures()
+                    self.record("fixtures", instance=instance.spec, **meta["fixtures"])
         if self.args.wait_for:
             self.record("ready.waiting", file=self.args.wait_for)
             while not Path(self.args.wait_for).exists():
@@ -1145,6 +1604,8 @@ class Bench:
 
     def pair_round(self, level, n):
         """One round at one level on every instance, the order alternating, all under one hold of the lock."""
+        if self.args.set == "real":
+            level = 0
         self.level = level
         order = self.instances if n % 2 == 0 else self.instances[::-1]
         warm = not self.args.plan and n < self.args.warmup
@@ -1152,6 +1613,9 @@ class Bench:
             with self.lock:
                 for instance in order:
                     self.switch(instance)
+                    if self.args.set == "real":
+                        self.real_round(n)
+                        continue
                     self.part_round(n)
                     if level > 1:
                         self.assembly_round(n)
@@ -1177,7 +1641,7 @@ class Bench:
             own = dict(meta, finished=finished, instance=instance.spec, product=instance.product, productDirty=False,
                        cpu=dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None),
                                 max=max(loads, default=None)))
-            result = dict(meta=own, summary=summarize(instance.samples), samples=instance.samples, warmup=instance.warmup)
+            result = dict(meta=own, summary=summarize(instance.samples, self.args.set), samples=instance.samples, warmup=instance.warmup)
             folder = Path(wsl(self.folder))
             (folder / f"result-{instance.spec}.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
             (folder / f"result-{instance.spec}.md").write_text(table(result) + "\n", encoding="utf-8")
@@ -1251,12 +1715,17 @@ def main(argv=None):
     one.add_argument("--work", default=r"C:\SwAgentBench", help="Windows folder for this tool's run folders")
     one.add_argument("--only", help="comma-separated write names, for a subset; c-first-save also needs c-create-part")
     one.add_argument("--keep-files", action="store_true")
+    one.add_argument("--set", default="small", choices=["small", "real"], help="which set of writes; real needs real-fixtures first")
     one.add_argument("--plan", help='segments instead of --rounds, e.g. "50:2 15,1:5 50:3" (no warm-up); levels must be in --levels')
     one.add_argument("--plan-skip", help="a path prefix: the file <prefix>-<segment> ends that segment early")
     one.add_argument("--wait-for", help="generate the fixtures, then start timing only once this file exists")
     one.add_argument("--rest", type=int, default=120, help="seconds the lock is left free between holds")
     one.add_argument("--unlocked", action="store_true", help="for checking the tool: neither lock nor wait for builds; not a measurement")
     one.add_argument("--release", action="store_true", help="release the spike afterwards, which closes its SolidWorks")
+    build = commands.add_parser("real-fixtures", help="generate, or with --delete remove, the real set's fixtures")
+    build.add_argument("--ready")
+    build.add_argument("--instance")
+    build.add_argument("--delete", action="store_true")
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
@@ -1269,6 +1738,21 @@ def main(argv=None):
     if args.command == "install":
         install(args)
         return 0
+    if args.command == "real-fixtures":
+        if args.delete:
+            folder = Path(wsl(REAL_ROOT))
+            require((folder / ".bench-fixtures").exists(), "Not a fixture folder of this tool", REAL_ROOT)
+            shutil.rmtree(folder)
+            return 0
+        require(args.ready and args.instance, "real-fixtures needs --ready and --instance, or --delete")
+        bench = Bench(argparse.Namespace(ready=args.ready, instance=[args.instance], levels="1", rounds=0, warmup=0, only=None,
+                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=True, rest=0, plan=None,
+                                         plan_skip=None, wait_for=None, set="real"))
+        try:
+            bench.real_fixtures()
+            return 0
+        finally:
+            bench.shutdown()
     if args.command == "merge":
         result = merge([json.loads(Path(path).read_text(encoding="utf-8")) for path in args.results], args.append)
         Path(args.out).write_text(json.dumps(result, indent=1), encoding="utf-8")
