@@ -289,6 +289,7 @@ Then:
    - no notices are available, for example after a worker recycle emptied the proof registry (`AgentDocuments.cs:404`), so the user's hand edits can't be told apart from agent work;
    - no copy at all could be saved (`recoveryLevel: "none"`).
    The question lists the reasons and the artifacts.
+   An ownership inventory written before the null-configuration fix (2026-12-25) that holds an artifact with a null configuration stays unreadable, so a recycled worker does not adopt that generation's artifacts.
 3. **Batch.** `sw_cleanup_change` already accepts 1-32 `artifactRefs` (`AgentDocumentTools.cs:57`). Lift the single-artifact limit on live-assembly-edit cleanup (`scope.cleanup-single-artifact`) in Ask and Auto. One change, one question in Ask, a result per artifact.
 4. **Across changes.** Make `AgentCleanupRequest.PriorChangeId` optional (`AgentDocumentTools.cs:41`) and let `CoversRequest` (`:104`) accept artifacts from several changes owned by the current session. The agent can then close everything it made in one call. Ownership rules don't change.
 

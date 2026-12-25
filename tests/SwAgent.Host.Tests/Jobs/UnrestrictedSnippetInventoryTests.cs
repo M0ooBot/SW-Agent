@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
@@ -55,6 +56,52 @@ public sealed class UnrestrictedSnippetInventoryTests
         Assert.Equal(2, written!["disk"]!.AsArray().Count);
         Assert.True(File.Exists(Assert.Single(written["live"]!.AsArray())!["copy"]!.GetValue<string>()));
         Assert.Equal("verified", receipt["stage"]!.GetValue<string>());
+    });
+
+    [Theory]
+    [InlineData("bystander", true)]
+    [InlineData("target", true)]
+    [InlineData("active", true)]
+    [InlineData("bystander", false)]
+    public void An_open_drawing_crosses_the_pipe_and_the_snippet_runs(string role, bool saved) => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("part");
+        var drawing = session.AddDrawing("drawing", saved);
+        if (role == "active")
+            session.Active = drawing;
+        var request = session.Dispatch(role == "target" ? "drawing" : null);
+
+        var receipt = session.Act(request, _ => { });
+
+        Assert.Equal("verified", receipt["stage"]!.GetValue<string>());
+        Assert.Null(Assert.Single(request.Plan.Documents, document => document.Type == 3).Configuration);
+    });
+
+    [Fact]
+    public void A_dirty_drawing_is_copied_repointed_watched_and_its_save_vetoed() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("part");
+        var part = session["part"];
+        var drawing = session.AddDrawing("drawing");
+        (part.Dirty, drawing.Dirty) = (true, true);
+        session.Dependencies.Add(part.FilePath);
+        var request = session.Dispatch(null);
+        var veto = 0;
+
+        var receipt = session.Act(request, _ => { }, () => veto = drawing.Save());
+
+        var live = session.Manifest()["live"]!.AsArray();
+        string Copy(string path) => live.Single(row => row!["path"]!.GetValue<string>() == path)!["copy"]!.GetValue<string>();
+        var drawingCopy = Copy(drawing.FilePath);
+        Assert.EndsWith(".SLDDRW", drawingCopy, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(drawingCopy));
+        Assert.Equal((drawingCopy, part.FilePath, Copy(part.FilePath)), Assert.Single(session.Repointed));
+        var reference = Assert.Single(live.Single(row => row!["path"]!.GetValue<string>() == drawing.FilePath)!["references"]!.AsArray())!;
+        Assert.True(reference["repointed"]!.GetValue<bool>());
+        Assert.NotEqual(0, veto);
+        Assert.Contains(receipt["vetoedSaves"]!.AsArray(), row => row!["title"]!.GetValue<string>() == "drawing - Sheet1");
+        Assert.Empty(receipt["observation"]!["unobservedDocuments"]!.AsArray());
+        Assert.Equal("unverified-copy", receipt["recoveryLevel"]!.GetValue<string>());
     });
 
     [Fact]
@@ -358,7 +405,13 @@ public sealed class UnrestrictedSnippetInventoryTests
                     Inventories++;
                     return _documents.Select(document => (object)document.Model).ToArray();
                 }),
-                ("get_ActiveDoc", _ => null),
+                ("get_ActiveDoc", _ => Active?.Model),
+                ("GetDocumentDependencies2", _ => Dependencies.SelectMany(path => new object[] { Path.GetFileName(path), path }).ToArray()),
+                ("ReplaceReferencedDocument", args =>
+                {
+                    Repointed.Add(((string)args[0]!, (string)args[1]!, (string)args[2]!));
+                    return true;
+                }),
                 ("GetDocumentVisible", _ => true),
                 ("GetCurrentWorkingDirectory", _ => @"C:\Work"),
                 ("FindConnectionPoint", args =>
@@ -386,6 +439,36 @@ public sealed class UnrestrictedSnippetInventoryTests
 
         internal JsonNode Manifest() =>
             JsonNode.Parse(File.ReadAllText(Path.Combine(Data.BackupsDir, ChangeId, UnrestrictedCopies.FileName)))!;
+
+        internal FakeDocument AddDrawing(string name, bool saved = true)
+        {
+            var document = new FakeDocument(name, saved ? Path.Combine(_folder.FullName, name + ".SLDDRW") : "", drawing: true);
+            _documents.Add(document);
+            return document;
+        }
+
+        internal FakeDocument? Active { get; set; }
+        /// <summary>The files every live copy lists as referenced, and the references repointed in them.</summary>
+        internal List<string> Dependencies { get; } = [];
+        internal List<(string Copy, string From, string To)> Repointed { get; } = [];
+
+        /// <summary>
+        /// The dispatch of a plan built from the worker's real inventory, after the same trip as live: the preflight result on
+        /// the pipe, the plan as the bridge reads it, and the dispatch as the worker reads it back. The preflight's window and
+        /// ownership checks need a running SolidWorks and are left out.
+        /// </summary>
+        internal UnrestrictedSnippetActRequest Dispatch(string? target)
+        {
+            var states = AgentDocuments.Inventory(_app);
+            var path = target is null ? null : this[target].FilePath;
+            var request = new UnrestrictedSnippetRequest(new(4242, Started), "worker-1", "ctx.SetResult(1);", "Fix a dimension.",
+                path is null ? [] : [path], null, [], 10, "session-1");
+            var plan = new UnrestrictedSnippetPlan(request, "34.1.1", [.. states.Where(state => state.Path == path)], [], states);
+            var wire = new JsonObject { [UnrestrictedSnippetPlan.Field] = plan.ToJson() }.ToJsonString();
+            var read = UnrestrictedSnippetPlan.Parse(JsonNode.Parse(wire)![UnrestrictedSnippetPlan.Field]!);
+            var act = new UnrestrictedSnippetActRequest(ChangeId, "session-1", Guid.NewGuid().ToString("N"), read.ComputeHash(), read);
+            return UnrestrictedSnippetActRequest.Parse(JsonElement.Parse(act.ToPayload().GetRawText()));
+        }
 
         internal UnrestrictedSnippetActRequest Request(string target)
         {
@@ -417,17 +500,20 @@ public sealed class UnrestrictedSnippetInventoryTests
 
     private sealed class FakeDocument
     {
-        internal FakeDocument(string name, string path)
+        internal FakeDocument(string name, string path, bool drawing = false)
         {
             Name = name;
             FilePath = path;
             if (path.Length != 0)
                 File.WriteAllText(path, name);
-            Point = new SolidWorksEventsTests.FakeConnectionPoint(typeof(DPartDocEvents).GUID);
-            Model = (ModelDoc2)StandIn.Create<SolidWorksEventsTests.IComPart>(
+            _events = drawing ? typeof(DDrawingDocEvents) : typeof(DPartDocEvents);
+            Point = new SolidWorksEventsTests.FakeConnectionPoint(_events.GUID);
+            (string, Func<object?[], object?>)[] answers =
+            [
                 ("GetPathName", _ => FilePath),
-                ("GetTitle", _ => Name + ".SLDPRT"),
-                ("GetType", _ => 1),
+                ("GetTitle", _ => drawing ? Name + " - Sheet1" : Name + ".SLDPRT"),
+                ("GetType", _ => drawing ? 3 : 1),
+                ("get_SelectionManager", _ => null),
                 ("get_Visible", _ => Visible),
                 ("GetSaveFlag", _ =>
                 {
@@ -446,18 +532,26 @@ public sealed class UnrestrictedSnippetInventoryTests
                     OnHealth?.Invoke();
                     throw Marshal.GetExceptionForHR(unchecked((int)0x80004005))!; // no health in a stand-in
                 }),
-                ("get_Extension", _ => StandIn.Create<ModelDocExtension>(("SaveAs3", args =>
-                {
-                    OnSave?.Invoke();
-                    File.WriteAllText((string)args[0]!, "live");
-                    return true;
-                }))),
+                ("get_Extension", _ => StandIn.Create<ModelDocExtension>(
+                    ("get_NeedsRebuild2", _ => throw Marshal.GetExceptionForHR(unchecked((int)0x80004005))!), // no health here either
+                    ("SaveAs3", args =>
+                    {
+                        OnSave?.Invoke();
+                        File.WriteAllText((string)args[0]!, "live");
+                        return true;
+                    }))),
                 ("FindConnectionPoint", args =>
                 {
                     args[1] = Point;
                     return null;
-                }));
+                })
+            ];
+            Model = drawing
+                ? (ModelDoc2)StandIn.Create<SolidWorksEventsTests.IComDrawing>(answers)
+                : (ModelDoc2)StandIn.Create<SolidWorksEventsTests.IComPart>(answers);
         }
+
+        private readonly Type _events;
 
         internal string Name { get; }
         internal string FilePath { get; }
@@ -474,7 +568,7 @@ public sealed class UnrestrictedSnippetInventoryTests
 
         internal int SaveAs(string file) => Raise("FileSaveAsNotify", file);
 
-        private int Raise(string name, string file) => Point.Raise(typeof(DPartDocEvents).GetMethod(name)!
+        private int Raise(string name, string file) => Point.Raise(_events.GetMethod(name)!
             .GetCustomAttributes(typeof(DispIdAttribute), false).Cast<DispIdAttribute>().Single().Value, file).Result;
     }
 }

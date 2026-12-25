@@ -5,7 +5,8 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Core.Ipc;
 
 /// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
-public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null,
+public sealed record WritePreflightRequest(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NeutralSource = null,
