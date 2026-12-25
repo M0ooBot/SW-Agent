@@ -23,7 +23,7 @@ public sealed class QuitWithWriteRunningTests
     [InlineData("acting", false, "needs_recovery")]
     [InlineData("exit-on-cancel", true, "needs_recovery")]
     [InlineData("verifying", true, "partial")]
-    [InlineData("backup", true, "failed")]
+    [InlineData("backup", true, "cancelled")]
     public async Task Quit_reports_an_unfinished_write_as_unknown_and_ends(string hang, bool killEnabled, string expected)
     {
         using var folder = new TempFolder();
