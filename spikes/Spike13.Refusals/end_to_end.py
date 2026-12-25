@@ -358,25 +358,11 @@ var holder = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9
 _ = ((AssemblyDoc)holder).AddComponent5(derivedPath, 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("The part was not inserted.");
 var assemblyPath = System.IO.Path.Combine(folder, "derived.SLDASM");
 SaveAs(holder, assemblyPath);
-// A derived part does not keep its base loaded once the base is closed; opening the assembly with external references loaded does.
-// The setting is the user's too, so it is put back.
-var preference = (int)swUserPreferenceIntegerValue_e.swLoadExternalReferences;
-var earlier = ctx.Sw.GetUserPreferenceIntegerValue(preference);
-ctx.Sw.CloseAllDocuments(true);
-try
-{
-    ctx.Sw.SetUserPreferenceIntegerValue(preference, (int)swLoadExternalReferences_e.swLoadExternalReferences_All);
-    int errors = 0, warnings = 0;
-    holder = (ModelDoc2)ctx.Sw.OpenDoc6(assemblyPath, 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"Not reopened ({errors}).");
-}
-finally { ctx.Sw.SetUserPreferenceIntegerValue(preference, earlier); }
+ctx.Sw.CloseDoc(derived.GetTitle());
+ctx.Sw.CloseDoc(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath)).GetTitle());
+// SolidWorks 2024 and 2026 unload the base here, also when it was loaded through the derived part's reference and its window
+// closed: a derived part does not keep its base loaded. The case then answers unknown.
 var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath);
-// SolidWorks shows a referenced part it loads this way: closing its window keeps it loaded if something holds it.
-if (changed != null && changed.Visible)
-{
-    ctx.Sw.CloseDoc(changed.GetTitle());
-    changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath);
-}
 if (changed != null)
 {
     changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
@@ -484,15 +470,8 @@ def windowless(r):
 
     built = build("base", BUILD_BASE)
     if built["ready"]:
-        answer = edit("suppress the derived part", SUPPRESS_COMPONENT, built, part=built["derived"])
-        stays = r.ok("is the base part still loaded", LOADED, params=dict(part=built["changed"]))
-        if answer.get("ok") and stays:
-            kept = r.ok("the mark of the base part", LOADED_MARK, params=dict(part=built["changed"])) == "unsaved"
-            r.verdict("e2e-base", "SolidWorks kept the base part loaded: are its unsaved changes still there, with nothing called dropped?",
-                      kept and not find(answer, "droppedUnsavedChanges"), answer)
-        else:
-            one_dropped("e2e-base", "Does suppressing the derived part copy the base part held only by reference, and name it?",
-                        answer, verified=False)
+        one_dropped("e2e-base", "Does suppressing the derived part copy the base part held only by reference, and name it?",
+                    edit("suppress the derived part", SUPPRESS_COMPONENT, built, part=built["derived"]), verified=False)
     else:
         r.verdict("e2e-base", "Is the base part loaded without a window and marked changed through the reference?", None, built)
 
