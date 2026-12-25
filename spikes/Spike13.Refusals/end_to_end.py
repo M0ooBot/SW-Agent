@@ -371,6 +371,12 @@ try
 }
 finally { ctx.Sw.SetUserPreferenceIntegerValue(preference, earlier); }
 var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath);
+// SolidWorks shows a referenced part it loads this way: closing its window keeps it loaded if something holds it.
+if (changed != null && changed.Visible)
+{
+    ctx.Sw.CloseDoc(changed.GetTitle());
+    changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath);
+}
 if (changed != null)
 {
     changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
