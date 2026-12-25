@@ -708,8 +708,9 @@ while ($true) {
       if ($used -gt 0.5) { $busy += "$($p.Id) $($p.ProcessName)" }
     }
   }
+  $solidworks = @(Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   $last = $now
-  if ($primed) { "$([math]::Round($cpu.NextValue(), 1))|$($busy -join ', ')"; [Console]::Out.Flush() }
+  if ($primed) { "$([math]::Round($cpu.NextValue(), 1))|$($busy -join ', ')|$($solidworks -join ',')"; [Console]::Out.Flush() }
   $primed = $true
   Start-Sleep -Seconds 5
 }
@@ -724,16 +725,21 @@ class Monitor:
 
     def read(self):
         for line in self.process.stdout:
-            load, bar, busy = line.strip().partition("|")
-            if bar:
-                self.samples.append((monotonic(), float(load), busy))
+            fields = line.strip().split("|")
+            if len(fields) == 3:
+                others = {int(pid) for pid in fields[2].split(",") if pid}
+                self.samples.append((monotonic(), float(fields[0]), fields[1], others))
 
     def load(self, first, last):
-        return quantile([load for at, load, _ in self.samples if first - 5 <= at <= last + 5], 0.5)
+        return quantile([load for at, load, *_ in self.samples if first - 5 <= at <= last + 5], 0.5)
 
     def builds(self, first, last):
         """The builds and tests seen between two times, or nothing."""
-        return "; ".join(sorted({busy for at, _, busy in self.samples if busy and first - 3 <= at <= last + 5}))
+        return "; ".join(sorted({busy for at, _, busy, _ in self.samples if busy and first - 3 <= at <= last + 5}))
+
+    def solidworks(self, first, last):
+        """Every SolidWorks process seen between two times."""
+        return set().union(set(), *(found for at, _, _, found in self.samples if first - 5 <= at <= last + 5))
 
     def busy_now(self):
         asked = monotonic()
@@ -750,8 +756,17 @@ class Monitor:
 class MeasuringLock:
     """The lock file other work on the PC keeps out of. Taken first, so no new build starts, then waits for the running ones."""
 
-    def __init__(self, path, busy, wait=1800, poll=15):
+    def __init__(self, path, busy, wait=3600, poll=15, rest=120):
         self.path, self.busy, self.wait, self.poll, self.held = path, busy, wait, poll, False
+        # Another measurer shares the lock: after releasing it, leave it free this long.
+        self.rest, self.released, self.mark = rest, None, None
+
+    def ours(self):
+        """Whether the lock is still the one this run wrote: a round during which it was not cannot be trusted."""
+        try:
+            return self.held and Path(self.path).read_text(encoding="utf-8") == self.mark
+        except OSError:
+            return False
 
     def owner_died(self):
         """Whether the lock names a run of this tool whose process is gone."""
@@ -762,13 +777,16 @@ class MeasuringLock:
         return bool(found) and not Path(f"/proc/{found[1]}").exists()
 
     def __enter__(self):
+        if self.released is not None:
+            sleep(max(0, self.released + self.rest - monotonic()))
         deadline = monotonic() + self.wait
+        self.mark = f"write-speed-bench pid {os.getpid()} since {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
         try:
             while not self.held:
                 try:
                     with open(self.path, "x", encoding="utf-8") as file:
                         self.held = True
-                        file.write(f"write-speed-bench pid {os.getpid()} since {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+                        file.write(self.mark)
                 except FileExistsError:
                     if self.owner_died():
                         Path(self.path).unlink(missing_ok=True)
@@ -785,8 +803,9 @@ class MeasuringLock:
 
     def __exit__(self, *_):
         if self.held:
-            Path(self.path).unlink(missing_ok=True)
-            self.held = False
+            if self.ours():
+                Path(self.path).unlink(missing_ok=True)
+            self.held, self.released = False, monotonic()
 
 
 def local_app_data():
@@ -851,18 +870,22 @@ class Bench:
         self.current = None
         self.run_id = strftime("%Y%m%d-%H%M%S")
         self.folder = rf"{args.work}\{self.run_id}"
-        self.files = self.folder + r"\files"
         self.levels = [int(level) for level in args.levels.split(",")]
         self.level, self.docs = None, None
         self.only = set(args.only.split(",")) if args.only else None
         if self.only:
             require(self.only <= set(WRITES), "Unknown write in --only", sorted(self.only - set(WRITES)))
-        ps(f"New-Item -ItemType Directory -Force '{self.files}', '{self.folder}\\out' | Out-Null")
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}\\out' | Out-Null")
         self.log = open(wsl(self.folder) + "/log.jsonl", "a", encoding="utf-8")
         self.monitor = Monitor()
         self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), self.monitor.busy_now)
         self.watching = True
         Thread(target=self.watch_memory_box, daemon=True).start()
+
+    @property
+    def files(self):
+        """Each instance writes its own copy of the fixtures, so both go through the same states."""
+        return self.folder + rf"\files-{self.current.spec}"
 
     def watch_memory_box(self):
         while self.watching:
@@ -882,6 +905,7 @@ class Bench:
 
     def start(self, instance):
         self.current = instance
+        ps(f"New-Item -ItemType Directory -Force '{self.files}' | Out-Null")
         self.quit_bridge(instance)
         switch = Path(wsl(instance.data), "script-call-timing.off")
         if instance.timing_off:
@@ -969,6 +993,7 @@ class Bench:
         split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
                       changeId=change, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
+                      otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
                       wslLoad=os.getloadavg()[0], receipt=receipt(record.get("report") or {}, result), **split)
         if not sample["ok"]:
             sample["error"] = json.dumps(result.get("error") or result, default=str)[:1500]
@@ -1056,21 +1081,32 @@ class Bench:
                     pair=self.run_id if len(self.instances) == 2 else None)
         self.switch(self.instances[0])
         meta["revision"] = self.revision
-        meta["fixtures"] = self.fixtures()
-        self.record("fixtures", **meta["fixtures"])
+        for instance in self.instances:
+            self.switch(instance)
+            meta["fixtures"] = self.fixtures()
+            self.record("fixtures", instance=instance.spec, **meta["fixtures"])
         for n in range(-self.args.warmup, self.args.rounds):
             for level in self.levels:
                 self.level = level
                 order = self.instances if (n + self.args.warmup) % 2 == 0 else self.instances[::-1]
-                # One lock per level and round, over both instances: each hold stays short, and builds can run between them.
-                with self.lock:
-                    for instance in order:
-                        self.switch(instance)
-                        self.part_round(n + self.args.warmup)
-                        if level > 1:
-                            self.assembly_round(n + self.args.warmup)
-                        (instance.warmup if n < 0 else instance.samples).extend(instance.measured)
+                for attempt in range(1, 4):
+                    # One lock per level and round, over both instances: each hold stays short, and builds can run between them.
+                    with self.lock:
+                        for instance in order:
+                            self.switch(instance)
+                            self.part_round(n + self.args.warmup)
+                            if level > 1:
+                                self.assembly_round(n + self.args.warmup)
+                        overlapped = not (self.args.unlocked or self.lock.ours())
+                    if not overlapped:
+                        break
+                    self.record("round.discarded", level=level, round=n + self.args.warmup, attempt=attempt)
+                    for instance in self.instances:
                         instance.measured = []
+                require(not overlapped, "The lock was lost in every attempt at a round")
+                for instance in self.instances:
+                    (instance.warmup if n < 0 else instance.samples).extend(instance.measured)
+                    instance.measured = []
                 self.write_results(meta)
         return self.write_results(meta)
 
@@ -1111,7 +1147,8 @@ class Bench:
         if self.current and self.current.client:
             steps.append(("close documents", self.close_documents))
         if not self.args.keep_files:
-            steps.append(("delete the generated models", lambda: ps(f"Remove-Item -LiteralPath '{self.files}' -Recurse -Force")))
+            steps.append(("delete the generated models",
+                          lambda: ps(f"Remove-Item -Path '{self.folder}\\files-*' -Recurse -Force")))
         steps += [(f"stop {i.spec}", lambda i=i: self.stop(i)) for i in self.instances]
         steps += [(f"remove the timing switch of {i.name}",
                    lambda i=i: Path(wsl(i.data), "script-call-timing.off").unlink(missing_ok=True)) for i in self.instances]

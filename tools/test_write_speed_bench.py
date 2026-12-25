@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from time import monotonic
 
 _spec = importlib.util.spec_from_file_location("bench", Path(__file__).with_name("write-speed-bench.py"))
 bench = importlib.util.module_from_spec(_spec)
@@ -119,6 +120,21 @@ class Lock(unittest.TestCase):
         with bench.MeasuringLock(self.path, lambda: "", wait=0):
             self.assertIn(f"pid {os.getpid()} ", Path(self.path).read_text())
         self.assertFalse(Path(self.path).exists())
+
+    def test_a_lock_taken_over_by_another_is_noticed_and_left(self):
+        with bench.MeasuringLock(self.path, lambda: "") as lock:
+            self.assertTrue(lock.ours())
+            Path(self.path).write_text("other")
+            self.assertFalse(lock.ours())
+        self.assertEqual(Path(self.path).read_text(), "other")
+
+    def test_rests_before_taking_the_lock_again(self):
+        lock = bench.MeasuringLock(self.path, lambda: "", rest=0.2)
+        with lock:
+            pass
+        started = monotonic()
+        with lock:
+            self.assertGreaterEqual(monotonic() - started, 0.18)
 
     def test_leaves_another_holders_lock_alone(self):
         Path(self.path).write_text("other")
