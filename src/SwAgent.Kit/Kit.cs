@@ -71,12 +71,15 @@ public static partial class Kit
 
         /// <summary>
         /// Features, dimensions, bodies and components of a document in one pass, with bounded output. Use it instead of walking
-        /// them one call at a time, and read once, not before and after each step. For <c>ctx.Document</c> or another model
+        /// them one call at a time, and read once, not before and after each step. Ask only for the <paramref name="parts"/> needed. For <c>ctx.Document</c> or another model
         /// already in hand, such as an untitled one, use <see cref="Docs.ReadModel"/>.
         /// </summary>
         /// <param name="path">The part, assembly or drawing.</param>
-        /// <param name="parts">What to read; asking for less is faster.</param>
-        /// <param name="filter">Keeps only rows whose name contains this text (ignoring case), and features by type or components by path too; null keeps all.</param>
+        /// <param name="parts">What to read; ask only for what is needed.</param>
+        /// <param name="filter">
+        /// Keeps only rows whose name contains this text (ignoring case; a dimension's name without its <c>@document</c> suffix),
+        /// features by type and components by path too; null keeps all.
+        /// </param>
         /// <returns>A <see cref="ModelInfo"/>; a list that was not asked for is empty.</returns>
         /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing.</exception>
         /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
@@ -345,7 +348,7 @@ public static partial class Kit
         /// dimensions, bodies and components, with bounded output. Opens, activates and changes nothing.
         /// </summary>
         /// <param name="document">An open model. In a job with verified targets it must have a path, inside that scope.</param>
-        /// <param name="parts">What to read; asking for less is faster.</param>
+        /// <param name="parts">What to read; ask only for what is needed.</param>
         /// <param name="filter">As for <see cref="Read.Model"/>.</param>
         /// <returns>A <see cref="ModelInfo"/>.</returns>
         /// <exception cref="OperationCanceledException">The job was cancelled.</exception>

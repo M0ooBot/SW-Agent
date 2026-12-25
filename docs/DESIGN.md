@@ -2070,7 +2070,7 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
 560-feature part), then process start, attach and late-bound cross-process COM.
 
 - **Fewer turns:** `sw_query`, `Kit` and scripts (§11).
-- **Fast defaults:** `Kit.Batch` (`CommandInProgress`, one cheap rebuild; updates off where §11.3 says), `Kit.Read.Model`, per-call
+- **Fast defaults:** `Kit.Batch` (`CommandInProgress`, one cheap rebuild; updates off where §11.3 says), per-call
   feature-handle caches, activation only when required.
 - **No per-call overhead:** the worker stays attached and uses early-bound interop; reads pay a
   cheap stamp, not a snapshot (§8.2).
