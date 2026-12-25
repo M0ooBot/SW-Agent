@@ -85,6 +85,16 @@ class Summaries(unittest.TestCase):
         self.assertIn((1, "u-drawing-edit-pdf"), summary["notRun"])
 
 
+class Overlap(unittest.TestCase):
+    def test_a_round_hit_on_either_side_is_left_out_of_both(self):
+        at = lambda minute: dict(started=f"2026-12-25T04:{minute:02d}:00-05:00", ended=f"2026-12-25T04:{minute:02d}:30-05:00")
+        before = result([sample("u-part-edit-save", 1.0) | at(0) | dict(round=0), sample("u-part-edit-save", 1.0) | at(2) | dict(round=1)])
+        after = result([sample("u-part-edit-save", 1.0) | at(10) | dict(round=0), sample("u-part-edit-save", 9.0) | at(20) | dict(round=1)])
+        (old, new), hit = bench.without_overlap(before, after, ["04:20-04:25"])
+        self.assertEqual(hit, [((15, "u-part-edit-save"), 1)])
+        self.assertEqual(([s["round"] for s in old["samples"]], [s["round"] for s in new["samples"]]), ([0], [0]))
+
+
 class Lock(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

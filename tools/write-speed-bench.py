@@ -669,6 +669,27 @@ def compare(old, new):
     return "\n".join(lines)
 
 
+def interval(text, day):
+    """"HH:MM-HH:MM" (seconds optional) on the given local date, as two aware times."""
+    first, last = (datetime.fromisoformat(f"{day}T{part.strip()}").astimezone() for part in text.split("-"))
+    return first, last
+
+
+def without_overlap(old, new, intervals):
+    """Both results less every (level, write, round) of which either side ran during one of the intervals, and what was dropped."""
+    hit = set()
+    for result in (old, new):
+        for sample in result["samples"]:
+            began, ended = (datetime.fromisoformat(sample[name]) for name in ("started", "ended"))
+            if any(began <= last and ended >= first for first, last in (interval(text, began.date().isoformat()) for text in intervals)):
+                hit.add((key(sample), sample.get("round")))
+    trimmed = []
+    for result in (old, new):
+        samples = [s for s in result["samples"] if (key(s), s.get("round")) not in hit]
+        trimmed.append(dict(result, samples=samples, summary=summarize(samples)))
+    return trimmed, sorted(hit, key=str)
+
+
 def merge(results):
     """One result from runs of different levels or writes of one installed product, summarized again. A later run replaces the
     earlier samples of the same write at the same level, so a corrected write can be run again on its own."""
@@ -976,12 +997,15 @@ class Bench:
         else:
             arguments.setdefault("effects", "unrestricted")
         instance = self.current
+        clock = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
+        began = clock()
         started = monotonic()
         try:
             result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}.", **arguments))
         except Failed as error:
             result = dict(ok=False, error=str(error))
         ended = monotonic()
+        finished = clock()
         change = result.get("changeId")
         record = {}
         if change:
@@ -992,7 +1016,7 @@ class Bench:
         split = phases(record.get("stages"), ended - started)
         split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
-                      changeId=change, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
+                      changeId=change, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
                       otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
                       wslLoad=os.getloadavg()[0], receipt=receipt(record.get("report") or {}, result), **split)
         if not sample["ok"]:
@@ -1201,6 +1225,7 @@ def main(argv=None):
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
+    two.add_argument("--overlap", action="append", default=[], help="HH:MM-HH:MM local, when something else loaded the PC")
     three = commands.add_parser("merge", help="combine the result files of runs that split the set")
     three.add_argument("out")
     three.add_argument("results", nargs="+")
@@ -1214,7 +1239,13 @@ def main(argv=None):
         print(table(result))
         return 0
     if args.command == "compare":
-        print(compare(*(json.loads(Path(path).read_text(encoding="utf-8")) for path in (args.before, args.after))))
+        old, new = (json.loads(Path(path).read_text(encoding="utf-8")) for path in (args.before, args.after))
+        print(compare(old, new))
+        if args.overlap:
+            trimmed, hit = without_overlap(old, new, args.overlap)
+            print(f"\n## Without the {len(hit)} overlapped (write, round) pairs: "
+                  + (", ".join(f"{label(pair)} round {n}" for pair, n in hit) or "none") + "\n")
+            print(compare(*trimmed))
         return 0
     # A killed run still releases the lock and closes what it opened.
     for number_ in (signal.SIGTERM, signal.SIGHUP):
