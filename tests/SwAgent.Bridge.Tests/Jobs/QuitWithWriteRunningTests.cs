@@ -105,8 +105,10 @@ public sealed class QuitWithWriteRunningTests
         Assert.Equal("restored", next.Host.Changes.Find(id)!.Outcome);
     }
 
-    [Fact]
-    public async Task A_quit_that_kills_an_owned_cleanup_lists_the_documents_that_may_still_be_open()
+    [Theory]
+    [InlineData("preflight")]
+    [InlineData("acting")]
+    public async Task A_quit_that_kills_an_owned_cleanup_lists_the_documents_that_may_still_be_open(string stage)
     {
         using var folder = new TempFolder();
         var data = new DataRoot(folder.Path);
@@ -118,6 +120,7 @@ public sealed class QuitWithWriteRunningTests
             WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "--fake-attached-started", started.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
                 "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0", "--fake-hang-write", "acting", "--fake-ignore-cancel"],
+            // "Pause setup" below stalls that part's cleanup preflight instead.
             InlineWindow = TimeSpan.FromMilliseconds(200),
             KillEnabled = true,
             Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1), ShutdownWait = TimeSpan.FromSeconds(2) },
@@ -129,7 +132,7 @@ public sealed class QuitWithWriteRunningTests
         {
             code = "ctx.SetResult(1);", purpose = "Create an isolated study part.", effects = "edits-open-document",
             newDocument = "part", writeContract = "agent-v1", recoveryPolicy = "agent-managed",
-            @params = new { fixtureTitle = "Left open by the quit" },
+            @params = new { fixtureTitle = stage == "preflight" ? "Pause setup" : "Left open by the quit" },
         });
         for (var poll = 0; poll < 10 && created["pending"] is not null; poll++)
             (created, _) = await client.CallAsync("sw_change", new { id = created["id"]!.GetValue<string>(), waitSeconds = 5 });
@@ -137,12 +140,20 @@ public sealed class QuitWithWriteRunningTests
         var artifactRef = artifact["artifactRef"]!.GetValue<string>();
         await client.CallAsync("sw_cleanup_change",
             new { changeId = artifact["changeId"]!.GetValue<string>(), artifactRefs = new[] { artifactRef } });
-        await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus?.Stage == "acting", TimeSpan.FromSeconds(15), "the cleanup act");
+        await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus?.Stage == stage &&
+            bridge.Host.Supervisor.Snapshot().RunningJob is not null, TimeSpan.FromSeconds(15), "the cleanup " + stage);
         var id = bridge.Host.Changes.SlotStatus!.ChangeId;
 
         await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
 
-        var report = bridge.Host.Changes.Find(id)!.ToResult().ToJson();
+        var record = bridge.Host.Changes.Find(id)!;
+        var report = record.ToResult().ToJson();
+        if (stage == "preflight")
+        {
+            Assert.Equal(("cancelled", ErrorCode.Cancelled), (record.Outcome, record.ReportError));
+            Assert.Contains("nothing was written", report.ToJsonString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("outcome is unknown", report.ToJsonString(), StringComparison.Ordinal);
+        }
         Assert.True(report["workerTerminated"]!.GetValue<bool>(), report.ToJsonString());
         Assert.Contains(report["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray(),
             row => row!["artifactRef"]!.GetValue<string>() == artifactRef);

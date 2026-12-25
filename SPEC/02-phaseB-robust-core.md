@@ -364,7 +364,7 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   retrying a write (a deadline or tray kill the quit overtook keeps
   `timeout` or `cancelled`). A change records what its stage allows, as after a worker crash: nothing was
   written if the act boundary was not crossed; otherwise its backups are kept and it keeps whatever recovery
-  its route offers. A killed owned-document act also lists the documents that may still be open. The quit
+  its route offers. A preflight or checkpoint writes nothing, so its change ends `cancelled`, saying so. A killed owned-document job also lists the documents that may still be open. The quit
   report (A§6) is written for any such job, not only after the quit's own kill.
 - **A recovery running at quit** is recorded only if it finished (`restored`, `conflict` or `verified`).
   Cancelled, still queued, refused or lost, the change keeps its stage and the next start recovers it.

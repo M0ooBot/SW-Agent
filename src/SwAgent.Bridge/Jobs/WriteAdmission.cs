@@ -1280,6 +1280,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         try
         {
             var check = await JobResultAsync(running.Job).ConfigureAwait(false);
+            // A preflight and a checkpoint write no model or output, so one a quit lost has a known outcome.
+            var lostAtQuit = !check.Ok && running.Job.EndedWorker is { Quitting: true };
+            if (lostAtQuit)
+                check = CancelledByQuit(check, running.CheckpointRef is null
+                    ? "SW-Agent quit before this change started to write, so nothing was written. Submit it again once SW-Agent runs."
+                    : "SW-Agent quit before the checkpoint was finished, so none was recorded and nothing was written to the model.");
             if (running.CheckpointRef is { } checkpoint)
                 return FinishCheckpoint(running, checkpoint, check);
             if (running.Job.Request.OwnedStagePlan is not null)
@@ -1293,7 +1299,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 }
             }
             if (running.Cancellation.IsCancellationRequested)
-                return Finish(running, ChangeStage.Preflight, Cancelled());
+                return Finish(running, ChangeStage.Preflight, lostAtQuit ? check : Cancelled());
+            if (lostAtQuit)
+                return Finish(running, ChangeStage.Preflight, check);
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, running.Unrestricted is { } refusedUnrestricted
                     ? AddWriteDiagnostic(check, running.Revision, UnrestrictedSnippetRequest.Route, refusedUnrestricted.Targets, "request",
@@ -3217,6 +3225,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind,
             QualifiedAssembly: qualifiedAssembly, QualifiedPart: qualifiedPart, QualifiedDrawing: qualifiedDrawing);
         return HasCapability(supervisor, instance, supervisor.WorkerGeneration, scope.RequiredCapability) ? scope : null;
+    }
+
+    private static ToolResult CancelledByQuit(ToolResult lost, string message)
+    {
+        var body = lost.ToJson();
+        body["error"]!["code"] = ErrorCode.Cancelled.ToWire();
+        body["error"]!["message"] = message;
+        body["summary"] = $"{ErrorCode.Cancelled.ToWire()}: {message}";
+        return ToolResult.FromPersisted(body, ErrorCode.Cancelled);
     }
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
