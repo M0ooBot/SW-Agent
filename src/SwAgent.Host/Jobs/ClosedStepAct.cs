@@ -383,9 +383,10 @@ internal static class ClosedStepAct
     }
 
     // withoutContent: a document whose content the caller does not compare. Everything else about it is read as for any other.
+    // only: the documents to read, for a caller that compares no others.
     internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
         SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null, Guid? withoutContent = null,
-        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
+        IReadOnlySet<Guid>? only = null, [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
         using var phase = JobMeasurements.PhaseUnlessInPhase("snapshot");
         var started = Stopwatch.GetTimestamp();
@@ -404,6 +405,8 @@ internal static class ClosedStepAct
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 model)
                     throw new IOException("An open SolidWorks model could not be inspected.");
+                if (only is not null && !only.Contains(ui.Identify(model).Identity))
+                    continue;
                 var mark = Stopwatch.GetTimestamp();
                 var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
                 selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
@@ -420,7 +423,8 @@ internal static class ClosedStepAct
                     throw new SessionChangedException(selection.Document.Title, $"The open SolidWorks model '{selection.Document.Title}' changed during export.");
                 models.Add(selection.Document.Identity, current);
             }
-            if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
+            if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity)
+                    .Where(identity => only?.Contains(identity) != false).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
             outcome = expected is null ? "captured" : "compared";

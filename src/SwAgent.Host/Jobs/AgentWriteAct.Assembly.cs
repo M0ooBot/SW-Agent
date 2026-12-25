@@ -130,7 +130,11 @@ internal sealed partial class AgentWriteAct
                 if (part.Model.Visible || ui.Active(_app) != target || !inventory.ToHashSet().SetEquals(ui.Inventory(_app)))
                     throw new IOException($"SolidWorks did not keep the exact worker-opened input '{input.Path}' loaded.");
             }
-            openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
+            // Only the starting state of the inputs this worker opened is ever taken from here; every other document has its own
+            // from beforeSession.
+            if (opened.Count != 0)
+                openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal,
+                    only: opened.Select(document => document.Identity).ToHashSet());
             CaptureProtectedPartContent();
             Exception? bodyFailure = null;
 #pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.

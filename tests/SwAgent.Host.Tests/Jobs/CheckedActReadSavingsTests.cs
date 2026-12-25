@@ -112,13 +112,68 @@ public sealed partial class CheckedActRecheckTests
         act.Snippet = () =>
         {
             if (change == "closed")
-                act.Open.Remove(act.Part);
+                act.Target = null;
             else
                 act.Part.Drift("path");
         };
 
         Assert.NotNull(act.RunThrough());
         Assert.Null(act.Result);
+    });
+
+    [Fact]
+    public Task An_assembly_edit_without_inputs_reads_no_bystander_after_acting_until_it_compares() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1);
+        var atSnippet = 0;
+        act.Snippet = () => atSnippet = act.Bystanders[0].ContentReads;
+
+        Assert.Null(act.RunThrough());
+
+        // The baseline before the snippet and the comparison after it; no capture in between.
+        Assert.Equal(1, atSnippet);
+        Assert.Equal(2, act.Bystanders[0].ContentReads);
+    });
+
+    [Theory]
+    [InlineData("at-acting", "property")]
+    [InlineData("at-acting", "stamp")]
+    [InlineData("in-snippet", "property")]
+    public Task An_assembly_edit_still_refuses_a_bystander_changed_around_the_removed_capture(string moment, string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1);
+        void Change() => Tamper(act.Bystanders[0], change);
+        if (moment == "at-acting")
+            act.Boundary = boundary =>
+            {
+                if (boundary == ChangeBoundary.Acting)
+                    Change();
+            };
+        else
+            act.Snippet = Change;
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("protected document 'Bystander0'", error.Message, StringComparison.Ordinal);
+        Assert.Null(act.Result);
+    });
+
+    [Fact]
+    public Task A_capture_of_chosen_documents_reads_only_those_and_still_notices_that_one_left() => OnSta(() =>
+    {
+        var parts = new[] { new Part { Title = "Kept" }, new Part { Title = "Skipped" } };
+        var open = parts.ToList();
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => open.Select(part => (object)part.Model).ToArray()),
+            ("get_ActiveDoc", _ => parts[1].Model), ("get_CommandInProgress", _ => false));
+        using var ui = new UiDocumentScope();
+        var kept = ui.Identify(parts[0].Model).Identity;
+
+        var state = ClosedStepAct.CaptureSession(app, ui, CancellationToken.None, only: new HashSet<Guid> { kept });
+
+        Assert.Equal(kept, Assert.Single(state.Models).Key);
+        Assert.Equal((1, 0), (parts[0].ContentReads, parts[1].ContentReads));
+        open.Remove(parts[0]);
+        Assert.Empty(ClosedStepAct.CaptureSession(app, ui, CancellationToken.None, only: new HashSet<Guid> { kept }).Models);
     });
 
     private static void Tamper(Part part, string change)

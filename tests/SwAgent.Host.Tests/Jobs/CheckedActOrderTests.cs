@@ -136,12 +136,13 @@ public sealed partial class CheckedActRecheckTests
 
         internal ActHarness(string name, int bystanders = 0)
         {
+            var assembly = name == "empty-assembly";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
             Source = Path.Combine(_root, "source.sldprt");
             File.WriteAllText(Source, "saved part");
 
-            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified";
+            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "empty-assembly";
             var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
             Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
@@ -149,17 +150,23 @@ public sealed partial class CheckedActRecheckTests
             var commandInProgress = false;
             for (var index = 0; index < bystanders; index++)
                 Open.Add(new Part { Title = "Bystander" + index });
-            if (open)
-                Open.Insert(0, Part);
+            if (assembly)
+            {
+                Assembly = new Assembly();
+                Target = Assembly.Model;
+            }
+            else if (open)
+                Target = Part.Model;
             if (derived is not null)
                 Open.Add(derived);
             _app = StandIn.Create<ISldWorks>(
                 ("GetDocuments", _ =>
                 {
                     Listings++;
-                    return Open.Select(part => (object)part.Model).ToArray();
+                    var parts = Open.Select(part => (object)part.Model);
+                    return Target is null ? parts.ToArray() : parts.Prepend(Target).ToArray();
                 }),
-                ("get_ActiveDoc", _ => open ? Part.Model : null),
+                ("get_ActiveDoc", _ => Target),
                 ("get_CommandInProgress", _ => commandInProgress),
                 ("set_CommandInProgress", args =>
                 {
@@ -204,6 +211,13 @@ public sealed partial class CheckedActRecheckTests
                 evidence["disk"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(Source), AgentWritePreflight.Wire);
             if (name == "create-assembly")
                 evidence["componentInputs"] = new JsonArray();
+            if (assembly)
+            {
+                evidence["componentInputs"] = new JsonArray();
+                evidence["assemblyFiles"] = new JsonArray();
+                evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
+                Assembly.SnapshotReads = 0;
+            }
             if (name == "create-part")
             {
                 var template = Path.Combine(_root, "part.prtdot");
@@ -224,9 +238,13 @@ public sealed partial class CheckedActRecheckTests
         }
 
         internal Part Part { get; }
-        /// <summary>The open documents: the target first, when the route has one open, then the bystanders.</summary>
+        /// <summary>The target of the "empty-assembly" route, which has no components.</summary>
+        internal Assembly? Assembly { get; }
+        /// <summary>The route's target while it is open: it is first in the list and active.</summary>
+        internal ModelDoc2? Target { get; set; }
+        /// <summary>The other open parts.</summary>
         internal List<Part> Open { get; } = [];
-        internal Part[] Bystanders => [.. Open.Where(part => part != Part)];
+        internal Part[] Bystanders => [.. Open];
         /// <summary>How often the open documents were listed.</summary>
         internal int Listings { get; private set; }
         /// <summary>What the snippet does.</summary>
@@ -251,7 +269,8 @@ public sealed partial class CheckedActRecheckTests
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
-            var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(new Part().Model, () => { }), new RecordingJournal([]),
+            var copy = Assembly is null ? new Part().Model : new Assembly().Model;
+            var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(copy, () => { }), new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
             var act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
