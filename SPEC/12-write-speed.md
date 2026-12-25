@@ -88,7 +88,8 @@ The table below is over all writes, heavy jobs included. Seconds, median / p90.
   Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
   (spike 6).
 - **Setting:** the file `command-in-progress.txt` in the data root (`%LOCALAPPDATA%\SwAgentData`, or a test instance's), holding
-  `off`, `reads` or `reads+snippet` (any case). No file is `reads`. A file that is empty, unreadable or holds anything else is
+  `off` or `reads` (any case), or, in a test instance only, `reads+snippet`, which a normal install logs and treats as `reads`.
+  No file is `reads`. A file that is empty, unreadable or holds anything else is
   `off`, since someone set out to change the default. The worker reads it once, so preflight and act cannot differ; restart the
   worker to change it. `off` leaves the open-session capture's own hold (#60) and `Kit.Batch`'s.
 - **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
@@ -96,10 +97,22 @@ The table below is over all writes, heavy jobs included. Seconds, median / p90.
   not match its mode. The time spent switching the flag (its calls and journal writes) is the `commandFlag` phase of a write's
   timing.
 
-**The default.** `reads` became the default on 2026-12-25, after the counted-flag fix: it gave 84 of 84 clean writes on
-SolidWorks 2026, and the live check below passed on 2026 and 2024 in all three modes. Not compared live against `off`: the save
-veto, the change notices, the user-busy check, the dialog watchdog, screenshots and UI commands. `reads+snippet` is not the
-default.
+A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
+the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
+
+**Where `reads` stands.** The code's default is `reads`. It gave 84 of 84 clean writes on SolidWorks 2026, and the counted-flag
+live check passed on 2026 and 2024 in all three modes. **The requirement above is not met yet**, so this is not to be installed
+on the owner's PC before:
+
+1. `tools/s12-reads-default-live-check.py` passes on 2026 and 2024. The one thing `reads` adds is that the flag is held during
+   SW-Agent's read sections, and it is always given back before the snippet. So the weight is on change notices: a part's and an
+   assembly's notices for a rename, a dimension change, a new property, a selection, a save and a close made by a second process,
+   with the flag false and held true, must be the same, and the window must be drawn afterwards, visible and minimised. The save
+   veto, the user-busy check (also with an open command, sketch or dialog begun under a held flag), the dialog watchdog and UI
+   commands get one pass each in `off` and `reads`.
+2. The two-minute check by hand in `docs/spikes/reads-default-hand-check.md`.
+
+`reads+snippet` is not the default and a normal install does not offer it.
 
 ### The flag is counted
 
@@ -123,8 +136,9 @@ The rule, everywhere SW-Agent touches the flag:
 
 - set `true` only while it reads false; give back exactly one `false` for it; never set `false` for anything else;
 - the journal entry, keyed by the SolidWorks process and start time, is the debt. A `false` that fails (a rejected call) leaves
-  it, and it is given at the next read section or batch, at the start and end of a job, on the idle status tick (for 2 minutes
-  from the first failure), or by the next worker's replay;
+  it, and it is given at the next read section or batch, at the start and end of a job, on the idle status tick, or by the next
+  worker's replay. The idle tick tries for as long as the `false` is owed, waiting 5 s after a failure and twice as long after
+  each further one, up to a minute; each try gives a rejected call 300 ms. A dialog may stay up for hours;
 - a `true` that SolidWorks refused (`RPC_E_CALL_REJECTED`, `SERVERCALL_RETRYLATER`) never ran: its entry goes and nothing is
   given back;
 - a `false` that returns is given, whatever the flag reads afterwards, and is not given again by that worker when only the
@@ -132,8 +146,8 @@ The rule, everywhere SW-Agent touches the flag:
   would take theirs (`journal.commandInProgressStillOn`). A SolidWorks that silently ignored a `false` would look the same and
   is not retried: none has been seen, and the receipt says the flag is on;
 - a flag that reads false owes nothing;
-- every retry is independent of the mode, so it also covers a normal install, where `Kit.Batch` and the open-session capture
-  are the only holders;
+- every retry is independent of the mode. On a normal install the holders are the read sections (`reads`, the default),
+  `Kit.Batch` and the open-session capture;
 - `Kit.Batch` an unrestricted snippet never disposes is restored when the snippet ends (`batchLeftOpen`).
 
 Two small windows are accepted, each of which can give a second `false` and so take another holder's count: a `false` that
