@@ -291,7 +291,9 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
             JobId: service?.JobId ?? request.Durable?.ChangeId ?? job.Id.Value, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
             CompileMs: timing.CompileMs, SolidWorksMs: timing.RunMs, SerialiseMs: timing.SerialiseMs, WorkerMs: timing.TotalMs,
             Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs, JobSessionId: origin,
-            WorkerJobId: job.Id.Value, WorkerTool: request.Tool, IsWorkerObservation: true, ChangeId: request.Durable?.ChangeId);
+            WorkerJobId: job.Id.Value, WorkerTool: request.Tool, IsWorkerObservation: true, ChangeId: request.Durable?.ChangeId,
+            Route: timing.Route, Phases: timing.Phases, Calls: timing.Calls,
+            OpenDocuments: timing.OpenDocuments);
         FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call, observe: observe);
     }
 

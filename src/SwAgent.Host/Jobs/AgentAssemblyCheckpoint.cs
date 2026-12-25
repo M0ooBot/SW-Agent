@@ -10,6 +10,7 @@ using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Win32.Processes;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -19,6 +20,7 @@ internal static class AgentAssemblyCheckpoint
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
         bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused)
     {
+        using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
             throw new IOException(blocker);
         string id = "checkpoint-" + Guid.NewGuid().ToString("N");

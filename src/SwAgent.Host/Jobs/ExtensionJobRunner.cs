@@ -7,6 +7,7 @@ using System.Text.Json;
 using SwAgent.Core;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Timing;
 using SwAgent.Extensions;
 using SwAgent.Host.Connection;
 
@@ -108,7 +109,8 @@ internal static class ExtensionJobRunner
                 var entry = loader.EntryAssembly().GetType(invocation.Type, throwOnError: true)!;
                 var instance = (IExtensionJob)Activator.CreateInstance(entry)!;
                 reportLoad((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                instance.Run(new ExtensionJobContext(context, invocation.Job));
+                using (JobMeasurements.Snippet())
+                    instance.Run(new ExtensionJobContext(context, invocation.Job));
                 context.ValidateResult();
                 runtime.Cancel.ThrowIfCancellationRequested();
             }

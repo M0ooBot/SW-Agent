@@ -172,7 +172,14 @@ internal sealed class QueryEmitter
         if (problems.Count > 0)
             return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
 
-        return EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
+        if (!isScript)
+            return EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
+        // A script's SolidWorks and Kit calls are timed (DESIGN.md §13.1). The size limit is on what the code compiles to, so a
+        // rewrite that would pass it is dropped, not refused.
+        var (timedImage, timedSymbols) = CallInstrumentation.Rewrite(image.ToArray(), symbols.ToArray());
+        return timedImage.Length + timedSymbols.Length <= limits.MaxImageBytes
+            ? EmitOutcome.Emitted(timedImage, timedSymbols)
+            : EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
     }
 
     /// <summary>The error for code over <see cref="QueryLimits.MaxCodeLength"/>.</summary>

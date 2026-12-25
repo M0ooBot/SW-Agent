@@ -1,3 +1,5 @@
+using SwAgent.Core.Timing;
+
 namespace SwAgent.Host.Query;
 
 /// <summary>
@@ -95,6 +97,7 @@ internal sealed class CompiledQuery
             run = GetRun<Action<ScriptContext>>();
         runtime.Cancel.ThrowIfCancellationRequested();
         using (KitRuntime.Install(runtime))
+        using (JobMeasurements.Snippet())
             run(scriptContext);
         scriptContext.ValidateResult();
     }

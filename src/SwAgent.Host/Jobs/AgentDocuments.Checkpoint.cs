@@ -12,6 +12,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -28,6 +29,7 @@ internal static partial class AgentDocuments
         FirstSavePartProof? saveSetProof = null, string? diskPath = null) =>
         CaptureCheckpointWithInput(requireHold, checkInput =>
         {
+            using var phase = JobMeasurements.Phase("backup");
             // diskPath: where the saved file is read when the document's path goes through a waived reparse point (SPEC/11 §6.7).
             var disk = diskPath ?? expected.Path;
             using var elapsed = timing?.Measure("captureCheckpoint");
@@ -212,6 +214,7 @@ internal static partial class AgentDocuments
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
         CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null, string? diskPath = null)
     {
+        using var phase = JobMeasurements.Phase("reopenedCopy");
         using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||

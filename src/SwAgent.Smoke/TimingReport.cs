@@ -26,6 +26,8 @@ internal static class TimingReport
         ("workerMs", "worker"),
     ];
 
+    private const int MembersShown = 15;
+
     /// <summary>Prints the report for the timing logs in <paramref name="logsDir"/>.</summary>
     /// <param name="logsDir">The data root's logs folder.</param>
     /// <param name="slowest">How many of the slowest calls to list.</param>
@@ -141,6 +143,7 @@ internal static class TimingReport
                 text.AppendLine(CultureInfo.InvariantCulture, $"  {call.TotalMs,7} ms  {call.Time:yyyy-MM-dd HH:mm:ss}  {call.Label}  {call.Outcome}{(call.JobId is null ? "" : "  " + call.JobId)}{(parts.Length == 0 ? "" : "  (" + parts + ")")}");
             }
         }
+        AppendWrites(text, calls);
         AppendFlagCounts();
         text.AppendLine().Append(safety.Render());
         return text.ToString();
@@ -163,6 +166,49 @@ internal static class TimingReport
         }
     }
 
+    // Where writes' time went (DESIGN.md §13.1): each job reports its phases once. A phase a job did not have counts as 0 ms in it,
+    // so a route's phases are all over the same jobs.
+    private static void AppendWrites(StringBuilder text, List<Call> calls)
+    {
+        var writes = calls.Where(call => call.Route is not null && call.Phases.Length > 0).ToArray();
+        if (writes.Length == 0)
+            return;
+        text.AppendLine();
+        text.AppendLine("Writes: time per phase of a job, in ms (median, p90); open documents is a count");
+        foreach (var route in writes.GroupBy(call => call.Route!).OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            var jobs = route.ToArray();
+            var total = jobs.Select(job => job.Part("workerMs") ?? job.Phases.Sum(phase => phase.Ms)).ToList();
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {route.Key}: {jobs.Length} job(s)");
+            Row("worker total", total);
+            var open = jobs.Where(job => job.OpenDocuments is not null).Select(job => job.OpenDocuments!.Value).ToList();
+            if (open.Count > 0)
+                Row("open documents", open);
+            foreach (var name in jobs.SelectMany(job => job.Phases.Select(phase => phase.Name)).Distinct()
+                .Select(name => (Name: name, Values: jobs.Select(job => job.Phases.Where(phase => phase.Name == name).Sum(phase => phase.Ms)).ToList()))
+                .OrderByDescending(phase => phase.Values.Sum()).ThenBy(phase => phase.Name, StringComparer.Ordinal))
+                Row(name.Name, name.Values);
+        }
+
+        var members = writes.SelectMany(job => job.Members).GroupBy(call => call.Member)
+            .Select(group => (Member: group.Key, Count: group.Sum(call => call.Count), Ms: group.Sum(call => call.Ms)))
+            .OrderByDescending(member => member.Ms).ThenBy(member => member.Member, StringComparer.Ordinal).Take(MembersShown).ToArray();
+        if (members.Length == 0)
+            return;
+        text.AppendLine();
+        text.AppendLine("SolidWorks and Kit members in writes' scripts, by total self time");
+        text.AppendLine(CultureInfo.InvariantCulture, $"  {"member",-52} {"calls",8} {"ms",10}");
+        foreach (var member in members)
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {member.Member,-52} {member.Count,8} {member.Ms,10}");
+
+        void Row(string name, List<long> values)
+        {
+            var median = Median(values); // sorts
+            var p90 = values[(int)Math.Ceiling(values.Count * 0.9) - 1];
+            text.AppendLine(CultureInfo.InvariantCulture, $"    {name,-30} {median,9:0} {p90,9}");
+        }
+    }
+
     private static double Median(List<long> values)
     {
         values.Sort();
@@ -174,6 +220,14 @@ internal static class TimingReport
     private sealed record Call(DateTimeOffset Time, string Tool, string? JobTool, string Outcome, long TotalMs, string? JobId,
         Dictionary<string, long> Parts, IReadOnlyList<string> Flags, string? WorkerJobId, bool IsWorkerObservation)
     {
+        public string? Route { get; init; }
+
+        public long? OpenDocuments { get; init; }
+
+        public PhaseTiming[] Phases { get; init; } = [];
+
+        public CallTiming[] Members { get; init; } = [];
+
         public string Label => JobTool is { } jobTool ? $"{Tool} ({jobTool})" : Tool;
 
         public long? Part(string field) => Parts.TryGetValue(field, out var value) ? value : null;
@@ -219,12 +273,31 @@ internal static class TimingReport
                 var workerJobId = root.TryGetProperty("workerJobId", out var worker) && worker.ValueKind == JsonValueKind.String
                     ? worker.GetString() : null;
                 var workerRow = root.TryGetProperty("isWorkerObservation", out var isWorker) && isWorker.ValueKind == JsonValueKind.True;
-                return new Call(at, tool.GetString()!, originatingTool, outcome, totalMs, jobId, parts, flags, workerJobId, workerRow);
+                return new Call(at, tool.GetString()!, originatingTool, outcome, totalMs, jobId, parts, flags, workerJobId, workerRow)
+                {
+                    Route = root.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.String ? route.GetString() : null,
+                    OpenDocuments = Number(root, "openDocuments"),
+                    Phases = Items(root, "phases", item => Text(item, "name") is { } name && Number(item, "ms") is { } ms
+                        ? new PhaseTiming(name, ms) : null),
+                    Members = Items(root, "calls", item => Text(item, "member") is { } member && Number(item, "count") is { } count &&
+                        Number(item, "ms") is { } ms ? new CallTiming(member, count, ms) : null),
+                };
             }
             catch (JsonException)
             {
                 return null;
             }
         }
+
+        private static T[] Items<T>(JsonElement root, string field, Func<JsonElement, T?> read) where T : class =>
+            root.TryGetProperty(field, out var items) && items.ValueKind == JsonValueKind.Array
+                ? [.. items.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(read).OfType<T>()] : [];
+
+        private static string? Text(JsonElement item, string field) =>
+            item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+        private static long? Number(JsonElement item, string field) =>
+            item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
+                ? number : null;
     }
 }

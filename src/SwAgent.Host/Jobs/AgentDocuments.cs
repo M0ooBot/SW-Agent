@@ -6,6 +6,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -117,6 +118,7 @@ internal static partial class AgentDocuments
         Func<bool>? isHolding, string? ownerSessionId, Action<AgentDocumentArtifact>? recordOwnership,
         CancellationToken cancel = default)
     {
+        using var phase = JobMeasurements.Phase("ownership");
         using var live = Resolve(app, state.DocumentRef);
         if (live.State != state)
             throw new IOException("The created document no longer has an observed worker identity.");
@@ -356,6 +358,7 @@ internal static partial class AgentDocuments
             throw new InvalidOperationException("Agent document identities belong to the worker STA.");
         var registry = Attach(app);
         var raw = ComObjects.AsArray(app.GetDocuments());
+        JobMeasurements.SetOpenDocuments(raw.Length);
         var found = new List<OpenDocument>(raw.Length);
         var skipped = new List<ModelDoc2>();
         var seen = new HashSet<nint>();

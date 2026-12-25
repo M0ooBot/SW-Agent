@@ -4,6 +4,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -26,6 +27,7 @@ internal static class LivePartDimension
 
     internal static void Rebuild(ModelDoc2 model)
     {
+        using var phase = JobMeasurements.Phase("rebuild");
         if (!model.EditRebuild3())
             throw new IOException("The edited part did not rebuild successfully.");
         var extension = model.Extension;

@@ -10,6 +10,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -382,6 +383,7 @@ internal static partial class AgentDocuments
         CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null, OwnedStageGuard? stages = null,
         Func<string?>? findBusy = null)
     {
+        JobMeasurements.SetRoute("cleanup");
         var interruption = new CleanupInterruptionEvidence(request.Plan.OrderedArtifacts());
         try
         {
@@ -411,8 +413,10 @@ internal static partial class AgentDocuments
         interruption.ObserveOpen(ownershipInventory.Select(artifact => artifact.Document));
         ownershipJournal?.RefreshOwnershipInventory(ownershipInventory);
         RequireHold("recheck.inspectCleanup");
+        var rechecking = JobMeasurements.Phase("recheck");
         var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget,
             isHolding, wasInputReleased, interruption, stages, cancel);
+        rechecking.Dispose();
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []) ||
             !SameDispositions(current, request.Plan) || !SafetyWaivers.SameAs(current.Waivers, request.Plan.Waivers))
@@ -485,6 +489,7 @@ internal static partial class AgentDocuments
 
         void CaptureBackup(AgentDocumentArtifact artifact, int position)
         {
+            using var phase = JobMeasurements.Phase("backup");
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("backup");
             using var backedUp = artifactTiming?.Measure("backupArtifact");
             StartStage("backup", artifact.ArtifactRef);
@@ -619,6 +624,7 @@ internal static partial class AgentDocuments
 
         void CloseArtifact(int index)
         {
+            using var phase = JobMeasurements.Phase("close");
             var artifact = scope[index];
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("beforeClose");
             using var checkedClose = BeginCleanupCloseCheck(artifactTiming,
@@ -741,6 +747,7 @@ internal static partial class AgentDocuments
 
         void FinishClose(AgentDocumentArtifact artifact, AgentDocumentState[] workerInputs, StageTiming? artifactTiming)
         {
+            using var phase = JobMeasurements.Phase("snapshotDiff");
             var document = artifact.Document;
             using (artifactTiming?.Measure("verifyClosed"))
             {
