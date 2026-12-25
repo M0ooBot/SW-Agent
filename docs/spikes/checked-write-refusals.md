@@ -248,3 +248,6 @@ Suggested order: case 3 step A and experiments 1 to 3; case 1; case 2; case 3 st
 assembly route then refuses with `verify_failed`: the part "identifies 0 live documents" and the open document inventory changed
 outside the declared component inputs. A user can hit this. Seen 2026-12-25 on SolidWorks 2026
 (`tools/s12-command-flag-live-check.py`, which now keeps the part open).
+
+**Fixed** 2026-12-25 (merged as `fff1c8fb`): a part the edit unloads is accepted as such, and one with unsaved changes is copied first
+(SPEC/11 §6.4 item 6).
