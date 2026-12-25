@@ -24,6 +24,7 @@ namespace SwAgent.Host.Tests.Journal;
 /// SPEC/12 "CommandInProgress": what the flag reads at each point of a write, against a stand-in SolidWorks that records it at
 /// every call the test cares about.
 /// </summary>
+[Collection(Jobs.CheckedActRecheckTests.TestFrame)]
 public sealed class WriteCommandFlagTests : IDisposable
 {
     private static readonly string[] Grants = ["SaveNative", "ExportPart", "SaveOwned", "FirstSavePart", "SaveLive"];
@@ -697,7 +698,7 @@ public sealed class WriteCommandFlagTests : IDisposable
     /// The busy check looks for SolidWorks' frame as the process's main window: this process stands in for SolidWorks, with a
     /// window off the screen that takes no focus.
     /// </summary>
-    private sealed class Frame : IDisposable
+    internal sealed class Frame : IDisposable
     {
         private readonly nint _window;
 

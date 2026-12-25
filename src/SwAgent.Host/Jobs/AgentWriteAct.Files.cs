@@ -129,13 +129,19 @@ internal sealed partial class AgentWriteAct
             }
             if (runtime.Denied || stage is not { } saved || saved.Length <= 0 || FileFingerprint.Read(staged) != saved)
                 throw new IOException("The snippet did not produce a verified stage through the checked Kit boundary.");
-            CheckProtected();
+            // SPEC/12: an export is not checked here. The check inside the publication below repeats all of this, the checkpoint
+            // validation included, and nothing in between leaves anything on the user's files or session.
+            if (native)
+                CheckProtected();
             if (namespaceWatch is not null)
                 ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
             RequireHolding();
             // Full preflight needs an exclusive filesystem probe. Run it before Publish acquires
             // the exact original for rename. The callbacks recheck the scope with that handle held.
-            Recheck();
+            if (native)
+                Recheck();
+            else
+                RecheckBeforePublishing(CheckProtected);
             manifest = transaction.Publish(manifest, () =>
             {
                 RequireHolding();
@@ -143,11 +149,9 @@ internal sealed partial class AgentWriteAct
                 // inspect do not stop the publication; a new one does, and a document that visibly holds the destination or the
                 // closed source still does.
                 var uninspected = AgentWritePreflight.WaivedOwnershipGaps(_plan, _plan.Evidence);
-                WritePreflight.RequireSplitOutputClosed(Path.Combine(files.OutputFolder, files.FileName), instance, cancel,
-                    observeUntitledParts: true, allowedGaps: uninspected);
+                RequireOutputClosed(Path.Combine(files.OutputFolder, files.FileName), uninspected);
                 if (!native && live is null)
-                    WritePreflight.RequireSplitOutputClosed(files.Source, instance, cancel, observeUntitledParts: true,
-                        allowedGaps: uninspected);
+                    RequireOutputClosed(files.Source, uninspected);
                 CheckProtected();
             }, () =>
             {
@@ -365,8 +369,8 @@ internal sealed partial class AgentWriteAct
     // SPEC/11 §6.5: a first save starts from the verified checkpoint, or, at recovery level unverified-copy, from the unverified copy;
     // then the reduced verification compares the copy and the saved file by body count and solid only, since the content reader is
     // what could not cover this part.
-    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, AgentUnverifiedCopy? unverified,
-        Runtime runtime, ScriptParams parameters, Action verifyBystanders)
+    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, CheckpointBaseline held,
+        AgentUnverifiedCopy? unverified, Runtime runtime, ScriptParams parameters, Action verifyBystanders)
     {
         var reduced = _plan.VerificationReduced;
         var source = (checkpoint, unverified) switch
@@ -402,9 +406,12 @@ internal sealed partial class AgentWriteAct
         ClosedPartSnapshot.Copy(source.Copy, staged);
         var configuration = live.State.Configuration
             ?? throw new IOException("The live native configuration could not be established.");
-        var expectedContent = reduced ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
-        var bodyCount = AgentDocuments.BodyCount((PartDoc)live.Model);
-        using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        // SPEC/12: with a checkpoint, the saved file is compared with what the capture read, as in a first-save set; the check just
+        // before the save compares the live part with that checkpoint again. Without one, the part is read here.
+        var expectedContent = reduced ? null : held.Content ?? throw new IOException("The checkpoint kept no content to compare.");
+        var bodyCount = checkpoint is null ? AgentDocuments.BodyCount((PartDoc)live.Model) : held.BodyCount;
+        using var read = checkpoint is not null || bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        var geometry = checkpoint is null ? read : held.Geometry;
         using var reservation = work.Open(reservationLeaf);
         if (!string.Equals(reservation.State.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The native recovery copy and first-save reservation differ.");
@@ -440,7 +447,7 @@ internal sealed partial class AgentWriteAct
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException("The live part changed after its unverified copy was saved.");
-            WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+            RequireOutputClosed(destination, null);
             siblings.RequireCoverage(report, cancel);
             StepOutputBackup.Check(siblings, folder, leaf, present: prior is not null, requireApproved: true, report, cancel);
             ClosedStepAct.RequireCompleteScriptObservation(outputWatch.Verify(cancel), report);

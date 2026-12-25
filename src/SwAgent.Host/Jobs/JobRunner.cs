@@ -1325,6 +1325,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 var evidence = AssemblyReadBaselineJob.Run(instance, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var tree) &&
+                tree.ValueKind == JsonValueKind.String && tree.GetString() == TreeReadProbeJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The tree comparison requires a named test instance."), 0);
+                var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
             {
@@ -2384,6 +2392,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 }
                 finally
                 {
+                    LogCaptures(run.JobId, job);
                     AgentDocuments.SetOwnershipPublisher(null);
                 }
             }).ConfigureAwait(false);
@@ -2392,6 +2401,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    // One line per capture of the open documents (SPEC/12), off with the development switch that turns the call timing off.
+    private void LogCaptures(JobId job, JobMeasurements measurements)
+    {
+        if (measurements.Captures.Count == 0 || File.Exists(services.DataRoot.ScriptCallTimingOffPath))
+            return;
+        foreach (var capture in measurements.Captures)
+            services.Log.Event("job.capture", $"{job} ms={capture.Ms} documents={capture.Documents} dirty={capture.Dirty}");
     }
 
     private void CaptureOwnershipInventory(RunMessage run)

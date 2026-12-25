@@ -19,7 +19,7 @@ internal static class AgentAssemblyCheckpoint
 {
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
-        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused)
+        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false)
     {
         using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
@@ -37,6 +37,11 @@ internal static class AgentAssemblyCheckpoint
         var virtualRoot = Path.Combine(Path.GetTempPath(), "swx" + instance.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "VC~~");
         using var embeddedIdentities = new UiDocumentScope();
         using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, splines, cancel);
+        // The baseline is the repeated preflight's read, taken before this capture. Compare does not see a save flag flipping or a move
+        // within the edit's tolerance, so those are checked strictly up to here, before our own copy and reopen. From there on the
+        // edit's tolerance applies, as it did to this comparison before.
+        if (unchangedSince && SourceDrift(baseline, AgentAssemblySnapshot.ReadPlacements(live.Model, cancel)) is { } drift)
+            throw new IOException($"{AgentWriteAct.ChangedAfterApproval}: {drift}");
         requireHold();
         phase?.Invoke("saveAs.begin");
         var extension = live.Model.Extension;
@@ -178,6 +183,27 @@ internal static class AgentAssemblyCheckpoint
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
+    }
+
+    /// <summary>
+    /// What <see cref="AgentAssemblySnapshot.Compare"/> lets pass between two reads that nothing was meant to happen between: a
+    /// component's save flag flipping, and a move within the edit's own tolerance. Null when there is none.
+    /// </summary>
+    internal static string? SourceDrift(AgentAssemblySnapshot baseline, IReadOnlyList<AssemblyPlacement> now)
+    {
+        if (now.Count != baseline.Components.Length)
+            return "the number of components changed.";
+        var byName = now.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        foreach (var before in baseline.Components)
+        {
+            if (!byName.TryGetValue(before.Name, out var current))
+                return $"'{before.Name}' is no longer a component.";
+            if (before.DocumentDirty != current.DocumentDirty)
+                return $"the save state of '{before.Name}' changed.";
+            if (!AgentAssemblySnapshot.SameTransform(before.Transform, current.Transform, AgentAssemblySnapshot.DefaultTolerance))
+                return $"'{before.Name}' moved.";
+        }
+        return null;
     }
 
     internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, InstanceRef instance) =>
