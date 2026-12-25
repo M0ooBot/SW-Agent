@@ -4,7 +4,9 @@ r"""Live check of unrestricted snippets with drawings open (fix-unrestricted-dra
 Starts a disposable SolidWorks, builds a disposable part and drawing under C:\SwAgentSpikes\drawing-live, starts the
 installed test-instance bridge pinned to that process and drives it through the installed shim, with the session handling
 of s11-s2-acceptance.py. Writes every answer to evidence.jsonl in the run folder. Never touches the production install or
-another SolidWorks. Run it while nothing else drives SolidWorks.
+another SolidWorks: other disposable sessions may run beside it. The bridge is pinned to the process this script
+starts, every job first checks that the bridge is attached to it, and every snippet that closes documents checks its
+process id itself. Hold C:\\SwAgentBuild\\write-speed-measuring.lock around a run when benchmarks share the PC.
 
 Install the test instance once, from the Windows mirror of the branch:
 
@@ -39,7 +41,12 @@ s2.SOLIDWORKS = {
     "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
 }
 
-BUILD = r'''
+# First statement of every snippet that closes documents.
+GUARD = r'''
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+'''
+
+BUILD = GUARD + r'''
 int errors = 0, warnings = 0;
 var folder = ctx.Params.GetString("folder");
 var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
@@ -60,7 +67,7 @@ ctx.SetResult(new[] { partPath, drawingPath });
 '''
 
 # Every case starts from an empty session; the documents are disposable.
-RESET = "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());"
+RESET = GUARD + "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());"
 
 # Opens the saved drawing and then the part, or a new drawing that is never saved, and activates one of them.
 ARRANGE = r'''
@@ -153,13 +160,28 @@ class Run(s2.Run):
         self.stopping = True
         self.answered, self.results = [], {}
 
+    def snippet(self, label, code, **arguments):
+        attached = (self.call("sw_status").get("solidWorks") or {}).get("pid")
+        require(attached == self.sw[0], "The bridge is not attached to the disposable SolidWorks", attached)
+        return super().snippet(label, code, **arguments)
+
+    def close(self):
+        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
+        if self.sw and not self.args.keep_solidworks:
+            pid, ticks = self.sw
+            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
+            if started != str(ticks):
+                self.record("solidworks.alreadyGone", pid=pid, found=started)
+                self.stopping, self.sw = True, None
+        super().close()
+
     def ok(self, label, code, **arguments):
         result = self.snippet(label, code, **arguments)
         require(result.get("ok"), f"'{label}' failed", result)
         return result
 
     def arrange(self, part, drawing, active):
-        self.ok("reset", RESET)
+        self.ok("reset", RESET, params=dict(pid=self.sw[0]))
         return self.ok("arrange", ARRANGE, params=dict(part=part, drawing=drawing, active=active))["result"]
 
 
@@ -259,7 +281,7 @@ def main():
         r.start_solidworks()
         status = r.start_bridge("auto")
         r.results["revision"] = status["solidWorks"]["revision"]
-        built = r.ok("build the fixtures", BUILD, params=dict(folder=r.folder), output=r.folder)["result"]
+        built = r.ok("build the fixtures", BUILD, params=dict(folder=r.folder, pid=r.sw[0]), output=r.folder)["result"]
         part, drawing = built
         for case in args.cases:
             try:
