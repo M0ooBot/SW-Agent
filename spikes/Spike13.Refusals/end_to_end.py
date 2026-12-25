@@ -3,7 +3,8 @@ r"""Spike 13, end to end: two of the refusals through the product, as a user's a
 
 Starts a disposable SolidWorks, builds disposable files under C:\SwAgentSpikes\refusals, starts the installed test-instance
 bridge pinned to that process and drives it through the installed shim, with the session handling of s11-s2-acceptance.py.
-Holds the measuring lock while it runs. Touches no other SolidWorks and no production install.
+Holds the measuring lock while it runs. Touches no other SolidWorks and no production install, and refuses to start while any
+SolidWorks is open unless --run-beside-existing-solidworks is given.
 
 Install the test instance once, from the Windows mirror of the branch:
 
@@ -14,8 +15,8 @@ Then, from WSL, in the repository:
   python3 spikes/Spike13.Refusals/end_to_end.py 2026
 
 Cases:
-  firstsave   the first save of a new part while a saved assembly with a suppressed component and a drawing are open, then
-              a second new part onto the file that now exists, which must refuse.
+  firstsave   the first save of a new part while a saved assembly with a suppressed component and a drawing are open, into a
+              folder of its own; then, that file closed, a second new part onto it, which must refuse.
   suppressed  a real checkpoint of a part before, while and after a cut and a pattern are suppressed: the product's own reader
               on the part and on its reopened private copy.
 """
@@ -87,6 +88,13 @@ _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(first, "*Front", 0.12, 0.
 var drawingPath = System.IO.Path.Combine(folder, "holder.SLDDRW");
 SaveAs(drawing, drawingPath);
 ctx.SetResult(new { assembly = assemblyPath, drawing = drawingPath });
+'''
+
+CLOSE = GUARD + r'''
+var made = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")) ?? throw new InvalidOperationException("Not open.");
+ctx.Sw.CloseDoc(made.GetTitle());
+if (ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")) != null) throw new InvalidOperationException("Still open.");
+ctx.SetResult(true);
 '''
 
 UNTITLED = GUARD + NEW_BOX + r'''
@@ -196,15 +204,29 @@ class Run(s2.Run):
         require(Path(self.shim).exists() and Path(self.app + "/SwAgent.Bridge.exe").exists(),
                 f"Test instance '{self.instance}' is not installed (see this script's header)")
         self.folder = rf"C:\SwAgentSpikes\refusals\{strftime('%Y%m%d-%H%M%S')}-{args.year}"
-        ps(f"New-Item -ItemType Directory -Force '{self.folder}\\fixtures' | Out-Null")
+        # The first save gets a folder of its own: preflight reads the whole destination folder while denying writers, which
+        # fails on parts SolidWorks holds open writable.
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}\\fixtures', '{self.folder}\\saved' | Out-Null")
         self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
         self.bridge = self.client = self.sw = self.awake = None
         self.stopping = True
         self.answered, self.results = [], {}
         self.verdicts = []
 
-    def verdict(self, experiment, question, yes, evidence):
-        row = dict(experiment=experiment, question=question, answer="yes" if yes else "no", evidence=evidence)
+    def close(self):
+        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
+        if self.sw and not self.args.keep_solidworks:
+            pid, ticks = self.sw
+            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
+            if started != str(ticks):
+                self.record("solidworks.alreadyGone", pid=pid, found=started)
+                self.stopping, self.sw = True, None
+        super().close()
+
+    def verdict(self, experiment, question, answer, evidence):
+        """answer: True, False, or None when the run could not ask the question."""
+        row = dict(experiment=experiment, question=question,
+                   answer="unknown" if answer is None else "yes" if answer else "no", evidence=evidence)
         self.verdicts.append(row)
         self.record("verdict", **row)
 
@@ -217,30 +239,43 @@ class Run(s2.Run):
         return result["result"]
 
 
+# The product's words for a refusal of the ownership check; any other failure proves nothing either way.
+OWNERSHIP_REFUSALS = ("Write preflight could not establish ownership", "cannot be saved for the first time")
+EXISTING_REFUSAL = "The destination exists; save under a new file name"
+
+
 def first_save(r):
-    fixtures = r.folder + r"\fixtures"
+    fixtures, folder = r.folder + r"\fixtures", r.folder + r"\saved"
     built = r.ok("build the holders", BUILD_HOLDERS, params=dict(folder=fixtures), output=fixtures)
 
     def save(leaf, **extra):
         title = r.ok("a new untitled part", UNTITLED)
         before = r.ok("holders before", HOLDER_STATE, params=dict(built))
         answer = r.call("sw_run_snippet", code=FIRST_SAVE, purpose="Spike 13: first save beside an open assembly and drawing.",
-                        effects="writes-new-files", targets=["doc:" + title], outputFolder=fixtures,
+                        effects="writes-new-files", targets=["doc:" + title], outputFolder=folder,
                         params=dict(fileName=leaf, **extra), writeContract="agent-v1", recoveryPolicy="agent-managed",
                         requestKey=uuid4().hex)
         r.record("firstSave", leaf=leaf, result=answer)
         return answer, before, r.ok("holders after", HOLDER_STATE, params=dict(built))
 
     saved, before, after = save("third.SLDPRT")
+    succeeded = bool(saved.get("ok")) and find(saved, "destinationWasVacant") is True
+    refused = any(text in json.dumps(saved) for text in OWNERSHIP_REFUSALS)
     r.verdict("e2e-firstsave", "Does the first save of a new file succeed beside an open assembly and drawing?",
-              bool(saved.get("ok")) and find(saved, "destinationWasVacant") is True, saved)
+              True if succeeded else False if refused else None, saved)
     r.verdict("e2e-firstsave", "Are the open assembly and drawing left as they were?",
-              before == after and all(row["open"] for row in after), dict(before=before, after=after))
-    if saved.get("ok"):
-        digest = r.sha(fixtures + r"\third.SLDPRT")
-        refused, _, _ = save("third.SLDPRT", overwrite=True)
-        r.verdict("e2e-firstsave", "Is a save onto the file that now exists refused, with the file unchanged?",
-                  not refused.get("ok") and digest == r.sha(fixtures + r"\third.SLDPRT"), refused)
+              before == after and all(row["open"] for row in after) if succeeded else None, dict(before=before, after=after))
+    question = "Is a save onto the existing, closed file refused as such, with the file unchanged?"
+    if not succeeded:
+        r.verdict("e2e-firstsave", question, None, "The first save did not make the file.")
+        return
+    path = folder + r"\third.SLDPRT"
+    r.ok("close the saved part", CLOSE, params=dict(path=path))
+    digest = r.sha(path)
+    again, _, _ = save("third.SLDPRT", overwrite=True)
+    unchanged = digest == r.sha(path)
+    expected = not again.get("ok") and EXISTING_REFUSAL in json.dumps(again)
+    r.verdict("e2e-firstsave", question, False if again.get("ok") or not unchanged else True if expected else None, again)
 
 
 def suppressed(r):
@@ -263,14 +298,18 @@ def suppressed(r):
     while_suppressed = checkpoint("suppressed")
     switch("no")
     after = checkpoint("unsuppressed")
-    hashes = [find(answer, "liveContentSha256") for answer in (baseline, while_suppressed, after)]
+    answers = (baseline, while_suppressed, after)
+    hashes = [find(answer, "liveContentSha256") if answer.get("ok") else None for answer in answers]
     gaps = find(while_suppressed, "observationGaps") or []
+    # A failed baseline says nothing about suppression; only the product naming it does.
+    made = hashes[1] is not None
+    named = "suppress" in json.dumps(while_suppressed).lower()
     r.verdict("e2e-suppressed", "Is a checkpoint of a part with a suppressed cut and pattern made and verified?",
-              bool(while_suppressed.get("ok")) and hashes[1] is not None, while_suppressed)
+              None if hashes[0] is None else True if made else False if named else None, while_suppressed)
     r.verdict("e2e-suppressed", "Does it state the suppressed features it did not compare in full?",
-              any(gap.startswith("suppressed features: ") for gap in gaps), gaps)
+              any(gap.startswith("suppressed features: ") for gap in gaps) if made else None, gaps)
     r.verdict("e2e-suppressed", "Is the suppression noticed, and is the content after unsuppressing equal to before?",
-              None not in hashes and hashes[0] != hashes[1] and hashes[0] == hashes[2], hashes)
+              None if None in hashes else hashes[0] != hashes[1] and hashes[0] == hashes[2], hashes)
 
 
 CASES = dict(firstsave=first_save, suppressed=suppressed)
@@ -282,6 +321,7 @@ def main():
     parser.add_argument("--instance", default="spike13")
     parser.add_argument("--cases", nargs="*", choices=list(CASES), default=list(CASES))
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--run-beside-existing-solidworks", action="store_true")
     args = parser.parse_args()
     lock, text = wsl(LOCK), f"checked-refusals-spike pid {os.getpid()} since {strftime('%Y-%m-%dT%H:%M:%S%z')}"
     try:
@@ -290,17 +330,31 @@ def main():
     except FileExistsError:
         raise SystemExit(f"{LOCK} exists: someone is measuring. Nothing was started.") from None
     try:
+        running = ps("(Get-Process SLDWORKS -ErrorAction SilentlyContinue | Measure-Object).Count")
+        if running != "0" and not args.run_beside_existing_solidworks:
+            raise SystemExit(f"{running} SolidWorks already running; nothing was started. "
+                             "Close them or pass --run-beside-existing-solidworks.")
         r = Run(args)
-        failed = []
+        failed, ran = [], set()
+
+        def stopped(case, error):
+            failed.append(f"{case}: {error}")
+            r.record("case.failed", name=case, error=str(error))
+            r.verdict(f"e2e-{case}", "Did the case run to its end?", None, str(error))
+
         try:
             r.start_solidworks()
             r.start_bridge("auto")
             for case in args.cases:
+                ran.add(case)
                 try:
                     CASES[case](r)
-                except Failed as error:
-                    failed.append(f"{case}: {error}")
-                    r.record("case.failed", name=case, error=str(error))
+                except Exception as error:  # noqa: BLE001 - every case leaves a row
+                    stopped(case, error)
+        except Exception as error:  # noqa: BLE001 - so does a run that stops before its cases
+            for case in args.cases:
+                if case not in ran:
+                    stopped(case, error)
         finally:
             Path(wsl(r.folder) + "/spike13-end-to-end.json").write_text(json.dumps(r.verdicts, indent=2), encoding="utf-8")
             r.close()
