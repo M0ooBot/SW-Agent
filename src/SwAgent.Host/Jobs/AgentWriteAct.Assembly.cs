@@ -480,12 +480,15 @@ internal sealed partial class AgentWriteAct
                 changed.Add($"'{part.Title}' ({difference})");
                 // The part's own route refuses a part open read-only with no relaxed path, so no mode makes this change possible there.
                 ownRouteRefuses |= readOnlyNow;
-                var reason = cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
+                // A part the edit already loaded again from disk holds none of the unsaved changes; the failure says so, with its copy.
+                var gone = componentCopies.GetValueOrDefault(part.Path) is { } held && Lost(held) == true;
+                var reason = gone ? "it was loaded again from disk, so its unsaved changes from before the edit cannot be put back"
+                    : cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
                 if (reason is null)
                     restored.Add((part, $"'{part.Title}'"));
                 else
                 {
-                    var copy = componentCopies.GetValueOrDefault(part.Path)?.Copy;
+                    var copy = gone ? null : componentCopies.GetValueOrDefault(part.Path)?.Copy;
                     kept.Add($"'{part.Title}' ({reason}{(copy is null ? "" : $"; an unverified copy of its state before the edit is at '{copy.CopyPath}'")})");
                     report(new("protectedPartChanged", part.Path, "Not restored: " + reason + "."));
                 }

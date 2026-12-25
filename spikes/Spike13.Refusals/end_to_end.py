@@ -368,6 +368,7 @@ if (changed != null)
 }
 holder.ClearSelection2(true);
 ctx.SetResult(new { assembly = assemblyPath, changed = basePath, derived = derivedPath,
+    loaded = changed != null, visible = changed?.Visible, views = changed?.Extension.GetModelViewCount(), dirty = changed?.GetSaveFlag(),
     ready = changed != null && (!changed.Visible || changed.Extension.GetModelViewCount() == 0) && changed.GetSaveFlag() });
 '''
 
