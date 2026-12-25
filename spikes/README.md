@@ -16,6 +16,7 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
 | `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); runs beside other SolidWorks sessions and touches only its own. Findings: `docs/spikes/11-*.md` |
+| `Spike12.ChangeNotices/` | SPEC/12: can a checked write re-read only the open documents that raised a change notice or whose stamp, save flag or configuration moved? A second process changes generated parts, assemblies, drawings; the parent subscribes and compares with the worker's own full read. Needs the whole repository (it compiles against `SwAgent.Host`). Running it: below |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
@@ -725,3 +726,29 @@ Spike 1:
 - how long the heavy part's open and rebuild take at each size tried (`fixtures.heavy.attempt`); if the open
   cannot reach about 3 s before the rebuild reaches 30 s, the manifest shows it and step 2's open kills at 10% of T
   may land very early in the call.
+
+## Running spike 12 (change notices against the full read)
+
+Starts one SolidWorks (minimised) and drives only that one, on documents it generates under `C:\SwAgentSpikes\fixtures\`. It
+refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given; the timings of `cost` are only
+good on an otherwise quiet PC. It compiles against the product worker, so run it from a full copy of the repository on a local
+drive (`C:\SwAgentBuild\<branch>\`, rsync without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
+
+```powershell
+cd C:\SwAgentBuild\write-speed-notices
+.\spikes\run.ps1 -Spike spike12 selftest                         # no SolidWorks
+.\spikes\run.ps1 -Spike spike12 2026 cost                        # 1, 15, 50 documents
+.\spikes\run.ps1 -Spike spike12 2026 delivery                    # can a notice be pending, late, lost?
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain        # the tamper matrix, first pass
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self # CommandInProgress, graphics off, the subscriber's own changes
+.\spikes\run.ps1 -Spike spike12 2026 hand --states dirty         # the changes only a person can make (interactive terminal)
+```
+
+`2024` in place of `2026` repeats a run on SolidWorks 2024. `all` does cost, delivery and the whole matrix in one session.
+`--cases part.dim-value,asm.comp-move` or `--groups drawing` narrow a run. Each run writes `result.md` (misses first),
+`result.json`, `rows.jsonl` (one line per case as it finishes) and `spike12.jsonl` under `C:\SwAgentSpikes\runs\<run>\`;
+`spike12 report <rows.jsonl> <folder>` rebuilds the table after an interrupted run.
+
+Verdicts: `MISS` the full read sees a change and there is no notice and no changed stamp, flag or configuration; `weak` only a
+selection or view notice caught it; `full-read-blind` / `nothing-sees` the change happened and the full read does not show it;
+`failed` / `not-applied` no evidence either way (read these before drawing a conclusion).

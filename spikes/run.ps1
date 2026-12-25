@@ -29,7 +29,8 @@ param(
     # spike05 (spike 5, hidden documents and the user: needs the user), spike06 (spike 6, input hold-off: needs the
     # user), spike08 (spike 8, WSL filesystem paths: needs --wsl-root), fixtures (FixtureTool create), fixtures-2024
     # (FixtureTool older-part: starts SolidWorks 2024). Spike 7 has its own script, Spike07\spike07.ps1.
-    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'spike09', 'spike11', 'spike51', 'fixtures', 'fixtures-2024')]
+    # spike12 (SPEC/12, change notices against the full read; needs the whole repository).
+    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'spike09', 'spike11', 'spike12', 'spike51', 'fixtures', 'fixtures-2024')]
     [string] $Spike = 'spike01',
 
     # Copy and build only; start nothing.
@@ -43,6 +44,20 @@ $programArgs = @(foreach ($a in $args) {
     if ($a -is [System.Array]) { (@($a) | ForEach-Object { "$_" }) -join ',' } else { "$a" }
 })
 $source = Split-Path -Parent $PSCommandPath
+
+# spike12 compiles against the product worker (..\src), so it is built where it lies, in a whole checkout on a local drive,
+# and not from the mirror of spikes\ alone.
+if ($Spike -eq 'spike12') {
+    if (-not (Test-Path -LiteralPath (Join-Path $source '..\src\SwAgent.Host\SwAgent.Host.csproj') -PathType Leaf)) {
+        throw "spike12 needs the whole repository: run the run.ps1 of a full copy of it on a local drive (C:\SwAgentBuild\<branch>\spikes)."
+    }
+    $project = Join-Path $source 'Spike12.ChangeNotices\Spike12.ChangeNotices.csproj'
+    dotnet build $project -c Release -nologo -m:2 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+    if ($BuildOnly) { Write-Host 'Built; nothing started.'; exit 0 }
+    & (Join-Path $source 'Spike12.ChangeNotices\bin\Release\net10.0-windows\win-x64\Spike12.ChangeNotices.exe') @programArgs
+    exit $LASTEXITCODE
+}
 
 $root = if ($env:SWAGENT_SPIKES_ROOT) { $env:SWAGENT_SPIKES_ROOT } else { 'C:\SwAgentSpikes' }
 $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')

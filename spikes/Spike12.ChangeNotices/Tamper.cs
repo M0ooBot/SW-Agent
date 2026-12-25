@@ -1,0 +1,544 @@
+using System.Globalization;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Spikes.Spike11;
+
+namespace SwAgent.Spikes.Spike12;
+
+/// <summary>
+/// One change through the API. <paramref name="Read"/> reads back the very thing being changed, so a call that silently did
+/// nothing is reported as not applied instead of as a change nobody noticed; <paramref name="Apply"/> makes the change.
+/// </summary>
+internal sealed record Mutation(Func<string> Read, Action Apply, Action? Setup = null);
+
+/// <summary>
+/// The changes of the matrix. They run in a separate process (another COM client), or in the observer's own for the
+/// <c>self</c> mode (a snippet in the worker).
+/// </summary>
+internal static class Tamper
+{
+    private const int Text = (int)swCustomInfoType_e.swCustomInfoText;
+    private const int ReplaceValue = (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue;
+    private const int This = (int)swInConfigurationOpts_e.swThisConfiguration;
+
+    public static void Setup(ISldWorks app, Fixtures12 fixtures, Case test) =>
+        Ops[test.Op](new Context(app, fixtures, test.Victim)).Setup?.Invoke();
+
+    /// <summary>Runs one case's change, in the mode asked. Returns the read-backs and when the call started and ended.</summary>
+    public static (string Before, string After, long Start, long End, string? Error) Run(ISldWorks app, Fixtures12 fixtures, Case test, string mode)
+    {
+        var mutation = Ops[test.Op](new Context(app, fixtures, test.Victim));
+        var before = Safe(mutation.Read);
+        var victim = app.GetOpenDocumentByName(fixtures.PathOf(test.Victim)) as ModelDoc2;
+        string? error = null;
+        long start, end;
+        var graphics = new List<ModelView>();
+        var tree = true;
+        if (mode == "gfx" && victim is not null)
+        {
+            if (victim.GetModelViewNames() is not null && victim.GetFirstModelView() is ModelView first)
+                for (var view = first; view is not null; view = view.GetNext() as ModelView)
+                {
+                    view.EnableGraphicsUpdate = false;
+                    graphics.Add(view);
+                }
+            tree = victim.FeatureManager.EnableFeatureTree;
+            victim.FeatureManager.EnableFeatureTree = false;
+        }
+        var inProgress = app.CommandInProgress;
+        try
+        {
+            if (mode == "cip")
+                app.CommandInProgress = true;
+            start = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { mutation.Apply(); }
+            catch (Exception ex) { error = $"{ex.GetType().Name}: {ex.Message}"; }
+            end = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+        finally
+        {
+            if (mode == "cip")
+                app.CommandInProgress = inProgress;
+            if (mode == "gfx")
+            {
+                // The change may have closed or reloaded the victim; restoring its views is then moot.
+                try
+                {
+                    foreach (var view in graphics)
+                        view.EnableGraphicsUpdate = true;
+                    if (victim is not null)
+                        victim.FeatureManager.EnableFeatureTree = tree;
+                }
+                catch (System.Runtime.InteropServices.COMException) { }
+                catch (System.Runtime.InteropServices.InvalidComObjectException) { }
+            }
+        }
+        return (before, Safe(mutation.Read), start, end, error);
+    }
+
+    private static string Safe(Func<string> read)
+    {
+        try { return read(); }
+        catch (Exception ex) { return $"unreadable: {ex.GetType().Name}: {ex.Message}"; }
+    }
+
+    internal sealed class Context(ISldWorks app, Fixtures12 fixtures, string victim)
+    {
+        public ISldWorks App { get; } = app;
+        public Fixtures12 Fixtures { get; } = fixtures;
+        public ModelDoc2 Doc => Fixtures.Find(App, victim);
+        public ModelDoc2 Named(string name) => Fixtures.Find(App, name);
+        public AssemblyDoc Asm => (AssemblyDoc)Doc;
+        public DrawingDoc Drawing => (DrawingDoc)Doc;
+    }
+
+    // ---- helpers -----------------------------------------------------------------------------------
+
+    private static string F(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    private static Feature Feature(ModelDoc2 doc, string name) =>
+        Features(doc).FirstOrDefault(f => f.Name == name) ?? throw new InvalidOperationException($"No feature {name}.");
+
+    private static IEnumerable<Feature> Features(ModelDoc2 doc)
+    {
+        for (var f = doc.FirstFeature() as Feature; f is not null; f = f.GetNextFeature() as Feature)
+            yield return f;
+    }
+
+    private static string Tree(ModelDoc2 doc) => string.Join(",", Features(doc).Select(f => f.Name));
+
+    private static void Select(ModelDoc2 doc, string feature)
+    {
+        doc.ClearSelection2(true);
+        Probe.Require(Feature(doc, feature).Select2(false, 0), "select " + feature);
+    }
+
+    private static string Properties(ModelDoc2 doc, string configuration = "")
+    {
+        var manager = doc.Extension.get_CustomPropertyManager(configuration);
+        if (manager.GetNames() is not string[] names)
+            return "";
+        return string.Join(";", names.Select(name =>
+        {
+            manager.Get4(name, false, out var value, out _);
+            return name + "=" + value;
+        }));
+    }
+
+    private static Mutation Property(ModelDoc2 doc, string configuration, Action<CustomPropertyManager> change) =>
+        new(() => Properties(doc, configuration), () => change(doc.Extension.get_CustomPropertyManager(configuration)));
+
+    private static string Dimension(ModelDoc2 doc, string name, string configuration = "")
+    {
+        var dimension = (Dimension)doc.Parameter(name);
+        var values = configuration.Length == 0
+            ? (double[])dimension.GetSystemValue3(This, null)
+            : (double[])dimension.GetSystemValue3((int)swInConfigurationOpts_e.swSpecifyConfiguration, new[] { configuration });
+        return F(values[0]);
+    }
+
+    private static void SetDimension(ModelDoc2 doc, string name, double factor, string configuration = "")
+    {
+        var dimension = (Dimension)doc.Parameter(name) ?? throw new InvalidOperationException($"No dimension {name}.");
+        var values = (double[])dimension.GetSystemValue3(This, null);
+        var status = configuration.Length == 0
+            ? dimension.SetSystemValue3(values[0] * factor, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null)
+            : dimension.SetSystemValue3(values[0] * factor, (int)swSetValueInConfiguration_e.swSetValue_InSpecificConfigurations, new[] { configuration });
+        Probe.Require(status == 0, $"set {name} (status {status})");
+    }
+
+    private static string Equations(ModelDoc2 doc)
+    {
+        var manager = (EquationMgr)doc.GetEquationMgr();
+        return string.Join(";", Enumerable.Range(0, manager.GetCount()).Select(i => manager.get_Equation(i)));
+    }
+
+    private static string Configurations(ModelDoc2 doc) =>
+        $"{((Configuration)doc.ConfigurationManager.ActiveConfiguration).Name}|{string.Join(",", (string[])doc.GetConfigurationNames())}";
+
+    private static string Suppressed(Feature feature) => ((bool[])feature.IsSuppressed2(This, null))[0].ToString();
+
+    private static void Suppress(Feature feature, bool suppress) =>
+        Probe.Require(feature.SetSuppression2((int)(suppress ? swFeatureSuppressionAction_e.swSuppressFeature : swFeatureSuppressionAction_e.swUnSuppressFeature), This, null),
+            "set suppression");
+
+    private static Mutation Suppression(ModelDoc2 doc, string name, bool suppress) =>
+        new(() => Suppressed(Feature(doc, name)), () => Suppress(Feature(doc, name), suppress),
+            suppress ? null : () => { Suppress(Feature(doc, name), true); doc.EditRebuild3(); });
+
+    private static string Appearance(object? values) =>
+        values is double[] v ? string.Join(",", v.Select(F)) : "none";
+
+    private static readonly double[] Red = [1, 0, 0, 1, 1, 0.5, 0.3, 0, 0];
+
+    private static void EditSketch(ModelDoc2 doc, bool rebuild, bool leaveOpen)
+    {
+        Select(doc, "Sketch3");
+        doc.SketchManager.InsertSketch(true);
+        Probe.Require(doc.SketchManager.ActiveSketch is not null, "open Sketch3");
+        doc.SketchManager.CreateLine(0.001, 0.001, 0, 0.008, 0.006, 0);
+        if (!leaveOpen)
+            doc.SketchManager.InsertSketch(rebuild);
+    }
+
+    private static string Sketch(ModelDoc2 doc)
+    {
+        var sketch = (Sketch)Feature(doc, "Sketch3").GetSpecificFeature2();
+        return $"segments={(sketch.GetSketchSegments() as object[])?.Length ?? 0},open={doc.SketchManager.ActiveSketch is not null}";
+    }
+
+    private static string Selection(ModelDoc2 doc) =>
+        ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
+
+    private static Component2[] Components(ModelDoc2 asm) =>
+        (((AssemblyDoc)asm).GetComponents(true) as object[] ?? []).Cast<Component2>().ToArray();
+
+    private static Component2 Component(ModelDoc2 asm, string file) =>
+        Components(asm).FirstOrDefault(c => c.Name2.StartsWith(file, StringComparison.OrdinalIgnoreCase))
+        ?? throw new InvalidOperationException($"No component {file}.");
+
+    private static string ComponentRows(ModelDoc2 asm) => string.Join(";", Components(asm).Select(c =>
+        $"{c.Name2}:{c.GetSuppression2()}:{c.Visible}:{c.ReferencedConfiguration}:{c.IsFixed()}:{Path.GetFileName(c.GetPathName())}:" +
+        string.Join(",", ((double[])((MathTransform?)c.Transform2)?.ArrayData! ?? []).Select(v => F(Math.Round(v, 6))))));
+
+    private static void SelectComponent(ModelDoc2 asm, string file)
+    {
+        asm.ClearSelection2(true);
+        Probe.Require(Component(asm, file).Select4(false, null, false), "select the component " + file);
+    }
+
+    public static void AddDistanceMate(ModelDoc2 asm, double distance)
+    {
+        var components = Components(asm);
+        asm.ClearSelection2(true);
+        var part = components.First(c => c.Name2.StartsWith("part", StringComparison.OrdinalIgnoreCase));
+        var other = components.First(c => c.Name2.StartsWith("other", StringComparison.OrdinalIgnoreCase));
+        Probe.Require(((Feature)part.FeatureByName("Right Plane")).Select2(false, 1), "select the first plane");
+        Probe.Require(((Feature)other.FeatureByName("Right Plane")).Select2(true, 1), "select the second plane");
+        var mate = ((AssemblyDoc)asm).AddMate5((int)swMateType_e.swMateDISTANCE, (int)swMateAlign_e.swMateAlignCLOSEST, false,
+            distance, distance, distance, 0, 0, 0, 0, 0, false, false, 0, out var error);
+        Probe.Require(mate is not null, $"add a distance mate (error {error})");
+        asm.ClearSelection2(true);
+        asm.EditRebuild3();
+    }
+
+    private static Feature MateFeature(ModelDoc2 asm)
+    {
+        var group = Features(asm).First(f => f.GetTypeName2() == "MateGroup");
+        return group.GetFirstSubFeature() as Feature ?? throw new InvalidOperationException("No mate.");
+    }
+
+    private static string MateValue(ModelDoc2 asm)
+    {
+        var display = (DisplayDimension)MateFeature(asm).GetFirstDisplayDimension();
+        return F(((Dimension)display.GetDimension()).SystemValue);
+    }
+
+    private static void SetMateValue(ModelDoc2 asm, bool rebuild)
+    {
+        var display = (DisplayDimension)MateFeature(asm).GetFirstDisplayDimension();
+        var dimension = (Dimension)display.GetDimension();
+        Probe.Require(dimension.SetSystemValue3(dimension.SystemValue + 0.01, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) == 0, "set the mate value");
+        if (rebuild)
+            asm.EditRebuild3();
+    }
+
+    private static string Mates(ModelDoc2 asm)
+    {
+        var group = Features(asm).First(f => f.GetTypeName2() == "MateGroup");
+        var rows = new List<string>();
+        for (var f = group.GetFirstSubFeature() as Feature; f is not null; f = f.GetNextSubFeature() as Feature)
+            rows.Add(f.Name + ":" + Suppressed(f));
+        return string.Join(";", rows);
+    }
+
+    private static View View(ModelDoc2 drw) =>
+        (View?)((View)((DrawingDoc)drw).GetFirstView()).GetNextView() ?? throw new InvalidOperationException("No drawing view.");
+
+    private static string Views(ModelDoc2 drw)
+    {
+        var rows = new List<string>();
+        for (var view = (View?)((View)((DrawingDoc)drw).GetFirstView()).GetNextView(); view is not null; view = (View?)view.GetNextView())
+            rows.Add($"{view.Name}:{string.Join(",", ((double[])view.Position).Select(F))}:{F(view.ScaleDecimal)}:{view.GetDisplayMode2()}");
+        return string.Join(";", rows);
+    }
+
+    private static Note Note(ModelDoc2 drw)
+    {
+        for (var view = (View?)((DrawingDoc)drw).GetFirstView(); view is not null; view = (View?)view.GetNextView())
+            if (view.GetFirstNote() is Note note)
+                return note;
+        throw new InvalidOperationException("No note.");
+    }
+
+    private static string Sheets(ModelDoc2 drw) => string.Join(",", (string[])((DrawingDoc)drw).GetSheetNames());
+
+    private static void InContext(ISldWorks app, ModelDoc2 asm, Action<ModelDoc2> change)
+    {
+        SelectComponent(asm, "part");
+        var information = 0;
+        ((AssemblyDoc)asm).EditPart2(true, false, ref information);
+        try
+        {
+            var component = Component(asm, "part");
+            change((ModelDoc2)component.GetModelDoc2());
+        }
+        finally
+        {
+            asm.ClearSelection2(true);
+            ((AssemblyDoc)asm).EditAssembly();
+        }
+    }
+
+    // ---- the table ---------------------------------------------------------------------------------
+
+    private static Mutation Control(Action apply) => new(() => "", apply);
+
+    internal static readonly IReadOnlyDictionary<string, Func<Context, Mutation>> Ops = new Dictionary<string, Func<Context, Mutation>>
+    {
+        // No change to any measured document: what still raises notices is a false alarm.
+        ["ctl-nothing"] = c => Control(() => { }),
+        ["ctl-reads"] = c => Control(() =>
+        {
+            foreach (var name in Fixtures12.Names.Where(name => name != "drw"))
+            {
+                var doc = c.Named(name);
+                _ = Tree(doc) + Properties(doc) + Equations(doc) + Configurations(doc);
+            }
+        }),
+        ["ctl-rebuild-target"] = c => Control(() => c.Named("target").EditRebuild3()),
+        ["ctl-change-target"] = c => Control(() => c.Named("target").Extension.get_CustomPropertyManager("").Add3("T", Text, "x", ReplaceValue)),
+        ["ctl-save-target"] = c => Control(() =>
+        {
+            int errors = 0, warnings = 0;
+            c.Named("target").Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+        }),
+        ["ctl-new-close"] = c => Control(() =>
+        {
+            var doc = (ModelDoc2)c.App.NewDocument(c.App.GetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swDefaultTemplatePart), 0, 0, 0);
+            OwnDocuments.ClaimUntitled(c.App.GetProcessID(), doc.GetTitle());
+            c.App.QuitDoc(doc.GetTitle());
+            c.Fixtures.Activate(c.App, "target");
+        }),
+        ["ctl-activate"] = c => Control(() =>
+        {
+            Probe.Activate(c.App, c.Doc);
+            c.Fixtures.Activate(c.App, "target");
+        }),
+
+        ["prop-add"] = c => Property(c.Doc, "", m => m.Add3("Tamper", Text, "x", ReplaceValue)),
+        ["prop-change"] = c => Property(c.Doc, "", m => m.Set2("P_doc", "two")),
+        ["prop-delete"] = c => Property(c.Doc, "", m => m.Delete2("P_doc")),
+        ["cfgprop-add"] = c => Property(c.Doc, "Default", m => m.Add3("Tamper", Text, "x", ReplaceValue)),
+        ["cfgprop-change"] = c => Property(c.Doc, "Default", m => m.Set2("P_cfg", "b")),
+        ["cfgprop-delete"] = c => Property(c.Doc, "Default", m => m.Delete2("P_cfg")),
+
+        // Sketch3 where there is one; an assembly's first plane; else (the derived part) the last feature of the tree.
+        ["feat-rename"] = c => new(() => Tree(c.Doc), () => (Features(c.Doc).FirstOrDefault(f => f.Name == "Sketch3")
+            ?? Features(c.Doc).FirstOrDefault(f => f.Name == "Front Plane" && c.Doc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            ?? Features(c.Doc).Last()).Name = "Renamed"),
+        ["dim-rename"] = c => new(
+            () => string.Join(",", ((Dimension?)c.Doc.Parameter("D1@Boss-Extrude1"))?.FullName, ((Dimension?)c.Doc.Parameter("Depth@Boss-Extrude1"))?.FullName),
+            () => ((Dimension)c.Doc.Parameter("D1@Boss-Extrude1")).Name = "Depth"),
+        ["cfg-rename"] = c => new(() => Configurations(c.Doc), () => ((Configuration)c.Doc.GetConfigurationByName("Alt")).Name = "Alt2"),
+
+        ["dim-value"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.1)),
+        ["dim-value-rebuild"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () =>
+        {
+            SetDimension(c.Doc, "D1@Boss-Extrude1", 1.1);
+            c.Doc.EditRebuild3();
+        }),
+        // The full comparison reads the active configuration's values only.
+        ["dim-value-other-config"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1", "Alt"), () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.2, "Alt")),
+
+        ["cfg-add"] = c => new(() => Configurations(c.Doc), () => c.Doc.ConfigurationManager.AddConfiguration2("Added", "", "", 0, "", "", false)),
+        ["cfg-switch"] = c => new(() => Configurations(c.Doc), () => Probe.Require(c.Doc.ShowConfiguration2("Alt"), "show Alt")),
+        ["cfg-delete"] = c => new(() => Configurations(c.Doc), () => Probe.Require(c.Doc.DeleteConfiguration2("Alt"), "delete Alt")),
+
+        ["feat-suppress"] = c => Suppression(c.Doc, "Boss-Extrude2", true),
+        ["feat-unsuppress"] = c => Suppression(c.Doc, "Boss-Extrude2", false),
+        ["feat-add"] = c => new(() => Tree(c.Doc), () => Probe.Extrude(c.Doc, Probe.Plane(c.Doc, 0), sm => Probe.Circle(sm, 12, 8, 2), 0.02)),
+        ["feat-delete"] = c => new(() => Tree(c.Doc), () =>
+        {
+            Select(c.Doc, "Sketch3");
+            Probe.Require(c.Doc.Extension.DeleteSelection2(0), "delete Sketch3");
+        }),
+        ["rollback"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")) + "|" + Feature(c.Doc, "Boss-Extrude2").IsRolledBack(),
+            () => Probe.Require(c.Doc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, "Boss-Extrude1"), "roll back")),
+        ["rebuild"] = c => new(() => c.Doc.GetUpdateStamp().ToString(CultureInfo.InvariantCulture), () => c.Doc.EditRebuild3()),
+        ["force-rebuild"] = c => new(() => c.Doc.GetUpdateStamp().ToString(CultureInfo.InvariantCulture), () => c.Doc.ForceRebuild3(false)),
+
+        ["eq-add"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).Add2(-1, "\"gv2\" = 3", true)),
+        ["eq-change"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).set_Equation(0, "\"gv\" = 21")),
+        ["eq-delete"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).Delete(1)),
+
+        ["material"] = c => new(
+            () => ((PartDoc)c.Doc).GetMaterialPropertyName2("Default", out var database) + "|" + database,
+            () => ((PartDoc)c.Doc).SetMaterialPropertyName2("Default", "SOLIDWORKS Materials", "Plain Carbon Steel")),
+
+        ["sketch-edit"] = c => new(() => Sketch(c.Doc), () => EditSketch(c.Doc, rebuild: true, leaveOpen: false)),
+        ["sketch-edit-norebuild"] = c => new(() => Sketch(c.Doc), () => EditSketch(c.Doc, rebuild: false, leaveOpen: false)),
+        ["sketch-edit-open"] = c => new(() => Sketch(c.Doc), () => EditSketch(c.Doc, rebuild: false, leaveOpen: true)),
+
+        ["appearance-doc"] = c => new(() => Appearance(c.Doc.MaterialPropertyValues), () => c.Doc.MaterialPropertyValues = Red),
+        ["appearance-feature"] = c => new(
+            () => Appearance(Feature(c.Doc, "Boss-Extrude1").GetMaterialPropertyValues2(This, null)),
+            () => Feature(c.Doc, "Boss-Extrude1").SetMaterialPropertyValues2(Red, This, null)),
+
+        ["sketch-hide"] = c => new(() => Feature(c.Doc, "Sketch3").Visible.ToString(CultureInfo.InvariantCulture), () =>
+        {
+            var shown = Feature(c.Doc, "Sketch3").Visible == (int)swVisibilityState_e.swVisibilityStateShown;
+            Select(c.Doc, "Sketch3");
+            if (shown) c.Doc.BlankSketch(); else c.Doc.UnblankSketch();
+            c.Doc.ClearSelection2(true);
+        }),
+        ["plane-hide"] = c => new(() => Feature(c.Doc, "Front Plane").Visible.ToString(CultureInfo.InvariantCulture), () =>
+        {
+            var shown = Feature(c.Doc, "Front Plane").Visible == (int)swVisibilityState_e.swVisibilityStateShown;
+            Select(c.Doc, "Front Plane");
+            if (shown) c.Doc.BlankRefGeom(); else c.Doc.UnBlankRefGeom();
+            c.Doc.ClearSelection2(true);
+        }),
+        ["body-hide"] = c => new(
+            () => string.Join(",", (((PartDoc)c.Doc).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[] ?? []).Cast<Body2>().Select(b => b.Visible)),
+            () => ((Body2)((object[])((PartDoc)c.Doc).GetBodies2((int)swBodyType_e.swSolidBody, false))[0]).HideBody(true)),
+        ["display-mode"] = c => new(
+            () => ((ModelView)c.Doc.ActiveView).DisplayMode.ToString(CultureInfo.InvariantCulture),
+            () => ((ModelView)c.Doc.ActiveView).DisplayMode = (int)swViewDisplayMode_e.swViewDisplayMode_Wireframe),
+        ["display-state-add"] = c => new(
+            () => string.Join(",", ((Configuration)c.Doc.ConfigurationManager.ActiveConfiguration).GetDisplayStates() as string[] ?? []),
+            () => Probe.Require(((Configuration)c.Doc.ConfigurationManager.ActiveConfiguration).CreateDisplayState("Added"), "add a display state")),
+        ["units"] = c => new(
+            () => c.Doc.Extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0).ToString(CultureInfo.InvariantCulture),
+            () => c.Doc.Extension.SetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0, (int)swUnitSystem_e.swUnitSystem_CGS)),
+
+        ["select"] = c => new(() => Selection(c.Doc), () => Select(c.Doc, "Boss-Extrude1")),
+        ["select-clear"] = c => new(() => Selection(c.Doc), () => c.Doc.ClearSelection2(true), () => Select(c.Doc, "Boss-Extrude1")),
+
+        ["undo"] = c => new(() => Properties(c.Doc) + "|" + Tree(c.Doc) + "|" + Suppressed(Feature(c.Doc, "Boss-Extrude2")),
+            () => c.Doc.EditUndo2(1), () => Suppress(Feature(c.Doc, "Boss-Extrude2"), true)),
+        ["save"] = c => new(() => c.Doc.GetSaveFlag().ToString(), () =>
+        {
+            int errors = 0, warnings = 0;
+            Probe.Require(c.Doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), $"save (errors {errors})");
+        }, () => c.Doc.SetSaveFlag()),
+        // The two that interrupt a subscription: the document is replaced under the same name.
+        ["reload"] = c => new(() => Properties(c.Doc) + "|" + c.Doc.GetSaveFlag(),
+            () => c.Doc.ReloadOrReplace(false, c.Doc.GetPathName(), true),
+            () => c.Doc.Extension.get_CustomPropertyManager("").Add3("Unsaved", Text, "x", ReplaceValue)),
+        ["close-reopen"] = c => new(() => Properties(c.Doc) + "|" + c.Doc.GetSaveFlag(), () =>
+        {
+            var path = c.Doc.GetPathName();
+            c.App.QuitDoc(c.Doc.GetTitle());
+            Probe.Open(c.App, path);
+            c.Fixtures.Activate(c.App, "target");
+        }, () => c.Doc.Extension.get_CustomPropertyManager("").Add3("Unsaved", Text, "x", ReplaceValue)),
+
+        ["mate-suppress"] = c => new(() => Mates(c.Doc), () => Suppress(MateFeature(c.Doc), true)),
+        ["mate-value"] = c => new(() => MateValue(c.Doc), () => SetMateValue(c.Doc, rebuild: false)),
+        ["mate-value-rebuild"] = c => new(() => MateValue(c.Doc), () => SetMateValue(c.Doc, rebuild: true)),
+        ["mate-add"] = c => new(() => Mates(c.Doc), () => AddDistanceMate(c.Doc, 0.02), () => { Suppress(MateFeature(c.Doc), true); c.Doc.EditRebuild3(); }),
+        ["mate-delete"] = c => new(() => Mates(c.Doc), () =>
+        {
+            c.Doc.ClearSelection2(true);
+            Probe.Require(MateFeature(c.Doc).Select2(false, 0), "select the mate");
+            Probe.Require(c.Doc.Extension.DeleteSelection2(0), "delete the mate");
+        }),
+
+        ["comp-move"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            var component = Component(c.Doc, "other");
+            var data = (double[])component.Transform2.ArrayData;
+            data[10] += 0.05;
+            component.Transform2 = (MathTransform)((MathUtility)c.App.GetMathUtility()).CreateTransform(data);
+            c.Doc.GraphicsRedraw2();
+        }),
+        ["comp-suppress"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed)),
+        ["comp-unsuppress"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed)),
+        ["comp-lightweight"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentLightweight)),
+        ["comp-hide"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "other").Visible = (int)swComponentVisibilityState_e.swComponentHidden),
+        ["comp-color"] = c => new(() => Appearance(Component(c.Doc, "other").MaterialPropertyValues),
+            () => Component(c.Doc, "other").MaterialPropertyValues = Red),
+        ["comp-config"] = c => new(() => ComponentRows(c.Doc), () => Component(c.Doc, "other").ReferencedConfiguration = "Alt"),
+        ["comp-add"] = c => new(() => ComponentRows(c.Doc), () => Probe.Add(c.Asm, c.Fixtures.PathOf("part"), -80, 0, 0),
+            () => c.Fixtures.Activate(c.App, "asm")),
+        ["comp-rename"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            const int Rename = (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames;
+            var update = c.App.GetUserPreferenceToggle(Rename);
+            c.App.SetUserPreferenceToggle(Rename, false);
+            try { Component(c.Doc, "other").Name2 = "renamed"; }
+            finally { c.App.SetUserPreferenceToggle(Rename, update); }
+        }),
+        ["comp-delete"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            SelectComponent(c.Doc, "other");
+            Probe.Require(c.Doc.Extension.DeleteSelection2(0), "delete the component");
+        }),
+        ["comp-replace"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            SelectComponent(c.Doc, "other");
+            Probe.Require(c.Asm.ReplaceComponents2(Path.Combine(c.Fixtures.Work, "spare.SLDPRT"), "", false, 0, true), "replace the component");
+        }),
+        ["comp-fix"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            SelectComponent(c.Doc, "other");
+            c.Asm.FixComponent();
+            c.Doc.ClearSelection2(true);
+        }),
+        ["select-comp"] = c => new(() => Selection(c.Doc), () => SelectComponent(c.Doc, "other")),
+        ["select-clear-comp"] = c => new(() => Selection(c.Doc), () => c.Doc.ClearSelection2(true), () => SelectComponent(c.Doc, "other")),
+
+        ["note-add"] = c => new(() => Views(c.Doc) + "|" + ((View)c.Drawing.GetFirstView()).GetNoteCount(), () => c.Doc.InsertNote("note two")),
+        ["note-change"] = c => new(() => Note(c.Doc).GetText(), () => Note(c.Doc).SetText("note changed")),
+        ["view-move"] = c => new(() => Views(c.Doc), () => View(c.Doc).Position = new[] { 0.18, 0.1 }),
+        ["view-scale"] = c => new(() => Views(c.Doc), () => View(c.Doc).ScaleDecimal = 0.5),
+        ["view-display"] = c => new(() => Views(c.Doc),
+            () => View(c.Doc).SetDisplayMode3(false, (int)swDisplayMode_e.swWIREFRAME, false, false)),
+        ["view-add"] = c => new(() => Views(c.Doc),
+            () => c.Drawing.CreateDrawViewFromModelView3(c.Fixtures.PathOf("part"), "*Top", 0.2, 0.15, 0)),
+        ["view-delete"] = c => new(() => Views(c.Doc), () =>
+        {
+            c.Doc.ClearSelection2(true);
+            Probe.Require(c.Doc.Extension.SelectByID2(View(c.Doc).Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0), "select the view");
+            Probe.Require(c.Doc.Extension.DeleteSelection2(0), "delete the view");
+        }),
+        ["sheet-add"] = c => new(() => Sheets(c.Doc), () => c.Drawing.NewSheet3("Added", (int)swDwgPaperSizes_e.swDwgPaperA4size,
+            (int)swDwgTemplates_e.swDwgTemplateNone, 1, 1, false, "", 0.297, 0.21, "Default")),
+        ["sheet-rename"] = c => new(() => Sheets(c.Doc), () => ((Sheet)c.Drawing.GetCurrentSheet()).SetName("Renamed")),
+        ["layer-add"] = c => new(() => ((LayerMgr)c.Doc.GetLayerManager()).GetCount().ToString(CultureInfo.InvariantCulture),
+            () => ((LayerMgr)c.Doc.GetLayerManager()).AddLayer("Added", "", 0, 0, 0)),
+        ["select-view"] = c => new(() => Selection(c.Doc),
+            () => Probe.Require(c.Doc.Extension.SelectByID2(View(c.Doc).Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0), "select the view")),
+
+        ["incontext-suppress"] = c => new(() => Suppressed(Feature(c.Named("part"), "Boss-Extrude2")),
+            () => InContext(c.App, c.Doc, part => Suppress(Feature(part, "Boss-Extrude2"), true))),
+        ["incontext-dim"] = c => new(() => Dimension(c.Named("part"), "D1@Boss-Extrude1"),
+            () => InContext(c.App, c.Doc, part => SetDimension(part, "D1@Boss-Extrude1", 1.1))),
+        ["component-model-prop"] = c => new(() => Properties(c.Named("other")),
+            () => ((ModelDoc2)Component(c.Doc, "other").GetModelDoc2()).Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
+        ["component-model-dim"] = c => new(() => Dimension(c.Named("other"), "D1@Boss-Extrude1"),
+            () => SetDimension((ModelDoc2)Component(c.Doc, "other").GetModelDoc2(), "D1@Boss-Extrude1", 1.1)),
+        ["propagate-dim"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () =>
+        {
+            SetDimension(c.Doc, "D1@Boss-Extrude1", 1.5);
+            c.Doc.EditRebuild3();
+            c.Named("derived").EditRebuild3();
+            c.Named("asm").EditRebuild3();
+            c.Named("drw").EditRebuild3();
+        }),
+        ["propagate-suppress"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")), () =>
+        {
+            Suppress(Feature(c.Doc, "Boss-Extrude2"), true);
+            c.Doc.EditRebuild3();
+            c.Named("derived").EditRebuild3();
+            c.Named("asm").EditRebuild3();
+            c.Named("drw").EditRebuild3();
+        }),
+    };
+}

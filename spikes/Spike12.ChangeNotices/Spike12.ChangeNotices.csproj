@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    SPEC/12, docs/spikes/write-cost-map.md 6 B1. Unlike the other spikes this one compiles against the product worker, so the
+    matrix runs the product's own event sink and full content comparison. It therefore builds only inside a whole checkout
+    (run.ps1 -Spike spike12 builds it in place) and is not in SwAgent.Spikes.slnx, whose mirror holds spikes/ alone.
+  -->
+  <Import Project="..\SolidWorksInterop.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike12</RootNamespace>
+    <AssemblyName>Spike12.ChangeNotices</AssemblyName>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <!-- "Case" is the natural name; a constant array in a probe is not worth a field. -->
+    <NoWarn>$(NoWarn);CA1716;CA1861</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <!-- Probe: the session helpers and model builders. -->
+    <ProjectReference Include="..\Spike11.Safety\Spike11.Safety.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Host\SwAgent.Host.csproj" />
+  </ItemGroup>
+</Project>
