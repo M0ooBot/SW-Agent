@@ -1377,6 +1377,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
         Assert.True((await Done(job)).IsDone);
         Assert.True(_log.Has("worker.kill")); // the wait ran out: the job did not end by itself
+        Assert.False(_log.Has("worker.deadlineKill")); // nor at its own 30 s deadline, on the real clock
     }
 
     [Fact]
@@ -1406,6 +1407,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
         Assert.True((await Done(job)).IsDone);
         Assert.True(_log.Has("worker.kill")); // the wait ran out: the job did not end by itself, as it does in the end
+        Assert.False(_log.Has("worker.deadlineKill")); // nor at its own 30 s deadline, on the real clock
     }
 
 #if DEBUG

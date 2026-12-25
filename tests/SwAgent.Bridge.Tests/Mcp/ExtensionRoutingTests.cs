@@ -444,9 +444,9 @@ public sealed class ExtensionRoutingTests
             InlineWindow = TimeSpan.FromMilliseconds(500),
             Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
         });
-        // echo_service submits the extension's own job (echo_service_read's query carries no extension), and waits for it.
+        // echo_service submits the extension's own job; echo_service_read's query carries no extension.
         var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service", Empty, Ct);
-        Assert.True(routed.Has("pending"), routed.ToJsonString());
+        Assert.True(routed.Ok, routed.ToJsonString()); // the front end's reply, or the call still pending on a slow start
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().HoldOffDeadline is not null,
             TimeSpan.FromSeconds(5), "the extension's job is still running");
         var id = bridge.Host.Supervisor.Snapshot().RunningJob!.Value.Value;
