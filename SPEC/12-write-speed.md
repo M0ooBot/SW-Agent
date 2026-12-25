@@ -100,17 +100,26 @@ The table below is over all writes, heavy jobs included. Seconds, median / p90.
 A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
 the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
 
-**Where `reads` stands.** The code's default is `reads`. It gave 84 of 84 clean writes on SolidWorks 2026, and the counted-flag
-live check passed on 2026 and 2024 in all three modes. **The requirement above is not met yet**, so this is not to be installed
-on the owner's PC before:
+**Where `reads` stands (2026-12-25).** The code's default is `reads`. `tools/s12-reads-default-live-check.py` passed in full on
+SolidWorks 2026 and 2024, and the counted-flag check passed on both in all three modes. **Still to do before this is installed
+on the owner's PC: the two-minute check by hand** in `docs/spikes/reads-default-hand-check.md`.
 
-1. `tools/s12-reads-default-live-check.py` passes on 2026 and 2024. The one thing `reads` adds is that the flag is held during
-   SW-Agent's read sections, and it is always given back before the snippet. So the weight is on change notices: a part's and an
-   assembly's notices for a rename, a dimension change, a new property, a selection, a save and a close made by a second process,
-   with the flag false and held true, must be the same, and the window must be drawn afterwards, visible and minimised. The save
-   veto, the user-busy check (also with an open command, sketch or dialog begun under a held flag), the dialog watchdog and UI
-   commands get one pass each in `off` and `reads`.
-2. The two-minute check by hand in `docs/spikes/reads-default-hand-check.md`.
+What the live check covers. The one thing `reads` adds is that the flag is held during SW-Agent's read sections, and it is
+always given back before the snippet. So the weight is on change notices: a part's and an assembly's notices for a rename, a
+dimension change, a new property, a selection, a save and a close made by a second process, with the flag false and held true
+(set from outside, standing in for a read section), window visible and minimised. They matched on every step. SolidWorks raised
+no `RenameItemNotify` or `DimensionChangeNotify` for these API changes in either case. The window showed each change without
+a forced redraw. The save veto, the user-busy check (also with a command, sketch or dialog begun under a held flag), the dialog
+watchdog and UI commands behaved the same in `off` and `reads`.
+
+Median seconds of three writes on the check's small files:
+
+| | 2026 off | 2026 reads | 2024 off | 2024 reads |
+|---|---|---|---|---|
+| part dimension, window visible | 4.14 | 2.30 | 9.84 | 3.73 |
+| part dimension, minimised | 3.02 | 1.96 | 7.87 | 3.34 |
+| first save, window visible | 5.99 | 3.67 | 13.67 | 5.38 |
+| first save, minimised | 4.61 | 3.16 | 11.68 | 4.85 |
 
 `reads+snippet` is not the default and a normal install does not offer it.
 
