@@ -131,7 +131,10 @@ else
     var asmPath = folder + "\\asm-" + level + ".SLDASM";
     Save(asm, asmPath);
     var errors = 0; var warnings = 0; var mated = 0;
-    foreach (var path in parts.Take(unique)) sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings);
+    // Loaded without windows: 48 part windows crashed SolidWorks (GDIObjectLeak, then heap corruption).
+    sw.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
+    try { foreach (var path in parts) sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings); }
+    finally { sw.DocumentVisible(true, (int)swDocumentTypes_e.swDocPART); }
     sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
     var assembly = (AssemblyDoc)asm;
     var asmName = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
@@ -745,7 +748,8 @@ class Bench:
         self.timed("c-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[bench], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
         # A first save is refused while an assembly is open (its ownership is not inspected), so these run with that many parts open.
-        self.context("parts")
+        if not self.only or "c-create-part" in self.only:
+            self.context("parts")
         made = self.timed("c-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
         if made.get("ok"):
             self.timed("c-first-save", n, code=s4b.FIRST_SAVE, effects="writes-new-files", targets=[f"doc:{made['result']}"],
