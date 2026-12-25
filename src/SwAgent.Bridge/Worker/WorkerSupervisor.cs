@@ -261,6 +261,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _recoveryReport;
     private (int Pid, DateTimeOffset Start)? _lastAttached;
     private volatile bool _killedAtStop;
+    private volatile bool _lostJobAtStop;
     private ConnectionState? _lastKnownConnection;
     private SelectionMessage _selection;
     private long _selectionVersion;
@@ -772,6 +773,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <summary>Whether Quit had to kill the worker (it did not exit when asked): a quit report may be due (SPEC/01 §6).</summary>
     public bool KilledAtStop => _killedAtStop;
 
+    /// <summary>A quit ended with a job's result unread, however its worker ended.</summary>
+    public bool LostJobAtStop => _lostJobAtStop;
+
     /// <summary>Tray Retry (SPEC/01 §5.1): in <c>start_failed</c>, start again; in <c>left_open</c>, replace the worker, which waits and replays again.</summary>
     public void Retry() => _commands.Writer.TryWrite(Command.Retry);
 
@@ -834,7 +838,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 WorkerProcess? worker;
                 lock (_gate)
                     worker = _worker;
-                if (worker is not null && LostAtQuit(worker) is { } end)
+                if (worker is not null && LostJob(worker) is { } end)
                     WorkerEnded?.Invoke(end);
             }
         }
@@ -1274,6 +1278,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             lock (_gate)
                 return outcome with { Stage = _recoveryStage };
         }
+        catch
+        {
+            // Serving failed with a job in flight: report it before the finally below forgets it, or it would never end.
+            if (LostJob(worker) is { } end)
+                WorkerEnded?.Invoke(end);
+            throw;
+        }
         finally
         {
             lock (_gate)
@@ -1428,10 +1439,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         if (worker.Exited.IsCompleted)
             await Task.WhenAny(reader, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false); // its result may still be in the pipe
-        return outcome with { End = LostAtQuit(worker) };
+        return outcome with { End = LostJob(worker) };
     }
 
-    private WorkerEnd? LostAtQuit(WorkerProcess worker)
+    // The end to report for a job in flight that this supervisor will read no result for; null without one.
+    private WorkerEnd? LostJob(WorkerProcess worker)
     {
         int? exitCode = worker.Exited.IsCompletedSuccessfully ? worker.Exited.Result : null;
         JobId job;
@@ -1449,8 +1461,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var (kind, why) = _killedAtStop ? (WorkerEndKind.Stopped, "its worker was stopped by force")
             : exitCode is not null ? (WorkerEndKind.Exited, "its worker exited")
             : (WorkerEndKind.Stopped, "its worker had not finished");
-        _log.Event("worker.jobLostAtQuit", $"pid={worker.Pid} job={job}: {why}");
-        return new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName) { Quitting = true };
+        _log.Event("worker.jobLost", $"pid={worker.Pid} job={job}: {why}");
+        if (_stopRequested)
+            _lostJobAtStop = true;
+        return new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName)
+        {
+            Quitting = _stopRequested,
+            Killed = _killedAtStop,
+        };
     }
 
     private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command)
@@ -1987,8 +2005,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
         var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName)
         {
-            Quitting = _stopRequested && kind == WorkerEndKind.Exited,
+            Quitting = _stopRequested,
         };
+        if (_stopRequested && hadJob)
+            _lostJobAtStop = true;
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
         _log.Event("worker.ended", text);

@@ -625,7 +625,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         var serviceOutcomes = _serviceLedger.StopDelegatedAsync();
         await Writes.DrainAsync().ConfigureAwait(false);
         await serviceOutcomes.ConfigureAwait(false);
-        if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop))
+        if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop || slot.Supervisor.LostJobAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
         await Knowledge.StopAsync().ConfigureAwait(false); // its operation under way is cancelled and waited for (10 s)
         _status.WriteStopped(); // the last state (SPEC/02 §12.2)

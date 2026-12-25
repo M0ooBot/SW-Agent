@@ -218,7 +218,7 @@ internal static class JobResults
             ? ToolResult.Failure(ErrorCode.SwLost, "SolidWorks exited during the extension job. Check sw_status before retrying.")
             : WorkerEndResult(job, end);
         return job.Request.StopMode != TrayStopMode.Legacy &&
-            end.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill
+            (end.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill || end.Killed)
             ? result.WithField("workerTerminated", JsonValue.Create(true)!)
                 .WithField("solidWorksExited", JsonValue.Create(end.SolidWorksExited)!)
                 .WithField("inputHeldAtKill", JsonValue.Create(end.InputHeldAtKill)!)
@@ -236,8 +236,17 @@ internal static class JobResults
                 $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
         }
         if (end.Quitting)
-            return ToolResult.Failure(ErrorCode.BridgeUnavailable,
+        {
+            // A deadline or tray kill that the quit overtook keeps its own code.
+            var cause = end.Kind switch
+            {
+                WorkerEndKind.DeadlineKill => ErrorCode.Timeout,
+                WorkerEndKind.StoppedFromTray => ErrorCode.Cancelled,
+                _ => ErrorCode.BridgeUnavailable,
+            };
+            return ToolResult.Failure(cause,
                 $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status and the model before retrying.");
+        }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
             return ToolResult.Failure(ErrorCode.Timeout,
