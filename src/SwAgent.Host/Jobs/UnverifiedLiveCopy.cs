@@ -22,6 +22,7 @@ internal static class UnverifiedLiveCopy
     /// <param name="backupRoot">The change's backup folder.</param>
     /// <param name="requireHolding">Checks the input hold right before the save.</param>
     /// <param name="wrapSave">Wraps the save, so an owned artifact's notice filter can recognize it; null to save directly.</param>
+    /// <param name="named">Whether the copy is named after the document and records where that is saved.</param>
     /// <returns>The copy.</returns>
     internal static AgentUnverifiedCopy Save(ISldWorks app, AgentDocumentState expected, string backupRoot, Action requireHolding,
         Action<string, Action>? wrapSave = null, bool named = false)
