@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
 namespace SwAgent.Host.Verification;
@@ -14,11 +15,11 @@ internal sealed class FeatureVisits<T> : IDisposable
     /// <summary>How many visits took an earlier one's read.</summary>
     internal int Reused { get; private set; }
 
-    internal bool TryGet(object feature, out T read)
+    internal bool TryGet(object feature, [MaybeNullWhen(false)] out T read)
     {
         var identity = Marshal.GetIUnknownForObject(feature);
         Marshal.Release(identity);
-        if (!_read.TryGetValue(identity, out read!))
+        if (!_read.TryGetValue(identity, out read))
             return false;
         Reused++;
         return true;

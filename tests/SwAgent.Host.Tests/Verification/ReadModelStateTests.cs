@@ -46,7 +46,8 @@ public sealed class ReadModelStateTests
 
         Assert.True(once.SameAs(twice));
         Assert.Equal(["Boss-Extrude1", "Sketch1", "Sketch1"], once.Features);
-        Assert.Equal([new("D1@Sketch1", 0.01), new("D1@Sketch1", 0.01)], once.Dimensions);
+        var dimension = new ReadModelContent.ReadDimension("D1@Sketch1", 0.01);
+        Assert.Equal([dimension, dimension], once.Dimensions);
         Assert.Equal((1, 1), (shared.Lookups, shared.Names));
         Assert.Equal((2, 2), (distinct.Lookups, distinct.Names));
     }
