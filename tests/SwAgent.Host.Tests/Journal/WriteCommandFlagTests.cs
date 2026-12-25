@@ -441,6 +441,7 @@ public sealed class WriteCommandFlagTests : IDisposable
     [InlineData(false, true, true, "already on before this write")]
     [InlineData(true, false, true, "could not switch it off yet")]
     [InlineData(true, false, null, "could not switch it off yet")]
+    [InlineData(true, false, false, null)]
     [InlineData(false, false, false, null)]
     [InlineData(false, false, null, null)]
     public void An_acts_result_says_what_the_flag_is(bool owed, bool before, bool? after, string? said)

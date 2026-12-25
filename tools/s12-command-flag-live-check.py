@@ -18,10 +18,12 @@ The script takes C:\SwAgentBuild\write-speed-measuring.lock itself and refuses t
 
 Cases (each runs even when an earlier one fails):
   counted  the flag as SolidWorks keeps it: a count, which does not go below zero.
-  writes   in off, reads and reads+snippet: writes of every batched kind leave it off, with nothing about it in the log.
-  left     an unrestricted batch the snippet never disposes.
-  outside  an outside holder's true survives a write, and its own false clears it.
+  writes   in off, reads and reads+snippet: writes of every batched kind leave it off; the log proves which mode ran.
+  left     an unrestricted batch the snippet never disposes, in off and reads+snippet.
+  outside  an outside holder's true survives a write, and its own false clears it, in off and reads+snippet.
   killed   the worker killed while its snippet holds the flag: read 60 s without a replay, then with one.
+
+A check ends ok, FAIL or unknown (the run could not show it either way). Only all ok is PASSED.
 """
 
 import argparse
@@ -43,6 +45,8 @@ LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 CASES = ["counted", "writes", "left", "outside", "killed"]
 MODES = ["off", "reads", "reads+snippet"]
 FINDING = "commandInProgressOn"
+# How the worker's log names each mode.
+LOGGED = {"off": "Off", "reads": "Reads", "reads+snippet": "ReadsAndSnippet"}
 
 # The disposable SolidWorks' own object, by process id; OPERATION is read, true or false. Answers what the flag reads after it.
 FLAG = r"""
@@ -146,7 +150,12 @@ var first = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("first"
 _ = Kit.Batch(first);
 ctx.SetResult(1);
 '''
-SLEEP = 'System.Threading.Thread.Sleep(30000); ctx.SetResult(1);'
+# The marker shows that the snippet itself runs, so that a flag read true then is the snippet's hold and not a read section's.
+SLEEP = r'''
+System.IO.File.WriteAllText(ctx.Params.GetString("marker"), "in");
+System.Threading.Thread.Sleep(30000);
+ctx.SetResult(1);
+'''
 
 
 class Run(drawing_check.Run):
@@ -191,9 +200,14 @@ class Run(drawing_check.Run):
         return result
 
     def flag_lines(self):
+        """Every log line about the flag: the journal's, the jobs' and the replay's."""
         logs = Path(wsl(self.data)) / "logs"
         return {line for log in logs.rglob("*.log") for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
-                if "journal.commandInProgress" in line}
+                if "commandInProgress" in line}
+
+    def worker_pids(self):
+        return ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -match '{self.instance}' }} | ForEach-Object {{ $_.ProcessId }}").split()
 
     def kill_bridge(self):
         """The test instance's own bridge: killing the WSL stub does not stop the Windows process."""
@@ -203,6 +217,18 @@ class Run(drawing_check.Run):
 
 def findings(result, kind):
     return [row for row in result.get("findings") or [] if row.get("kind") == kind]
+
+
+def mode_proof(lines, mode):
+    """True, False, or "unknown" when the log lacks the lines: the write's snippet ran under this mode and the flag was off
+    before and after the job."""
+    ran = [line for line in lines if " job.commandInProgressSnippet " in line]
+    after = [line for line in lines if " job.commandInProgressAfter " in line]
+    if not ran or not after:
+        return "unknown"
+    start = "True" if mode == "reads+snippet" else "False"
+    return (all(f" {LOGGED[mode]} start={start} end=" in line for line in ran)
+            and all(line.rstrip().endswith("before=False after=False") for line in after))
 
 
 def take_lock():
@@ -239,14 +265,24 @@ def main():
 
 def check(args):
     r = Run(args)
-    failed = []
+    failed, unknown = [], []
 
     def expect(name, ok, evidence=None):
-        r.record("case", name=name, passed=bool(ok), evidence=None if ok else evidence)
-        print(f"{'ok  ' if ok else 'FAIL'} {name}")
-        if not ok:
-            failed.append(name)
+        """ok is True, False or "unknown"."""
+        verdict = "unknown" if ok == "unknown" else "ok" if ok else "FAIL"
+        r.record("case", name=name, verdict=verdict, evidence=None if verdict == "ok" else evidence)
+        print(f"{verdict:7} {name}")
+        if verdict != "ok":
+            (unknown if verdict == "unknown" else failed).append(name)
             print(json.dumps(evidence, indent=1, default=str)[:4000])
+
+    def each_mode(case, modes, body):
+        # One mode's setup error must not skip the others.
+        for mode in modes:
+            try:
+                body(mode)
+            except Exception as error:  # noqa: BLE001
+                expect(f"{case} in {mode}", False, dict(error=repr(error)))
 
     try:
         r.start_solidworks()
@@ -265,125 +301,168 @@ def check(args):
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             r.ok("open", OPEN, params=dict(paths="|".join(paths)))
 
-        def after(name, result, before):
+        def after(name, mode, result, before):
             on = r.flag()
-            lines = sorted(r.flag_lines() - before)
-            expect(name, result.get("ok") and not on and not findings(result, FINDING) and not lines,
-                   dict(result=result, flag=on, log=lines))
+            new = sorted(r.flag_lines() - before)
+            stray = [line for line in new if " journal.commandInProgress" in line]
+            good = bool(result.get("ok")) and not on and not findings(result, FINDING) and not stray
+            expect(name, good and mode_proof(new, mode), dict(result=result, flag=on, log=new))
 
         def two_targets():
             open_only(solo, other)
+            before = r.flag_lines()
             return r.snippet("a Kit save inside a batch, then a second batch", TWO_BATCHES, targets=[solo, other],
-                             params=dict(first=solo, second=other))
+                             params=dict(first=solo, second=other)), before
 
         def counted():
-            r.clear()
-
             def reads(*operations):
                 for operation in operations:
                     value = r.flag(operation)
                 return value
 
+            r.clear()
             expect("counted: two true need two false", reads("true", "true", "false") and not reads("false"))
+            r.clear()
             expect("counted: three true need three false",
                    reads("true", "true", "true", "false", "false") and not reads("false"))
+            r.clear()
             expect("counted: false does not go below zero",
                    not reads("false", "false") and reads("true") and not reads("false"))
+            r.clear()
 
         def writes():
-            for mode in MODES:
+            def run(mode):
+                r.mode(mode)
+                r.clear()
+
+                def write(name, label, code, **arguments):
+                    before = r.flag_lines()
+                    after(f"{mode}: {name}", mode, r.checked(label, code, **arguments), before)
+
+                open_only(solo)
+                write("dimension in Kit.Batch", "dimension", DIMENSION, targets=[r.describe(solo)], params=dict(metres=0.014))
+                write("STEP export", "export", EXPORT, effects="writes-new-files", targets=[r.describe(solo)],
+                      params=dict(fileName="solo.step"), output=empty_folder())
+                title = r.ok("a new part", NEW_PART)["result"]
+                write("first save", "first save", FIRST_SAVE, effects="writes-new-files", targets=[r.describe("doc:" + title)],
+                      params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder())
+                open_only(assembly)
+                for state in (0, 2):
+                    write(f"component suppression {state} in Kit.Batch", "suppress", SUPPRESS, targets=[r.describe(assembly)],
+                          params=dict(state=state))
+                result, before = two_targets()
+                after(f"{mode}: Kit save in a batch, then a second batch", mode, result, before)
+
+            each_mode("writes", MODES, run)
+
+        def left():
+            def run(mode):
                 r.mode(mode)
                 r.clear()
                 open_only(solo)
                 before = r.flag_lines()
-                after(f"{mode}: dimension in Kit.Batch", r.checked("dimension", DIMENSION, targets=[r.describe(solo)],
-                                                                   params=dict(metres=0.014)), before)
-                before = r.flag_lines()
-                after(f"{mode}: STEP export", r.checked("export", EXPORT, effects="writes-new-files", targets=[r.describe(solo)],
-                                                        params=dict(fileName="solo.step"), output=empty_folder()), before)
-                title = r.ok("a new part", NEW_PART)["result"]
-                before = r.flag_lines()
-                after(f"{mode}: first save", r.checked("first save", FIRST_SAVE, effects="writes-new-files",
-                                                       targets=[r.describe("doc:" + title)],
-                                                       params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder()), before)
-                open_only(assembly)
-                before = r.flag_lines()
-                for state in (0, 2):
-                    after(f"{mode}: component suppression {state} in Kit.Batch",
-                          r.checked("suppress", SUPPRESS, targets=[r.describe(assembly)], params=dict(state=state)), before)
-                before = r.flag_lines()
-                after(f"{mode}: Kit save in a batch, then a second batch", two_targets(), before)
+                result = r.snippet("a batch left open", LEFT_OPEN, targets=[solo], params=dict(first=solo))
+                on = r.flag()
+                new = sorted(r.flag_lines() - before)
+                good = bool(result.get("ok")) and not on and bool(findings(result, "batchLeftOpen")) and not findings(result, FINDING)
+                expect(f"{mode}: a batch never disposed", good and mode_proof(new, mode), dict(result=result, flag=on, log=new))
 
-        def left():
-            r.mode("reads+snippet")
-            r.clear()
-            open_only(solo)
-            result = r.snippet("a batch left open", LEFT_OPEN, targets=[solo], params=dict(first=solo))
-            on = r.flag()
-            expect("left: a batch never disposed", not on and findings(result, "batchLeftOpen") and not findings(result, FINDING),
-                   dict(result=result, flag=on))
+            # In off only the batch's own cleanup can give the flag back.
+            each_mode("left", ["off", "reads+snippet"], run)
 
         def outside():
-            r.mode("off")
-            r.clear()
-            open_only(solo)
-            r.flag("true")
-            result = r.checked("dimension under an outside hold", DIMENSION, targets=[r.describe(solo)], params=dict(metres=0.016))
-            said = findings(result, FINDING)
-            expect("outside: the write says it was already on",
-                   result.get("ok") and said and "already on" in said[0]["detail"], result)
-            expect("outside: the outside true survives the write", r.flag())
-            expect("outside: its own false clears it", not r.flag("false"))
+            def run(mode):
+                r.mode(mode)
+                r.clear()
+                open_only(solo)
+                r.flag("true")
+                before = r.flag_lines()
+                result = r.checked("dimension under an outside hold", DIMENSION, targets=[r.describe(solo)], params=dict(metres=0.016))
+                new = sorted(r.flag_lines() - before)
+                said = findings(result, FINDING)
+                ran = [line for line in new if " job.commandInProgressSnippet " in line]
+                expect(f"{mode}: outside, the write says it was already on",
+                       bool(result.get("ok") and said and "already on" in said[0]["detail"]), result)
+                expect(f"{mode}: outside, the mode that ran",
+                       all(f" {LOGGED[mode]} start=" in line for line in ran) if ran else "unknown", new)
+                expect(f"{mode}: outside, its true survives the write", r.flag())
+                expect(f"{mode}: outside, its own false clears it", not r.flag("false"))
+
+            each_mode("outside", ["off", "reads+snippet"], run)
 
         def sleeping():
-            """A snippet that holds the flag for 30 s, submitted on another thread; returns once the outside read is true."""
+            """A snippet that holds the flag for 30 s, submitted on another thread. Returns once the snippet runs and the flag
+            reads true twice, 3 s apart."""
+            marker = r.folder + f"\\marker-{next(rounds)}.txt"
+
             def submit():
                 try:
-                    r.snippet("hold the flag", SLEEP, targets=[solo])
+                    r.snippet("hold the flag", SLEEP, targets=[solo], params=dict(marker=marker))
                 except Exception as error:  # noqa: BLE001 - the kill ends this call however it ends
                     r.record("killed.call", error=repr(error))
 
             thread = Thread(target=submit, daemon=True)
             thread.start()
             deadline = monotonic() + 90
-            while monotonic() < deadline:
-                if r.flag():
-                    sleep(3)
-                    return thread
+            while not Path(wsl(marker)).exists():
+                require(monotonic() < deadline and thread.is_alive(), "The snippet never started")
                 sleep(1)
-            raise Failed("The snippet's hold was never seen.")
+            require(r.flag(), "The flag is off while the snippet runs")
+            sleep(3)
+            require(r.flag(), "The flag went off while the snippet ran")
+            return thread
+
+        def recovered(name, before):
+            """Off after a new worker proves a recovery only if that worker's replay says it gave the false."""
+            on = r.flag()
+            new = sorted(r.flag_lines() - before)
+            gave = any(" replay.commandInProgress set back to False" in line for line in new)
+            expect(name, False if on else True if gave else "unknown", dict(flag=on, log=new))
 
         def killed():
             r.mode("reads+snippet")
             r.clear()
             open_only(solo)
             thread = sleeping()
-            # Without a replay: the bridge goes first, so nothing recovers.
-            # The shim first, so that nothing starts a bridge again.
+            workers = r.worker_pids()
+            require(workers, "No worker process of the test instance was found")
+            before = r.flag_lines()
+            # Without a replay: the shim first, so that nothing starts a bridge again, then the bridge and the worker.
             r.client.shim_process.kill()
             r.kill_bridge()
             r.kill_worker()
             r.bridge.wait(timeout=60)
             r.client = r.bridge = None
             thread.join(timeout=60)
+            require(not set(workers) & set(r.worker_pids()), "The worker was not killed", workers)
+            r.record("killed.worker", pids=workers)
             series = []
             for second in range(0, 61, 5):
                 series.append((second, r.flag()))
                 sleep(5)
             r.record("measurement", name="killed-holder-without-replay", series=series)
             print("killed holder, without a replay:", series)
+            held = series[-1][1]
             r.start_bridge("auto")
             sleep(10)
-            expect("killed: the next bridge's worker leaves it off", not r.flag(), series)
+            if held:
+                recovered("killed: the next bridge's worker gives it back", before)
+            else:
+                expect("killed: the next bridge's worker gives it back", "unknown",
+                       dict(why="the flag was already off before that worker started", series=series))
             # With the recovering worker: only the worker is killed.
+            r.clear()
             open_only(solo)
             thread = sleeping()
-            r.kill_worker()
+            before = r.flag_lines()
+            pids = r.kill_worker().split()
+            require(pids, "No worker process was killed")
+            r.record("killed.worker", pids=pids)
             thread.join(timeout=300)
             deadline = monotonic() + 120
             while monotonic() < deadline and r.flag():
                 sleep(3)
-            expect("killed: the recovering worker leaves it off", not r.flag(), sorted(r.flag_lines())[-10:])
+            recovered("killed: the recovering worker gives it back", before)
 
         cases = dict(counted=counted, writes=writes, left=left, outside=outside, killed=killed)
         for case in args.cases:
@@ -396,7 +475,9 @@ def check(args):
         r.close()
     print(f"Evidence: {r.folder}\\evidence.jsonl")
     if failed:
-        raise SystemExit("FAILED: " + ", ".join(failed))
+        raise SystemExit("FAILED: " + ", ".join(failed) + ("; unknown: " + ", ".join(unknown) if unknown else ""))
+    if unknown:
+        raise SystemExit("UNKNOWN, not passed: " + ", ".join(unknown))
     print("PASSED (the killed holder's 60 s without a replay is a measurement; read it above).")
 
 

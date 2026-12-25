@@ -151,6 +151,8 @@ public sealed class CommandFlagCountingTests : IDisposable
             scope.Dispose();
         Assert.Equal(1, _settings.Holds); // ours is given, theirs stays
         Assert.Single(journal.Entries);
+        Assert.True(CommandInProgressScope.HasAbandoned(journal));
+        Assert.False(CommandInProgressScope.OwesFalse(journal)); // only the entry is left to remove
         Retry(journal, idleLimit: null);
 
         Assert.Equal(1, _settings.Holds);

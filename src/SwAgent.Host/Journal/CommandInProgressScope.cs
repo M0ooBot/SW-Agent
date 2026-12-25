@@ -139,6 +139,10 @@ internal sealed class CommandInProgressScope : IDisposable
     /// <summary>Whether a `false` is still to be given.</summary>
     internal static bool HasAbandoned(WorkerJournal journal) => Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Count > 0;
 
+    /// <summary>Whether a `false` is still to be given, not only a settled entry still to leave the journal.</summary>
+    internal static bool OwesFalse(WorkerJournal journal) =>
+        Journals.TryGetValue(journal, out var tracking) && tracking.Owed.Keys.Any(id => !tracking.Paid.Contains(id));
+
     /// <summary>Records that the entry's `false` is still to be given, by any of the retries.</summary>
     internal static void Owe(WorkerJournal journal, CommandInProgressEntry entry)
     {
@@ -198,8 +202,9 @@ internal sealed class CommandInProgressScope : IDisposable
     /// SolidWorks ran but that still reported a failure is given again; and a worker that dies, or cannot write its journal,
     /// between the `false` and the removal leaves an entry the next worker's replay gives once more.</para>
     /// </summary>
+    /// <returns>True when a `false` was given by this call.</returns>
     /// <exception cref="Exception">A call or the journal failed; the entry may stay.</exception>
-    internal static void GiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    internal static bool GiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
     {
         var paid = Journals.GetOrCreateValue(journal).Paid;
         var given = false;
@@ -214,6 +219,7 @@ internal sealed class CommandInProgressScope : IDisposable
         if (given && settings.CommandInProgress)
             journal.Log?.Event("journal.commandInProgressStillOn",
                 $"CommandInProgress still reads true after SW-Agent gave back its own (entry {entry.Id}): another holder has it.");
+        return given;
     }
 
     /// <summary><see cref="GiveBack"/> where a failure is retried later.</summary>
@@ -222,7 +228,7 @@ internal sealed class CommandInProgressScope : IDisposable
     {
         try
         {
-            GiveBack(settings, journal, entry);
+            _ = GiveBack(settings, journal, entry);
             return true;
         }
         catch (Exception error) when (IsFlagFailure(error))

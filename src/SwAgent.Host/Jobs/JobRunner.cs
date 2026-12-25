@@ -2307,19 +2307,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             services.Log.Event("job.commandInProgressAfter",
                 $"{run.JobId} before={before?.ToString() ?? "unknown"} after={after?.ToString() ?? "unknown"}");
         var owed = services.Connection.Instance is { App: ISldWorks } instance &&
-            CommandInProgressScope.HasAbandoned(services.StateFor(instance).Journal);
+            CommandInProgressScope.OwesFalse(services.StateFor(instance).Journal);
         return DescribeCommandFlag(owed, before, after);
     }
 
     /// <summary>What an act's result says about the flag, or nothing when it is not known to be on and nothing is owed.</summary>
     internal static JobFinding? DescribeCommandFlag(bool owed, bool? before, bool? after)
     {
-        if (!owed && after != true)
+        // A flag that reads false owes nothing; unread, it matters only while SW-Agent still owes its `false`.
+        if (after == false || (!owed && after != true))
             return null;
         var what = owed ? "SW-Agent could not switch it off yet and goes on trying." :
             before == true ? "It was already on before this write, and SW-Agent holds nothing now." :
             "It came on during this write and SW-Agent holds nothing now: the snippet or an add-in set it, or SolidWorks kept it.";
-        return new(JobFinding.CommandInProgressOn, "", "SolidWorks' CommandInProgress flag is on, so parts of its screen and menus " +
+        var state = after == true ? "is on" : "may be on";
+        return new(JobFinding.CommandInProgressOn, "", $"SolidWorks' CommandInProgress flag {state}, so parts of its screen and menus " +
             "may not update. " + what + " If SolidWorks behaves oddly, restart SolidWorks: that clears it.");
     }
 

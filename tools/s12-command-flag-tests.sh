@@ -34,7 +34,7 @@ trap finish EXIT
 trap 'exit 130' HUP INT TERM
 
 mkdir -p "$mirror" || exit 1
-rsync -a --delete --exclude .git --exclude bin/ --exclude obj/ --exclude test-logs/ "$repo/" "$mirror/" || exit 1
+rsync -a --delete --exclude .git --exclude bin/ --exclude obj/ --exclude test-logs/ --exclude artifacts/knowledge/ "$repo/" "$mirror/" || exit 1
 mkdir -p "$mirror/test-logs"
 logs=$mirror/test-logs
 
@@ -65,15 +65,16 @@ build SwAgent.sln Debug
 build "src\\SwAgent.Host" Release
 
 failed=0
-# run <project> <log> [filter arguments]
+# run <project> <log> [filter arguments]. Through dotnet test: the test programs run directly use xUnit's own runner, which has
+# other options.
 run() {
-  project=$1 log=$logs/$2.log
+  project=SwAgent.$1.Tests log=$logs/$2.log
+  extra=
+  [ "$1" = Bridge ] && extra="--long-running 60"
   shift 2
-  exe=$(ls "$mirror"/tests/SwAgent."$project".Tests/bin/Debug/*/SwAgent."$project".Tests.exe 2>/dev/null | head -1)
-  [ -n "$exe" ] || { echo "no test executable for $project" >&2; exit 1; }
   arguments=
   for argument in "$@"; do arguments="$arguments '$argument'"; done
-  win "& '$(wslpath -w "$exe")' --timeout 20m $arguments" "$log"
+  win "dotnet test --project tests\\$project\\$project.csproj -c Debug --no-build --timeout 20m $extra $arguments" "$log"
   status=$?
   total=$(grep -aE "^ *total: " "$log" | tail -1 | tr -dc '0-9')
   echo "$log: exit $status, total ${total:-?}"

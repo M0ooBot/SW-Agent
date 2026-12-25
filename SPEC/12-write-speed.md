@@ -140,9 +140,12 @@ count whenever `old` was true, which under `reads+snippet` it is. SW-Agent canno
 reports it and does not clear it. Snippets should not touch the flag.
 
 Versions before this change, including the installed `7303395` and `main`: the open-session capture's hold (#60) and
-`Kit.Batch` each set `true` only over `false` and give back one, so neither leaves the flag on by itself. It can stay on there
-when a snippet sets it itself without a matching `false` (the pattern above inside `Kit.Batch`, for one), and when an
-unrestricted snippet leaves `Kit.Batch` undisposed, until a later worker replays the journal.
+`Kit.Batch` each set `true` only over `false` and give back one, so their ordinary path leaves nothing behind. They **can** leave
+the flag on:
+
+- when SolidWorks rejects the restoring `false`: the journal entry stays and nothing is retried until a new worker replays it;
+- when a snippet sets it without a matching `false` (the pattern above inside `Kit.Batch`, for one);
+- when an unrestricted snippet leaves `Kit.Batch` undisposed, until a later worker replays the journal.
 
 **Live check** (`tools/s12-command-flag-live-check.py`: its own disposable SolidWorks and test instance, the flag read and set
 from outside through the running object table). Cases:
@@ -152,10 +155,16 @@ from outside through the running object table). Cases:
 2. `writes`, in each of `off`, `reads` and `reads+snippet`: an `agent-v1` dimension edit inside `Kit.Batch`, a STEP export, a
    first save, a component suppression inside `Kit.Batch`, and an unrestricted snippet with `Kit.Batch` and a `Kit` save inside it,
    followed by a second batch on another target. After each the flag reads false, no result has a `commandInProgressOn`
-   finding, and the worker log has no `journal.commandInProgress*` line.
-3. `left`: an unrestricted snippet that never disposes its batch reads false afterwards, with `batchLeftOpen`.
-4. `outside`: an outside holder's `True` survives a full write, which says it was already on, and its own `False` clears it.
+   finding, the worker log has no `journal.commandInProgress*` line, its `job.commandInProgressSnippet` line names the mode
+   (`start=True` only in `reads+snippet`) and `job.commandInProgressAfter` reads `before=False after=False`.
+3. `left`, in `off` and `reads+snippet`: an unrestricted snippet that never disposes its batch reads false afterwards, with
+   `batchLeftOpen`.
+4. `outside`, in `off` and `reads+snippet`: an outside holder's `True` survives a full write, which says it was already on, and
+   its own `False` clears it.
 5. `killed`: the worker is killed while its snippet holds the flag. Without a replay (the bridge is stopped first) the flag is
-   read for 60 s: does SolidWorks let go by itself? With the recovering worker it reads false.
+   read for 60 s: does SolidWorks let go by itself? A new worker proves a recovery only when the flag reads false and its log
+   says `replay.commandInProgress set back to False`.
+
+A check that the run could not show either way ends `unknown`, and the run is then not passed.
 
 Run it for SolidWorks 2024 too if installed.

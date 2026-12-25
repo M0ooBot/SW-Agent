@@ -286,11 +286,12 @@ internal sealed class JournalReplayer<TDoc>(
         {
             if (Step(left, "CommandInProgress", () =>
                 {
+                    var given = false;
                     if (command.Old)
                         journal.Remove([command.Id]);
                     else
-                        CommandInProgressScope.GiveBack(settings, journal, command);
-                    log.Event("replay.commandInProgress", "settled a leftover CommandInProgress entry");
+                        given = CommandInProgressScope.GiveBack(settings, journal, command);
+                    log.Event("replay.commandInProgress", given ? "set back to False" : "nothing to give back");
                 }))
                 return Lost("CommandInProgress was being set back");
         }
