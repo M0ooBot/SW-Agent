@@ -55,6 +55,8 @@ internal static class TreeReadProbeJob
             row["visitsReused"] = new JsonObject { ["walk"] = reused, ["list"] = listReused };
             row["onlyWalk"] = Only(walked, listed);
             row["onlyList"] = Only(listed, walked);
+            if (model is PartDoc)
+                row["sketchReuse"] = SketchReuse(model, configuration, cancel);
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
@@ -74,6 +76,44 @@ internal static class TreeReadProbeJob
                 return content;
             }
             finally { ReadModelContent.FromFeatureList = false; }
+        }
+    }
+
+    // The two walks a part gets, with and without reading a consumed sketch once: the same content either way, and the time of each.
+    private static JsonObject SketchReuse(ModelDoc2 model, string? configuration, CancellationToken cancel)
+    {
+        var row = new JsonObject();
+        try
+        {
+            var (content, contentMs) = Timed(off: false, () => ReadModelContent.Capture(model, configuration, cancel));
+            var (whole, wholeMs) = Timed(off: true, () => ReadModelContent.Capture(model, configuration, cancel));
+            row["content"] = new JsonObject { ["same"] = content.SameAs(whole), ["ms"] = contentMs, ["withoutMs"] = wholeMs };
+            var (structure, structureMs) = Timed(off: false, () => LivePartStructure.Capture(model, cancel, compareRelations: true));
+            var (full, fullMs) = Timed(off: true, () => LivePartStructure.Capture(model, cancel, compareRelations: true));
+            row["structure"] = new JsonObject { ["same"] = structure.SameAs(full), ["ms"] = structureMs, ["withoutMs"] = fullMs };
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            row["refused"] = error.Message; // A part the checked routes refuse, such as one with a suppressed feature.
+        }
+        return row;
+
+        static (T Read, double Ms) Timed<T>(bool off, Func<T> read)
+        {
+            FeatureVisitsSwitch.Off = off;
+            try
+            {
+                T result = default!;
+                var best = double.MaxValue;
+                for (var run = 0; run < 3; run++)
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    result = read();
+                    best = Math.Min(best, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                }
+                return (result, Math.Round(best, 1));
+            }
+            finally { FeatureVisitsSwitch.Off = false; }
         }
     }
 

@@ -75,6 +75,8 @@ if (!assembly.Extension.SaveAs3(Path("pair.SLDASM"), 0, 1, null, null, ref error
 var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 0, 0, 0) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(Path("a.SLDPRT"), "*Front", 0.12, 0.12, 0) ?? throw new InvalidOperationException("No model view.");
 if (!drawing.Extension.SaveAs3(Path("a.SLDDRW"), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"The drawing was not saved ({errors}).");
+// A selection left in a drawing refuses every checked write.
+drawing.ClearSelection2(true);
 _ = ctx.Sw.ActivateDoc3("solo.SLDPRT", false, 0, ref errors);
 ctx.SetResult(new[] { Path("solo.SLDPRT"), Path("other.SLDPRT"), Path("a.SLDPRT"), Path("extra.SLDPRT"), Path("pair.SLDASM") });
 '''
@@ -94,6 +96,30 @@ part.Extension.SelectByID2("Top Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
 _ = part.FeatureManager.InsertRefPlane(8, 0.02, 0, 0, 0, 0);
 ((Feature)part.FeatureByPositionReverse(0)).Select2(false, 0);
 ctx.SetResult(part.EditSuppress2());
+'''
+
+# For the timing of the sketch reuse: eight extrusions, each of a consumed sketch with a dimensioned circle.
+MEASURED_PART = r'''
+var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+var toggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+var asked = ctx.Sw.GetUserPreferenceToggle(toggle);
+ctx.Sw.SetUserPreferenceToggle(toggle, false);
+try
+{
+    for (var index = 0; index < 8; index++)
+    {
+        part.ClearSelection2(true);
+        part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+        part.SketchManager.InsertSketch(true);
+        var circle = part.SketchManager.CreateCircleByRadius(0.03 * index, 0, 0, 0.01);
+        circle.Select4(false, null);
+        _ = part.AddDimension2(0.03 * index + 0.012, 0.012, 0) ?? throw new InvalidOperationException("No dimension.");
+        _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.012, 0, false, false, false, false, 0, 0, false, false, false,
+            false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+    }
+}
+finally { ctx.Sw.SetUserPreferenceToggle(toggle, asked); }
+ctx.SetResult(part.GetTitle());
 '''
 
 NEW_PART = r'''
@@ -142,7 +168,8 @@ EXPORT = 'Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Pa
 FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("title"), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
 LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 
-CASES = ["clean", "selection", "export", "firstsave", "input", "loose", "dirtycomponent", "tree"]
+# firstsave last: it closes the fixtures, whose assembly and drawing its ownership check cannot see into.
+CASES = ["clean", "selection", "export", "input", "loose", "dirtycomponent", "tree", "firstsave"]
 
 
 class Run(drawing_check.Run):
@@ -205,6 +232,8 @@ def main():
     parser.add_argument("--instance", default="s12reads")
     parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--command-in-progress", choices=("off", "reads"), default="off",
+                        help="The test instance's CommandInProgress setting for this run")
     args = parser.parse_args()
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
     for number in (signal.SIGTERM, signal.SIGHUP):
@@ -218,6 +247,7 @@ def main():
 
 def check(args):
     r = Run(args)
+    Path(wsl(r.data) + "/command-in-progress.txt").write_text(args.command_in_progress, encoding="ascii")
     failed = []
 
     def expect(name, ok, result):
@@ -282,6 +312,7 @@ def check(args):
                     expect(name, refused_for(result, Path(changed.replace("\\", "/")).stem) and not written, result)
 
         def firstsave():
+            r.ok("close the fixtures", "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());")
             title = r.ok("a new part", NEW_PART)["result"]
             result = r.checked("first save", FIRST_SAVE, effects="writes-new-files", targets=[r.describe("doc:" + title)],
                                params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder("firstsave"))
@@ -299,6 +330,7 @@ def check(args):
 
         def tree():
             r.ok("the odd part", ODD_PART)
+            r.ok("the measured part", MEASURED_PART)
             compared = r.call("test_job", timeout=600, what="treeRead", timeoutSeconds=600)
             r.record("tree", result=compared)
             print(json.dumps(compared, indent=1))
