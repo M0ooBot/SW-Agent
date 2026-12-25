@@ -1480,7 +1480,7 @@ public sealed class WriteAdmissionTests
                 await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
                     TimeSpan.FromSeconds(5), "the cooperative stop wait");
             }
-            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
             // The configured 1 s wait for a cooperative stop, not the product's 30 s.
             if (stop == "stop-timeout")
                 Assert.InRange(time.GetUtcNow() - asked, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20));

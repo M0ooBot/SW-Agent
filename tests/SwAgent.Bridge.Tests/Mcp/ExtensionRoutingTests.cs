@@ -432,6 +432,32 @@ public sealed class ExtensionRoutingTests
     }
 
     [Fact]
+    public async Task A_quit_with_SolidWorks_gone_records_no_fault_against_the_extension()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "service");
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            ExistingDataRoot = new(temp.Path), InstallPackage = false,
+            // No process has this id: the attached SolidWorks reads as exited, as it does when both close at sign-out.
+            WorkerArgs = ["--fake-attached", "999999", "--fake-ignore-cancel"], KillEnabled = true,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
+        });
+        var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service_read", Empty, Ct);
+        Assert.True(routed.Ok, routed.ToJsonString());
+        var id = routed.ToJson()["receipt"]!["id"]!.GetValue<string>();
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().HoldOffDeadline is not null,
+            TimeSpan.FromSeconds(5), "the admitted service job is still running");
+
+        await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(bridge.DataRoot.ClientJobsDir, id + ".json")));
+        // The job did end as one whose SolidWorks was gone, so only the quit keeps it from counting.
+        Assert.Equal("sw_lost", record.RootElement.GetProperty("outcome").GetProperty("error").GetProperty("code").GetString());
+        Assert.Null(ExtensionFaults.LastSolidWorksFault(temp.Path, "echo"));
+    }
+
+    [Fact]
     public async Task Qualification_frontend_answers_other_sessions_while_service_jobs_wait_and_cancel()
     {
         using var temp = new TempFolder();

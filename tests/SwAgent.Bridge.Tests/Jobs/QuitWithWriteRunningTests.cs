@@ -56,6 +56,7 @@ public sealed class QuitWithWriteRunningTests
             var said = hang switch
             {
                 "backup" => "nothing was written",
+                "verifying" => "worker ended during verification",
                 _ => "outcome is unknown",
             };
             Assert.Contains(said, report, StringComparison.Ordinal);
@@ -281,6 +282,26 @@ public sealed class QuitWithWriteRunningTests
         var (review, answer) = await presenter.Next();
         Assert.Equal("Recover first open part", review.Action);
         answer.SetResult(false);
+    }
+
+    [Fact]
+    public async Task Quit_during_a_checkpoint_that_ignores_cancel_ends_cancelled()
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        await using var bridge = await Ready(Setup(data, killEnabled: true, ["--fake-hang-write", "checkpoint", "--fake-ignore-cancel"]));
+        await using var client = await bridge.ConnectAsync();
+        var call = client.CallAsync("sw_checkpoint_document", new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
+        await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus is not null &&
+            bridge.Host.Supervisor.Snapshot().RunningJob is not null, TimeSpan.FromSeconds(15), "the checkpoint");
+        var id = bridge.Host.Changes.SlotStatus!.ChangeId;
+        await call;
+
+        await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+
+        var record = bridge.Host.Changes.Find(id)!;
+        Assert.Equal("cancelled", record.Outcome);
+        Assert.Contains("nothing was written", record.ToResult().ToJsonString(), StringComparison.Ordinal);
     }
 
     [Fact]

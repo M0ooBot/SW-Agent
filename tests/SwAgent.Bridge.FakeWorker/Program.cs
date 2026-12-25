@@ -33,7 +33,8 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-loaded-restore</c>: restores a native batch of closed parts in place under a loaded assembly.</item>
-/// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|recovery</c>: a negotiated write act (at acting, also an owned
+/// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|checkpoint|recovery</c>: <c>checkpoint</c> stalls a
+/// document checkpoint; a negotiated write act (at acting, also an owned
 /// cleanup act and a paired write) stays at that stage for two minutes, or waits at acting for the cancel and then exits the
 /// process; <c>recovery</c> holds a recovery until it is cancelled.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
@@ -1152,7 +1153,10 @@ internal static class Program
                     Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
                 if (_hangWrite == "verifying")
+                {
+                    Send(new PhaseMessage(run.JobId, JobPhase.Verifying)); // as the real worker reports it
                     Thread.Sleep(120_000);
+                }
                 if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest" || _agentWriteMode.StartsWith("closed-waive:", StringComparison.Ordinal))
                     return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
                 if (agentAct.Plan.Route == AgentWritePlan.CreatePart)
@@ -1211,6 +1215,9 @@ internal static class Program
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
+            case AgentDocumentTools.Checkpoint when _hangWrite == "checkpoint":
+                Thread.Sleep(120_000);
+                return Value(run, new { });
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "waived-cleanup-risk":
