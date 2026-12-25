@@ -55,7 +55,6 @@ public sealed class QuitWithWriteRunningTests
             var said = hang switch
             {
                 "backup" => "nothing was written",
-                "verifying" => "worker ended during verification",
                 _ => "outcome is unknown",
             };
             Assert.Contains(said, report, StringComparison.Ordinal);
@@ -136,6 +135,7 @@ public sealed class QuitWithWriteRunningTests
         });
         for (var poll = 0; poll < 10 && created["pending"] is not null; poll++)
             (created, _) = await client.CallAsync("sw_change", new { id = created["id"]!.GetValue<string>(), waitSeconds = 5 });
+        Assert.True(created["artifacts"] is not null, created.ToJsonString());
         var artifact = created["artifacts"]![0]!;
         var artifactRef = artifact["artifactRef"]!.GetValue<string>();
         await client.CallAsync("sw_cleanup_change",

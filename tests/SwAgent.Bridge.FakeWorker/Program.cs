@@ -1135,7 +1135,8 @@ internal static class Program
                     cancel.WaitHandle.WaitOne();
                     Environment.Exit(3);
                 }
-                if (_hangWrite == "acting")
+                // Not for the creation a test needs done first.
+                if (_hangWrite == "acting" && agentAct.Plan.Route != AgentWritePlan.CreatePart)
                     Thread.Sleep(120_000);
                 Sleep(_agentWriteMode == "ack-loss" ? 1600 : 600, cancel);
                 if (!SendBoundary(agentTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
