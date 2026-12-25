@@ -446,6 +446,51 @@ public sealed partial class CheckedActRecheckTests
         Assert.False(File.Exists(act.NativeDestination));
     });
 
+    [Fact]
+    public Task An_assembly_edit_starts_from_the_repeated_preflights_read() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1);
+        var atSnippet = 0;
+        act.Snippet = () => atSnippet = act.Assembly!.SnapshotReads;
+
+        Assert.Null(act.RunThrough());
+
+        // The repeated preflight's read and the checkpoint's comparison of the source with it.
+        Assert.Equal(2, atSnippet);
+    });
+
+    [Fact]
+    public Task An_assembly_changed_after_the_repeated_preflight_read_it_is_refused_before_acting() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly");
+        act.AfterRecheckRead = () => act.Assembly!.Properties = ["Tampered"];
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("changed during checkpoint capture", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Theory]
+    [InlineData("none", null)]
+    [InlineData("dirtied", "save state")]
+    [InlineData("nudged", "moved")]
+    public void A_drift_the_edit_tolerance_would_hide_is_still_refused(string change, string? expected)
+    {
+        static AgentAssemblySnapshot With(double x, bool dirty)
+        {
+            double[] frame = [1, 0, 0, 0, 1, 0, 0, 0, 1, x, 0, 0, 1, 0, 0, 0];
+            return new("Default", [new("id", "part-1", @"C:\a.sldprt", "Default", 3, false, false, frame, dirty)], [], []);
+        }
+
+        var drift = AgentAssemblyCheckpoint.SourceDrift(With(0, false), With(change == "nudged" ? 1e-6 : 0, change == "dirtied"));
+
+        if (expected is null)
+            Assert.Null(drift);
+        else
+            Assert.Contains(expected, drift, StringComparison.Ordinal);
+    }
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")

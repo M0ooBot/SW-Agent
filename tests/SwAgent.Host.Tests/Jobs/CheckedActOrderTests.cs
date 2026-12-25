@@ -364,6 +364,7 @@ public sealed partial class CheckedActRecheckTests
         internal Action? Snippet { get; set; }
         /// <summary>What happens during the repeated preflight.</summary>
         internal Action? Rechecking { get; set; }
+        internal Action? AfterRecheckRead { get; set; }
         /// <summary>The checkpointed document the last repeated preflight was told of.</summary>
         internal AgentDocumentState? Checkpointed { get; private set; }
         internal Action<ChangeBoundary>? Boundary { get; set; }
@@ -388,7 +389,8 @@ public sealed partial class CheckedActRecheckTests
             var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(copy, () => { }), new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
-            var act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
+            AgentWriteAct? act = null;
+            act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
                 _data, CallerContext.Windows, hidden, journal, new Holding(),
                 boundary =>
                 {
@@ -413,6 +415,11 @@ public sealed partial class CheckedActRecheckTests
                 RecheckWith = checkpointed =>
                 {
                     Checkpointed = checkpointed;
+                    if (Assembly is not null)
+                    {
+                        act!.RecheckedAssembly = AgentAssemblySnapshot.Read(Assembly.Model, CancellationToken.None);
+                        AfterRecheckRead?.Invoke();
+                    }
                     Events.Add($"recheck [{Backups()}]");
                     Rechecking?.Invoke();
                     if (stopAtRecheck)

@@ -19,7 +19,7 @@ internal static class AgentAssemblyCheckpoint
 {
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
-        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused)
+        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false)
     {
         using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
@@ -138,6 +138,8 @@ internal static class AgentAssemblyCheckpoint
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
         if (!sourceDifference.IsEmpty)
             throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
+        if (unchangedSince && SourceDrift(baseline, sourceAfter) is { } drift)
+            throw new IOException("The live assembly structure changed during checkpoint capture: " + drift);
         using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
         if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
             embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
@@ -178,6 +180,25 @@ internal static class AgentAssemblyCheckpoint
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
+    }
+
+    /// <summary>
+    /// What <see cref="AgentAssemblySnapshot.Compare"/> lets pass between two reads that nothing was meant to happen between: a
+    /// component's save flag flipping, and a move within the edit's own tolerance. Null when there is none.
+    /// </summary>
+    internal static string? SourceDrift(AgentAssemblySnapshot baseline, AgentAssemblySnapshot after)
+    {
+        var byName = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        foreach (var before in baseline.Components)
+        {
+            if (!byName.TryGetValue(before.Name, out var now))
+                continue; // Compare reports a missing or renamed occurrence.
+            if (before.DocumentDirty != now.DocumentDirty)
+                return $"the save state of '{before.Name}' changed.";
+            if (!AgentAssemblySnapshot.SameTransform(before.Transform, now.Transform, AgentAssemblySnapshot.DefaultTolerance))
+                return $"'{before.Name}' moved.";
+        }
+        return null;
     }
 
     internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, InstanceRef instance) =>

@@ -30,7 +30,9 @@ internal sealed partial class AgentWriteAct
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
-        var baseline = AgentAssemblySnapshot.Read(model, cancel);
+        // SPEC/12: the repeated preflight read the assembly moments ago, and passed only if it matched what was approved. A change
+        // since then is refused before Acting by the checkpoint's comparison of the source with this read.
+        var baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
         if (AgentAssemblyEditPreflight.LightweightBlocker(baseline) is { } lightweight)
             throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
@@ -93,7 +95,8 @@ internal sealed partial class AgentWriteAct
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values, Wire);
         var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
+            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
+            unchangedSince: true);
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
         VerifyDisk();
@@ -317,8 +320,11 @@ internal sealed partial class AgentWriteAct
             using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
+                // A part already held is not looked up again.
+                if (protectedContent.ContainsKey(part.Identity))
+                    continue;
                 using var current = AgentDocuments.Resolve(_app, part.Path);
-                if (current.Model is PartDoc && !protectedContent.ContainsKey(part.Identity))
+                if (current.Model is PartDoc)
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
                         ReadProtectedPart(current), inContextPaths.Contains(part.Path), workerOpenedPaths.Contains(part.Path)));
             }
@@ -657,14 +663,21 @@ internal sealed partial class AgentWriteAct
 
             var dirtyLoadedParts = after.Components.Where(item => item.DocumentDirty == true)
                 .Select(item => BindPart(item, captureEmbeddedContent: false).Document.Identity).ToHashSet();
-            foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))
+            // One listing finds every document to compare, instead of one lookup for each.
+            var compare = expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)).ToArray();
+            var wanted = compare.ToHashSet();
+            var open = AgentDocuments.OpenDocuments(_app, (_, candidate) => wanted.Contains(ui.Identify(candidate).Identity));
+            using var release = new Releasing(open);
+            var byIdentity = open.ToDictionary(document => ui.Identify(document.Model).Identity);
+            foreach (var identity in compare)
             {
                 var previous = beforeSession.Models.GetValueOrDefault(identity) ??
                     openedState?.Models.GetValueOrDefault(identity) ??
                     throw new IOException("The worker-opened input lacks a verified starting state.");
                 var observed = current.Models[identity];
                 var doc = previous.Selection.Document;
-                using var bystander = AgentDocuments.Resolve(_app, doc.Path.Length == 0 ? "doc:" + doc.Title : doc.Path);
+                var bystander = byIdentity.GetValueOrDefault(identity) ??
+                    throw new IOException($"The protected document '{doc.Title}' is no longer open.");
                 var state = observed.State;
                 if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
@@ -689,6 +702,15 @@ internal sealed partial class AgentWriteAct
                     !previous.Selection.Matches(ui, observed.Selection, bystander.Model))
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
             }
+        }
+    }
+
+    private sealed class Releasing(AgentDocument[] documents) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var document in documents)
+                document.Dispose();
         }
     }
 

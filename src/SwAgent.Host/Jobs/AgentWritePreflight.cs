@@ -20,7 +20,8 @@ internal static class AgentWritePreflight
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
         Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null,
-        IStepScopeProbe? stepScope = null, AgentDocumentState? checkpointed = null)
+        IStepScopeProbe? stepScope = null, AgentDocumentState? checkpointed = null,
+        Action<AgentAssemblySnapshot>? observeAssembly = null)
     {
         // SPEC/11 §2.3 item 1: where a check can continue past a relaxable rule that the request's waivable set allows, it records
         // a waiver here instead of throwing. The plan carries them, in its hash.
@@ -85,7 +86,7 @@ internal static class AgentWritePreflight
             document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
         using var resolved = live ? ResolveLive() : null;
         if (resolved?.Model is AssemblyDoc && request.Effect == "edits-open-document")
-            return AgentAssemblyEditPreflight.Inspect(request, instance, data, resolved, cancel);
+            return AgentAssemblyEditPreflight.Inspect(request, instance, data, resolved, cancel, observeAssembly);
         if (request.Targets.Length != 1)
             throw Block(request.Effect, "Supply exactly one independent part target for this route.");
         if (request.ExpectedState is not null)
