@@ -62,7 +62,7 @@ for project in Host Bridge Core; do build "tests\\SwAgent.$project.Tests" Debug;
 build "src\\SwAgent.Host" Release
 
 failed=0
-# run <project> <log> [filter arguments]
+# run <project> <log> [-class <full name>]...   The test programs use xUnit's own runner, not "dotnet test".
 run() {
   project=$1 log=$logs/$2.log
   shift 2
@@ -70,22 +70,22 @@ run() {
   [ -n "$exe" ] || { echo "no test executable for $project" >&2; exit 1; }
   arguments=
   for argument in "$@"; do arguments="$arguments '$argument'"; done
-  win "& '$(wslpath -w "$exe")' $arguments" "$log"
+  win "Set-Location '$(wslpath -w "$(dirname "$exe")")'; & '$(wslpath -w "$exe")' $arguments" "$log"
   status=$?
-  total=$(grep -aE "^ *total: " "$log" | tail -1 | tr -dc '0-9')
+  total=$(grep -aoE "Total: *[0-9]+" "$log" | tail -1 | tr -dc '0-9')
   echo "$log: exit $status, total ${total:-?}"
-  [ $status -eq 0 ] || { failed=1; grep -aE "^failed |error|Assert" "$log" | head -40; }
+  [ $status -eq 0 ] || { failed=1; grep -aE "\[FAIL\]|error|Assert" "$log" | head -40; }
 }
 
 # The first filtered run must show the size of its class; otherwise the filter was not passed on and nothing below means anything.
 expected=$(cat "$repo"/tests/SwAgent.Host.Tests/Jobs/CheckedAct*.cs | grep -cE '^ *\[(Fact|InlineData)')
-run Host checked-act --filter-class SwAgent.Host.Tests.Jobs.CheckedActRecheckTests
+run Host checked-act -class SwAgent.Host.Tests.Jobs.CheckedActRecheckTests
 if [ "${total:-0}" -ne "$expected" ]; then
   echo "CheckedActRecheckTests has $expected tests, but the filtered run reported ${total:-none}." >&2
   exit 1
 fi
-run Host structure --filter-class SwAgent.Host.Tests.Jobs.LivePartStructureTests SwAgent.Host.Tests.Verification.ReadModelStateTests
-run Host captures --filter-class SwAgent.Host.Tests.Jobs.SessionCaptureTests
+run Host structure -class SwAgent.Host.Tests.Jobs.LivePartStructureTests -class SwAgent.Host.Tests.Verification.ReadModelStateTests
+run Host captures -class SwAgent.Host.Tests.Jobs.SessionCaptureTests
 run Host all
 run Bridge bridge
 run Core core
