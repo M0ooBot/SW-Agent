@@ -2341,7 +2341,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 MatchesItemPaths(receipt, running.Id, paths, "partial") && receipt["items"] is JsonArray partialItems &&
                 partialItems.OfType<JsonObject>().All(item => ReceiptText(item, "diskOutcome") is "untouched" or "put_back" or "replaced");
             canRetry |= running.PreviousOutput.LoadedPrior?.Interrupted != true &&
-                result.Error is ErrorCode.Cancelled or ErrorCode.Timeout &&
+                (result.Error is ErrorCode.Cancelled or ErrorCode.Timeout || running.Job.EndedWorker is { Quitting: true }) &&
                 File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
             if (!result.Ok)
             {
@@ -2750,7 +2750,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private string? RetainedPairedPrefix(ChangeRecord prior, InstanceRef instance)
     {
-        if (prior.Outcome != "partial" || prior.ReportError is not (ErrorCode.QueryFailed or ErrorCode.BridgeRestarted) ||
+        // bridge_unavailable: the worker was lost when SW-Agent quit.
+        if (prior.Outcome != "partial" ||
+            prior.ReportError is not (ErrorCode.QueryFailed or ErrorCode.BridgeRestarted or ErrorCode.BridgeUnavailable) ||
             !HasPairedApproval(prior) ||
             !prior.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
             prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
