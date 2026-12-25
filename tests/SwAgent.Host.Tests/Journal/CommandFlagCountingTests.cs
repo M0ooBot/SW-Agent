@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Time.Testing;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Journal;
@@ -71,29 +72,63 @@ public sealed class CommandFlagCountingTests : IDisposable
         Assert.False(Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries)).Old);
         Assert.True(_log.Has("journal.commandInProgressLeft"));
 
-        Retry(journal, idleLimit: TimeSpan.FromHours(1)); // still refused
+        Retry(journal, idle: null); // still refused
         Assert.Equal(1, _settings.Holds);
-        Retry(journal, idleLimit: TimeSpan.FromHours(1));
+        Retry(journal, idle: null);
+
+        Assert.Equal(0, _settings.Holds);
+        Assert.Empty(journal.Entries);
+    }
+
+    // A dialog can stay up for hours and reject the give-back: the idle tick must go on, ever less often, until it is taken.
+    [Fact]
+    public void An_idle_worker_goes_on_retrying_with_back_off_until_the_false_is_given()
+    {
+        var journal = Open();
+        var time = new FakeTimeProvider();
+        var scope = CommandInProgressScope.Enter(_settings, journal)!;
+        _settings.RejectSets = int.MaxValue;
+        scope.Dispose();
+
+        int Tries(TimeSpan later)
+        {
+            time.Advance(later);
+            var before = _settings.RejectSets;
+            Retry(journal, time);
+            return before - _settings.RejectSets;
+        }
+
+        Assert.Equal(1, Tries(TimeSpan.Zero));
+        Assert.Equal(0, Tries(TimeSpan.FromSeconds(4)));
+        Assert.Equal(1, Tries(TimeSpan.FromSeconds(1))); // 5 s
+        Assert.Equal(0, Tries(TimeSpan.FromSeconds(9)));
+        Assert.Equal(1, Tries(TimeSpan.FromSeconds(1))); // 10 s
+        for (var minute = 0; minute < 180; minute++)
+            Assert.Equal(1, Tries(TimeSpan.FromMinutes(1))); // never more than a minute apart, and never ending
+        Assert.Single(journal.Entries);
+
+        _settings.RejectSets = 0;
+        time.Advance(TimeSpan.FromMinutes(1));
+        Retry(journal, time);
 
         Assert.Equal(0, _settings.Holds);
         Assert.Empty(journal.Entries);
     }
 
     [Fact]
-    public void A_reset_refused_for_good_ends_the_idle_retries_but_not_the_jobs_and_keeps_its_entry()
+    public void A_job_tries_at_once_whatever_the_idle_back_off_says()
     {
         var journal = Open();
+        var time = new FakeTimeProvider();
         var scope = CommandInProgressScope.Enter(_settings, journal)!;
         _settings.RejectSets = int.MaxValue;
         scope.Dispose();
+        Retry(journal, time);
         var left = _settings.RejectSets;
 
-        Retry(journal, idleLimit: TimeSpan.Zero);
-        Assert.Equal(left, _settings.RejectSets); // nothing asked any more while idle
-        Retry(journal, idleLimit: null);
+        Retry(journal, idle: null);
 
         Assert.Equal(left - 1, _settings.RejectSets);
-        Assert.True(CommandInProgressScope.HasAbandoned(journal));
         Assert.Single(journal.Entries);
     }
 
@@ -153,7 +188,7 @@ public sealed class CommandFlagCountingTests : IDisposable
         Assert.Single(journal.Entries);
         Assert.True(CommandInProgressScope.HasAbandoned(journal));
         Assert.False(CommandInProgressScope.OwesFalse(journal)); // only the entry is left to remove
-        Retry(journal, idleLimit: null);
+        Retry(journal, idle: null);
 
         Assert.Equal(1, _settings.Holds);
         Assert.Empty(journal.Entries);
@@ -200,7 +235,7 @@ public sealed class CommandFlagCountingTests : IDisposable
         Assert.Throws<AggregateException>(batch.Dispose);
         Assert.Equal(1, _settings.Holds);
 
-        Retry(journal, idleLimit: CommandInProgressScope.IdleRetryFor);
+        Retry(journal, new FakeTimeProvider());
 
         Assert.Equal(0, _settings.Holds);
         Assert.Empty(journal.Entries);
@@ -230,9 +265,9 @@ public sealed class CommandFlagCountingTests : IDisposable
     private JournaledPartBatch Batch(WorkerJournal journal) => JournaledPartBatch.Begin(_settings, journal, "Part1", () => [],
         () => true, () => { }, _ => { }, CancellationToken.None, suppressGraphics: false);
 
-    private void Retry(WorkerJournal journal, TimeSpan? idleLimit) =>
+    private void Retry(WorkerJournal journal, TimeProvider? idle) =>
         CommandInProgressScope.RetryAbandoned(_ => new InstanceState(journal, null!, null!),
-            new AttachedInstance(42, Started, "34.0.0", StandIn.Create<ISldWorks>()), _ => _settings, idleLimit);
+            new AttachedInstance(42, Started, "34.0.0", StandIn.Create<ISldWorks>()), _ => _settings, idle);
 
     private WorkerJournal Open() => WorkerJournal.Open(new JournalStore(Path.Combine(_root, Guid.NewGuid().ToString("N") + ".json")),
         42, Started, (_, _) => true, _log, TimeProvider.System, swMajor: 34);
