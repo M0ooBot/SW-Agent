@@ -32,8 +32,9 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
-/// <item><c>--fake-hang-write acting|verifying|exit-on-cancel</c>: a negotiated write act stays at that stage for two minutes, or
-/// waits at acting for the cancel and then exits the process.</item>
+/// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|recovery</c>: a negotiated write act (at acting, also an owned
+/// cleanup act and a paired write) stays at that stage for two minutes, or waits at acting for the cancel and then exits the
+/// process; <c>recovery</c> holds a recovery until it is cancelled.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
 /// <item><c>--fake-shutdown-job-wait &lt;ms&gt;</c>: as the real worker (<c>WorkerHost.ShutdownJobWait</c>), a shutdown or a
 /// closed pipe cancels the running job and waits for it at most this long, then the worker exits 0 by itself, with the
@@ -111,6 +112,7 @@ internal static class Program
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
     private static bool _livePartEdit;
+    private static bool _pairedEdit;
     private static bool _loadedChildEdit;
     private static string? _loadedBackups;
     private static string? _loadedReceipt;
@@ -213,6 +215,7 @@ internal static class Program
                 case "--fake-agent-cleanup-origins": _cleanupOrigins = args[++i]; break;
                 case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-paired-edit": _pairedEdit = true; break;
                 case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
                 case "--fake-loaded-backups": _loadedBackups = args[++i]; break;
                 case "--fake-loaded-receipt": _loadedReceipt = args[++i]; break;
@@ -414,6 +417,8 @@ internal static class Program
                     capabilities.Add(LivePartWriteScope.Capability);
                 if (_loadedChildEdit)
                     capabilities.Add(LivePartWriteScope.LoadedChildCapability);
+                if (_pairedEdit)
+                    capabilities.Add(PairedStandaloneScope.Capability);
                 if (_livePartSave)
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
@@ -775,6 +780,11 @@ internal static class Program
                 var document = DocumentWriteInspection.Parse(run.Payload);
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     _documentRefusal ?? $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
+            case PairedStandaloneScope.Tool when _pairedEdit:
+                return Value(run, new { summary = "Observed two eligible parts.",
+                    pairedStandalonePlan = FakePairedPlan(PairedStandaloneScope.Parse(run.Payload)).ToJson() });
+            case PairedStandaloneWriteRequest.Tool when _pairedEdit:
+                return FakePairedAct(run, PairedStandaloneWriteRequest.Parse(run.Payload), cancel);
             case LivePartWriteScope.Tool when _livePartEdit:
                 var liveScope = LivePartWriteScope.Parse(run.Payload);
                 var disk = new WriteFileState(new(1, 1, 1), 100, new string('a', 64));
@@ -1089,6 +1099,8 @@ internal static class Program
                     agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
                 var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
                     WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+                if (_hangWrite == "backup")
+                    Thread.Sleep(120_000);
                 if (!SendBoundary(agentTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
@@ -1220,8 +1232,11 @@ internal static class Program
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
                 var cleanupTransition = new WriteBoundaryRequest(cleanupBoundary, _workerGeneration!, Guid.NewGuid(),
                     WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
-                if (!SendBoundary(cleanupTransition, cancel).Committed ||
-                    !SendBoundary(cleanupTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                if (!SendBoundary(cleanupTransition, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
+                if (_hangWrite == "acting")
+                    Thread.Sleep(120_000);
+                if (!SendBoundary(cleanupTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                         Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
                 return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
@@ -1292,6 +1307,8 @@ internal static class Program
                     restore.Plan.Instance, restore.Plan.FileName, restore.Plan.Package, cancel);
             case WriteRecoveryRequest.Tool:
                 var interrupted = WriteRecoveryRequest.Parse(run.Payload);
+                if (_hangWrite == "recovery")
+                    Sleep(120_000, cancel);
                 var stage = _stepRecovery == "retryable-then-restored"
                     ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
                     : _stepRecovery ?? "restored";
@@ -1880,6 +1897,59 @@ internal static class Program
             new(leaf, selected.Identity, false, selected.Length, DateTime.UnixEpoch, selected.Sha256),
             new("sibling.txt", new(1, 13, 14), false, 14, DateTime.UnixEpoch, new string('f', 64)),
         }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    // "--fake-paired-edit": two clean saved parts; a restore also gets the two earlier states it would put back.
+    private static PairedStandaloneWritePlan FakePairedPlan(PairedStandaloneScope scope)
+    {
+        static WriteFileState Part(uint id) => new(new(1, id, 0), 500, new string('a', 64));
+        var clean = new string('c', 64);
+        PairedStandaloneCurrent[] current = [new(Part(2), .020, false, 10, clean), new(Part(3), .020, false, 11, clean)];
+        PairedStandaloneDesired[]? desired = scope.PriorChangeId is null
+            ? null : [new(Part(4), Part(5), .020, false, clean), new(Part(6), Part(7), .020, false, clean)];
+        return new(scope, Guid.NewGuid().ToString("N"), scope.Edit.Second.Target, current, desired);
+    }
+
+    // As far as the first part: the checkpoint says it was changed and verified and the second untouched; with
+    // "--fake-hang-write acting" SolidWorks then stalls.
+    private static ResultMessage FakePairedAct(RunMessage run, PairedStandaloneWriteRequest act, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Scope.Instance,
+            Guid.ParseExact(act.Nonce, "N"), act.PlanHash);
+        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup,
+            WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+        if (!SendBoundary(transition, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+        var scope = act.Plan.Scope;
+        var first = new { path = scope.Edit.First.Target, lastVerified = "expected", attempted = true,
+            model = new { contentSha256 = new string('e', 64), metres = scope.Edit.First.Metres, dirty = true } };
+        var second = new { path = scope.Edit.Second.Target, lastVerified = "original", attempted = false,
+            model = new { contentSha256 = act.Plan.Current[1].ContentSha256, metres = act.Plan.Current[1].Metres, dirty = false } };
+        var folder = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            act.ChangeId,
+            act.PlanHash,
+            scope.Instance,
+            parts = new[]
+            {
+                new { first.path, act.Plan.Current[0].Disk, expectedResult = first.model },
+                new { second.path, act.Plan.Current[1].Disk, expectedResult = second.model },
+            },
+        }, JsonSerializerOptions.Web);
+        File.WriteAllBytes(Path.Combine(folder, "paired-standalone-manifest.json"), manifest);
+        File.WriteAllText(Path.Combine(folder, "paired-standalone-progress.json"), JsonSerializer.Serialize(new
+        {
+            act.ChangeId,
+            act.PlanHash,
+            scope.Instance,
+            manifestSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(manifest)),
+            phase = "running",
+            members = new object[] { first, second },
+        }, JsonSerializerOptions.Web));
+        if (_hangWrite == "acting")
+            Thread.Sleep(120_000);
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The paired edit stopped."), JobTiming.Zero);
+    }
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
         InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null,

@@ -424,7 +424,11 @@ public sealed class ExtensionRoutingTests
             TimeSpan.FromSeconds(5), "the admitted service job is still running");
         await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
         using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(bridge.DataRoot.ClientJobsDir, id + ".json")));
-        Assert.Equal(JsonValueKind.Object, record.RootElement.GetProperty("outcome").ValueKind);
+        var outcome = record.RootElement.GetProperty("outcome");
+        Assert.Equal(JsonValueKind.Object, outcome.ValueKind);
+        // The job that ignores cancel is one the quit lost.
+        if (ignoresCancel)
+            Assert.Equal("bridge_unavailable", outcome.GetProperty("error").GetProperty("code").GetString());
     }
 
     [Fact]

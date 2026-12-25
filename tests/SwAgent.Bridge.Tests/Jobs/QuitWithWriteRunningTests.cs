@@ -2,6 +2,8 @@ using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Tests.Shared;
 using Xunit;
@@ -12,6 +14,7 @@ namespace SwAgent.Bridge.Tests.Jobs;
 public sealed class QuitWithWriteRunningTests
 {
     private static readonly string[] Targets = [@"C:\Work\fixture.SLDPRT"];
+    private static readonly string[] PairedTargets = [@"C:\models\first.SLDPRT", @"C:\models\second.SLDPRT"];
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -19,13 +22,15 @@ public sealed class QuitWithWriteRunningTests
     [InlineData("acting", false, "needs_recovery")]
     [InlineData("exit-on-cancel", true, "needs_recovery")]
     [InlineData("verifying", true, "partial")]
+    [InlineData("backup", true, "failed")]
     public async Task Quit_reports_an_unfinished_write_as_unknown_and_ends(string hang, bool killEnabled, string expected)
     {
         using var folder = new TempFolder();
         var data = new DataRoot(folder.Path);
         string[] args = hang == "exit-on-cancel" ? ["--fake-hang-write", hang] : ["--fake-hang-write", hang, "--fake-ignore-cancel"];
-        var setup = Setup(data, killEnabled, args);
-        var stage = hang == "verifying" ? "verifying" : "acting";
+        // With the kill switched off, a worker that ignores shutdown too is left running by the quit.
+        var setup = Setup(data, killEnabled, killEnabled ? args : [.. args, "--fake-ignore-shutdown"]);
+        var stage = hang is "verifying" or "backup" ? hang : "acting";
         string id;
         await using (var bridge = await Ready(setup))
         {
@@ -47,10 +52,21 @@ public sealed class QuitWithWriteRunningTests
                 Assert.Equal(ChangeStage.NeedsRecovery, record.Stage);
             else
                 Assert.Equal(expected, record.Outcome);
-            Assert.Contains("outcome is unknown", report.Replace("worker ended during verification", "outcome is unknown", StringComparison.Ordinal),
-                StringComparison.Ordinal);
+            var said = hang switch
+            {
+                "backup" => "nothing was written",
+                "verifying" => "worker ended during verification",
+                _ => "outcome is unknown",
+            };
+            Assert.Contains(said, report, StringComparison.Ordinal);
+            if (hang == "backup")
+                Assert.DoesNotContain("outcome is unknown", report, StringComparison.Ordinal);
+            Assert.DoesNotContain("starting a new", report, StringComparison.Ordinal);
+            if (!killEnabled)
+                Assert.True(bridge.Log.Has("worker.killGated"));
             Assert.Equal("stopped", StatusJsonFile.Read(data.StatusJsonPath)!["solidWorks"]!["state"]!.GetValue<string>());
-            Assert.Equal(killEnabled && hang != "exit-on-cancel", File.Exists(QuitReport.PathIn(data)));
+            // However the worker ended, the quit lost the job, so what it may have left behind is reported.
+            Assert.True(File.Exists(QuitReport.PathIn(data)));
         }
 
         if (expected != "needs_recovery")
@@ -58,6 +74,125 @@ public sealed class QuitWithWriteRunningTests
         await using var next = await Ready(Setup(data, killEnabled: true, []));
         await FakeWorkers.Until(() => next.Host.Changes.Find(id)!.Stage == ChangeStage.Done, TimeSpan.FromSeconds(15), "recovery");
         Assert.Equal("restored", next.Host.Changes.Find(id)!.Outcome);
+    }
+
+    [Fact]
+    public async Task A_recovery_cut_short_by_a_quit_is_taken_up_by_the_next_start()
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        string id;
+        await using (var bridge = await Ready(Setup(data, killEnabled: true, ["--fake-hang-write", "acting", "--fake-ignore-cancel"])))
+        {
+            await using (var client = await bridge.ConnectAsync())
+                await client.CallAsync("sw_run_snippet", Edit());
+            await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus?.Stage == "acting", TimeSpan.FromSeconds(15), "acting");
+            id = bridge.Host.Changes.SlotStatus!.ChangeId;
+            await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+        }
+
+        // This recovery obeys the quit's cancel.
+        await using (var bridge = await Ready(Setup(data, killEnabled: true, ["--fake-hang-write", "recovery"])))
+        {
+            await FakeWorkers.Until(() => bridge.Host.Changes.Find(id)!.Stage == ChangeStage.RestorePending &&
+                bridge.Host.Supervisor.Snapshot().RunningJob is not null, TimeSpan.FromSeconds(15), "the recovery");
+            await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+            Assert.Equal(ChangeStage.RestorePending, bridge.Host.Changes.Find(id)!.Stage);
+        }
+
+        await using var next = await Ready(Setup(data, killEnabled: true, []));
+        await FakeWorkers.Until(() => next.Host.Changes.Find(id)!.Stage == ChangeStage.Done, TimeSpan.FromSeconds(15), "recovery");
+        Assert.Equal("restored", next.Host.Changes.Find(id)!.Outcome);
+    }
+
+    [Fact]
+    public async Task A_quit_that_kills_an_owned_cleanup_lists_the_documents_that_may_still_be_open()
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var started = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero);
+        var setup = new BridgeSetup
+        {
+            ExistingDataRoot = data,
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", started.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0", "--fake-hang-write", "acting", "--fake-ignore-cancel"],
+            InlineWindow = TimeSpan.FromMilliseconds(200),
+            KillEnabled = true,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1), ShutdownWait = TimeSpan.FromSeconds(2) },
+            WriteApprovalPresenter = new Approves(),
+        };
+        await using var bridge = await Ready(setup);
+        await using var client = await bridge.ConnectAsync();
+        var (created, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Create an isolated study part.", effects = "edits-open-document",
+            newDocument = "part", writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fixtureTitle = "Left open by the quit" },
+        });
+        for (var poll = 0; poll < 10 && created["pending"] is not null; poll++)
+            (created, _) = await client.CallAsync("sw_change", new { id = created["id"]!.GetValue<string>(), waitSeconds = 5 });
+        var artifact = created["artifacts"]![0]!;
+        var artifactRef = artifact["artifactRef"]!.GetValue<string>();
+        await client.CallAsync("sw_cleanup_change",
+            new { changeId = artifact["changeId"]!.GetValue<string>(), artifactRefs = new[] { artifactRef } });
+        await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus?.Stage == "acting", TimeSpan.FromSeconds(15), "the cleanup act");
+        var id = bridge.Host.Changes.SlotStatus!.ChangeId;
+
+        await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+
+        var report = bridge.Host.Changes.Find(id)!.ToResult().ToJson();
+        Assert.True(report["workerTerminated"]!.GetValue<bool>(), report.ToJsonString());
+        Assert.Contains(report["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray(),
+            row => row!["artifactRef"]!.GetValue<string>() == artifactRef);
+    }
+
+    [Fact]
+    public async Task A_paired_edit_a_quit_interrupted_after_its_first_part_can_still_be_recovered_after_restart()
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        const string session = "paired-owner";
+        var presenter = new Asks();
+        BridgeSetup Paired(string[] args) => new()
+        {
+            ExistingDataRoot = data,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-paired-edit", .. args],
+            InlineWindow = TimeSpan.FromMilliseconds(200),
+            KillEnabled = true,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1), ShutdownWait = TimeSpan.FromSeconds(2) },
+            WriteApprovalPresenter = presenter,
+        };
+        string id;
+        await using (var bridge = await Ready(Paired(["--fake-hang-write", "acting", "--fake-ignore-cancel"])))
+        {
+            await using var client = await bridge.ConnectAsync(session);
+            await client.CallAsync("sw_run_snippet", new
+            {
+                code = PairedStandaloneEdit.Code, purpose = "Change two live parts", effects = "edits-open-document",
+                targets = PairedTargets,
+                @params = new { dimension = "D1@Boss-Extrude1", firstMetres = 0.022, secondMetres = 0.023 },
+            });
+            (await presenter.Next()).Answer.SetResult(true);
+            await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus is { Stage: "acting" } held &&
+                File.Exists(Path.Combine(data.BackupsDir, held.ChangeId, "paired-standalone-progress.json")),
+                TimeSpan.FromSeconds(15), "the paired act");
+            id = bridge.Host.Changes.SlotStatus!.ChangeId;
+
+            await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+
+            var record = bridge.Host.Changes.Find(id)!;
+            Assert.Equal(("partial", ErrorCode.BridgeUnavailable), (record.Outcome, record.ReportError));
+        }
+
+        await using var next = await Ready(Paired([]));
+        await using var owner = await next.ConnectAsync(session);
+        var (undo, isError) = await owner.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.False(isError, undo.ToJsonString());
+        var (review, answer) = await presenter.Next();
+        Assert.Equal("Recover first open part", review.Action);
+        answer.SetResult(false);
     }
 
     [Fact]
@@ -105,6 +240,26 @@ public sealed class QuitWithWriteRunningTests
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready, Attached: not null },
             TimeSpan.FromSeconds(15), "the fake instance");
         return bridge;
+    }
+
+    private sealed class Asks : IWriteApprovalPresenter
+    {
+        private readonly System.Threading.Channels.Channel<(WriteApproval, TaskCompletionSource<bool>)> _asked =
+            System.Threading.Channels.Channel.CreateUnbounded<(WriteApproval, TaskCompletionSource<bool>)>();
+
+        public Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _asked.Writer.TryWrite((approval, answer));
+            return answer.Task.WaitAsync(cancellationToken);
+        }
+
+        public async Task<(WriteApproval Review, TaskCompletionSource<bool> Answer)> Next()
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(15));
+            return await _asked.Reader.ReadAsync(limit.Token);
+        }
     }
 
     private sealed class Approves : IWriteApprovalPresenter
