@@ -315,7 +315,77 @@ def suppressed(r):
               None if None in hashes else hashes[0] != hashes[1] and hashes[0] == hashes[2], hashes)
 
 
-CASES = dict(firstsave=first_save, suppressed=suppressed)
+# A saved assembly of three saved parts whose windows are closed. The second part gets an unsaved property afterwards.
+BUILD_WINDOWLESS = GUARD + NEW_BOX + SAVE_AS + r'''
+ctx.Sw.CloseAllDocuments(true);
+var folder = ctx.Params.GetString("folder");
+var paths = new[] { "kept", "changed", "clean" }.Select(name => System.IO.Path.Combine(folder, name + ".SLDPRT")).ToArray();
+foreach (var path in paths) SaveAs(NewBox(), path);
+var holder = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var assembly = (AssemblyDoc)holder;
+var x = 0.0;
+foreach (var path in paths)
+{
+    _ = assembly.AddComponent5(path, 0, "", false, "", x, 0, 0) ?? throw new InvalidOperationException("A part was not inserted.");
+    x += 0.1;
+}
+var assemblyPath = System.IO.Path.Combine(folder, "windowless.SLDASM");
+SaveAs(holder, assemblyPath);
+foreach (var path in paths) ctx.Sw.CloseDoc(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(path)).GetTitle());
+var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(paths[1]) ?? throw new InvalidOperationException("The part was unloaded.");
+changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
+changed.SetSaveFlag();
+if (changed.Visible || !changed.GetSaveFlag()) throw new InvalidOperationException("The part is not windowless and changed.");
+holder.ClearSelection2(true);
+ctx.SetResult(new { assembly = assemblyPath, changed = paths[1], clean = paths[2] });
+'''
+
+SUPPRESS_COMPONENT = r'''
+var wanted = ctx.Params.GetString("part");
+var component = ((object[])((AssemblyDoc)ctx.Document).GetComponents(true)).Cast<Component2>()
+    .Single(item => string.Equals(item.GetPathName(), wanted, StringComparison.OrdinalIgnoreCase));
+component.SetSuppression2(0);
+ctx.SetResult(component.GetSuppression2());
+'''
+
+LOADED = r'''
+ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("part")) != null);
+'''
+
+READ_COPY = r'''
+int errors = 0, warnings = 0;
+var copy = (ModelDoc2)ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 1, 3, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var mark = copy.Extension.get_CustomPropertyManager("").Get("Spike13Mark");
+ctx.Sw.CloseDoc(copy.GetTitle());
+ctx.SetResult(mark);
+'''
+
+
+def windowless(r):
+    fixtures = r.folder + r"\fixtures"
+    built = r.ok("build the assembly", BUILD_WINDOWLESS, params=dict(folder=fixtures), output=fixtures)
+
+    def suppress(part):
+        answer = r.call("sw_run_snippet", code=SUPPRESS_COMPONENT, purpose="Spike 13: suppress the only occurrence of a windowless part.",
+                        effects="edits-open-document", targets=[built["assembly"]], params=dict(part=part),
+                        writeContract="agent-v1", recoveryPolicy="agent-managed", requestKey=uuid4().hex)
+        r.record("suppressComponent", part=part, result=answer)
+        return answer
+
+    edited = suppress(built["changed"])
+    dropped = find(edited, "droppedUnsavedChanges") or []
+    r.verdict("e2e-windowless", "Does suppressing the only occurrence of a changed windowless part succeed and name its copy?",
+              bool(edited.get("ok")) and len(dropped) == 1, edited)
+    loaded = r.ok("is the changed part loaded", LOADED, params=dict(part=built["changed"]))
+    r.verdict("e2e-windowless", "Did SolidWorks close the part?", loaded is False, loaded)
+    mark = r.ok("read the copy", READ_COPY, params=dict(copy=dropped[0]["copy"])) if dropped else None
+    r.verdict("e2e-windowless", "Does the named copy hold the unsaved property?", None if mark is None else mark == "unsaved", mark)
+    clean = suppress(built["clean"])
+    r.verdict("e2e-windowless", "Does suppressing the only occurrence of a clean windowless part succeed with no copy of it?",
+              bool(clean.get("ok")) and not find(clean, "droppedUnsavedChanges"), clean)
+
+
+CASES = dict(firstsave=first_save, suppressed=suppressed, windowless=windowless)
 
 
 def main():
