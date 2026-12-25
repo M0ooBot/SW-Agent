@@ -6,6 +6,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -121,16 +122,16 @@ internal static class AgentAssemblyEditPreflight
         // The same scan withdraws the in-context excuse at act. The plan binds each copied part's live state, which the act's copy checks
         // before it saves.
         var reaching = ComponentDocumentAccess.Find(request.Code);
-        var copied = ComponentCopies(snapshot.Components,
-            componentInputs.Where(input => input.Live is not null).Select(input => input.Path), AgentDocuments.Inventory(app),
-            reaching.Length != 0, out var unlisted);
-        if (unlisted.Length != 0)
-            throw AgentWritePreflight.Block(route, "A loaded part with unsaved changes is not in the open document inventory, so its live " +
-                "copy could not be planned: " + string.Join(", ", unlisted.Select(path => $"'{path}'")) + ". Nothing was changed.",
-                SafetyRules.BackupAssemblyComponentCopy);
+        var inventory = AgentDocuments.Inventory(app);
+        var windowless = Windowless(app, inventory);
+        // An assembly's equations can suppress a component from a value the snippet sets.
+        var unloads = snapshot.Equations.Length != 0 || !ComponentUnloadFreeCalls.Only(request.Code);
+        var (copied, unlisted) = ComponentCopies(snapshot.Components, inventory, windowless.Contains, reaching.Length != 0, unloads);
+        var skipped = unloads ? 0 : ComponentCopies(snapshot.Components, inventory, windowless.Contains, reaching.Length != 0, true)
+            .Listed.Length - copied.Length;
         // Twice the expected size free on the backup volume, like the other backup routes.
-        var copyBytes = copied.Sum(document => UnrestrictedSnippetAct.SizeOf(document.Path));
-        if (copied.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copyBytes,
+        var copyBytes = copied.Select(document => document.Path).Concat(unlisted).Sum(UnrestrictedSnippetAct.SizeOf);
+        if (copied.Length + unlisted.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copyBytes,
                 "live copies of the loaded parts with unsaved changes") is { } noRoom)
             throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
@@ -159,10 +160,13 @@ internal static class AgentAssemblyEditPreflight
         if (held.Length != 0)
             evidence[HeldComponentsEvidence] = JsonSerializer.SerializeToNode(held, wire);
         if (copied.Length != 0)
-        {
             evidence[ComponentCopiesEvidence] = JsonSerializer.SerializeToNode(copied, wire);
+        if (unlisted.Length != 0)
+            evidence[UnlistedCopiesEvidence] = JsonSerializer.SerializeToNode(unlisted, wire);
+        if (copied.Length + unlisted.Length != 0)
             evidence[ComponentCopyBytesEvidence] = copyBytes;
-        }
+        if (skipped != 0)
+            evidence[SkippedCopiesEvidence] = skipped;
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (options.DiscardUnsaved)
@@ -173,29 +177,60 @@ internal static class AgentAssemblyEditPreflight
     /// <summary>The size of the saved files of the parts that get a live copy, shown in the review.</summary>
     internal const string ComponentCopyBytesEvidence = "componentCopyBytes";
 
+    /// <summary>The paths of changed components missing from the document list, copied through the component's model.</summary>
+    internal const string UnlistedCopiesEvidence = "componentCopiesUnlisted";
+
+    /// <summary>How many copies of windowless documents were left out because the snippet can unload nothing.</summary>
+    internal const string SkippedCopiesEvidence = "componentCopiesSkipped";
+
+    /// <summary>The changed open documents without a model view. A document can be reported visible and have none.</summary>
+    private static HashSet<string> Windowless(ISldWorks app, AgentDocumentState[] inventory)
+    {
+        var dirty = inventory.Where(document => document.Dirty).Select(document => document.DocumentRef).ToHashSet(StringComparer.Ordinal);
+        var windowless = new HashSet<string>(StringComparer.Ordinal);
+        if (dirty.Count == 0)
+            return windowless;
+        foreach (var opened in AgentDocuments.OpenDocuments(app, (reference, _) => dirty.Contains(reference)))
+            using (opened)
+            {
+                var extension = opened.Model.Extension;
+                try
+                {
+                    if (extension.GetModelViewCount() == 0)
+                        windowless.Add(opened.State.DocumentRef);
+                }
+                finally { ComObjects.Release(extension); }
+            }
+        return windowless;
+    }
+
     /// <summary>
-    /// The loaded saved parts with unsaved changes that get a live copy before the snippet runs: every one without a window,
-    /// whatever the snippet names, and every one when it names a way to reach a component's document. Suppressing, deleting or
-    /// replacing the last occurrence of a part without a window closes it and drops its changes (experiment 3b), and which
-    /// occurrences a snippet will touch cannot be known from its text.
+    /// The documents with unsaved changes that get a live copy before the snippet runs. Unless the snippet can unload nothing:
+    /// every one without a window, a component or not, since deleting, suppressing or replacing a component closes its part and
+    /// what only that part loads, and their changes with them (experiment 3b). With a snippet that names a way to reach a
+    /// component's document: every component's part as well. A virtual part is inside the assembly, whose own copy holds it.
     /// </summary>
     /// <param name="components">The assembly's occurrences, at every level.</param>
-    /// <param name="inputs">The paths of the declared component inputs that are open, which the snippet may insert and remove.</param>
     /// <param name="inventory">The open documents.</param>
+    /// <param name="windowless">Whether the document of this reference has no window.</param>
     /// <param name="reaches">Whether the snippet names a way to reach a component's document.</param>
-    /// <param name="unlisted">The paths that need a copy and are not in the inventory.</param>
-    /// <returns>The documents to copy.</returns>
-    internal static AgentDocumentState[] ComponentCopies(IEnumerable<AssemblyOccurrence> components, IEnumerable<string> inputs,
-        IReadOnlyList<AgentDocumentState> inventory, bool reaches, out string[] unlisted)
+    /// <param name="unloads">Whether the edit may close or reload a document.</param>
+    /// <returns>The listed documents to copy, and the changed components' paths that are missing from the list.</returns>
+    internal static (AgentDocumentState[] Listed, string[] Unlisted) ComponentCopies(IEnumerable<AssemblyOccurrence> components,
+        IReadOnlyList<AgentDocumentState> inventory, Func<string, bool> windowless, bool reaches, bool unloads)
     {
-        // A virtual part is inside the assembly, so the assembly's own checked copy holds it.
-        var dirty = components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
-            .Select(component => component.Path)
-            .Concat(inputs.Where(path => inventory.Any(document => document.Dirty && PathIdentity.Comparer.Equals(document.Path, path))))
+        var occurrences = components.Where(component => component.Path.Length != 0).ToArray();
+        var embedded = occurrences.Where(component => component.Virtual).Select(component => component.Path)
             .ToHashSet(PathIdentity.Comparer);
-        unlisted = [.. dirty.Where(path => !inventory.Any(document => PathIdentity.Comparer.Equals(document.Path, path)))];
-        return [.. inventory.Where(document => dirty.Contains(document.Path) && (reaches || !document.Visible))
+        var changed = occurrences.Where(component => !component.Virtual && component.DocumentDirty == true)
+            .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
+        AgentDocumentState[] listed = [.. inventory.Where(document => document.Dirty && !embedded.Contains(document.Path) &&
+                (reaches && changed.Contains(document.Path) || unloads && windowless(document.DocumentRef)))
             .OrderBy(document => document.Path, PathIdentity.Comparer)];
+        string[] unlisted = !reaches && !unloads ? [] :
+            [.. changed.Where(path => !inventory.Any(document => PathIdentity.Comparer.Equals(document.Path, path)))
+                .Order(PathIdentity.Comparer)];
+        return (listed, unlisted);
     }
 
     internal const string ResolveLightweight = "Resolve lightweight occurrences before submitting a live assembly edit.";

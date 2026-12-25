@@ -24,23 +24,61 @@ internal static class UnverifiedLiveCopy
     /// <param name="wrapSave">Wraps the save, so an owned artifact's notice filter can recognize it; null to save directly.</param>
     /// <returns>The copy.</returns>
     internal static AgentUnverifiedCopy Save(ISldWorks app, AgentDocumentState expected, string backupRoot, Action requireHolding,
-        Action<string, Action>? wrapSave = null)
+        Action<string, Action>? wrapSave = null, bool named = false)
     {
         using var document = AgentDocuments.Resolve(app, expected.DocumentRef);
         if (document.State != expected)
             throw new IOException($"'{expected.Title}' changed before its unverified copy was saved.");
+        var (path, fingerprint) = Write(document.Model, expected.Title, expected.Type, named ? expected.Path : null, backupRoot,
+            requireHolding, wrapSave);
+        if (AgentDocuments.Observe(app, document.Model) != expected)
+            throw new IOException($"'{expected.Title}' changed while its unverified copy was saved.");
+        return Record(expected.DocumentRef, path, fingerprint, named && expected.Path.Length != 0 ? expected.Path : null);
+    }
+
+    /// <summary>The copy of a loaded part SolidWorks does not list among its documents, saved through the component's model.</summary>
+    /// <param name="model">The component's model.</param>
+    /// <param name="original">Its saved path.</param>
+    /// <param name="backupRoot">The change's backup folder.</param>
+    /// <param name="requireHolding">Checks the input hold right before the save.</param>
+    /// <returns>The copy.</returns>
+    internal static AgentUnverifiedCopy SaveUnlisted(ModelDoc2 model, string original, string backupRoot, Action requireHolding)
+    {
+        var (stamp, title) = (model.GetUpdateStamp(), model.GetTitle() ?? "");
+        if (!model.GetSaveFlag())
+            throw new IOException($"'{title}' changed before its unverified copy was saved.");
+        var (path, fingerprint) = Write(model, title, model.GetType(), original, backupRoot, requireHolding, null);
+        if (!model.GetSaveFlag() || model.GetUpdateStamp() != stamp || model.GetPathName() != original)
+            throw new IOException($"'{title}' changed while its unverified copy was saved.");
+        return Record("component:" + original, path, fingerprint, original);
+    }
+
+    private static AgentUnverifiedCopy Record(string reference, string path, FileFingerprint fingerprint, string? original)
+    {
+        var copy = new AgentUnverifiedCopy(reference, path, fingerprint.Sha256.ToLowerInvariant(), fingerprint.Length, original);
+        AtomicFile.Write(path + AgentUnverifiedCopy.RecordSuffix, JsonSerializer.SerializeToUtf8Bytes(copy, JsonSerializerOptions.Web),
+            flushToDisk: true);
+        return copy;
+    }
+
+    private static (string Path, FileFingerprint Fingerprint) Write(ModelDoc2 source, string title, int type, string? named,
+        string backupRoot, Action requireHolding, Action<string, Action>? wrapSave)
+    {
         var folder = Path.Combine(backupRoot, AgentUnverifiedCopy.Folder);
         Directory.CreateDirectory(folder);
-        var extension = expected.Type switch
+        var extension = type switch
         {
             (int)swDocumentTypes_e.swDocASSEMBLY => ".sldasm",
             (int)swDocumentTypes_e.swDocDRAWING => ".slddrw",
             _ => ".sldprt",
         };
-        var path = Path.Combine(folder, "copy-" + Guid.NewGuid().ToString("N") + extension);
+        // A copy of a named document is found by its name; the suffix keeps it apart from the open document's own file name.
+        var stem = named is null ? "" : Path.GetFileNameWithoutExtension(named.Length != 0 ? named : title);
+        var path = Path.Combine(folder, (named is null ? "copy-" + Guid.NewGuid().ToString("N")
+            : string.Concat(stem.AsSpan(0, Math.Min(stem.Length, 60)), ".before-", Guid.NewGuid().ToString("N").AsSpan(0, 8))) + extension);
         void SaveCopy()
         {
-            var model = document.Model.Extension;
+            var model = source.Extension;
             try
             {
                 int errors = 0, warnings = 0;
@@ -48,7 +86,7 @@ internal static class UnverifiedLiveCopy
                 requireHolding();
                 if (!model.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || !File.Exists(path))
                     throw new IOException(string.Create(CultureInfo.InvariantCulture,
-                        $"SolidWorks could not save an unverified copy of '{expected.Title}' (errors {errors}, warnings {warnings})."));
+                        $"SolidWorks could not save an unverified copy of '{title}' (errors {errors}, warnings {warnings})."));
             }
             finally { ComObjects.Release(model); }
         }
@@ -60,12 +98,7 @@ internal static class UnverifiedLiveCopy
             stream.Flush(flushToDisk: true);
         var fingerprint = FileFingerprint.Read(path);
         if (fingerprint.Length == 0)
-            throw new IOException($"SolidWorks saved an empty copy of '{expected.Title}'.");
-        if (AgentDocuments.Observe(app, document.Model) != expected)
-            throw new IOException($"'{expected.Title}' changed while its unverified copy was saved.");
-        var copy = new AgentUnverifiedCopy(expected.DocumentRef, path, fingerprint.Sha256.ToLowerInvariant(), fingerprint.Length);
-        AtomicFile.Write(path + AgentUnverifiedCopy.RecordSuffix, JsonSerializer.SerializeToUtf8Bytes(copy, JsonSerializerOptions.Web),
-            flushToDisk: true);
-        return copy;
+            throw new IOException($"SolidWorks saved an empty copy of '{title}'.");
+        return (path, fingerprint);
     }
 }
