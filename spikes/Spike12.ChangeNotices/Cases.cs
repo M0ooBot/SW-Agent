@@ -16,6 +16,37 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         "undo", "reload", "close-reopen", "save", "rebuild-on-activate", "rebuild-on-save",
     };
 
+    /// <summary>Cases that save as their point, so a dirty run of them starts saved by design.</summary>
+    public static bool EndsSaved(string id) => id.EndsWith(".save-undo", StringComparison.Ordinal) ||
+        id.EndsWith(".hand-save-ctrl-z", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The staged plan: <c>pilot</c> shows the harness sees a change at all, <c>decide</c> answers the question. Both on dirty
+    /// documents; their controls are added by the run.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string[]> Presets = new Dictionary<string, string[]>
+    {
+        ["pilot"] =
+        [
+            "part.prop-add", "asm.prop-add", "drw.prop-add", "derived.prop-add", "untitled.prop-add", "loose.prop-add",
+            "other.dim-value", "vasm.virtual-prop-add",
+        ],
+        ["decide"] =
+        [
+            .. Ids("part", "prop-add prop-change prop-delete cfgprop-change feat-rename dim-rename dim-value eq-change modify-definition " +
+                "save-undo dim-value-legacy prop-add-legacy prop-change-legacy prop-delete-legacy rebuild-on-activate"),
+            .. Ids("other", "prop-add prop-change feat-rename dim-value modify-definition"),
+            .. Ids("asm", "prop-add prop-change feat-rename mate-value component-model-prop component-model-dim incontext-dim"),
+            .. Ids("drw", "prop-add prop-change"),
+            .. Ids("derived", "prop-add feat-rename"),
+            .. Ids("untitled", "prop-add feat-rename dim-value"),
+            .. Ids("loose", "prop-add dim-value"),
+            .. Ids("vasm", "virtual-prop-add virtual-dim"),
+        ],
+    };
+
+    private static IEnumerable<string> Ids(string victim, string ops) => ops.Split(' ').Select(op => victim + "." + op);
+
     /// <summary>The no-change control to compare a case with.</summary>
     public string ControlId => Victim + (Active ? ".ctl-nothing-active" : ".ctl-nothing");
 
@@ -103,7 +134,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
 }
 
 /// <summary>A change only a person can make: what the run asks for.</summary>
-public sealed record HandStep(string Id, string Victim, string Ask)
+public sealed record HandStep(string Id, string Victim, string Ask, string? First = null)
 {
     public static readonly IReadOnlyList<HandStep> All =
     [
@@ -112,6 +143,9 @@ public sealed record HandStep(string Id, string Victim, string Ask)
         new("rename-tree", "part", "part.SLDPRT: slow double-click Boss-Extrude2 in the tree, type a new name, Enter."),
         new("suppress-menu", "part", "part.SLDPRT: right-click Boss-Extrude2 > Suppress."),
         new("ctrl-z", "part", "part.SLDPRT: rename a feature, then press Ctrl+Z."),
+        // What comes first is done before the notices are listened to: only the Ctrl+Z is the change.
+        new("save-ctrl-z", "part", "part.SLDPRT: press Ctrl+Z once.",
+            "part.SLDPRT: double-click Boss-Extrude1, change its depth in the Modify box, rebuild (Ctrl+B), then save (Ctrl+S)."),
         new("click-select", "part", "part.SLDPRT: click one face of the model (change nothing else)."),
         new("sketch-open", "part", "part.SLDPRT: edit Sketch3, draw one line, and leave the sketch OPEN."),
         new("appearance-pane", "part", "part.SLDPRT: drag an appearance from the task pane onto the part."),

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace SwAgent.Spikes.Spike12;
 
@@ -42,28 +43,40 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
 
     public bool FalseAlarm => !NoEvidence && !FullSees && Reread;
 
-    private bool NoticesOnly => FullSees && !Cheap && !Membership && Counted.Length > 0;
-
     // Notices a selection or a view switch raises by itself: a change made without selecting might raise none of them.
-    private static readonly string[] Incidental =
-    [
-        "NewSelectionNotify", "ClearSelectionsNotify", "UserSelectionPreNotify", "UserSelectionPostNotify", "DynamicHighlightNotify",
-        "ActiveViewChangeNotify",
-    ];
+    private static readonly string[] Selecting = ["NewSelectionNotify", "ClearSelectionsNotify", "UserSelectionPostNotify"];
+    private static readonly string[] Incidental = [.. Selecting, "UserSelectionPreNotify", "DynamicHighlightNotify", "ActiveViewChangeNotify"];
 
-    /// <summary>Caught by nothing but notices that the matching no-change control raises too, or a selection or view switch.</summary>
-    public bool Weak(IReadOnlySet<string> control) => NoticesOnly && Counted.All(e => control.Contains(e) || Incidental.Contains(e));
+    private bool PureSelection => Selection && !(Content || State || Cheap || Visible || Membership || Renamed || Unreadable || FeatureCount);
 
-    /// <summary>Caught only by events that the worker's sink refuses to subscribe today.</summary>
-    public bool ByReferenceOnly => NoticesOnly && Counted.All(Report.ByReference.Contains);
+    /// <summary>
+    /// The notices that say something about this change: without those the matching no-change control raises too, those of a
+    /// selection or view switch (kept where the selection is all that changed) and events the interface does not name.
+    /// </summary>
+    public string[] Telling(IReadOnlySet<string> control) => Counted.Where(e => !e.StartsWith("dispid ", StringComparison.Ordinal) &&
+        (PureSelection && Selecting.Contains(e) || !control.Contains(e) && !Incidental.Contains(e))).ToArray();
 
-    public bool ModifyOnly => NoticesOnly && Counted.All(e => e == "ModifyNotify");
+    /// <summary>
+    /// What is wrong with a catch that rests on notices alone: <c>weak</c> (no telling notice), <c>by-ref-only</c> (only events
+    /// the worker's sink refuses today), <c>modify-only</c> (a document said to be dirty heard from ModifyNotify alone, which is
+    /// documented to fire on the first dirtying). Null for a proper catch, and where notices are not what catches it.
+    /// </summary>
+    public string? Judge(IReadOnlySet<string> control)
+    {
+        if (!FullSees || Cheap || Membership || Counted.Length == 0)
+            return null;
+        var telling = Telling(control);
+        return telling.Length == 0 ? "weak"
+            : telling.All(Report.ByReference.Contains) ? "by-ref-only"
+            : WasDirty && telling.All(e => e == "ModifyNotify") ? "modify-only"
+            : null;
+    }
 
     /// <summary>Whether the events the worker's unrestricted write route subscribes today, plus the cheap check, would catch it.</summary>
-    public bool CaughtByWriteRoute => Cheap || Membership || Counted.Any(Report.WriteRouteEvents.Contains);
+    public bool CaughtByWriteRoute(IReadOnlySet<string> control) => Cheap || Membership || Telling(control).Any(Report.WriteRouteEvents.Contains);
 
     /// <summary>The same with the widest set any part of the worker subscribes today.</summary>
-    public bool CaughtByWorker => Cheap || Membership || Counted.Any(Report.WorkerEvents.Contains);
+    public bool CaughtByWorker(IReadOnlySet<string> control) => Cheap || Membership || Telling(control).Any(Report.WorkerEvents.Contains);
 
     public string Differences => string.Join("+", new[]
     {
@@ -77,7 +90,13 @@ public sealed record Row(string Case, string Group, string Victim, string Subjec
     string? Failure, string Before, string After, double ChangeMs, string[] AppEvents, string? ActiveBefore, string? ActiveAfter,
     DocResult[] Documents)
 {
-    public string Key => Case + "|" + State + "|" + Mode;
+    /// <summary>Above 0 for a miss run again by itself.</summary>
+    public int Attempt { get; init; }
+
+    public string Key => Case + "|" + State + "|" + Mode + (Attempt > 0 ? "|again" : "");
+
+    /// <summary>Said to be of a dirty document, and the changed one was not dirty at the baseline.</summary>
+    public bool NotDirty => !Control && State == "dirty" && Own is { WasDirty: false } && !Spike12.Case.EndsSaved(Case);
 
     public bool Applied => Control || Before != After;
 
@@ -96,12 +115,18 @@ public static class Report
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
     public static readonly JsonSerializerOptions Line = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    public const string Complete = "COMPLETE", Incomplete = "INCOMPLETE", NoConclusion = "NO CONCLUSION";
+    public const string Complete = "COMPLETE", Incomplete = "INCOMPLETE", NoConclusion = "NO CONCLUSION",
+        WeakOnly = "WEAK ONLY", SubsetComplete = "SUBSET COMPLETE";
+
+    /// <summary>Every run of the whole matrix; a run of less says it is a subset.</summary>
+    public static readonly IReadOnlyList<string> FullPlan =
+        (from test in Case.All from state in new[] { "clean", "dirty" } from mode in new[] { "plain", "self-cip", "cip", "gfx", "self" }
+         select test.Id + "|" + state + "|" + mode).ToArray();
 
     public static readonly string[] Verdicts =
     [
-        "MISS", "miss-before-restore", "failed", "not-applied", "no-control", "full-read-blind", "nothing-sees", "weak",
-        "by-ref-only", "caught", "alarm", "quiet",
+        "MISS", "miss-before-restore", "failed", "not-applied", "not-dirty", "no-control", "weak", "by-ref-only", "modify-only",
+        "full-read-blind", "nothing-sees", "caught", "alarm", "quiet",
     ];
 
     /// <summary>UnrestrictedEvents' document handlers.</summary>
@@ -148,11 +173,17 @@ public static class Report
         if (!r.Evidence) return "failed";
         if (!r.Applied) return "not-applied";
         if (r.Control) return r.Documents.Any(d => d.FalseAlarm) ? "alarm" : "quiet";
+        if (r.NotDirty) return "not-dirty";
         if (control is null) return "no-control";
         if (r.Own is null) return "failed";
+        // Every document is judged, whether or not the full read sees the changed one.
+        var judged = r.Documents.Select(d => d.Judge(control(d.Document))).ToList();
+        foreach (var worst in new[] { "weak", "by-ref-only", "modify-only" })
+        {
+            if (judged.Contains(worst))
+                return worst;
+        }
         if (!r.Own.FullSees) return r.Own.Reread ? "full-read-blind" : "nothing-sees";
-        if (r.Documents.Any(d => d.Weak(control(d.Document)))) return "weak";
-        if (r.Documents.Any(d => d.ByReferenceOnly)) return "by-ref-only";
         return "caught";
     }
 
@@ -164,26 +195,82 @@ public static class Report
     }
 
     /// <summary>Whether the rows answer the question the run set out to ask. A null plan is one that was lost.</summary>
-    public static string Status(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned)
+    public static string Status(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned, IReadOnlyList<string>? everything = null)
     {
         if (planned is null)
             return NoConclusion;
         if (planned.Except(rows.Select(r => r.Key)).Any())
             return Incomplete;
         var verdicts = Classify(rows);
-        return rows.Any(r => !r.Evidence) || verdicts.Values.Any(v => v is "failed" or "not-applied" or "no-control")
-            ? NoConclusion
-            : Complete;
+        if (rows.Any(r => !r.Evidence) || verdicts.Values.Any(v => v is "failed" or "not-applied" or "not-dirty" or "no-control"))
+            return NoConclusion;
+        var changes = rows.Where(r => !r.Control).ToList();
+        if (changes.Count > 0 && changes.All(r => verdicts[r.Key] == "weak"))
+            return WeakOnly;
+        return (everything ?? FullPlan).Except(planned).Any() ? SubsetComplete : Complete;
     }
 
-    public static string Markdown(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned)
+    /// <summary>A status with nothing wrong in it.</summary>
+    public static bool Sound(string status) => status is Complete or SubsetComplete;
+
+    /// <summary>The pilot passes when the full read reports "content" on every changed document.</summary>
+    public static string[] PilotFailures(IReadOnlyList<Row> rows) => rows.Where(r => !r.Control && (r.Own is not { Content: true } || !r.Evidence))
+        .Select(r => r.Case + ": " + (r.Failure ?? (r.Own is null ? "the changed document was not read" : "differs in [" + r.Own.Differences + "]")))
+        .ToArray();
+
+    /// <summary>
+    /// The answer of a <c>decide</c> run. Only a content miss that the rerun repeats is a "no"; what the cheap check or the sink
+    /// could be extended for is listed apart.
+    /// </summary>
+    public static (string Answer, string[] Repeated, string[] NotRepeated, string[] Extendable) Decision(IReadOnlyList<Row> rows,
+        IReadOnlyList<string>? planned)
+    {
+        static IEnumerable<string> ContentMisses(Row r) => r.Misses.Where(d => d.Content || d.Unreadable).Select(d => r.Case + " " + r.Mode + ": " + d.Document);
+        var first = rows.Where(r => r.Attempt == 0).SelectMany(ContentMisses).Distinct().ToList();
+        var again = rows.Where(r => r.Attempt > 0).SelectMany(ContentMisses).ToHashSet();
+        var verdicts = Classify(rows);
+        var extendable = rows.Where(r => r.Attempt == 0).SelectMany(r =>
+            r.Misses.Where(d => !(d.Content || d.Unreadable)).Select(d => $"{r.Case} {r.Mode}: {d.Document} missed, differs in {d.Differences} only")
+                .Concat(verdicts[r.Key] is "by-ref-only" or "miss-before-restore" ? [$"{r.Case} {r.Mode}: {verdicts[r.Key]}"] : [])).ToArray();
+        var repeated = first.Where(again.Contains).ToArray();
+        var answer = repeated.Length > 0 ? "NO: a content miss repeated"
+            : !Sound(Status(rows, planned)) ? "NO ANSWER: the run is not sound"
+            : "no repeated content miss";
+        return (answer, repeated, first.Where(m => !again.Contains(m)).ToArray(), extendable);
+    }
+
+    public static string Markdown(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned, string? preset = null)
     {
         var text = new StringBuilder("# Change notices against the full read\n\n");
         var status = Status(rows, planned);
+        IReadOnlySet<string> Control(Row r, string document) => Controls(rows)(r)?.Invoke(document) ?? Nothing;
         var verdicts = Classify(rows);
-        var controlsOf = Controls(rows);
         var missing = planned?.Except(rows.Select(r => r.Key)).ToList() ?? [];
-        text.AppendLine($"**{status}**" + (status == Complete ? "" : ": do not read the absence of misses as a result."));
+        text.AppendLine($"**{status}**" + (status == Complete ? ""
+            : status == SubsetComplete ? ": every planned run is evidence, but this is part of the matrix and says nothing about the rest."
+            : ": do not read the absence of misses as a result."));
+        if (preset == "pilot")
+        {
+            var failures = PilotFailures(rows);
+            text.AppendLine($"\n**PILOT {(failures.Length == 0 && Sound(status) ? "PASSED" : "FAILED: stop here")}**");
+            foreach (var failure in failures)
+                text.AppendLine("- " + failure);
+        }
+        if (preset == "decide")
+        {
+            var (answer, repeated, notRepeated, extendable) = Decision(rows, planned);
+            text.AppendLine($"\n**DECIDE: {answer}**");
+            foreach (var (heading, lines) in new[]
+            {
+                ("Repeated content misses", repeated), ("Content misses the rerun did not repeat", notRepeated),
+                ("Apart: the cheap check or the sink could be extended (visibility, selection or path only; by-ref-only; miss-before-restore)", extendable),
+            })
+            {
+                text.AppendLine($"\n{heading}: {lines.Length}");
+                foreach (var line in lines)
+                    text.AppendLine("- " + line);
+            }
+        }
         text.AppendLine($"\nPlanned runs: {planned?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown (no plan.json)"}. " +
             $"Finished: {rows.Count}. Missing: {missing.Count}. Runs with a failure or an unreadable baseline: {rows.Count(r => !r.Evidence)}.\n");
         Table("Verdict|Runs", Verdicts.Select(v => $"{v}|{verdicts.Values.Count(x => x == v)}"));
@@ -207,17 +294,20 @@ public static class Report
             rows.Where(r => r.FullReadMissesOwnChange).Select(r =>
                 $"{r.Case}|{r.State}|{r.Mode}|{r.Subject}|{Yes(r.Own!.Cheap || r.Own.Membership)}|{string.Join(", ", r.Own.Counted)}|{string.Join(", ", r.Documents.Where(d => d.Document != r.Subject && d.FullSees).Select(d => d.Document))}|{Cut(r.Before)} → {Cut(r.After)}"));
 
-        text.AppendLine("\n## Weak: caught only by notices the matching no-change control raises too, or by selection or view notices\n");
-        Table("Case|State|Mode|Document: notices", rows.Where(r => verdicts[r.Key] == "weak").Select(r =>
-            $"{r.Case}|{r.State}|{r.Mode}|{string.Join("; ", r.Documents.Where(d => d.Weak(controlsOf(r)!(d.Document))).Select(d => d.Document + ": " + Phased(d)))}"));
+        foreach (var (verdict, heading) in new[]
+        {
+            ("weak", "Weak: no notice left once those of the control, of selection and view switches and unnamed events are removed"),
+            ("by-ref-only", "Caught only by events the worker's sink refuses today (by-reference parameters)"),
+            ("modify-only", "Dirty documents caught only by ModifyNotify (documented to fire on the first dirtying only)"),
+        })
+        {
+            text.AppendLine("\n## " + heading + "\n");
+            Table("Case|State|Mode|Document: all its notices", rows.Where(r => !r.Control).SelectMany(r => r.Documents
+                .Where(d => d.Judge(Control(r, d.Document)) == verdict).Select(d => $"{r.Case}|{r.State}|{r.Mode}|{d.Document}: {Phased(d)}")));
+        }
 
-        text.AppendLine("\n## Caught only by events the worker's sink refuses today (by-reference parameters)\n");
-        Table("Case|State|Mode|Document: notices", rows.SelectMany(r => r.Documents.Where(d => d.ByReferenceOnly)
-            .Select(d => $"{r.Case}|{r.State}|{r.Mode}|{d.Document}: {string.Join(", ", d.Counted)}")));
-
-        text.AppendLine("\n## Dirty documents caught only by ModifyNotify (documented to fire on the first dirtying only)\n");
-        Table("Case|State|Mode|Document", rows.SelectMany(r => r.Documents.Where(d => d.WasDirty && d.ModifyOnly)
-            .Select(d => $"{r.Case}|{r.State}|{r.Mode}|{d.Document}")));
+        text.AppendLine("\n## Dirty runs whose changed document was not dirty\n");
+        Table("Case|State|Mode|Document", rows.Where(r => r.NotDirty).Select(r => $"{r.Case}|{r.State}|{r.Mode}|{r.Subject}"));
 
         text.AppendLine("\n## Active document changed\n");
         Table("Case|State|Mode|Before|After", rows.Where(r => r.ActiveBefore != r.ActiveAfter)
@@ -232,8 +322,8 @@ public static class Report
                 var cells = columns.Select(c => group.FirstOrDefault(r => r.State + "/" + r.Mode == c) is { } r ? verdicts[r.Key] : "");
                 var own = group.Where(r => !r.Control && r.Own is { NoEvidence: false }).Select(r => r.State + ": " + (r.Own!.FullSees ? r.Own.Differences : "nothing")).Distinct();
                 var events = group.SelectMany(r => r.Own?.Counted ?? []).Distinct().Order(StringComparer.Ordinal);
-                var write = group.Count(r => r.Documents.Any(d => d.FullSees && !d.CaughtByWriteRoute));
-                var worker = group.Count(r => r.Documents.Any(d => d.FullSees && !d.CaughtByWorker));
+                var write = group.Count(r => r.Documents.Any(d => d.FullSees && !d.CaughtByWriteRoute(Control(r, d.Document))));
+                var worker = group.Count(r => r.Documents.Any(d => d.FullSees && !d.CaughtByWorker(Control(r, d.Document))));
                 return $"{group.Key}|{string.Join("|", cells)}|{string.Join("; ", own)}|{string.Join(", ", events)}|{write}|{worker}";
             }));
 
@@ -275,16 +365,20 @@ public static class Report
     private static string Cut(string value) => (value.Length > 120 ? value[..120] + "…" : value).Replace("|", "/").Replace("\r", " ").Replace("\n", " ");
 
     /// <summary>The rows, the table and one JSON result beside them. Returns the status of the matrix.</summary>
-    public static string Write(string folder, object meta, IReadOnlyList<Row> rows, IReadOnlyList<string>? planned, object? delivery, object? cost)
+    public static string Write(string folder, object meta, IReadOnlyList<Row> rows, IReadOnlyList<string>? planned, JsonObject? delivery,
+        object? cost, string? preset = null)
     {
         Directory.CreateDirectory(folder);
         // A run without a matrix (cost or delivery alone) plans nothing; its status is not about rows.
         var matrix = planned is null || planned.Count > 0 || rows.Count > 0;
-        var status = matrix ? Status(rows, planned) : Complete;
+        var status = matrix ? Status(rows, planned) : SubsetComplete;
         File.WriteAllText(Path.Combine(folder, "result.json"), JsonSerializer.Serialize(
-            new { status, meta, planned, verdicts = Classify(rows), delivery, cost, rows }, Options));
-        var text = new StringBuilder(matrix ? Markdown(rows, planned) : "# Change notices: no matrix in this run\n");
-        foreach (var (name, value) in new[] { ("Delivery", delivery), ("Cost", cost) })
+            new { status, preset, meta, planned, verdicts = Classify(rows), delivery, cost, rows }, Options));
+        var text = new StringBuilder();
+        if (delivery is not null)
+            text.Append(Delivery.Table(delivery)).Append('\n');
+        text.Append(matrix ? Markdown(rows, planned, preset) : "# Change notices: no matrix in this run\n");
+        foreach (var (name, value) in new[] { ("Delivery measurements", (object?)delivery), ("Cost", cost) })
         {
             if (value is not null)
                 text.Append("\n## ").Append(name).Append("\n\n```json\n").Append(JsonSerializer.Serialize(value, Options)).Append("\n```\n");

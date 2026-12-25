@@ -87,9 +87,61 @@ internal static class Delivery
         ? doc.Extension.get_CustomPropertyManager("").Count
         : Renamable(doc).Name is var name && name.StartsWith('R') && int.TryParse(name.AsSpan(1), out var n) ? n : 0;
 
-    /// <summary>True when any part of the result could not be measured.</summary>
-    public static bool NoEvidence(object? result) =>
-        result is JsonObject o && o.Any(p => p.Value is JsonObject v && v["noEvidence"]?.GetValue<bool>() == true);
+    private const string Pass = "pass", Fail = "FAIL", NoEvidence = "NO EVIDENCE";
+
+    private static double? Number(JsonNode? node) =>
+        node is null ? null : double.Parse(node.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The plain verdict of each kind, from the measurements alone: does the change call wait for the handler, had every notice
+    /// arrived when it returned, was none lost, and was no read ahead of its notice.
+    /// </summary>
+    public static JsonObject Judge(JsonObject result)
+    {
+        var verdicts = new JsonObject();
+        foreach (var kind in Kinds)
+        {
+            var slow = result[kind.Name + ".slowHandler"] as JsonObject;
+            var bursts = new[] { ".burst", ".burstCommandInProgress" }.Select(s => result[kind.Name + s] as JsonObject).ToArray();
+            string Of(bool measured, bool ok) => !measured ? NoEvidence : ok ? Pass : Fail;
+            double Expected(JsonObject b) => Number(b["noticesPerChange"])!.Value * Number(b["changes"])!.Value;
+            var measured = bursts.All(b => b is not null && Number(b["noticesPerChange"]) > 0 && Number(b["pollsDuringTheBurst"]) > 0);
+            var synchronous = Of(slow is not null && Number(slow["handlerRan"]) > 0,
+                slow is not null && Number(slow["changeCallMs"]) >= 0.95 * Number(slow["handlerSleepMs"]));
+            var byReturn = Of(measured, measured && bursts.All(b => Number(b!["noticesAtReturn"]) >= Expected(b)));
+            var noneLost = Of(measured, measured && bursts.All(b => Number(b!["noticesAfter3s"]) >= Expected(b)));
+            var counted = bursts.Select(b => Number(b?["pollsWhereTheReadWasAheadOfTheNotices"])).ToArray();
+            var readAhead = counted.All(c => c is null) ? "not counted" : counted.All(c => c == 0) ? Pass : Fail;
+            var all = new[] { synchronous, byReturn, noneLost, readAhead };
+            verdicts[kind.Name] = new JsonObject
+            {
+                ["synchronous"] = synchronous, ["allArrivedByReturn"] = byReturn, ["noneLost"] = noneLost, ["noReadAheadOfItsNotice"] = readAhead,
+                ["verdict"] = all.Contains(Fail) ? Fail : all.Contains(NoEvidence) ? NoEvidence : Pass,
+            };
+        }
+        var blocked = result["blockedSta"] as JsonObject;
+        var arrived = Number(blocked?["noticesWhileBlocked"]);
+        verdicts["blockedSta"] = new JsonObject
+        {
+            ["verdict"] = arrived is null or 0 && Number(blocked?["noticesAfter"]) is null or 0 ? NoEvidence
+                : arrived >= Number(blocked!["changes"]) ? Pass : Fail,
+        };
+        return verdicts;
+    }
+
+    /// <summary>True unless every kind passed.</summary>
+    public static bool Failed(JsonObject? result) =>
+        result is not null && (result["verdicts"] is not JsonObject v || v.Any(p => p.Value!["verdict"]!.GetValue<string>() != Pass));
+
+    /// <summary>The verdicts, for the top of the report.</summary>
+    public static string Table(JsonObject result)
+    {
+        var text = new System.Text.StringBuilder($"# Delivery: {(Failed(result) ? "FAILED" : "passed")}\n\n");
+        text.AppendLine("| Kind | Synchronous | All arrived by return | None lost | No read ahead of its notice | Verdict |\n|---|---|---|---|---|---|");
+        foreach (var (name, value) in result["verdicts"] as JsonObject ?? [])
+            text.AppendLine($"| {name} | {value!["synchronous"]} | {value["allArrivedByReturn"]} | {value["noneLost"]} | {value["noReadAheadOfItsNotice"]} | {value["verdict"]} |");
+        return text.ToString();
+    }
 
     public static async Task<JsonObject> Run(Probe p, Fixtures12 fixtures, ChildProcess child)
     {
@@ -131,7 +183,6 @@ internal static class Delivery
                     ["handlerSleepMs"] = 1500, ["handlerRan"] = fired,
                     ["changeCallMs"] = Math.Round(Stopwatch.GetElapsedTime(added.Start, added.End).TotalMilliseconds, 1),
                     ["reading"] = "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on",
-                    ["noEvidence"] = fired == 0,
                 };
                 await p.Run("delivery.slow.end", _ => slow.Dispose());
                 await End(observer);
@@ -145,7 +196,25 @@ internal static class Delivery
                 await Make(kind, 1);
                 await Task.Delay(1000, p.Cancel);
                 var each = Arrivals(observer, kind).Length;
-                var baseline = kind.Countable ? await p.Run("delivery.count", app => Shown(fixtures.Find(app, kind.Document), kind.Name)) : 0;
+                // How a read counts changes: the value itself, or for rebuilds the update stamp, in steps of what one rebuild moves it.
+                var countable = kind.Countable || kind.Name == "rebuild";
+                Task<int> ReadShown() => p.Run("delivery.count", app =>
+                {
+                    var doc = fixtures.Find(app, kind.Document);
+                    return kind.Countable ? Shown(doc, kind.Name) : doc.GetUpdateStamp();
+                });
+                var baseline = countable ? await ReadShown() : 0;
+                var step = 1;
+                if (kind.Name == "rebuild")
+                {
+                    await Make(kind, 1);
+                    await Task.Delay(1000, p.Cancel);
+                    var next = await ReadShown();
+                    step = next - baseline;
+                    baseline = next;
+                    countable = step > 0;
+                }
+                var already = Arrivals(observer, kind).Length;
                 var request = Task.Run(() => Make(kind, kind.Count, inProgress));
                 var polls = new List<long>();
                 int violations = 0, worst = 0;
@@ -154,31 +223,31 @@ internal static class Delivery
                     var (shown, notices, at) = await p.Run("delivery.poll", app =>
                     {
                         var doc = fixtures.Find(app, kind.Document);
-                        var value = kind.Countable ? Shown(doc, kind.Name) - baseline : doc.GetUpdateStamp();
-                        return (value, Arrivals(observer, kind).Length - each, Stopwatch.GetTimestamp());
+                        var value = kind.Countable ? Shown(doc, kind.Name) - baseline
+                            : countable ? (doc.GetUpdateStamp() - baseline) / step : 0;
+                        return (value, Arrivals(observer, kind).Length - already, Stopwatch.GetTimestamp());
                     });
                     polls.Add(at);
-                    if (kind.Countable && each > 0 && shown * each > notices)
+                    if (countable && each > 0 && shown * each > notices)
                     {
                         violations++;
                         worst = Math.Max(worst, shown - notices / each);
                     }
                 }
                 var added = await request;
-                var atReturn = Arrivals(observer, kind).Length - each;
+                var atReturn = Arrivals(observer, kind).Length - already;
                 await Task.Delay(3000, p.Cancel);
                 var arrivals = Arrivals(observer, kind);
                 var during = polls.Count(at => at > added.Start && at < added.End);
                 result[kind.Name + (inProgress ? ".burstCommandInProgress" : ".burst")] = new JsonObject
                 {
                     ["changes"] = kind.Count, ["noticesPerChange"] = each, ["noticesAtReturn"] = atReturn,
-                    ["noticesAfter3s"] = arrivals.Length - each,
+                    ["noticesAfter3s"] = arrivals.Length - already,
                     ["lastNoticeAfterReturnMs"] = arrivals.Length == 0 ? null
                         : Math.Round(Stopwatch.GetElapsedTime(added.End, arrivals.Max()).TotalMilliseconds, 1),
                     ["pollsDuringTheBurst"] = during,
-                    ["pollsWhereTheReadWasAheadOfTheNotices"] = kind.Countable ? violations : null,
-                    ["largestLead"] = kind.Countable ? worst : null,
-                    ["noEvidence"] = each == 0 || during == 0,
+                    ["pollsWhereTheReadWasAheadOfTheNotices"] = countable ? violations : null,
+                    ["largestLead"] = countable ? worst : null,
                 };
                 await End(observer);
             }
@@ -198,7 +267,7 @@ internal static class Delivery
             result["blockedSta"] = new JsonObject
             {
                 ["changes"] = 20, ["noticesWhileBlocked"] = during, ["changeFinishedWhileBlocked"] = added.End < at,
-                ["noEvidence"] = Arrivals(observer, property).Length == 0,
+                ["noticesAfter"] = Arrivals(observer, property).Length,
             };
             await End(observer);
         }
@@ -229,6 +298,13 @@ internal static class Delivery
             };
             await End(observer);
         }
-        return result;
+        // The verdicts first: they are what is read.
+        var judged = new JsonObject { ["verdicts"] = Judge(result) };
+        foreach (var (name, value) in result.ToList())
+        {
+            result.Remove(name);
+            judged[name] = value;
+        }
+        return judged;
     }
 }

@@ -10,6 +10,8 @@ using SwAgent.Spikes.Spike12;
 // here; only documents this run generated are opened.
 const string Usage = """
     Spike12.ChangeNotices <2024|2026> <all | cost | delivery | matrix | hand> [options]
+      --preset pilot       16 runs, dirty, plain: does the full read report "content" on each changed document?
+      --preset decide      38 cases, dirty, one mode (--modes plain or self-cip); a miss is run again by itself
       --cases id,id        only these cases (ids as part.prop-add)        --groups g,g     only these groups
       --states clean,dirty  the documents' save flag before the change     --modes plain,self-cip,cip,gfx,self
       --settle-ms 1500     wait before the second read                    --counts 1,15,50 --repeats 2   (cost)
@@ -26,10 +28,10 @@ if (args.Length == 1 && args[0] == "selftest")
 if (args.Length == 3 && args[0] == "report")
 {
     var planFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[1]))!, "plan.json");
-    var plan = File.Exists(planFile) ? System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(planFile)) : null;
-    var rebuilt = Report.Write(args[2], new { rebuiltFrom = args[1] }, Report.ReadRows(args[1]), plan, null, null);
+    var plan = File.Exists(planFile) ? System.Text.Json.JsonSerializer.Deserialize<Plan>(File.ReadAllText(planFile), Report.Line) : null;
+    var rebuilt = Report.Write(args[2], new { rebuiltFrom = args[1] }, Report.ReadRows(args[1]), plan?.Runs, null, null, plan?.Preset);
     Console.WriteLine(rebuilt);
-    return rebuilt == Report.Complete ? 0 : 3;
+    return Report.Sound(rebuilt) ? 0 : 3;
 }
 if (args.Length < 2 || args[1] is not ("all" or "cost" or "delivery" or "matrix" or "hand"))
 {
@@ -39,7 +41,8 @@ if (args.Length < 2 || args[1] is not ("all" or "cost" or "delivery" or "matrix"
 var version = SwInstalls.Parse(args[0]);
 var command = args[1];
 string[]? only = null, groups = null;
-string[] states = ["clean", "dirty"], modes = ["plain", "self-cip", "cip", "gfx", "self"];
+string? preset = null;
+string[]? chosenStates = null, chosenModes = null;
 var counts = new[] { 1, 15, 50 };
 int settleMs = 1500, repeats = 2;
 var beside = false;
@@ -51,8 +54,9 @@ for (var i = 2; i < args.Length; i++)
     {
         case "--cases": only = List(); break;
         case "--groups": groups = List(); break;
-        case "--states": states = List(); break;
-        case "--modes": modes = List(); break;
+        case "--preset": preset = Value(); break;
+        case "--states": chosenStates = List(); break;
+        case "--modes": chosenModes = List(); break;
         case "--counts": counts = List().Select(int.Parse).ToArray(); break;
         case "--repeats": repeats = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
         case "--settle-ms": settleMs = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -60,6 +64,17 @@ for (var i = 2; i < args.Length; i++)
         default: throw new ArgumentException("Unknown option " + args[i]);
     }
 }
+if (preset is not null)
+{
+    if (!Case.Presets.TryGetValue(preset, out var ids) || command != "matrix" || only is not null || groups is not null || chosenStates is not null ||
+        chosenModes is { Length: not 1 } || chosenModes is not null && chosenModes[0] is not ("plain" or "self-cip") ||
+        preset == "pilot" && chosenModes is not null && chosenModes[0] != "plain")
+        throw new ArgumentException("--preset pilot or decide goes with matrix and no case, group or state; decide takes --modes plain or self-cip.");
+    only = ids;
+    chosenStates = ["dirty"];
+    chosenModes ??= ["plain"];
+}
+string[] states = chosenStates ?? ["clean", "dirty"], modes = chosenModes ?? ["plain", "self-cip", "cip", "gfx", "self"];
 if (states.Except(["clean", "dirty"]).Any() || modes.Except(["plain", "self-cip", "cip", "gfx", "self"]).Any() ||
     (only ?? []).Except(Case.All.Select(c => c.Id)).Any() || (groups ?? []).Except(Case.All.Select(c => c.Group)).Any())
     throw new ArgumentException("Unknown state, mode, case or group.");
@@ -96,7 +111,8 @@ using var sta = new Sta("spike12-sta", log, TimeSpan.FromSeconds(30));
 SwSession? session = null;
 ChildProcess? child = null;
 var rows = new List<Row>();
-object? cost = null, delivery = null;
+object? cost = null;
+System.Text.Json.Nodes.JsonObject? delivery = null;
 string? revision = null;
 var total = Stopwatch.StartNew();
 bool? renamePreference = null;
@@ -115,11 +131,13 @@ if (command == "hand")
                 .Concat(steps.Select(s => s.Victim).Distinct().Select(v => Case.All.Single(c => c.Id == v + ".ctl-nothing-active")))
             select (Test: test, State: state, Mode: "hand")).ToList();
 }
-var planned = runs.Select(r => r.Test.Id + "|" + r.State + "|" + r.Mode).ToArray();
-File.WriteAllText(Path.Combine(runFolder, "plan.json"), System.Text.Json.JsonSerializer.Serialize(planned));
+var planned = runs.Select(r => r.Test.Id + "|" + r.State + "|" + r.Mode).ToList();
+void WritePlan() => File.WriteAllText(Path.Combine(runFolder, "plan.json"),
+    System.Text.Json.JsonSerializer.Serialize(new Plan(preset, [.. planned]), Report.Line));
+WritePlan();
 string Save() => Report.Write(runFolder,
     new { runId, command, version = (int)version, revision, states, modes, settleMs, minutes = Math.Round(total.Elapsed.TotalMinutes, 1) },
-    rows, planned, delivery, cost);
+    rows, planned, delivery, cost, preset);
 try
 {
     session = await SwSession.Start(sta, log, beside ? ForeignInstancePolicy.RunBesideConfirmedByUser : ForeignInstancePolicy.Refuse,
@@ -155,34 +173,62 @@ try
                 "Bring the spike's SolidWorks up from the taskbar (the one with part, asm, drw ... under " + folder + "). " +
                 "In each step do only what is asked, in the document that is already active.", false, cancelled.Token);
         }
-        foreach (var (test, state, mode) in runs)
+        // A step by hand, and whether it was done: one that could not be done must not count as a change.
+        async Task<bool> ByHand(string id, string ask)
         {
-            cancelled.Token.ThrowIfCancellationRequested();
+            await UserPrompt.Step(log, id, ask, false, cancelled.Token);
+            return await UserPrompt.YesNo(log, id, "Did you do exactly that?", cancelled.Token);
+        }
+        async Task One(Case test, string state, string mode, int attempt)
+        {
             Func<Task<Tamper.Changed>>? byHand = null;
+            Func<Task>? first = null;
             if (mode == "hand")
             {
+                var step = steps.SingleOrDefault(s => s.Victim + ".hand-" + s.Id == test.Id);
+                var prepared = true;
+                if (step?.First is { } before)
+                    first = async () => prepared = await ByHand(step.Id + " (first)", before);
                 byHand = async () =>
                 {
                     var start = Stopwatch.GetTimestamp();
-                    var saw = "";
-                    if (test.Control)
+                    var done = true;
+                    if (step is null)
                         await Task.Delay(TimeSpan.FromSeconds(10), cancelled.Token);
                     else
-                    {
-                        var step = steps.Single(s => s.Victim + ".hand-" + s.Id == test.Id);
-                        saw = await UserPrompt.Step(log, step.Id, step.Ask, true, cancelled.Token);
-                    }
-                    return new Tamper.Changed(saw, start, Stopwatch.GetTimestamp(), null);
+                        done = await ByHand(step.Id, step.Ask);
+                    return new Tamper.Changed("", start, Stopwatch.GetTimestamp(), done && prepared ? null : "the step was not done by hand");
                 };
             }
-            await matrix.Run(test, state, mode, settleMs, byHand);
+            await matrix.Run(test, state, mode, settleMs, byHand, first, attempt);
+        }
+
+        foreach (var (test, state, mode) in runs)
+        {
+            cancelled.Token.ThrowIfCancellationRequested();
+            await One(test, state, mode, 0);
+        }
+        // decide: each run with a miss is made again by itself, so that a chance one is told from a repeatable one.
+        if (preset == "decide")
+        {
+            var missed = runs.Where(r => rows.Any(row => row.Attempt == 0 && row.Key == r.Test.Id + "|" + r.State + "|" + r.Mode &&
+                row.Misses.Length > 0)).ToList();
+            planned.AddRange(missed.Select(r => r.Test.Id + "|" + r.State + "|" + r.Mode + "|again"));
+            WritePlan();
+            foreach (var (test, state, mode) in missed)
+            {
+                cancelled.Token.ThrowIfCancellationRequested();
+                await One(test, state, mode, 1);
+            }
         }
     }
     log.Event("run.done", new { minutes = Math.Round(total.Elapsed.TotalMinutes, 1) });
     var status = Save();
-    if (runs.Count > 0 && status != Report.Complete)
+    if (runs.Count > 0 && !Report.Sound(status))
         exit = 3;
-    if (Delivery.NoEvidence(delivery))
+    if (Delivery.Failed(delivery))
+        exit = 3;
+    if (preset == "pilot" && Report.PilotFailures(rows).Length > 0)
         exit = 3;
     return exit;
 }
@@ -249,3 +295,6 @@ static string RegisteredExecutable(SwVersion version)
         throw new InvalidOperationException($"Unexpected registered SolidWorks executable version {file.FileVersion}.");
     return executable;
 }
+
+/// <summary>What a run set out to do, written beside its rows.</summary>
+internal sealed record Plan(string? Preset, string[] Runs);

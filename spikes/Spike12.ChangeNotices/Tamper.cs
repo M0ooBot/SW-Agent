@@ -258,8 +258,20 @@ internal static class Tamper
         return $"segments={(sketch.GetSketchSegments() as object[])?.Length ?? 0},open={doc.SketchManager.ActiveSketch is not null}";
     }
 
-    private static string Stale(ModelDoc2 doc) =>
-        $"needsRebuild={doc.Extension.NeedsRebuild2},stamp={doc.GetUpdateStamp()}";
+    private static string Volume(ModelDoc2 doc)
+    {
+        var bodies = (object[])((PartDoc)doc).GetBodies2((int)swBodyType_e.swSolidBody, false);
+        return "volume=" + F(Math.Round(bodies.Cast<Body2>().Sum(b => ((double[])b.GetMassProperties(1))[3]), 12));
+    }
+
+    /// <summary>A dimension change and its rebuild, recorded as one step of the undo list.</summary>
+    private static void RecordedChange(ModelDoc2 doc)
+    {
+        doc.Extension.StartRecordingUndoObject();
+        SetDimension(doc, "D1@Boss-Extrude1", 1.2);
+        doc.EditRebuild3();
+        Probe.Require(doc.Extension.FinishRecordingUndoObject2("spike change", false), "record the step");
+    }
 
     private static Component2 VirtualComponent(ModelDoc2 asm) =>
         Components(asm).FirstOrDefault(c => c.IsVirtual) ?? throw new InvalidOperationException("No virtual component.");
@@ -375,13 +387,11 @@ internal static class Tamper
     {
         // No change to any measured document: what still raises notices is a false alarm.
         ["ctl-nothing"] = c => Control(() => { }),
+        // Whatever is open in this case's session, and no name that is not.
         ["ctl-reads"] = c => Control(() =>
         {
-            foreach (var name in Fixtures12.Names.Where(name => name != "drw"))
-            {
-                var doc = c.Named(name);
+            foreach (var doc in Observer.Documents(c.App).Where(d => d.GetType() != (int)swDocumentTypes_e.swDocDRAWING))
                 _ = Tree(doc) + Properties(doc) + Equations(doc) + Configurations(doc);
-            }
         }),
         ["ctl-rebuild-target"] = c => Control(() => c.Named("target").EditRebuild3()),
         ["ctl-change-target"] = c => Control(() => c.Named("target").Extension.get_CustomPropertyManager("").Add3("T", Text, "x", ReplaceValue)),
@@ -492,8 +502,8 @@ internal static class Tamper
         ["select"] = c => new(() => Selection(c.Doc), () => Select(c.Doc, "Boss-Extrude1")),
         ["select-clear"] = c => new(() => Selection(c.Doc), () => c.Doc.ClearSelection2(true), () => Select(c.Doc, "Boss-Extrude1")),
 
-        ["undo"] = c => new(() => Properties(c.Doc) + "|" + Tree(c.Doc) + "|" + Suppressed(Feature(c.Doc, "Boss-Extrude2")),
-            () => c.Doc.EditUndo2(1), () => Suppress(Feature(c.Doc, "Boss-Extrude2"), true)),
+        // A dimension changed and rebuilt as one recorded step, then undone (DESIGN 8.4: such an undo moves no stamp).
+        ["undo"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditUndo2(1), () => RecordedChange(c.Doc)),
         ["save"] = c => new(() => c.Doc.GetSaveFlag().ToString(), () =>
         {
             int errors = 0, warnings = 0;
@@ -619,10 +629,9 @@ internal static class Tamper
         }),
 
         // ---- save, then undo past it ----
-        ["save-undo"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")), () => c.Doc.EditUndo2(1), () =>
+        ["save-undo"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditUndo2(1), () =>
         {
-            Suppress(Feature(c.Doc, "Boss-Extrude2"), true);
-            c.Doc.EditRebuild3();
+            RecordedChange(c.Doc);
             int errors = 0, warnings = 0;
             Probe.Require(c.Doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), "save");
         }),
@@ -676,13 +685,14 @@ internal static class Tamper
         }),
 
         // ---- a rebuild SolidWorks does by itself (#66) ----
-        ["rebuild-on-activate"] = c => new(() => Stale(c.Doc), () =>
+        // The read-back is the solid's volume, which only a rebuild changes. Activation asks for nothing about rebuilding.
+        ["rebuild-on-activate"] = c => new(() => Volume(c.Doc), () =>
         {
             var errors = 0;
-            c.App.ActivateDoc3(c.Doc.GetTitle(), false, (int)swRebuildOnActivation_e.swRebuildActiveDoc, ref errors);
+            c.App.ActivateDoc2(c.Doc.GetTitle(), true, ref errors);
             c.Fixtures.Activate(c.App, "target");
         }, () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.3)),
-        ["rebuild-on-save"] = c => new(() => Stale(c.Doc), () =>
+        ["rebuild-on-save"] = c => new(() => Volume(c.Doc), () =>
         {
             int errors = 0, warnings = 0;
             Probe.Require(c.Doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), "save");
@@ -710,11 +720,16 @@ internal static class Tamper
             var doc = c.Doc;
             return new(() => doc.GetPathName(), () => Probe.SaveAs(doc, Path.Combine(c.Fixtures.Work, "renamed-" + c.Fixtures.Next() + ".SLDPRT")));
         },
-        ["comp-rename-document"] = c => new(() => ComponentRows(c.Doc), () =>
+        // Read back from the renamed document itself, not from the assembly's component rows.
+        ["comp-rename-document"] = c =>
         {
-            SelectComponent(c.Doc, "other");
-            var status = c.Doc.Extension.RenameDocument("renamed-" + c.Fixtures.Next());
-            Probe.Require(status == 0, $"rename the component's document (status {status})");
-        }),
+            var other = c.Named("other");
+            return new(() => other.GetTitle() + "|" + other.GetPathName(), () =>
+            {
+                SelectComponent(c.Doc, "other");
+                var status = c.Doc.Extension.RenameDocument("renamed-" + c.Fixtures.Next());
+                Probe.Require(status == 0, $"rename the component's document (status {status})");
+            });
+        },
     };
 }

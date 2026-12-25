@@ -738,6 +738,9 @@ without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
 ```powershell
 cd C:\SwAgentBuild\write-speed-notices
 .\spikes\run.ps1 -Spike spike12 selftest                            # no SolidWorks
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset pilot          # 16 runs: stop unless it passes
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide         # 38 cases, dirty, plain
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide --modes self-cip
 .\spikes\run.ps1 -Spike spike12 2026 delivery                       # can a notice be pending, late, lost?
 .\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain,self-cip  # the tamper matrix, the two that matter most
 .\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self    # the other modes
@@ -750,11 +753,20 @@ cd C:\SwAgentBuild\write-speed-notices
 writes `result.md`, `result.json`, `plan.json`, `rows.jsonl` (one line per case as it finishes) and `spike12.jsonl` under
 `C:\SwAgentSpikes\runs\<run>\`; `spike12 report <rows.jsonl> <folder>` rebuilds the table (it reads `plan.json` beside the rows).
 
+The staged plan is `pilot`, then `decide` in each of its two modes, then `delivery`; the whole matrix is for what those leave open.
+`decide` runs each missed case again by itself and answers "NO" only for a content miss that repeats; misses in visibility,
+selection or path only, `by-ref-only` and `miss-before-restore` are listed apart, since the cheap check or the sink could be
+extended for them. `delivery` opens with a verdict per kind of change and exits 3 unless all pass.
+
 **Read the first line of `result.md`.** `INCOMPLETE` (planned runs are missing) or `NO CONCLUSION` (something failed, was not
-applied, had no control or an unreadable baseline) mean that no misses is not a result; the program then exits 3.
+applied, had no control or an unreadable baseline) or `WEAK ONLY` mean that no misses is not a result; the program then exits 3. `SUBSET COMPLETE` is a sound run of part of
+the matrix.
 
 Verdicts: `MISS` the full read sees a change and there is no notice and no changed stamp, flag or configuration;
-`miss-before-restore` the same for a check made while CommandInProgress or graphics-off was still in force; `weak` only notices
-the no-change control raises too, or selection and view notices; `by-ref-only` only events the worker's sink refuses today;
+`miss-before-restore` the same for a check made while CommandInProgress or graphics-off was still in force; `weak` no notice left once those the
+no-change control raises too, selection and view notices and unnamed events are removed; `by-ref-only` what is left are events
+the worker's sink refuses today;
+`modify-only` a dirty document heard from ModifyNotify alone;
+`not-dirty` a dirty run whose changed document was not dirty;
 `full-read-blind` / `nothing-sees` the full read does not report the changed document; `failed`, `not-applied`, `no-control` no
 evidence.

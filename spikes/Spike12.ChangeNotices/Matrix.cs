@@ -19,7 +19,8 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
 
     public List<Row> Rows { get; } = [];
 
-    public async Task Run(Case test, string state, string mode, int settleMs, Func<Task<Tamper.Changed>>? byHand = null)
+    public async Task Run(Case test, string state, string mode, int settleMs, Func<Task<Tamper.Changed>>? byHand = null,
+        Func<Task>? firstByHand = null, int attempt = 0)
     {
         Observer? observer = null;
         var self = mode is "self" or "self-cip";
@@ -41,6 +42,8 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
             // What a case needs done first (suppress before an unsuppress, and so on), before the subscription and the baseline.
             if (byHand is null)
                 await Request("setup", new { test = test.Id });
+            else if (firstByHand is not null)
+                await firstByHand();
             if (state == "clean" && !Case.KeepsUnsaved.Contains(test.Op))
             {
                 await p.Run("case.save", app =>
@@ -100,23 +103,14 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
             var after = await p.Run("case.after", app => Observer.Full(app));
 
             var times = new Times(ownStart, ownEnd, changed.Start, changed.End, firstCheck, restore, lastCheck, readBack);
-            var notices = observer!.Notices;
-            var failure = changed.Error;
-            var beforeValue = byHand is not null ? "" : changed.Before;
-            if (beforeValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal) || afterValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal))
-                failure = Join(failure, "the read-back failed: " + beforeValue + " / " + afterValue);
-            if (observer.Failures.Count > 0)
-                failure = Join(failure, "subscription: " + string.Join("; ", observer.Failures));
-            Add(new(test.Id, test.Group, test.Victim, test.Subject, state, mode, test.Active, test.Control, failure, beforeValue,
-                test.Control ? beforeValue : afterValue, Stopwatch.GetElapsedTime(changed.Start, changed.End).TotalMilliseconds,
-                notices.Where(n => n.Document == "(app)" && n.At >= changed.Start && n.At <= lastCheck).Select(n => n.Event).Distinct().ToArray(),
-                activeBefore, activeAfter, Compare(before, cheapBefore, first, cheap, after, notices, times)));
+            Add(Build(test, state, mode, changed, afterValue, byHand is not null, observer!.Failures, before, cheapBefore, first, cheap, after,
+                observer.Notices, times, activeBefore, activeAfter) with { Attempt = attempt });
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             p.Log.Event("case.failed", new { test = test.Id, state, mode, error = error.ToString() });
             Add(new(test.Id, test.Group, test.Victim, test.Subject, state, mode, test.Active, test.Control,
-                $"{error.GetType().Name}: {error.Message}", "", "", 0, [], null, null, []));
+                $"{error.GetType().Name}: {error.Message}", "", "", 0, [], null, null, []) { Attempt = attempt });
             // A call that never returned leaves a wedged SolidWorks behind: the run ends here, with this row written.
             if (error is TimeoutException)
                 throw;
@@ -143,6 +137,25 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
     }
 
     private static string Join(string? a, string b) => a is null ? b : a + "; " + b;
+
+    /// <summary>The row of one run from what was read, heard and reported; no SolidWorks call.</summary>
+    internal static Row Build(Case test, string state, string mode, Tamper.Changed changed, string afterValue, bool byHand,
+        IReadOnlyList<string> subscriptionFailures, List<DocRead> before, List<DocRead> cheapBefore, List<DocRead> first,
+        List<DocRead> cheap, List<DocRead> after, Notice[] notices, Times times, string? activeBefore, string? activeAfter)
+    {
+        var failure = changed.Error;
+        var beforeValue = byHand ? "" : changed.Before;
+        if (beforeValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal) || afterValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal))
+            failure = Join(failure, "the read-back failed: " + beforeValue + " / " + afterValue);
+        if (subscriptionFailures.Count > 0)
+            failure = Join(failure, "subscription: " + string.Join("; ", subscriptionFailures));
+        // A step by hand that was not done changed nothing, whatever was heard meanwhile.
+        var done = byHand && changed.Error is not null ? beforeValue : afterValue;
+        return new(test.Id, test.Group, test.Victim, test.Subject, state, mode, test.Active, test.Control, failure, beforeValue,
+            test.Control ? beforeValue : done, Stopwatch.GetElapsedTime(changed.Start, changed.End).TotalMilliseconds,
+            notices.Where(n => n.Document == "(app)" && n.At >= changed.Start && n.At <= times.LastCheck).Select(n => n.Event).Distinct().ToArray(),
+            activeBefore, activeAfter, Compare(before, cheapBefore, first, cheap, after, notices, times));
+    }
 
     private static DocResult[] Compare(List<DocRead> before, List<DocRead> cheapBefore, List<DocRead> first, List<DocRead> cheap,
         List<DocRead> after, Notice[] notices, Times t)
