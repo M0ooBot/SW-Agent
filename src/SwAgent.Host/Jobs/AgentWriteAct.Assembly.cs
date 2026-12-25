@@ -316,10 +316,14 @@ internal sealed partial class AgentWriteAct
             finally { ComObjects.Release(activated); }
         }
 
+        // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
+        // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
+        // are refused under that name by the checkpoint itself (SourceDrift).
         bool ChangedSinceApproval()
         {
-            try { return AgentAssemblySnapshot.Read(model, cancel).Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>(); }
-            catch (Exception unread) when (unread is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            try { return !baseline.Compare(model, AgentAssemblySnapshot.Read(model, cancel), options.TransformTolerance).IsEmpty; }
+            catch (Exception unread) when (unread is IOException or InvalidOperationException or InvalidCastException or
+                System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.InvalidComObjectException)
             {
                 return false; // The checkpoint's own refusal stands.
             }

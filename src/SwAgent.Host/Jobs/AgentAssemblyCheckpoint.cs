@@ -142,7 +142,8 @@ internal static class AgentAssemblyCheckpoint
         var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
         if (!sourceDifference.IsEmpty)
-            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
+            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
+        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
         if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
             embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
                 item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))

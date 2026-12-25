@@ -33,6 +33,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
+import sys
 from subprocess import PIPE, Popen
 from time import sleep, strftime
 
@@ -115,6 +117,22 @@ TAMPER = r'''
 var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("changed"));
 changed.Extension.get_CustomPropertyManager("").Add3("tampered", 30, "yes", 1);
 '''
+# The export's own target. A custom property moves neither the save flag nor the update stamp of a freshly saved part, so the
+# repeated preflight would not notice it: change a dimension and rebuild instead.
+TAMPER_TARGET = r'''
+var target = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("changed"));
+var stamp = target.GetUpdateStamp();
+var dimension = (Dimension)target.Parameter("D1@Boss-Extrude1") ?? throw new InvalidOperationException("No extrusion depth.");
+dimension.SystemValue += 0.001;
+target.EditRebuild3();
+if (target.GetUpdateStamp() == stamp) throw new InvalidOperationException("The update stamp did not move.");
+'''
+# A custom property alone does not mark a saved part unsaved.
+DIRTY_COMPONENT = r'''
+ctx.Document!.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);
+ctx.Document!.SetSaveFlag();
+if (!ctx.Document!.GetSaveFlag()) throw new InvalidOperationException("The component is not marked unsaved.");
+'''
 SAVE = 'int e = 0, w = 0; if (!ctx.Document!.Save3(1, ref e, ref w)) throw new InvalidOperationException($"Not saved ({e}).");'
 ACTIVATE = 'int e = 0; _ = ctx.Sw.ActivateDoc3(ctx.Params.GetString("title"), false, 0, ref e); ctx.SetResult(e);'
 INSERT = r'''
@@ -188,6 +206,9 @@ def main():
     parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
+    # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
     release = take_lock()
     try:
         check(args)
@@ -213,6 +234,12 @@ def check(args):
         ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
         solo, other, component, extra, assembly = r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0]),
                                                        output=fixtures)["result"]
+
+        # An output folder must not hold an open part (the output inventory and its backup refuse it), so each write gets an empty one.
+        def empty_folder(name):
+            path = r.folder + "\\out-" + name
+            ps(f"New-Item -ItemType Directory '{path}' | Out-Null")
+            return path
 
         def activate(title):
             r.ok(f"activate {title}", ACTIVATE, params=dict(title=title))
@@ -241,13 +268,14 @@ def check(args):
 
         def export():
             for name, code, changed in (("export", EXPORT, None), ("export-bystander", EXPORT + TAMPER, other),
-                                        ("export-target", EXPORT + TAMPER, solo)):
+                                        ("export-target", EXPORT + TAMPER_TARGET, solo)):
                 activate("solo.SLDPRT")
                 r.ok("save the target", SAVE, targets=[solo])
                 leaf = name + ".step"
+                output = empty_folder(name)
                 result = r.checked(name, code, effects="writes-new-files", targets=[r.describe(solo)],
-                                   params=dict(fileName=leaf, changed=changed or ""), output=fixtures)
-                written = Path(wsl(fixtures + "\\" + leaf)).exists()
+                                   params=dict(fileName=leaf, changed=changed or ""), output=output)
+                written = Path(wsl(output + "\\" + leaf)).exists()
                 if changed is None:
                     expect(name, result.get("ok") and result.get("checkpointId") and written, result)
                 else:
@@ -256,7 +284,7 @@ def check(args):
         def firstsave():
             title = r.ok("a new part", NEW_PART)["result"]
             result = r.checked("first save", FIRST_SAVE, effects="writes-new-files", targets=[r.describe("doc:" + title)],
-                               params=dict(title=title, fileName="first.SLDPRT"), output=fixtures)
+                               params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder("firstsave"))
             expect("firstsave", result.get("ok") and result.get("checkpointId"), result)
 
         def with_input():
@@ -266,8 +294,7 @@ def check(args):
             assembly_edit("loose", "ctx.SetResult(1);", params=dict(transformTolerance=0.001))
 
         def dirtycomponent():
-            r.ok("change a component's part", 'ctx.Document!.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);',
-                 targets=[component])
+            r.ok("change a component's part", DIRTY_COMPONENT, targets=[component])
             assembly_edit("dirtycomponent", "ctx.SetResult(1);")
 
         def tree():
