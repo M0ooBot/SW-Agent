@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,35 +57,31 @@ class Phases(unittest.TestCase):
 
 
 class Summaries(unittest.TestCase):
-    def test_failed_and_apart_writes_stay_out_of_the_everyday_figures(self):
-        samples = [sample("u-drawing-edit-pdf", 2.0), sample("u-drawing-edit-pdf", 50.0, ok=False), sample("h-loft", 99.0),
-                   sample("c-create-part", 8.0)]
+    def test_apart_writes_stay_out_of_the_weighted_figures(self):
+        samples = [sample("u-open-read-close", 2.0), sample("h-loft", 99.0), sample("c-create-part", 8.0)]
         at = bench.summarize(samples)["levels"][15]
-        self.assertEqual(at["writes"]["u-drawing-edit-pdf"]["failed"], 1)
         self.assertEqual(at["groups"]["everyday"]["total"], dict(median=2.0, p90=8.0))
         self.assertEqual(at["groups"]["checked"]["total"]["median"], 8.0)
         self.assertEqual(at["groups"]["unrestricted"]["total"]["median"], 2.0)
 
     def test_a_write_weighs_the_same_however_often_it_ran(self):
-        samples = [sample("c-part-dimension", 100.0) for _ in range(20)] + [sample("u-drawing-edit-pdf", 1.0)]
+        samples = [sample("c-part-dimension", 100.0) for _ in range(20)] + [sample("u-part-edit-save", 1.0)]
         self.assertEqual(bench.summarize(samples)["overall"]["total"]["median"], 1.0)
 
-    def test_a_level_weighs_its_share_of_real_writes_not_its_sample_count(self):
+    def test_the_weight_is_of_the_write_at_its_document_count(self):
         samples = [sample("c-create-part", 1.0, level=1)] + [sample("c-create-part", 30.0, level=50) for _ in range(40)]
-        overall = bench.summarize(samples)["overall"]["total"]
-        self.assertEqual(overall, dict(median=1.0, p90=30.0))
+        self.assertEqual(bench.summarize(samples)["overall"]["total"], dict(median=1.0, p90=30.0))
 
-    def test_a_write_with_no_success_is_named(self):
-        summary = bench.summarize([sample("c-first-save", 1.0, ok=False), sample("u-drawing-edit-pdf", 1.0)])
-        self.assertEqual(summary["levels"][15]["groups"]["everyday"]["noSuccessfulRun"], ["c-first-save"])
-
-    def test_every_write_has_a_route_and_either_a_weight_or_apart(self):
+    def test_every_write_is_weighted_or_apart(self):
+        weighted = {name for _, name in bench.WEIGHTS}
         for name, spec in bench.WRITES.items():
             self.assertIn(spec["route"], ("checked", "unrestricted"), name)
-            self.assertNotEqual(spec["weight"] > 0, "apart" in spec, name)
+            self.assertNotEqual(name in weighted, "apart" in spec, name)
 
-    def test_the_level_shares_cover_all_writes(self):
-        self.assertAlmostEqual(sum(bench.LEVELS.values()), 1.0)
+    def test_uncovered_weight_is_reported(self):
+        summary = bench.summarize([sample("u-open-read-close", 1.0)])
+        self.assertAlmostEqual(summary["covered"], bench.WEIGHTS[15, "u-open-read-close"] / sum(bench.WEIGHTS.values()))
+        self.assertIn((1, "u-drawing-edit-pdf"), summary["notRun"])
 
 
 class Lock(unittest.TestCase):
@@ -117,6 +114,12 @@ class Lock(unittest.TestCase):
             pass
         self.assertEqual(seen, [True, True])
 
+    def test_takes_over_the_lock_of_a_run_that_died(self):
+        Path(self.path).write_text("write-speed-bench pid 999999999 since then")
+        with bench.MeasuringLock(self.path, lambda: "", wait=0):
+            self.assertIn(f"pid {os.getpid()} ", Path(self.path).read_text())
+        self.assertFalse(Path(self.path).exists())
+
     def test_leaves_another_holders_lock_alone(self):
         Path(self.path).write_text("other")
         with self.assertRaises(bench.Failed):
@@ -127,14 +130,14 @@ class Lock(unittest.TestCase):
 
 class Reports(unittest.TestCase):
     def test_compare_shows_the_change_and_warns_about_another_revision(self):
-        text = bench.compare(result([sample("u-drawing-edit-pdf", 10.0)]), result([sample("u-drawing-edit-pdf", 4.0)], revision="34.1.1"))
+        text = bench.compare(result([sample("u-open-read-close", 10.0)]), result([sample("u-open-read-close", 4.0)], revision="34.1.1"))
         self.assertIn("WARNING: revision differs", text)
-        self.assertIn("| 15 | u-drawing-edit-pdf | 10.0 | 4.0 | -6.0 |", text)
+        self.assertIn("| 15 | u-open-read-close | 10.0 → 4.0 |", text)
 
-    def test_table_names_the_commit_and_the_weighted_rows(self):
-        text = bench.table(result([sample("u-drawing-edit-pdf", 3.0, before=1.0, snippet=1.5, after=0.5, added=1.5)]))
+    def test_table_names_the_product_and_each_writes_share(self):
+        text = bench.table(result([sample("u-open-read-close", 3.0, before=1.0, snippet=1.5, after=0.5, added=1.5)], product=product("a")))
         self.assertIn("aaaaaaaa", text)
-        self.assertIn("| 15 | u-drawing-edit-pdf | unrestricted | 78 | 3.0 / 3.0 | 1.0 / 1.0 | 1.5 / 1.5 | 0.5 / 0.5 | 1.5 / 1.5 | 0/1 |", text)
+        self.assertIn("| 15 | u-open-read-close | unrestricted | 7.1 | 3.0 / 3.0 | 1.0 / 1.0 | 1.5 / 1.5 | 0.5 / 0.5 | 1.5 / 1.5 | 0/1 |", text)
         self.assertIn("**everyday, weighted**", text)
 
 
@@ -153,6 +156,69 @@ class Merging(unittest.TestCase):
     def test_runs_of_another_revision_do_not_merge(self):
         with self.assertRaises(bench.Failed):
             bench.merge([result([sample("c-create-part", 1.0)]), result([sample("c-create-part", 1.0)], revision="34.1.1")])
+
+
+def product(mark):
+    return dict(commit=mark * 40, hashes={"bridge": mark * 64, "host": mark * 64, "kit": mark * 64})
+
+
+def rounds(write, totals, level=15, **fields):
+    return [sample(write, total, level=level, added=total / 2) | dict(round=n) | fields for n, total in enumerate(totals)]
+
+
+class NoFalseGain(unittest.TestCase):
+    def test_a_write_that_starts_failing_is_named_and_withholds_the_weighted_rows(self):
+        before = result(rounds("u-part-edit-save", [2.0] * 5) + rounds("c-first-save", [60.0] * 5))
+        after = result(rounds("u-part-edit-save", [2.0] * 5) + rounds("c-first-save", [1.0] * 5, ok=False))
+        text = bench.compare(before, after)
+        self.assertIn("WARNING: failed after: c-first-save at 15", text)
+        self.assertIn("WEIGHTED ROWS WITHHELD", text)
+        self.assertNotIn("everyday, weighted", text)
+        self.assertIn("WARNING: failed: c-first-save at 15", bench.table(after))
+        self.assertNotIn("| **everyday, weighted**", bench.table(after))
+
+    def test_different_level_sets_are_weighted_over_what_both_ran(self):
+        before = result(rounds("u-part-edit-save", [2.0] * 5) + rounds("u-part-edit-save", [50.0] * 5, level=50))
+        after = result(rounds("u-part-edit-save", [2.0] * 5))
+        text = bench.compare(before, after)
+        self.assertIn("WARNING: not run after: u-part-edit-save at 50", text)
+        self.assertIn("| all | **everyday, weighted, total** | 2.0 → 2.0 |", text)
+
+
+class Products(unittest.TestCase):
+    def test_runs_of_different_binaries_do_not_merge(self):
+        with self.assertRaises(bench.Failed):
+            bench.merge([result(rounds("c-create-part", [1.0]), product=product("a")),
+                         result(rounds("c-create-part", [1.0]), product=product("b"))])
+
+    def test_compare_names_the_products_and_warns_when_one_is_not_recorded(self):
+        samples = rounds("c-create-part", [1.0] * 5)
+        text = bench.compare(result(samples, product=product("a")), result(samples, product=product("b")))
+        self.assertIn("aaaaaaaa", text)
+        self.assertIn("bbbbbbbb", text)
+        self.assertIn("WARNING: the product is not recorded", bench.compare(result(samples), result(samples, product=product("b"))))
+
+
+class Noise(unittest.TestCase):
+    def test_a_drift_inside_the_spread_between_runs_is_not_a_change(self):
+        before = result(rounds("u-part-edit-save", [9.2, 9.7, 9.7, 10.0, 11.3]))
+        after = result(rounds("u-part-edit-save", [11.6, 12.0, 12.1, 12.3, 12.8]))
+        row = next(line for line in bench.compare(before, after).splitlines() if "| u-part-edit-save |" in line)
+        self.assertIn("within noise", row)
+        self.assertIn("9.2 to 11.3", row)
+        self.assertIn("11.6 to 12.8", row)
+
+    def test_alternated_rounds_that_all_move_one_way_are_a_change(self):
+        before = result(rounds("u-part-edit-save", [10.0, 11.0, 12.0, 13.0, 14.0]), pair="s1")
+        after = result(rounds("u-part-edit-save", [8.0, 9.0, 10.0, 11.0, 12.0]), pair="s1")
+        self.assertIn("faster", bench.compare(before, after))
+
+    def test_compare_warns_about_runs_that_are_not_comparable(self):
+        calm = result(rounds("u-part-edit-save", [2.0] * 5, cpu=30.0), pair="s1")
+        loaded = result(rounds("u-part-edit-save", [2.0] * 5, cpu=99.0, buildsDuring=True), pair="s1", unlocked=True, productDirty=True)
+        text = bench.compare(calm, loaded)
+        for words in ("unlocked", "dirty", "builds ran during", "CPU load differs"):
+            self.assertIn(words, text)
 
 
 if __name__ == "__main__":
