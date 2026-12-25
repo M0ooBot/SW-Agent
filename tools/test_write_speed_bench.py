@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from time import monotonic
 
 _spec = importlib.util.spec_from_file_location("bench", Path(__file__).with_name("write-speed-bench.py"))
@@ -97,8 +98,45 @@ class Overlap(unittest.TestCase):
 
 class Plans(unittest.TestCase):
     def test_a_plan_orders_levels_and_rounds(self):
-        self.assertEqual(bench.plan("50:2 15,1:5 50:3", [1, 15, 50], 6), [([50], 2), ([15, 1], 5), ([50], 3)])
-        self.assertEqual(bench.plan(None, [1, 15], 6), [([1, 15], 6)])
+        self.assertEqual(bench.plan("50:2 15,1:5 50:3", [1, 15, 50], 6), [([50], 2, False), ([15, 1], 5, False), ([50], 3, False)])
+        self.assertEqual(bench.plan(None, [1, 15], 6), [([1, 15], 6, False)])
+        self.assertEqual(bench.plan("15:2?", [15], 6), [([15], 2, True)])
+
+
+class Frozen(unittest.TestCase):
+    """The real set's weights and acceptance limits are fixed before its first run."""
+
+    def test_every_weight_and_limit(self):
+        self.assertEqual(bench.REAL_WEIGHTS, {
+            (1, "r-drawing-pdf"): 53.4, (41, "r-drawing-pdf"): 7.6, (9, "r-dump-suppress"): 62.0, (1, "r-open-errors"): 48.0,
+            (2, "r-open-errors-unsaved"): 24.0, (6, "r-tiny-unsaved"): 38.0, (1, "r-first-save"): 11.5, (8, "r-first-save"): 11.5,
+            (1, "r-export-step"): 18.0, (10, "r-loaded-dimension"): 9.0, (33, "r-loaded-dimension"): 9.0,
+            (1, "r-create-part"): 4.5, (10, "r-assembly-suppress"): 4.5})
+        self.assertEqual(bench.REAL_TARGET, dict(median=16.8, p90=65.9))
+        self.assertEqual(bench.REAL_SHOULD_TAKE, {
+            "r-drawing-pdf": 13, "r-dump-suppress": 28, "r-open-errors": 10, "r-open-errors-unsaved": 10, "r-tiny-unsaved": 6,
+            "r-first-save": 67, "r-export-step": 57, "r-loaded-dimension": 20})
+        self.assertEqual(bench.SCALES["full"], dict(big=350, mid=15, features=90, perCut=60))
+
+    def test_one_write_far_from_its_real_time_fails_the_set_whatever_the_overall_figure(self):
+        good = [sample(name, float(should), level=1) for name, should in bench.REAL_SHOULD_TAKE.items()]
+        overall = dict(total=dict(median=16.8, p90=65.9))
+        self.assertTrue(bench.judge(dict(summary=dict(overall=overall), samples=good))[0])
+        off = [s | dict(total=s["total"] * 1.6) if s["write"] == "r-tiny-unsaved" else s for s in good]
+        self.assertFalse(bench.judge(dict(summary=dict(overall=overall), samples=off))[0])
+
+
+class Warnings(unittest.TestCase):
+    def test_compare_warns_about_another_solidworks(self):
+        calm = result(rounds("u-part-edit-save", [2.0] * 5))
+        shared = result(rounds("u-part-edit-save", [2.0] * 5, otherSolidWorks=[123]))
+        self.assertIn("another SolidWorks was running during 5 of the after samples", bench.compare(calm, shared))
+
+    def test_three_alternated_rounds_call_only_a_tenth_the_same_way(self):
+        rows = lambda values: list(enumerate(values))
+        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([8, 8, 8]), True), "faster")
+        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([9.5, 9.5, 9.5]), True), "too few runs")
+        self.assertEqual(bench.verdict(rows([10, 10, 10]), rows([8, 8, 11]), True), "too few runs")
 
 
 class RealSet(unittest.TestCase):
@@ -121,6 +159,85 @@ class RealSet(unittest.TestCase):
                 if part:
                     self.assertIn(part, built, name)
             built.add(name)
+
+
+class FakeClient:
+    """Answers every snippet with success and keeps what was asked."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call(self, tool, **arguments):
+        self.calls.append(arguments)
+        return dict(ok=True, result="Part1" if arguments.get("newDocument") else 1)
+
+
+def fake_bench(folder, chosen, spec="one"):
+    """A Bench whose SolidWorks is a FakeClient and whose PowerShell does nothing."""
+    client = FakeClient()
+    instance = SimpleNamespace(spec=spec, fast=None, guided=False, data="", client=client, measured=[], samples=[], outputs={})
+    b = object.__new__(bench.Bench)
+    b.args = SimpleNamespace(set=chosen, plan=None, warmup=0, unlocked=True)
+    b.writes, b.only, b.scale, b.root, b.restoring = bench.sets()[chosen][0], None, "full", bench.REAL_ROOT, False
+    b.current, b.instances, b.folder, b.pid, b.docs, b.level = instance, [instance], folder, 1, None, None
+    b.monitor = SimpleNamespace(load=lambda *_: 10.0, builds=lambda *_: "", solidworks=lambda *_: set())
+    b.record = lambda *_, **__: None
+    b.mirror = lambda *_: None
+    return b, instance, client
+
+
+class Rounds(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        original = bench.ps
+        bench.ps = lambda *_, **__: ""
+        self.addCleanup(setattr, bench, "ps", original)
+
+    def test_a_real_round_runs_every_weighted_write_of_the_real_set(self):
+        b, instance, _ = fake_bench(self.folder, "real")
+        b.real_round(0)
+        ran = {(s["level"], s["write"]) for s in instance.measured}
+        self.assertEqual(ran, set(bench.REAL_WEIGHTS))
+
+    def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:
+            ready.write('{"pid": 1, "startTicks": 2}')
+        self.addCleanup(os.unlink, ready.name)
+        saved = {name: getattr(bench, name) for name in ("wsl", "local_app_data", "Instance", "Monitor")}
+        self.addCleanup(lambda: [setattr(bench, name, value) for name, value in saved.items()])
+        bench.wsl = lambda path: ready.name if path == "ready" else os.path.join(self.folder, "")
+        bench.local_app_data = lambda: ""
+        bench.Instance = lambda spec, local: SimpleNamespace(spec=spec, fast=None)
+        bench.Monitor = lambda: SimpleNamespace(busy_now=lambda: "")
+        b = bench.Bench(SimpleNamespace(ready="ready", instance=["one"], work="w", levels="1,15,50", set="real", only=None,
+                                        unlocked=True, rest=0, scale="full"))
+        b.watching = False
+        self.assertEqual(b.levels, [0])
+
+
+class Proof(unittest.TestCase):
+    JOBS = [("j_A", "preflight"), ("j_B", "act")]
+
+    def lines(self, mode, start):
+        return [f"t [1] job.commandInProgress j_A unrestricted_snippet {mode}",
+                f"t [1] job.commandInProgress j_B unrestricted_snippet_act {mode}",
+                f"t [1] job.commandInProgressSnippet j_B {mode} start={start} end={start}"]
+
+    def test_only_the_arms_own_mode_and_flag_prove_a_sample(self):
+        self.assertTrue(bench.mode_proof(self.lines("Off", "False"), self.JOBS, "off")["proven"])
+        self.assertTrue(bench.mode_proof(self.lines("ReadsAndSnippet", "True"), self.JOBS, "reads+snippet")["proven"])
+        self.assertFalse(bench.mode_proof(self.lines("Off", "False"), self.JOBS, "reads")["proven"])
+        self.assertFalse(bench.mode_proof(self.lines("Reads", "True"), self.JOBS, "reads")["proven"])
+        self.assertFalse(bench.mode_proof([], self.JOBS, "off")["proven"])
+
+    def test_a_segment_stays_open_until_every_write_is_settled(self):
+        arm = lambda totals: [sample("u-part-edit-save", t) | dict(round=n) for n, t in enumerate(totals)]
+        self.assertFalse(bench.unsettled([arm([10, 10, 10]), arm([8, 8, 8])], 15))
+        self.assertFalse(bench.unsettled([arm([10, 10, 10]), arm([10.1, 9.9, 10])], 15))
+        self.assertTrue(bench.unsettled([arm([10, 10, 10]), arm([9.2, 9.3, 9.2])], 15))
+        self.assertTrue(bench.unsettled([arm([10, 10]), arm([8, 8])], 15))
 
 
 class Lock(unittest.TestCase):
