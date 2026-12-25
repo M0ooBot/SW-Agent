@@ -497,12 +497,18 @@ def compare(old, new):
 
 
 def merge(results):
-    """One result from runs of different levels or writes: their samples together, summarized again."""
+    """One result from runs of different levels or writes, summarized again. A later run replaces the earlier samples of the same
+    write at the same level, so a corrected write can be run again on its own."""
     first = results[0]["meta"]
     for result in results[1:]:
         for key in ("commit", "revision", "productDirty", "unlocked"):
             require(result["meta"].get(key) == first.get(key), f"The runs differ in {key}", [first.get(key), result["meta"].get(key)])
-    samples = [sample for result in results for sample in result["samples"]]
+    latest = {}
+    for number_, result in enumerate(results):
+        for sample in result["samples"]:
+            latest[sample["level"], sample["write"]] = number_
+    samples = [sample for number_, result in enumerate(results) for sample in result["samples"]
+               if latest[sample["level"], sample["write"]] == number_]
     meta = dict(first, rounds=max(result["meta"]["rounds"] for result in results), runs=[result["meta"] for result in results])
     loads = [sample["cpu"] for sample in samples if sample.get("cpu") is not None]
     meta["cpu"] = dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None), max=max(loads, default=None))
@@ -741,7 +747,8 @@ class Bench:
         # The saving write first: a modified loaded part would have the save vetoed. The checked writes' changes stay in memory and
         # the next context discards them.
         last = self.level - 3
-        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, params=dict(path=asm, component=f"part-{last - 1:02d}-2"))
+        self.timed("u-assembly-edit-save", n, code=ASSEMBLY_EDIT_SAVE, targets=[asm],
+                   params=dict(path=asm, component=f"part-{last - 1:02d}-2"))
         self.timed("c-loaded-part-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("part-03.SLDPRT")], batch=True,
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
         self.timed("c-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[asm], batch=True,

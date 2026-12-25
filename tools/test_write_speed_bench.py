@@ -139,6 +139,11 @@ class Merging(unittest.TestCase):
         self.assertEqual(sorted(merged["summary"]["levels"]), [1, 50])
         self.assertEqual(len(merged["samples"]), 2)
 
+    def test_a_later_run_of_a_write_replaces_the_earlier_one(self):
+        merged = bench.merge([result([sample("c-create-part", 1.0, ok=False), sample("c-first-save", 2.0)]),
+                              result([sample("c-create-part", 9.0)])])
+        self.assertEqual([(s["write"], s["total"]) for s in merged["samples"]], [("c-first-save", 2.0), ("c-create-part", 9.0)])
+
     def test_runs_of_another_revision_do_not_merge(self):
         with self.assertRaises(bench.Failed):
             bench.merge([result([sample("c-create-part", 1.0)]), result([sample("c-create-part", 1.0)], revision="34.1.1")])
