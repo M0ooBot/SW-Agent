@@ -242,10 +242,10 @@ internal static class JobResults
             {
                 WorkerEndKind.DeadlineKill => ErrorCode.Timeout,
                 WorkerEndKind.StoppedFromTray => ErrorCode.Cancelled,
-                _ => ErrorCode.BridgeUnavailable,
+                _ => ErrorCode.BridgeRestarted,
             };
             return ToolResult.Failure(cause,
-                $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status and the model before retrying.");
+                $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status, sw_changes_list and the model before retrying.");
         }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {

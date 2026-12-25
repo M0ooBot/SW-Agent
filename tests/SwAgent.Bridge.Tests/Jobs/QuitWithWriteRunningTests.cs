@@ -183,7 +183,7 @@ public sealed class QuitWithWriteRunningTests
             await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(40), Ct);
 
             var record = bridge.Host.Changes.Find(id)!;
-            Assert.Equal(("partial", ErrorCode.BridgeUnavailable), (record.Outcome, record.ReportError));
+            Assert.Equal(("partial", ErrorCode.BridgeRestarted), (record.Outcome, record.ReportError));
         }
 
         await using var next = await Ready(Paired([]));

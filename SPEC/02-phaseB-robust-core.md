@@ -360,7 +360,8 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   dev install's quit wait (§15) times out with a message naming the dialog case.
 - **A job the quit gets no result for** (its worker killed, exited, left running with the kill switched off, or
   the Stop never taken by the supervisor's loop) is ended by the bridge, so that the quit itself ends. Its
-  outcome is unknown and it answers `bridge_unavailable` (a deadline or tray kill the quit overtook keeps
+  outcome is unknown and it answers `bridge_restarted`, which tells the agent to look at the change list before
+  retrying a write (a deadline or tray kill the quit overtook keeps
   `timeout` or `cancelled`). A change records what its stage allows, as after a worker crash: nothing was
   written if the act boundary was not crossed; otherwise its backups are kept and it keeps whatever recovery
   its route offers. A killed owned-document act also lists the documents that may still be open. The quit

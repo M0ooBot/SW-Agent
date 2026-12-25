@@ -1363,7 +1363,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
 
         Assert.True(_log.Has("worker.stopTimedOut"));
-        Assert.Equal(ErrorCode.BridgeUnavailable, (await Done(job)).Result!.Error);
+        Assert.Equal(ErrorCode.BridgeRestarted, (await Done(job)).Result!.Error);
     }
 
     [Fact]

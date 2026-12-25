@@ -2763,9 +2763,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private string? RetainedPairedPrefix(ChangeRecord prior, InstanceRef instance)
     {
-        // bridge_unavailable: the worker was lost when SW-Agent quit.
-        if (prior.Outcome != "partial" ||
-            prior.ReportError is not (ErrorCode.QueryFailed or ErrorCode.BridgeRestarted or ErrorCode.BridgeUnavailable) ||
+        if (prior.Outcome != "partial" || prior.ReportError is not (ErrorCode.QueryFailed or ErrorCode.BridgeRestarted) ||
             !HasPairedApproval(prior) ||
             !prior.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
             prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||

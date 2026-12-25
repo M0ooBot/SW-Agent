@@ -428,7 +428,7 @@ public sealed class ExtensionRoutingTests
         Assert.Equal(JsonValueKind.Object, outcome.ValueKind);
         // The job that ignores cancel is one the quit lost.
         if (ignoresCancel)
-            Assert.Equal("bridge_unavailable", outcome.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("bridge_restarted", outcome.GetProperty("error").GetProperty("code").GetString());
     }
 
     [Fact]
