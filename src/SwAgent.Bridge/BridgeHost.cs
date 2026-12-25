@@ -570,7 +570,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             try
             {
-                if (new JournalStore(_dataRoot.JournalPath(slot)).Load()?.Instances.Count > 0 ||
+                if (new JournalStore(_dataRoot.JournalPath(slot)).Load() is { } journal &&
+                    UnfinishedRecovery(journal, ProcessIdentity.IsRunning) ||
                     File.Exists(_dataRoot.InflightPath(slot)))
                     return $"{slot.Value} slot has unfinished recovery.";
             }
@@ -581,6 +582,14 @@ internal sealed class BridgeHost : IAsyncDisposable
         }
         return null;
     }
+
+    /// <summary>
+    /// Whether the journal holds anything an update must wait for. A preference entry of a SolidWorks that is gone is not: it
+    /// waits, maybe for long, for the next SolidWorks of its version, which any build replays.
+    /// </summary>
+    internal static bool UnfinishedRecovery(JournalDocument journal, Func<int, DateTimeOffset, bool?> isRunning) =>
+        journal.Instances.Any(instance => isRunning(instance.SwPid, instance.SwStart) != false ||
+            instance.Entries.Any(entry => entry is not PreferenceEntry));
 
     /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
     /// <param name="why">What asked.</param>

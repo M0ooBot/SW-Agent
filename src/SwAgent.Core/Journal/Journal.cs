@@ -198,10 +198,14 @@ public sealed record CommandInProgressEntry(string Id, DateTimeOffset At, bool O
 /// </param>
 /// <param name="Owed">A restore failed: the user is told, and it is retried while the worker is idle and at each job.</param>
 /// <param name="Says">The option in SolidWorks' own words, its old value and where to change it, when SW-Agent knows them.</param>
+/// <param name="Left">The value SW-Agent left, when it knows it: it restores only while the option still reads that.</param>
+/// <param name="Orphaned">A snippet's entry whose SolidWorks has closed: the option is read and reported, never set.</param>
 public sealed record PreferenceEntry(string Id, DateTimeOffset At, PreferenceType ValueType, int Preference, JsonElement Old,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Watch = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Owed = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Says = null) : JournalEntry(Id, At)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Says = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Left = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Orphaned = false) : JournalEntry(Id, At)
 {
     /// <summary>Whether <paramref name="value"/> is a value of <paramref name="type"/>.</summary>
     /// <param name="type">The preference's type.</param>

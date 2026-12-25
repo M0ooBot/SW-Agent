@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Timing;
@@ -23,15 +24,52 @@ internal static class PreferenceRestore
 
     internal static void Release(WorkerJournal journal, IEnumerable<string> ids) => Journals.GetOrCreateValue(journal).Live.ExceptWith(ids);
 
+    /// <summary>How one attempt to set an option back ended.</summary>
+    internal enum Outcome
+    {
+        /// <summary>It already read its old value.</summary>
+        AsBefore,
+
+        /// <summary>Set back and read back.</summary>
+        Restored,
+
+        /// <summary>It reads neither its old value nor what SW-Agent left: someone has chosen since, and it is left.</summary>
+        ChosenSince,
+
+        /// <summary>The value did not take.</summary>
+        Failed,
+    }
+
+    /// <summary>
+    /// Sets one option back to the oldest entry's value, only while it still reads a value SW-Agent left, where the entries
+    /// say what that was.
+    /// </summary>
+    internal static Outcome Restore(ISolidWorksSettings settings, IReadOnlyCollection<PreferenceEntry> entries)
+    {
+        var oldest = entries.OrderBy(entry => entry.At).First();
+        var (type, id, old) = (oldest.ValueType, oldest.Preference, oldest.Old);
+        var now = settings.GetPreference(type, id);
+        if (PreferenceEntry.SameValue(type, now, old))
+            return Outcome.AsBefore;
+        var left = entries.Where(entry => entry.Left is not null).Select(entry => entry.Left!.Value).ToArray();
+        if (left.Length != 0 && !left.Any(value => PreferenceEntry.SameValue(type, now, value)))
+            return Outcome.ChosenSince;
+        settings.SetPreference(type, id, old);
+        return PreferenceEntry.SameValue(type, settings.GetPreference(type, id), old) ? Outcome.Restored : Outcome.Failed;
+    }
+
+    /// <summary>Whether SolidWorks refused the call: it is busy, and further calls would wait too.</summary>
+    internal static bool IsRejected(Exception error) => error is COMException com && ComErrors.IsRejected(com.HResult);
+
     /// <summary>Records that these entries' restores failed: the user is told, and the next idle tick tries without delay.</summary>
-    internal static void Owe(WorkerJournal journal, IReadOnlyCollection<string> ids)
+    internal static void Owe(WorkerJournal journal, IReadOnlyCollection<string> ids, IReadOnlyDictionary<string, JsonElement>? left = null)
     {
         if (ids.Count == 0)
             return;
         Journals.GetOrCreateValue(journal).ResetIdle();
         try
         {
-            journal.MarkOwed(ids);
+            journal.MarkOwed(ids, left);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -42,7 +80,8 @@ internal static class PreferenceRestore
     private static PreferenceEntry[] Outstanding(WorkerJournal journal)
     {
         var live = Journals.GetOrCreateValue(journal).Live;
-        return [.. journal.Entries.OfType<PreferenceEntry>().Where(entry => !live.Contains(entry.Id))];
+        // A closed SolidWorks' snippet entry is never set: the replay reads it, reports it and drops it.
+        return [.. journal.Entries.OfType<PreferenceEntry>().Where(entry => !entry.Orphaned && !live.Contains(entry.Id))];
     }
 
     /// <summary>Tries to set every outstanding option back to its oldest recorded value. Nothing is asked when there is none.</summary>
@@ -65,22 +104,28 @@ internal static class PreferenceRestore
         using var phase = JobMeasurements.Phase(PhaseName);
         var solidWorks = settings(instance);
         var failed = new List<string>();
+        var rejected = false;
         foreach (var group in entries.GroupBy(entry => (entry.ValueType, entry.Preference)))
         {
-            var oldest = group.OrderBy(entry => entry.At).First();
-            try
+            PreferenceEntry[] same = [.. group];
+            if (!rejected)
             {
-                solidWorks.SetPreference(oldest.ValueType, oldest.Preference, oldest.Old);
-                if (PreferenceEntry.SameValue(oldest.ValueType, solidWorks.GetPreference(oldest.ValueType, oldest.Preference), oldest.Old))
+                try
                 {
-                    journal.Remove([.. group.Select(entry => entry.Id)]);
-                    journal.Log?.Event("journal.preferenceRestored",
-                        $"{oldest.ValueType} preference {oldest.Preference} set back to {oldest.Old.GetRawText()}");
-                    continue;
+                    var outcome = Restore(solidWorks, same);
+                    if (outcome != Outcome.Failed)
+                    {
+                        journal.Remove([.. same.Select(entry => entry.Id)]);
+                        journal.Log?.Event("journal.preferenceRestored", $"{group.Key.ValueType} preference {group.Key.Preference}: {outcome}");
+                        continue;
+                    }
+                }
+                catch (Exception error) when (IsFailure(error))
+                {
+                    rejected = IsRejected(error);
                 }
             }
-            catch (Exception error) when (IsFailure(error)) { }
-            failed.AddRange(group.Where(entry => !entry.Owed).Select(entry => entry.Id));
+            failed.AddRange(same.Where(entry => !entry.Owed).Select(entry => entry.Id));
         }
         if (failed.Count != 0)
             Owe(journal, failed);

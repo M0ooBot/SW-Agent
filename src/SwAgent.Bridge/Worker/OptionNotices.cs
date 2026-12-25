@@ -9,7 +9,8 @@ namespace SwAgent.Bridge.Worker;
 
 /// <summary>
 /// The per-user SolidWorks options SW-Agent changed and has not set back, read from the slots' journals (SPEC/01 §6): an
-/// entry whose restore failed, or whose SolidWorks no longer runs. An entry a running job holds is neither. The worker
+/// entry whose restore failed, or whose SolidWorks no longer runs. An entry a running job holds is neither, and a snippet's
+/// entry counts only while its restore is owed to a running SolidWorks: for a closed one the option is never set. The worker
 /// retries them and removes each one that goes back, which clears the notice; the bridge never touches SolidWorks.
 /// </summary>
 internal static class OptionNotices
@@ -33,7 +34,8 @@ internal static class OptionNotices
                     if (preferences.Length == 0)
                         continue;
                     var gone = isRunning(instance.SwPid, instance.SwStart) == false;
-                    found.AddRange(preferences.Where(entry => gone || entry.Owed).Select(entry => (instance.SwMajor, entry)));
+                    found.AddRange(preferences.Where(entry => entry.Watch ? entry.Owed && !gone && !entry.Orphaned : gone || entry.Owed)
+                        .Select(entry => (instance.SwMajor, entry)));
                 }
             }
             catch (IOException)

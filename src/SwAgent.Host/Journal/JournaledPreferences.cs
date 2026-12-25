@@ -19,7 +19,7 @@ internal sealed class JournaledPreferences(ISolidWorksSettings settings, WorkerJ
         try
         {
             var original = settings.GetPreference(type, id);
-            var entry = journal.BeforePreference(type, id, original);
+            var entry = journal.BeforePreference(type, id, original, value);
             PreferenceRestore.Hold(journal, [entry.Id]);
             try
             {

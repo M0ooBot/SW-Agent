@@ -2295,7 +2295,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     private void RetryPreferences()
     {
         if (services.Connection.Instance is { App: ISldWorks } instance)
+        {
+            using var brief = services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow);
             PreferenceRestore.Retry(services.StateFor, instance, services.SettingsFor);
+        }
     }
 
     // Tool jobs are the ones that run snippets that may write; a query or a verified read cannot set an option.
@@ -2303,7 +2306,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     {
         if (run.Kind != JobKind.Tool || services.Connection.Instance is not { App: ISldWorks } instance)
             return null;
-        return SnippetOptionWatch.Begin(() => services.SettingsFor(instance), () => services.StateFor(instance).Journal, report);
+        return SnippetOptionWatch.Begin(() => services.SettingsFor(instance), () => services.StateFor(instance).Journal, report,
+            () => services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow));
     }
 
     private void RetryCommandFlag()

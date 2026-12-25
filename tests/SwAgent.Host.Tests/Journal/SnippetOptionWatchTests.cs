@@ -1,9 +1,18 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Query;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Query;
 using SwAgent.Host.Tests.Support;
 using Xunit;
 
@@ -34,7 +43,15 @@ public sealed class SnippetOptionWatchTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private void Set(PreferenceType type, int id, System.Text.Json.JsonElement value) => _settings.SetPreference(type, id, value);
+    private void Set(PreferenceType type, int id, JsonElement value) => _settings.SetPreference(type, id, value);
+
+    private static Exception Rejected() => Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
+
+    private static AttachedInstance Attached() => new(42, Start, "34.0.0", StandIn.Create<ISldWorks>());
+
+    private InstanceState State(AttachedInstance _) => new(_journal, new(), new());
+
+    private void RetryNow() => PreferenceRestore.Retry(State, Attached(), _ => _settings);
 
     private bool DimensionPrompt => _settings.GetPreference(PreferenceType.Toggle, Dimension).GetBoolean();
 
@@ -113,16 +130,186 @@ public sealed class SnippetOptionWatchTests : IDisposable
         Assert.True(owed.Owed);
         Assert.Contains("'Input dimension value' was on", owed.Says, StringComparison.Ordinal);
 
-        var instance = new AttachedInstance(42, Start, "34.0.0", StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>());
-        InstanceState State(AttachedInstance _) => new(_journal, new(), new());
-        PreferenceRestore.Retry(State, instance, _ => _settings);
+        RetryNow();
         Assert.Single(_journal.Entries);
 
         _settings.Sticky.Clear();
-        PreferenceRestore.Retry(State, instance, _ => _settings);
+        RetryNow();
 
         Assert.True(DimensionPrompt);
         Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void The_entries_of_a_snippet_that_succeeded_are_gone_before_anything_is_told()
+    {
+        var left = -1;
+        using var watch = SnippetOptionWatch.Begin(() => _settings, () => _journal, _ => left = _journal.Entries.Count);
+
+        SnippetOptionWatch.Around(TurnOff, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, left);
+    }
+
+    [Fact]
+    public void Entries_that_cannot_be_removed_are_never_set_back_by_this_worker()
+    {
+        var file = new DataRoot(_root).JournalPath(SlotId.User);
+
+        Run(() =>
+        {
+            TurnOff();
+            File.SetAttributes(file, FileAttributes.ReadOnly);
+        });
+        File.SetAttributes(file, FileAttributes.Normal);
+        RetryNow();
+
+        Assert.False(DimensionPrompt);
+        Assert.NotEmpty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_kit_scope_whose_restore_is_rejected_owes_it_and_the_retry_sets_it_back()
+    {
+        var preferences = new JournaledPreferences(_settings, _journal);
+
+        Assert.ThrowsAny<Exception>(() => preferences.With(PreferenceType.Toggle, Dimension, PreferenceEntry.ToJson(false),
+            () => _settings.ThrowNext = Rejected(), TestContext.Current.CancellationToken));
+        var owed = Assert.IsType<PreferenceEntry>(Assert.Single(_journal.Entries));
+        Assert.True(owed.Owed);
+        Assert.False(owed.Left!.Value.GetBoolean());
+
+        RetryNow();
+
+        Assert.True(DimensionPrompt);
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void An_option_chosen_since_SwAgent_left_it_is_not_set_back()
+    {
+        const int step = 77;
+        var entry = _journal.BeforePreference(PreferenceType.IntegerValue, step, PreferenceEntry.ToJson(1), PreferenceEntry.ToJson(2));
+        PreferenceRestore.Owe(_journal, [entry.Id]);
+        Set(PreferenceType.IntegerValue, step, PreferenceEntry.ToJson(3));
+
+        RetryNow();
+
+        Assert.Equal(3, _settings.GetPreference(PreferenceType.IntegerValue, step).GetInt32());
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_rejected_call_ends_the_retry()
+    {
+        foreach (var id in new[] { 77, 78 })
+        {
+            Set(PreferenceType.IntegerValue, id, PreferenceEntry.ToJson(2));
+            var entry = _journal.BeforePreference(PreferenceType.IntegerValue, id, PreferenceEntry.ToJson(1));
+            PreferenceRestore.Owe(_journal, [entry.Id]);
+        }
+        _settings.ThrowNext = Rejected();
+
+        RetryNow();
+
+        Assert.Equal(2, _journal.Entries.Count); // the second was not asked, although it would have been taken
+    }
+
+    [Fact]
+    public void A_snippet_entry_of_a_closed_SolidWorks_is_reported_and_never_set()
+    {
+        const int gone = 41;
+        var data = new DataRoot(_root);
+        new JournalStore(data.JournalPath(SlotId.User)).Save(JournalDocument.Empty.WithEntry(gone, Start,
+            new PreferenceEntry("w", Start, PreferenceType.Toggle, Dimension, PreferenceEntry.ToJson(true), Watch: true), swMajor: 34));
+        TurnOff(); // what the user chose since
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System, (pid, _) => pid != gone);
+        var replayer = new JournalReplayer<FakeDoc>(states, _ => new FakeHiddenDocHost([]), _log, TimeProvider.System,
+            settingsFor: _ => _settings);
+        var attached = new AttachedInstance(42, Start, "34.0.0", new object());
+
+        var pass = replayer.Replay(attached);
+
+        Assert.False(DimensionPrompt);
+        Assert.Contains(pass.Report!, line => line.Contains("has since closed", StringComparison.Ordinal));
+        Assert.Empty(states.For(attached).Journal.Entries);
+    }
+
+    [Fact]
+    public void A_script_is_run_between_the_two_readings()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var script = cache.GetOrCompileScript(
+            "ctx.Sw.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);", cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        var app = StandIn.Create<ISldWorks>(("SetUserPreferenceToggle", _ =>
+        {
+            TurnOff();
+            return null;
+        }));
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var watch = SnippetOptionWatch.Begin(() => _settings, () => _journal, _findings.Add);
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), ScriptContractTests.Context(cancel, sw: app));
+            }
+#pragma warning disable CA1031 // Carried to the test's thread.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                failure = error;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+        Assert.Equal(JobFinding.UserOptionChanged, Assert.Single(_findings).Kind);
+    }
+
+    [Fact]
+    public async Task A_tool_job_retries_what_is_owed_watches_its_snippet_and_carries_the_finding()
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        var owed = _journal.BeforePreference(PreferenceType.IntegerValue, 77, PreferenceEntry.ToJson(1));
+        PreferenceRestore.Owe(_journal, [owed.Id]);
+        Set(PreferenceType.IntegerValue, 77, PreferenceEntry.ToJson(2));
+        using var sta = new StaRunner("option STA", new ComMessageFilter());
+        var finder = new FakeFinder();
+        finder.Next(new AttachedInstance(42, Start, "34.0.0", StandIn.Create<ISldWorks>()));
+        var connection = new SolidWorksConnection(sta, finder, null, _log, (_, _) => null);
+        await sta.RunAsync(connection.TryAttach).WaitAsync(cancel);
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        var tools = new Dictionary<string, IToolHandler> { ["option"] = new SnippetTool(TurnOff) };
+        var runner = new JobRunner(new JobRunnerServices(sta, connection, states.For, tools, _log, TimeProvider.System,
+            new DataRoot(_root), _ => { })
+        {
+            SettingsFor = _ => _settings,
+        });
+
+        var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(new { }),
+            CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "option"), cancel).WaitAsync(cancel);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(1, _settings.GetPreference(PreferenceType.IntegerValue, 77).GetInt32());
+        Assert.Contains(result.Findings ?? [], finding => finding.Kind == JobFinding.UserOptionChanged);
+    }
+
+    private sealed class SnippetTool(Action snippet) : IToolHandler
+    {
+        public string Name => "option";
+
+        public bool NeedsSolidWorks => true;
+
+        public JsonObject Run(JsonElement payload, ToolContext context)
+        {
+            SnippetOptionWatch.Around(snippet, context.Cancel);
+            return new JsonObject { ["summary"] = "ran" };
+        }
     }
 
     [Fact]

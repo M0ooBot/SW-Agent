@@ -398,17 +398,21 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 | `hiddenOpen {path, at, openBefore[]}` | (A§6) | (A§6) |
 | `graphics {doc, target, old}`, `target` one of `view` (`IModelView.EnableGraphicsUpdate`, for **every** model view of the document: one entry per document, old value per view in order), `featureTree` (`IFeatureManager.EnableFeatureTree`), `featureTreeWindow` (`IFeatureManager.EnableFeatureTreeWindow`) | turning that setting off on a document | set the old value(s) on that document if it is still open (found by path, or title for an unsaved one); a closed document needs nothing |
 | `commandInProgress {old}` | setting `ISldWorks.CommandInProgress` | give one `false` per entry whose old value was false, and only while it reads true: SolidWorks counts the flag (SPEC/12; spike 6: a killed setter's `true` can stay up to 33 s) |
-| `preference {valueType: "toggle" \| "integer" \| "double" \| "string", preference, old}` (user preferences; the JSON names avoid the entry's own `kind` discriminator) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take ends `left_open` like a failed close. **A preference entry outlives its instance** (decided 2026-11-19, B1 review #9): user preferences belong to the Windows user, not to one SolidWorks, so when its instance is gone the entry is kept and replayed at the slot's next attach to a SolidWorks **of the same major version** (each major keeps its own preferences, `HKCU\Software\SolidWorks\SOLIDWORKS <year>`; the journal records each instance's major); entries for another major wait for one |
+| `preference {valueType: "toggle" \| "integer" \| "double" \| "string", preference, old}` (user preferences; the JSON names avoid the entry's own `kind` discriminator) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take is marked `owed`, told to the user and retried while idle; a preference never ends the replay in `left_open`, which would refuse every job (changed 2026-12-25). **A preference entry outlives its instance** (decided 2026-11-19, B1 review #9): user preferences belong to the Windows user, not to one SolidWorks, so when its instance is gone the entry is kept and replayed at the slot's next attach to a SolidWorks **of the same major version** (each major keeps its own preferences, `HKCU\Software\SolidWorks\SOLIDWORKS <year>`; the journal records each instance's major); entries for another major wait for one |
 
 - Each entry is removed when the worker sets the state back normally **and has read the value back** (a set-back that does not take keeps the entry). Replay order:
   `commandInProgress`, `preference`, `graphics`, `documentVisible`, then the `hiddenOpen` sweep (A§6),
   so documents are closed with graphics and visibility as the user had them.
 - **Per-user options** (added 2026-12-25). A preference entry no live scope holds is retried at each job's start and end and
-  while the worker is idle, with the back-off and short window of the `CommandInProgress` give-back; one whose restore failed
-  is marked `owed` and told to the user (`sw_status.unrestoredOptions`, the tray, the quit report) until it goes back, as is one
-  whose SolidWorks is gone. Around every write snippet the options of `WatchedOptions` are read, journaled (`watch`) and
-  compared: a change by a raw call is reported with both values and left, unless the snippet threw or was cancelled, or its
-  worker died (the replay then puts it back and says so).
+  while the worker is idle, with the back-off and short window of the `CommandInProgress` give-back, stopping at the first
+  call SolidWorks refuses; one whose restore failed is marked `owed` and told to the user (`sw_status.unrestoredOptions`, the
+  tray, the quit report) until it goes back, as is one whose SolidWorks is gone. An entry records what SW-Agent left where it
+  knows it: an option that reads neither that nor its old value was chosen since and is left. Around every write snippet the
+  options of `WatchedOptions` are read, journaled (`watch`) and compared. After a snippet that succeeded the entries are
+  removed before anything else, and a change by a raw call is reported with both values and left; after a throw or a cancel it
+  is put back, and so does the replay for a dead worker on the same SolidWorks. A `watch` entry whose SolidWorks has closed is
+  never set: the next attach of that version reads it, reports a difference and drops it. Preference entries of a SolidWorks
+  that is gone do not block an update.
 - **Who writes them in Phase B:** nothing in the product (`Kit.Batch`, `Kit.Prefs` and the hold-off
   arrive later). The worker's journal API (`WorkerJournal`) gains a `Before…`/`Restored…` pair per
   type, which later `Kit` code calls; in Phase B the Debug test jobs (§7.3) call it, so a kill can land

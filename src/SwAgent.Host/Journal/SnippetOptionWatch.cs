@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Timing;
@@ -20,17 +21,24 @@ internal sealed class SnippetOptionWatch : IDisposable
     private readonly Func<ISolidWorksSettings> _settings;
     private readonly Func<WorkerJournal> _journal;
     private readonly Action<JobFinding> _report;
+    private readonly Func<IDisposable?> _brief;
     private readonly SnippetOptionWatch? _previous;
 
-    private SnippetOptionWatch(Func<ISolidWorksSettings> settings, Func<WorkerJournal> journal, Action<JobFinding> report)
+    private SnippetOptionWatch(Func<ISolidWorksSettings> settings, Func<WorkerJournal> journal, Action<JobFinding> report,
+        Func<IDisposable?> brief)
     {
-        (_settings, _journal, _report) = (settings, journal, report);
+        (_settings, _journal, _report, _brief) = (settings, journal, report, brief);
         _previous = _current;
     }
 
     /// <summary>Makes this the watch of the current thread until disposed. Nothing is read until a snippet runs.</summary>
-    internal static SnippetOptionWatch Begin(Func<ISolidWorksSettings> settings, Func<WorkerJournal> journal, Action<JobFinding> report) =>
-        _current = new SnippetOptionWatch(settings, journal, report);
+    /// <param name="settings">SolidWorks' application settings.</param>
+    /// <param name="journal">The worker journal.</param>
+    /// <param name="report">Told what a snippet did to an option.</param>
+    /// <param name="brief">Shortens how long a refused call is retried while the options are compared; null leaves it.</param>
+    internal static SnippetOptionWatch Begin(Func<ISolidWorksSettings> settings, Func<WorkerJournal> journal, Action<JobFinding> report,
+        Func<IDisposable?>? brief = null) =>
+        _current = new SnippetOptionWatch(settings, journal, report, brief ?? (() => null));
 
     public void Dispose() => _current = _previous;
 
@@ -92,7 +100,15 @@ internal sealed class SnippetOptionWatch : IDisposable
         {
             return;
         }
+        // After a snippet that succeeded nothing may ever be set back, so the entries go before anything else is asked: a
+        // worker that dies here leaves none to replay. Entries that could not be removed stay held, so this worker never
+        // retries them.
+        if (completed)
+            Forget(journal, [.. held.Select(entry => entry.Id)]);
+        using var brief = _brief();
+        var rejected = false;
         var done = new List<string>();
+        var left = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var owed = new List<string>();
         foreach (var entry in held)
         {
@@ -100,6 +116,8 @@ internal sealed class SnippetOptionWatch : IDisposable
             var was = WatchedOptions.Value(entry.ValueType, entry.Preference, entry.Old);
             try
             {
+                if (rejected)
+                    throw new InvalidOperationException("SolidWorks refused an earlier call.");
                 var settings = _settings();
                 var now = settings.GetPreference(entry.ValueType, entry.Preference);
                 // A Kit preference scope that could not restore it has its own entry, which is retried.
@@ -113,10 +131,10 @@ internal sealed class SnippetOptionWatch : IDisposable
                 if (completed)
                 {
                     Report($"The snippet changed the SolidWorks option '{option.Name}' from {was} to {becomes}. SW-Agent left it so, " +
-                        $"since you may have asked for it. To set it back: {option.Where}.");
-                    done.Add(entry.Id);
+                        $"since you may have asked for it. To set it back, {option.HowToChange}.");
                     continue;
                 }
+                left[entry.Id] = now;
                 settings.SetPreference(entry.ValueType, entry.Preference, entry.Old);
                 if (!PreferenceEntry.SameValue(entry.ValueType, settings.GetPreference(entry.ValueType, entry.Preference), entry.Old))
                     throw new InvalidOperationException("The value did not take.");
@@ -125,33 +143,40 @@ internal sealed class SnippetOptionWatch : IDisposable
                 done.Add(entry.Id);
             }
 #pragma warning disable CA1031 // As above: whatever fails is reported.
-            catch (Exception)
+            catch (Exception error)
 #pragma warning restore CA1031
             {
+                rejected |= PreferenceRestore.IsRejected(error);
                 if (completed)
-                {
-                    Report($"Whether the snippet changed the SolidWorks option '{option.Name}' could not be checked. It was {was}: " +
-                        $"{option.Where}.");
-                    done.Add(entry.Id);
-                }
+                    Report($"Whether the snippet changed the SolidWorks option '{option.Name}' could not be checked. It was {was}; " +
+                        $"to set it back, {option.HowToChange}.");
                 else
                 {
                     Report($"The snippet failed or was stopped, and the SolidWorks option '{option.Name}' could not be set back to " +
-                        $"{was}. SW-Agent goes on trying; you can set it under {option.Where}.");
+                        $"{was}. SW-Agent goes on trying; to set it yourself, {option.HowToChange}.");
                     owed.Add(entry.Id);
                 }
             }
         }
-        PreferenceRestore.Release(journal, held.Select(entry => entry.Id));
+        if (completed)
+            return;
+        Forget(journal, done);
+        PreferenceRestore.Release(journal, owed);
+        PreferenceRestore.Owe(journal, owed, left);
+    }
+
+    // Removes entries and lets them go; one that cannot be removed stays held, so that it is never set back by this worker.
+    private static void Forget(WorkerJournal journal, IReadOnlyCollection<string> ids)
+    {
         try
         {
-            journal.Remove(done);
+            journal.Remove(ids);
+            PreferenceRestore.Release(journal, ids);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             journal.Log?.Event("journal.preferenceLeft", $"Snippet option entries could not be removed: {error.Message}");
         }
-        PreferenceRestore.Owe(journal, owed);
     }
 
     private void Report(string detail) => _report(new(JobFinding.UserOptionChanged, "", detail));

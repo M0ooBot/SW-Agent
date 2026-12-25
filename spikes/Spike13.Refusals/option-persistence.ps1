@@ -5,9 +5,11 @@
 .DESCRIPTION
   Starts a SolidWorks of the given year (refusing while any SolidWorks runs), sets the option to the opposite of what it was
   (so "off" where it was on), reads the registry, kills that SolidWorks and reads again; then does the same with a normal
-  close. On every exit it puts the value back through SolidWorks, closes normally, and checks the registry against what it
+  close. The value before the first
+  change is saved to a file, which the next run takes first and which goes only after a verified restore. On every exit it
+  puts the value back through SolidWorks, closes normally, and checks the registry against what it
   read before starting. It writes the option only through SolidWorks; the registry is only read. A script killed outright
-  runs no cleanup: run it again, or set the option under Tools > Options > System Options > General.
+  runs no cleanup: run it again (it restores from the saved file), or set the option under Tools > Options > System Options > General.
 
   Holds the measuring lock. Evidence: C:\SwAgentSpikes\refusals\option-<time>-<year>.jsonl
 
@@ -21,8 +23,11 @@ $progId = @{ '2026' = 'SldWorks.Application.34'; '2024' = 'SldWorks.Application.
 $toggle = 10  # swUserPreferenceToggle_e.swInputDimValOnCreate
 $key = "HKCU:\Software\SolidWorks\SOLIDWORKS $Year\General"
 $name = 'Input Value On Dimension Creation'
+$menu = "SOLIDWORKS $Year, Tools > Options > System Options > General > Input dimension value"
 $lock = 'C:\SwAgentBuild\write-speed-measuring.lock'
-$evidence = "C:\SwAgentSpikes\refusals\option-{0:yyyyMMdd-HHmmss}-{1}.jsonl" -f (Get-Date), $Year
+$folder = 'C:\SwAgentSpikes\refusals'
+$saved = "$folder\option-original-$Year.json"
+$evidence = "$folder\option-{0:yyyyMMdd-HHmmss}-{1}.jsonl" -f (Get-Date), $Year
 $script:sw = $null
 $script:process = $null
 
@@ -34,13 +39,23 @@ function Note([string] $step, $session) {
     Add-Content -LiteralPath $evidence -Value $row
 }
 
+# Only a SolidWorks this call provably started is ever touched: none ran before, exactly one runs after, it is the one the
+# automation object names, and it began after the launch.
 function Start-SolidWorks {
     if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'A SolidWorks is already running; nothing was started.' }
-    $script:sw = New-Object -ComObject $progId
-    $script:process = Get-Process -Id $script:sw.GetProcessID()
-    $deadline = (Get-Date).AddMinutes(5)
+    $launched = Get-Date
+    $application = New-Object -ComObject $progId
+    $own = $application.GetProcessID()
+    $running = @(Get-Process SLDWORKS -ErrorAction SilentlyContinue)
+    if ($running.Count -ne 1 -or $running[0].Id -ne $own -or $running[0].StartTime -lt $launched) {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($application)
+        throw "SolidWorks PID $own cannot be shown to be this script's own; it was not touched."
+    }
+    $script:sw = $application
+    $script:process = $running[0]
+    $deadline = $launched.AddMinutes(5)
     while (-not $script:sw.StartupProcessCompleted) {
-        if ((Get-Date) -gt $deadline) { throw 'SolidWorks did not finish starting; look for a dialog.' }
+        if ((Get-Date) -gt $deadline) { throw "SolidWorks PID $own did not finish starting; look for a dialog in it, then close it." }
         Start-Sleep -Seconds 2
     }
     $script:sw.Visible = $true
@@ -62,15 +77,35 @@ function Stop-Outright {
     $script:sw = $null
 }
 
-New-Item -ItemType Directory -Force (Split-Path $evidence) | Out-Null
-New-Item -ItemType File -Path $lock -Value "option-persistence pid $PID since $(Get-Date -Format o)" | Out-Null  # fails if held
+New-Item -ItemType Directory -Force $folder | Out-Null
+
+# A lock of an earlier run of this script whose process is gone is taken over, so that running again always works.
+if (Test-Path -LiteralPath $lock) {
+    $holder = Get-Content -LiteralPath $lock -Raw
+    if ($holder -notmatch '^option-persistence pid (\d+) ' -or (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) {
+        throw "The measuring lock is held: $holder"
+    }
+    Remove-Item -LiteralPath $lock -Force
+}
+New-Item -ItemType File -Path $lock -Value "option-persistence pid $PID since $(Get-Date -Format o)" | Out-Null
+
 $original = $null
 $registryBefore = Read-Registry
 try {
+    # What an earlier run saved and never verified as restored is the owner's value, not what reads now.
+    if (Test-Path -LiteralPath $saved) {
+        $kept = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
+        $original = [bool] $kept.value
+        $registryBefore = $kept.registry
+        Write-Host "An earlier run did not verify its restore: the value to put back is '$original' from $saved."
+    }
     Note 'before' $null
     Start-SolidWorks
-    $original = $script:sw.GetUserPreferenceToggle($toggle)
-    Note 'kill: started' $original
+    if ($null -eq $original) {
+        $original = [bool] $script:sw.GetUserPreferenceToggle($toggle)
+        @{ value = $original; registry = $registryBefore } | ConvertTo-Json -Compress | Set-Content -LiteralPath $saved
+    }
+    Note 'kill: started' $script:sw.GetUserPreferenceToggle($toggle)
     $script:sw.SetUserPreferenceToggle($toggle, -not $original)
     Note 'kill: option changed, SolidWorks running' $script:sw.GetUserPreferenceToggle($toggle)
     Stop-Outright
@@ -87,16 +122,23 @@ try {
 finally {
     try {
         if ($null -ne $original) {
-            if ($null -eq $script:sw -or $script:process.HasExited) { $script:sw = $null; Start-SolidWorks }
-            $script:sw.SetUserPreferenceToggle($toggle, $original)
-            $held = $script:sw.GetUserPreferenceToggle($toggle)
-            Close-Normally
-            Note 'restored' $held
-            if ($held -ne $original -or "$(Read-Registry)" -ne "$registryBefore") {
-                throw ("NOT RESTORED. $key value '$name' was '$registryBefore' and is now '$(Read-Registry)'. " +
-                    "Set it in SOLIDWORKS $Year under Tools > Options > System Options > General.")
+            try {
+                if ($null -eq $script:sw -or $script:process.HasExited) { $script:sw = $null; Start-SolidWorks }
+                $script:sw.SetUserPreferenceToggle($toggle, $original)
+                $held = [bool] $script:sw.GetUserPreferenceToggle($toggle)
+                Close-Normally
+                Note 'restored' $held
+                if ($held -ne $original -or "$(Read-Registry)" -ne "$registryBefore") {
+                    throw "the registry reads '$(Read-Registry)', was '$registryBefore'"
+                }
+                Remove-Item -LiteralPath $saved -Force
+                Write-Host "Restored and verified: registry '$(Read-Registry)'. Evidence: $evidence"
             }
-            Write-Host "Restored and verified: registry '$(Read-Registry)'. Evidence: $evidence"
+            catch {
+                $value = if ($original) { 'ON' } else { 'OFF' }
+                Write-Host "NOT RESTORED: 'Input dimension value' must be $value. Set it in $menu, or run this script again ($saved keeps the value). Reason: $_"
+                throw
+            }
         }
     }
     finally {

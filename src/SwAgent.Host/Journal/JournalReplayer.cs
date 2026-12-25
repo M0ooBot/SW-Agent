@@ -263,7 +263,7 @@ internal sealed class JournalReplayer<TDoc>(
     /// The settings entries, in replay order (SPEC/02 §7.2): <c>commandInProgress</c>, <c>preference</c>,
     /// <c>graphics</c>. Several entries for one setting (nested changes) are set back to the oldest
     /// one's old value, which is what the user had. What could not be set back stays in the journal and
-    /// is added to <paramref name="left"/>.
+    /// is added to <paramref name="left"/>, preferences excepted.
     /// </summary>
     /// <returns>A pass that ends the replay (SolidWorks went away), or null to go on.</returns>
     private ReplayPass? ReplaySettings(AttachedInstance instance, WorkerJournal journal, List<string> left, List<string> putBack)
@@ -276,7 +276,8 @@ internal sealed class JournalReplayer<TDoc>(
             return null;
         if (settingsFor is null)
         {
-            left.Add("settings entries this replay cannot set back (no settings host)");
+            if (commands.Count != 0 || graphics.Count != 0)
+                left.Add("settings entries this replay cannot set back (no settings host)");
             return null;
         }
         var settings = settingsFor(instance);
@@ -297,31 +298,46 @@ internal sealed class JournalReplayer<TDoc>(
                 return Lost("CommandInProgress was being set back");
         }
 
+        // A preference never ends the replay in left_open, which would refuse every job: what does not go back is marked owed,
+        // told to the user and retried while the worker is idle.
+        var unreported = new List<string>();
         foreach (var group in preferences)
         {
-            var oldest = group.First();
-            if (Step(left, $"user preference {oldest.Preference}", () =>
+            PreferenceEntry[] same = [.. group];
+            var (type, id) = group.Key;
+            var option = WatchedOptions.Find(type, id);
+            // A closed SolidWorks' snippet entries are only read, said and dropped: the user may have chosen since.
+            var orphaned = same.All(e => e.Orphaned);
+            if (Step(unreported, $"user preference {id}", () =>
                 {
-                    // Said only for a snippet's option that had really changed; SW-Agent's own temporary changes go back silently.
-                    var changed = group.All(e => e.Watch) && WatchedOptions.Find(oldest.ValueType, oldest.Preference) is not null &&
-                        !PreferenceEntry.SameValue(oldest.ValueType, settings.GetPreference(oldest.ValueType, oldest.Preference), oldest.Old);
-                    settings.SetPreference(oldest.ValueType, oldest.Preference, oldest.Old);
-                    var now = settings.GetPreference(oldest.ValueType, oldest.Preference);
-                    if (!PreferenceEntry.SameValue(oldest.ValueType, now, oldest.Old))
+                    if (orphaned)
                     {
-                        log.Event("replay.preferenceNotTaken", $"{oldest.ValueType} preference {oldest.Preference} reads {now.GetRawText()} after it was set back to {oldest.Old.GetRawText()}; kept in the journal");
-                        left.Add($"user preference {oldest.Preference} reads {now.GetRawText()}, not {oldest.Old.GetRawText()}");
+                        var oldest = same.OrderBy(e => e.At).First();
+                        var now = settings.GetPreference(type, id);
+                        if (!PreferenceEntry.SameValue(type, now, oldest.Old) && option is not null)
+                            putBack.Add($"the SolidWorks option '{option.Name}' reads {WatchedOptions.Value(type, id, now)}; before a " +
+                                $"snippet in a SolidWorks that has since closed it read {WatchedOptions.Value(type, id, oldest.Old)}. " +
+                                $"SW-Agent left it; to set it back, {option.HowToChange}");
+                        journal.Remove([.. same.Select(e => e.Id)]);
                         return;
                     }
-                    journal.Remove([.. group.Select(e => e.Id)]);
-                    log.Event("replay.preference", $"{oldest.ValueType} preference {oldest.Preference} set back to {oldest.Old.GetRawText()}");
-                    if (changed)
-                        putBack.Add($"the SolidWorks option '{WatchedOptions.Find(oldest.ValueType, oldest.Preference)!.Name}' was put back to " +
-                            $"{WatchedOptions.Value(oldest.ValueType, oldest.Preference, oldest.Old)}: a snippet had changed it when SW-Agent's worker stopped");
+                    PreferenceEntry[] restorable = [.. same.Where(e => !e.Orphaned)];
+                    var oldestValue = restorable.OrderBy(e => e.At).First().Old;
+                    var outcome = PreferenceRestore.Restore(settings, restorable);
+                    if (outcome == PreferenceRestore.Outcome.Failed)
+                    {
+                        log.Event("replay.preferenceNotTaken", $"{type} preference {id} did not go back to {oldestValue.GetRawText()}; kept in the journal");
+                        return;
+                    }
+                    journal.Remove([.. same.Select(e => e.Id)]);
+                    log.Event("replay.preference", $"{type} preference {id}: {outcome}, value before {oldestValue.GetRawText()}");
+                    // Said only for a snippet's option: SW-Agent's own temporary changes go back silently.
+                    if (outcome == PreferenceRestore.Outcome.Restored && restorable.All(e => e.Watch) && option is not null)
+                        putBack.Add($"the SolidWorks option '{option.Name}' was put back to {WatchedOptions.Value(type, id, oldestValue)}: " +
+                            "a snippet had changed it when SW-Agent's worker stopped");
                 }))
-                return Lost($"user preference {oldest.Preference} was being set back");
+                return Lost($"user preference {id} was being set back");
         }
-        // What did not go back is told to the user and retried while the worker is idle.
         PreferenceRestore.Owe(journal, [.. journal.Entries.OfType<PreferenceEntry>().Where(e => !e.Owed).Select(e => e.Id)]);
 
         foreach (var group in graphics)
