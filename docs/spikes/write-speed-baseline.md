@@ -104,20 +104,22 @@ session), c-assembly-suppress and b-many-files.
 
 ## Running it
 
+The tool has changed since this baseline was taken. A comparison now installs both builds and alternates them in one run:
+
 ```
-rsync the worktree to C:\SwAgentBuild\<branch>\ (no bin, obj, .git)
-tools\dev-install.ps1 -Instance wsbench -SkipTask -SkipWsl -SkipWindowsClaude -SkipWindowsCodex
+python3 tools/write-speed-bench.py install --instance wsold --commit <before>
+python3 tools/write-speed-bench.py install --instance wsbench --commit <after>
 set SWAGENT_SPIKES_ROOT=C:\SwAgentSpikesBench
 spikes\run.ps1 -Spike spike11 2026 s4b-session --hold-minutes 600
-python3 tools/write-speed-bench.py run --ready '<the run's ready.json>' --instance wsbench --rounds 5 --levels 1,15 --release
-python3 tools/write-speed-bench.py compare docs/spikes/write-speed-baseline.json new.json
+python3 tools/write-speed-bench.py run --ready '<the run's ready.json>' --instance wsold --instance wsbench --release
+python3 tools/write-speed-bench.py compare result-wsold.json result-wsbench.json
 ```
 
-Each timed round holds `C:\SwAgentBuild\write-speed-measuring.lock` and first waits for running builds and tests. This
-baseline is four runs combined with `merge`: all writes at 1 and 15 (6 rounds, the first discarded); drawing and assembly save
-at 15 again (6 rounds, the first discarded), after the assembly save was fixed to declare its target; 50 without a warm-up round
-(5 rounds); and drawing and assembly save at 50 again (5 rounds). Five measured rounds per write and level, no failed write in
-the combined set.
+Each timed round holds `C:\SwAgentBuild\write-speed-measuring.lock` and first waits for running builds and tests. This baseline
+is four runs of an earlier version of the tool combined with `merge`: all writes at 1 and 15 (6 rounds, the first discarded);
+drawing and assembly save at 15 again (6 rounds, the first discarded), after the assembly save was fixed to declare its target; 50
+without a warm-up round (5 rounds); and drawing and assembly save at 50 again (5 rounds). Five measured rounds per write and level,
+no failed write in the combined set.
 
 ## Noise
 

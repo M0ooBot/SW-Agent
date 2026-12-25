@@ -40,7 +40,8 @@ did not move by more than the spread between writes: it is set by checked writes
 37.2 → 33.2), STEP export (1 and 15: 9.2 → 8.3, 24.4 → 22.9) and part dimension (1, 15, 50: 8.8 → 6.8, 19.0 → 15.9,
 39.5 → 36.5). **Within noise:** component suppression at 15 (82.8 → 83.5), loaded-part dimension at 15 (9.7 → 10.2), new part,
 loft, the 12-file batch, the unrestricted writes at 1 document, and STEP export's total at 50 (57.9 → 54.0; its added time did
-improve). **No write became slower** beyond noise.
+improve). **No write became slower** beyond the limit. Two are close to it: new part at 15 was slower in all five rounds by about 2 % (16.8 →
+17.1), under the 5 % limit; loaded-part dimension at 50 is only just over it (5 % faster).
 
 ### Per write
 
@@ -91,7 +92,8 @@ improve). **No write became slower** beyond noise.
 ## Before and after the Explorer restart
 
 The first alternating run (01:15 to 04:46, 1 and 15 documents) was measured with the extra load, parts of it also under CFD
-solves. Without the rounds that overlapped a solve, too few remain for a verdict; the weighted figures agree in direction:
+solves. **Round 2 at both document counts (03:25 to 04:03) ran under a solve and is dropped from the table below**; that leaves
+too few rounds for a verdict. The weighted figures agree in direction with the later run:
 
 | Docs | Weighted, over the writes both ran | Median | p90 | Change by rounds |
 |---|---|---|---|---|
@@ -102,9 +104,9 @@ solves. Without the rounds that overlapped a solve, too few remain for a verdict
 | all | **everyday, weighted, total** | 2.3 → 2.5 | 10.9 → 10.6 | too few runs |
 | all | **everyday, weighted, added** | 1.6 → 1.1 | 10.8 → 10.3 | too few runs |
 
-
-Both periods together (`merge --append`): total 3.1 / 14.0 → 2.7 / 11.9 (median within noise), added 1.8 / 10.3 → 1.3 / 10.3.
-The after-restart run above is the one to read. Files: write-speed-after-1-before-boundary-*.json.
+No figure combining the two periods is given: they were measured under different load. The after-restart run above is the one to
+read. Files: write-speed-after-1-before-boundary-*.json (they still hold round 2; `compare --overlap 03:19-04:03` drops it). Two
+of the new build's samples there overlapped a build.
 
 A second run (05:09 to 06:16) overlapped CFD solves and test runs and was stopped for a CFD gap; it is superseded and not used.
 
@@ -214,9 +216,18 @@ in SolidWorks** and backs nothing until the old build gives about 16.8 / 66 on i
   parts; an assembly of 80 occurrences with a drawing (four views, parts list, balloons); assemblies with 10 and 33 documents.
   About 1.2 GB, twice with the working copy that is restored before each build's turn. The command refuses with under 40 GB free
   on C: (room also for each instance's retained backups); 725 GB were free on 12-25.
-- **Guided variants** (`Kit.Docs.ReadModel`, one walk, `EditRebuild3`) of the dump and open-and-read writes run for an instance
-  named `<name>:guided` and are reported apart. The old build cannot compile them.
-- **Expected time:** fixtures 1 to 3 h (a guess: the large sizes have never been generated and may need tuning); then about 10
-  minutes per round and build, so about 2 h for five alternating rounds. Ask for a slot of about 5 h, of which the first hour is
-  calibration and the acceptance round on the old build.
+- **Guidance-style work** (`Kit.Docs.ReadModel`, one walk, `EditRebuild3`) in place of the dump and open-and-read writes runs for
+  an instance named `<name>:guided` and is reported apart. It is not the same work: it reads less the second time. The old build
+  cannot compile it.
+- **Expected time:** a guess, since the large sizes have never been generated: about 10 minutes per round and build once the
+  fixtures exist.
+- **Missing from section 4:** the batch over 20 drawings and the one extension job, both meant to be reported apart. The big part
+  has a single body.
+- **Order in the real slot** (about 2.5 h if the sizes come out as asked): a smoke run with small sizes (about 15 min:
+  `real-fixtures --scale smoke`, `run --set real --scale smoke`); then the full fixtures (one big, one middle and one small part
+  generated, the rest copies under new names; 15 min limit for a big part, 3 for a middle one); acceptance on the old build
+  alone, 2 rounds, and stop if it fails; then alternating rounds. Fixtures, weights and limits are frozen before the first run and
+  every acceptance attempt is recorded. A slow write may be settled after 3 rounds only if every pair moves the same way by more
+  than 10 %.
+- **Acceptance:** over all within a quarter of 16.8 / 65.9, and each write within a factor of 1.5 of what its real writes took.
 - Where it simplifies section 4: six unsaved parts instead of 4 to 8; "read one value or close one document" only reads.
