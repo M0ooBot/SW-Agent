@@ -382,8 +382,9 @@ internal static class ClosedStepAct
         internal int Count => Models.Count;
     }
 
+    // withoutContent: a document whose content the caller does not compare. Everything else about it is read as for any other.
     internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
-        SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null,
+        SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null, Guid? withoutContent = null,
         [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
         using var phase = JobMeasurements.PhaseUnlessInPhase("snapshot");
@@ -408,7 +409,8 @@ internal static class ClosedStepAct
                 selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var visible = model.Visible;
                 mark = Stopwatch.GetTimestamp();
-                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel));
+                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel,
+                    content: selection.Document.Identity != withoutContent));
                 modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var current = new SessionModel(selection, visible, state);
                 if (expected is not null &&

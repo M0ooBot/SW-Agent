@@ -71,4 +71,61 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Null(act.RunThrough());
     });
+
+    [Fact]
+    public Task The_targets_content_is_not_read_by_the_check_that_ignores_it() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1);
+        var (target, bystander) = (0, 0);
+        act.Boundary = boundary =>
+        {
+            if (boundary == ChangeBoundary.Verifying)
+                (target, bystander) = (act.Part.ContentReads, act.Bystanders[0].ContentReads);
+        };
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(target, act.Part.ContentReads);
+        Assert.Equal(bystander + 1, act.Bystanders[0].ContentReads);
+    });
+
+    [Theory]
+    [InlineData("property")]
+    [InlineData("stamp")]
+    [InlineData("title")]
+    public Task A_bystander_the_snippet_changed_is_still_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1);
+        act.Snippet = () => Tamper(act.Bystanders[0], change);
+
+        var error = Assert.IsType<IOException>(act.RunThrough());
+
+        Assert.Equal(Changed, error.Message);
+    });
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("path")]
+    public Task A_target_that_left_or_moved_is_still_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1);
+        act.Snippet = () =>
+        {
+            if (change == "closed")
+                act.Open.Remove(act.Part);
+            else
+                act.Part.Drift("path");
+        };
+
+        Assert.NotNull(act.RunThrough());
+        Assert.Null(act.Result);
+    });
+
+    private static void Tamper(Part part, string change)
+    {
+        if (change == "property")
+            part.Properties = ["Tampered"];
+        else
+            part.Drift(change);
+    }
 }

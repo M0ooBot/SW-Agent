@@ -572,7 +572,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         {
             using var phase = JobMeasurements.Phase("snapshotDiff");
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
-            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
+            // The target is filtered out below, so its content is not read.
+            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal, withoutContent: targetIdentity);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
