@@ -24,6 +24,8 @@ internal sealed record SourceObservation(FileFingerprint Current, IReadOnlyList<
 /// <summary>Retains the original's one-shot NTFS observation while SolidWorks opens only a private same-name copy.</summary>
 internal sealed class ClosedPartSnapshot : IDisposable
 {
+    internal sealed class SourceReplacedException() : IOException("The approved source identity changed before snapshot capture.");
+
     private readonly FileWriteObservation _observation;
 
     private ClosedPartSnapshot(string source, string backup, string snapshot, FileFingerprint baseline,
@@ -67,7 +69,7 @@ internal sealed class ClosedPartSnapshot : IDisposable
         try
         {
             if (FileObjectIdentity.Read(source) != expected)
-                throw new IOException("The approved source identity changed before snapshot capture.");
+                throw new SourceReplacedException();
             observation.CaptureBaseline(cancel);
             Copy(source, backup);
             cancel.ThrowIfCancellationRequested();

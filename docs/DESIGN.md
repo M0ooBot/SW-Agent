@@ -1685,6 +1685,18 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; verify each open source's path, disk file and dirty flag. For first save, verify the approved identity transition, destination, resulting saved state and preserved live content (SPEC/05 §6). |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
+**The checked agent-v1 act** (SPEC/11, SPEC/12). The act repeats the whole preflight after its
+backups and before `Acting`, so drift before or during the backup is refused with nothing changed.
+Before the backups, where it only reads the session and saves private copies, it checks only that
+the user is not busy and, when the plan targets an open document, that it is still in the state
+preflight observed (a request with `expectedState` is refused as stale). A document that no oplock
+can observe, opened after preflight, is waived at act time in Auto mode and backed up, and the later
+preflight then always refuses the change, because it finds a preflight waiver the plan lacks.
+The live assembly edit route has no later preflight, so it repeats the whole preflight at the start
+of the act. A checkpoint capture ends by reading the live content again and checking the document
+state, the saved file, the copy, the active document and the open inventory. That end of the capture
+is its validation before `Acting`; it is not repeated right after.
+
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the
 bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
