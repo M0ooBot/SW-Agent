@@ -7,6 +7,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Query;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -57,6 +58,8 @@ internal sealed partial class JobRunner
     private Outcome InspectUnrestricted(RunMessage run, UnrestrictedSnippetRequest request, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
+        JobMeasurements.SetRoute("unrestricted/preflight");
+        using var phase = JobMeasurements.Phase("preflight");
         var instance = services.Connection.Instance;
         if (instance is null)
             return Outcome.Failed(new JobError(ErrorCode.SwLost, NoSolidWorks), clock.ElapsedMilliseconds);
@@ -84,6 +87,7 @@ internal sealed partial class JobRunner
     {
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        JobMeasurements.SetRoute("unrestricted");
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
         {
             var app = (ISldWorks)instance.App;

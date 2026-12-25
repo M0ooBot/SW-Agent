@@ -18,6 +18,7 @@ using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -212,6 +213,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
     {
+        JobMeasurements.SetRoute((run.Tool ?? "write") + "/preflight");
+        using var phase = JobMeasurements.Phase("preflight");
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
         try
@@ -977,6 +980,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         if (services.AcknowledgeWriteBoundary is not { } acknowledge)
             return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The write boundary is unavailable."), 0);
         ChangeBoundary? entered = null;
+        JobMeasurements.SetRoute(run.Tool ?? "write"); // a route that names itself has done so by now
         try
         {
             return new Outcome(execute(instance, next =>
@@ -984,9 +988,17 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 var (from, to, token, phase) = next == ChangeBoundary.Acting ?
                     (WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, cancel, JobPhase.Acting) :
                     (WriteBoundaryStage.Acting, WriteBoundaryStage.Verifying, CancellationToken.None, JobPhase.Verifying);
-                acknowledge(identity, from, to, token).GetAwaiter().GetResult();
-                entered = next;
-                services.Send(new PhaseMessage(run.JobId, phase));
+                if (next == ChangeBoundary.Verifying)
+                    JobMeasurements.Region(null);
+                using (JobMeasurements.Phase("boundary"))
+                {
+                    acknowledge(identity, from, to, token).GetAwaiter().GetResult();
+                    entered = next;
+                    services.Send(new PhaseMessage(run.JobId, phase));
+                }
+                // A cleanup runs no script, so its act has no region before or after one.
+                if (next == ChangeBoundary.Acting && run.Tool != AgentDocumentTools.CleanupAct)
+                    JobMeasurements.Region(JobMeasurements.BeforeSnippet);
             }), null, clock.ElapsedMilliseconds, 0, null);
         }
 #pragma warning disable CA1031 // Uncertain act preserves its durable manifest for the bridge's recovery.
@@ -1055,6 +1067,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)
     {
+        JobMeasurements.SetRoute((run.Tool ?? "write") + "/preflight");
+        using var phase = JobMeasurements.Phase("preflight");
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
         try
@@ -2216,15 +2230,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
+        var queued = Stopwatch.StartNew();
         try
         {
             return await services.Sta.RunAsync(() =>
             {
+                var queueMs = queued.ElapsedMilliseconds;
                 if (services.ReplayRunning?.Invoke() == true)
                     return Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0) with { ExecutionSkipped = true };
                 if (run.ReportExecutionStart)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
+                using var job = JobMeasurements.Start();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
                 var attached = services.Connection.Instance;
                 if (services.WorkerGeneration is { } generation && attached is not null)
@@ -2251,7 +2268,17 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     var outcome = execute();
-                    return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                    outcome = outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                    // Only a write names its route, and only a write reports where its time went.
+                    return job.Route is null ? outcome : outcome with
+                    {
+                        Route = job.Route,
+                        OpenDocuments = job.OpenDocuments,
+                        QueueMs = queueMs,
+                        Phases = [.. job.Phases().Select(phase => new PhaseTiming(phase.Name, phase.Ms))],
+                        Calls = job.Calls() is { Count: > 0 } calls
+                            ? [.. calls.Select(call => new CallTiming(call.Member, call.Count, call.Ms))] : null,
+                    };
                 }
                 finally
                 {
@@ -2322,12 +2349,29 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
         public string? SlowMember { get; init; }
         public long? SlowMemberMs { get; init; }
+        public string? Route { get; init; }
+        public int? OpenDocuments { get; init; }
+        public long QueueMs { get; init; }
+        public IReadOnlyList<PhaseTiming>? Phases { get; init; }
+        public IReadOnlyList<CallTiming>? Calls { get; init; }
 
         internal JobTiming Timing(long compileMs, long serialiseMs, long totalMs) => new(compileMs, RunMs, serialiseMs, totalMs)
         {
             SlowMember = SlowMember,
             SlowMemberMs = SlowMemberMs,
+            Route = Route,
+            OpenDocuments = OpenDocuments,
+            Phases = Route is null ? null : AllPhases(compileMs, serialiseMs, totalMs),
+            Calls = Calls,
         };
+
+        // The STA thread's phases between the job's compile, queue and serialisation, then what none of them covers, so that
+        // they add up to the job's worker time.
+        private PhaseTiming[] AllPhases(long compileMs, long serialiseMs, long totalMs)
+        {
+            PhaseTiming[] known = [new("compile", compileMs), new("staQueue", QueueMs), .. Phases ?? [], new("serialise", serialiseMs)];
+            return [.. known.Where(phase => phase.Ms > 0), new("unattributed", Math.Max(0, totalMs - known.Sum(phase => phase.Ms)))];
+        }
 
         public static Outcome Failed(JobError error, long runMs, AttachedInstance? lost = null, long serialiseMs = 0) => new(null, error, runMs, serialiseMs, lost);
     }

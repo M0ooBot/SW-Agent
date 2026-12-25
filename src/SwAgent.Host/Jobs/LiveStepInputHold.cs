@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -24,23 +25,29 @@ internal static class LiveStepInputHold
         CancellationToken releaseInput, CancellationToken cancel, BridgeJobClock? bridgeClock = null)
     {
         cancel.ThrowIfCancellationRequested();
-        var hold = Create(app, pid, run, remaining, send, bridgeClock);
+        FrameInputHold hold;
+        using (JobMeasurements.Phase("inputHold"))
+            hold = Create(app, pid, run, remaining, send, bridgeClock);
         using var cancelled = cancel.Register(() => hold.Release("cancelled"));
         using var released = releaseInput.Register(() => hold.Release("release-input"));
         try
         {
-            cancel.ThrowIfCancellationRequested();
-            hold.Start();
-            cancel.ThrowIfCancellationRequested();
-            if (Documents.InteractivePrecheck.FindBusy(app, pid) is { } busy)
+            using (JobMeasurements.Phase("inputHold"))
             {
-                hold.Release("user-busy");
-                throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+                cancel.ThrowIfCancellationRequested();
+                hold.Start();
+                cancel.ThrowIfCancellationRequested();
+                if (Documents.InteractivePrecheck.FindBusy(app, pid) is { } busy)
+                {
+                    hold.Release("user-busy");
+                    throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+                }
             }
             return execute(hold);
         }
         finally
         {
+            using var phase = JobMeasurements.Phase("inputHold");
             hold.Dispose();
             report(new JobFinding("inputHoldOff", source, Describe(hold)));
         }

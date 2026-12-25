@@ -9,6 +9,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -38,57 +39,28 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     internal JsonObject Run()
     {
         RequireHolding();
-        RequireInstance();
         // The one inventory before the snippet: the target check, the baseline, the copies and the subscriptions share its wrappers.
-        using var open = new OpenModels(AgentDocuments.OpenDocuments(_app));
-        RequireTargets(open.Documents);
-        UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
+        OpenModels listed;
+        using (JobMeasurements.Phase("recheck"))
+        {
+            RequireInstance();
+            listed = new OpenModels(AgentDocuments.OpenDocuments(_app));
+        }
+        using var open = listed;
+        using (JobMeasurements.Phase("recheck"))
+            RequireTargets(open.Documents);
+        using (JobMeasurements.Phase("backup"))
+            UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
-        var outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
-        // The live copies' space is checked before anything is written. Their size is unknown until SolidWorks writes them: the
-        // saved files stand in for it, and an untitled document has none.
-        var dirtySizes = open.Documents.Where(document => document.State.Dirty).Select(document => SizeOf(document.State.Path)).ToArray();
-        var liveSkipped = NoRoom(work.Path, dirtySizes.Sum(), "live copies", FreeSpace);
-        var diskFiles = SelectDiskFiles([.. open.Documents.Select(document => document.State)], outputBefore);
-        // Disk copies may go first, off the STA while it reads the session, only when they cannot take the space a live copy
-        // needs. Otherwise the live copies are written first and the disk copies' room is measured after them.
-        var ample = AmpleRoom(work.Path, dirtySizes, diskFiles.Files.Sum(SizeOf), FreeSpace);
-        var live = new List<UnrestrictedLiveCopy>();
-        var liveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        UnrestrictedDiskCopy[] disk;
-        string[] diskFailures;
-        string? diskSkipped = null;
+        OutputListing.Snapshot? outputBefore;
+        using (JobMeasurements.Phase("snapshot"))
+            outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
+        // Phases are opened on the STA only, never by the copy workers. This one covers every copy, the wait for them and the
+        // manifest; the session read and the last looks take their own time out of it.
         Session before;
-        var late = new HashSet<string>(StringComparer.Ordinal); // documents a look found new or newly unsaved
-        using (var copier = ample ? StartDiskCopies(work.Path, diskFiles) : null)
-        {
-            before = Session.Capture(_app, open.Documents, report, cancel);
-            // Done before the live copies are saved, so SolidWorks never writes a copy while a saved file is being read.
-            (disk, diskFailures) = copier?.Wait() ?? ([], []);
-        }
-        TakeLiveCopies(work.Path, [.. open.Documents.Where(document => document.State.Dirty)], liveSkipped, live, liveNames);
-        before = CatchUp(open, before, work.Path, live, liveNames, late);
-        if (!ample)
-        {
-            diskFiles = SelectDiskFiles([.. before.Documents.Select(document => document.State)], outputBefore);
-            diskSkipped = NoRoom(work.Path, diskFiles.Files.Sum(SizeOf), "disk copies", FreeSpace);
-            if (diskSkipped is null)
-            {
-                using var copier = StartDiskCopies(work.Path, diskFiles);
-                (disk, diskFailures) = copier.Wait();
-                // The copies took a while: look once more, so that this stays the last look before the act boundary.
-                before = CatchUp(open, before, work.Path, live, liveNames, late);
-            }
-        }
-        // Saved files the looks turned up after the disk copies were chosen are not copied, and are named.
-        if (diskSkipped is null)
-            diskFailures = [.. diskFailures, .. before.Documents
-                .Where(document => late.Contains(document.State.DocumentRef) && File.Exists(document.State.Path) &&
-                    !diskFiles.Files.Contains(document.State.Path, PathIdentity.Comparer))
-                .Select(document => $"{document.State.Path}: {FoundTooLateForDisk}")];
-        var copies = new UnrestrictedCopies(request.ChangeId, [.. live], disk, diskFiles.Limited, diskFailures, liveSkipped, diskSkipped,
-            outputBefore?.Files, outputBefore?.Truncated ?? false);
-        AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
+        UnrestrictedCopies copies;
+        using (JobMeasurements.Phase("backup"))
+            (before, copies) = TakeCopies(open, work.Path, outputBefore);
         // What was found too late is one finding each for live and disk copies, however many: the manifest lists every one.
         foreach (var failed in copies.Live.Where(copy => copy.Copy is null && copy.Error != FoundTooLateForLive))
             report(new("liveCopyFailed", failed.Path.Length != 0 ? failed.Path : "doc:" + failed.Title, failed.Error ?? "The live copy failed."));
@@ -141,7 +113,8 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                     }
                 }
                 boundary(ChangeBoundary.Verifying);
-                after = CaptureAfter();
+                using (JobMeasurements.Phase("snapshotDiff"))
+                    after = CaptureAfter();
             }
             finally
             {
@@ -155,13 +128,15 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         }
         finally
         {
-            restored = RestoreSession(before);
+            using (JobMeasurements.Phase("restoreSession"))
+                restored = RestoreSession(before);
         }
         string[] gaps;
         lock (unobserved)
             gaps = [.. unobserved];
         foreach (var gap in gaps)
             report(new("notificationsUnavailable", "(document)", gap));
+        using var reporting = JobMeasurements.Phase("report");
         var outputAfter = OutputListing.Read(Plan.Request.OutputFolder, CancellationToken.None);
         return Receipt(request, work.Path, before, after, copies, notices, overflowed, veto, declared, result, scriptError, cancelled,
             restored, gaps, OutputListing.Compare(copies, outputAfter), report);
@@ -180,6 +155,58 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         report(new(kind, identity, SnippetWireLimits.Clip(string.Create(CultureInfo.InvariantCulture,
             $"{names.Length} not copied ({string.Join(", ", names.Take(LateNames))}{more}), listed in {UnrestrictedCopies.FileName}. {reason}"),
             SnippetWireLimits.DetailLength)));
+    }
+
+    // Everything written before the snippet: the live and disk copies and their manifest, with the baseline they were taken
+    // against, including what the last looks added to it.
+    private (Session Before, UnrestrictedCopies Copies) TakeCopies(OpenModels open, string root, OutputListing.Snapshot? outputBefore)
+    {
+        // The live copies' space is checked before anything is written. Their size is unknown until SolidWorks writes them: the
+        // saved files stand in for it, and an untitled document has none.
+        var dirtySizes = open.Documents.Where(document => document.State.Dirty).Select(document => SizeOf(document.State.Path)).ToArray();
+        var liveSkipped = NoRoom(root, dirtySizes.Sum(), "live copies", FreeSpace);
+        var diskFiles = SelectDiskFiles([.. open.Documents.Select(document => document.State)], outputBefore);
+        // Disk copies may go first, off the STA while it reads the session, only when they cannot take the space a live copy
+        // needs. Otherwise the live copies are written first and the disk copies' room is measured after them.
+        var ample = AmpleRoom(root, dirtySizes, diskFiles.Files.Sum(SizeOf), FreeSpace);
+        var live = new List<UnrestrictedLiveCopy>();
+        var liveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UnrestrictedDiskCopy[] disk;
+        string[] diskFailures;
+        string? diskSkipped = null;
+        Session before;
+        var late = new HashSet<string>(StringComparer.Ordinal); // documents a look found new or newly unsaved
+        using (var copier = ample ? StartDiskCopies(root, diskFiles) : null)
+        {
+            using (JobMeasurements.Phase("snapshot"))
+                before = Session.Capture(_app, open.Documents, report, cancel);
+            // Done before the live copies are saved, so SolidWorks never writes a copy while a saved file is being read.
+            (disk, diskFailures) = copier?.Wait() ?? ([], []);
+        }
+        TakeLiveCopies(root, [.. open.Documents.Where(document => document.State.Dirty)], liveSkipped, live, liveNames);
+        before = CatchUp(open, before, root, live, liveNames, late);
+        if (!ample)
+        {
+            diskFiles = SelectDiskFiles([.. before.Documents.Select(document => document.State)], outputBefore);
+            diskSkipped = NoRoom(root, diskFiles.Files.Sum(SizeOf), "disk copies", FreeSpace);
+            if (diskSkipped is null)
+            {
+                using var copier = StartDiskCopies(root, diskFiles);
+                (disk, diskFailures) = copier.Wait();
+                // The copies took a while: look once more, so that this stays the last look before the act boundary.
+                before = CatchUp(open, before, root, live, liveNames, late);
+            }
+        }
+        // Saved files the looks turned up after the disk copies were chosen are not copied, and are named.
+        if (diskSkipped is null)
+            diskFailures = [.. diskFailures, .. before.Documents
+                .Where(document => late.Contains(document.State.DocumentRef) && File.Exists(document.State.Path) &&
+                    !diskFiles.Files.Contains(document.State.Path, PathIdentity.Comparer))
+                .Select(document => $"{document.State.Path}: {FoundTooLateForDisk}")];
+        var copies = new UnrestrictedCopies(request.ChangeId, [.. live], disk, diskFiles.Limited, diskFailures, liveSkipped, diskSkipped,
+            outputBefore?.Files, outputBefore?.Truncated ?? false);
+        AtomicFile.Write(Path.Combine(root, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
+        return (before, copies);
     }
 
     // The declared targets' paths, the only existing files a save-as may replace (floor.overwrite-undeclared).
@@ -355,8 +382,10 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         {
             var dirtyByRef = before.Documents.ToDictionary(document => document.State.DocumentRef, document => document.State.Dirty,
                 StringComparer.Ordinal);
-            var found = AgentDocuments.OpenDocuments(_app,
-                (reference, model) => !dirtyByRef.TryGetValue(reference, out var dirty) || (!dirty && model.GetSaveFlag()));
+            AgentDocument[] found;
+            using (JobMeasurements.Phase("lastLook")) // apart, so its cost in a large session can be read from the timing log
+                found = AgentDocuments.OpenDocuments(_app,
+                    (reference, model) => !dirtyByRef.TryGetValue(reference, out var dirty) || (!dirty && model.GetSaveFlag()));
             if (found.Length == 0)
                 return before;
             var unsaved = found.Where(document => document.State.Dirty).ToArray();

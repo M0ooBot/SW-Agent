@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
+using SwAgent.Core.Timing;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Interop;
@@ -54,6 +55,20 @@ public sealed class UnrestrictedSnippetInventoryTests
         Assert.Equal(2, written!["disk"]!.AsArray().Count);
         Assert.True(File.Exists(Assert.Single(written["live"]!.AsArray())!["copy"]!.GetValue<string>()));
         Assert.Equal("verified", receipt["stage"]!.GetValue<string>());
+    });
+
+    [Fact]
+    public void The_act_is_timed_by_phase_with_the_last_look_apart() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target", "dirty");
+        session["dirty"].Dirty = true;
+        var request = session.Request("target");
+        using var job = JobMeasurements.Start();
+
+        session.Act(request, _ => { });
+
+        Assert.Equal(["recheck", "backup", "snapshot", "lastLook", "snapshotDiff", "restoreSession", "report"],
+            job.Phases().Select(phase => phase.Name));
     });
 
     [Fact]
