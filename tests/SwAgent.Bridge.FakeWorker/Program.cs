@@ -873,6 +873,15 @@ internal static class Program
                 if (_unrestrictedMode == "refuse-floor")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         @"'C:\SwAgentData\fixture.SLDPRT' is inside SW-Agent's private data.") { RuleId = SafetyRules.FloorPrivateDataRoot }, JobTiming.Zero);
+                // A drawing has no active configuration: "drawing-*" opens one as a bystander, the target or the active document.
+                if (_unrestrictedMode.StartsWith("drawing-", StringComparison.Ordinal))
+                {
+                    var drawing = new AgentDocumentState("document:" + new string('d', 32), @"C:\Work\drawing.SLDDRW", "drawing - Sheet1",
+                        null, false, 1, 3, true);
+                    var isTarget = _unrestrictedMode == "drawing-target";
+                    return Value(run, new { unrestrictedPlan = new UnrestrictedSnippetPlan(unrestricted, _revision,
+                        isTarget ? [drawing] : [], isTarget ? [] : unrestricted.Targets, [drawing]).ToJson() });
+                }
                 return Value(run, new { unrestrictedPlan = new UnrestrictedSnippetPlan(unrestricted, _revision, [], unrestricted.Targets, []).ToJson() });
             }
             case UnrestrictedSnippetActRequest.Tool when _unrestrictedMode is not null:
