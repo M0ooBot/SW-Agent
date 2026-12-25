@@ -106,7 +106,9 @@ internal sealed class JournaledPartBatch : IDisposable
                 CommandInProgressScope.Owe(_journal, command);
                 throw new IOException("CommandInProgress could not be set back; its journal entry is retried later.");
             });
-            SetCommand(true);
+            CommandInProgressScope.SetOn(_settings, _journal, command);
+            if (!_settings.CommandInProgress)
+                throw new IOException("CommandInProgress did not read back as True.");
         }
 
         // In-memory edits can target an untitled model. A title cannot identify it after worker
@@ -209,13 +211,6 @@ internal sealed class JournaledPartBatch : IDisposable
         }
         if (primary is not null)
             ExceptionDispatchInfo.Capture(primary).Throw();
-    }
-
-    private void SetCommand(bool value)
-    {
-        _settings.CommandInProgress = value;
-        if (_settings.CommandInProgress != value)
-            throw new IOException($"CommandInProgress did not read back as {value}.");
     }
 
     private bool[] ReadGraphics(GraphicsTarget target) =>

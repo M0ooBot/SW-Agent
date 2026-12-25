@@ -402,11 +402,10 @@ public sealed class WriteCommandFlagTests : IDisposable
         Assert.Empty(journal.Entries);
     });
 
-    [Theory]
-    [InlineData(1, "already on before this write")]
-    [InlineData(0, null)]
-    public async Task A_write_jobs_receipt_says_when_the_flag_is_on(int holds, string? said)
+    [Fact]
+    public async Task A_preflight_says_nothing_about_a_flag_that_is_on()
     {
+        const int holds = 1;
         var data = TestInstance("off");
         _sw.Part("Part1");
         _sw.Holds = holds;
@@ -433,12 +432,35 @@ public sealed class WriteCommandFlagTests : IDisposable
             new JobDeadlines(30_000, 600_000), UnrestrictedSnippetRequest.Tool), Ct).WaitAsync(Ct);
 
         Assert.True(result.Ok, result.Error?.Message);
-        var finding = result.Findings?.SingleOrDefault(item => item.Kind == JobRunner.CommandFlagFindingKind);
+        Assert.DoesNotContain(result.Findings ?? [], item => item.Kind == JobFinding.CommandInProgressOn);
+        Assert.Equal(holds, _sw.Holds); // somebody else's is never touched
+    }
+
+    [Theory]
+    [InlineData(false, false, true, "came on during this write")]
+    [InlineData(false, true, true, "already on before this write")]
+    [InlineData(true, false, true, "could not switch it off yet")]
+    [InlineData(true, false, null, "could not switch it off yet")]
+    [InlineData(false, false, false, null)]
+    [InlineData(false, false, null, null)]
+    public void An_acts_result_says_what_the_flag_is(bool owed, bool before, bool? after, string? said)
+    {
+        var finding = JobRunner.DescribeCommandFlag(owed, before, after);
+
         if (said is null)
             Assert.Null(finding);
         else
             Assert.Contains(said, finding!.Detail, StringComparison.Ordinal);
-        Assert.Equal(holds, _sw.Holds); // somebody else's is never touched
+    }
+
+    [Fact]
+    public void Only_the_jobs_that_change_documents_report_the_flag()
+    {
+        string[] acts = [UnrestrictedSnippetActRequest.Tool, AgentWriteActRequest.Tool, AgentDocumentTools.CleanupAct];
+        Assert.All(acts, tool => Assert.True(JobRunner.IsActTool(tool), tool));
+        Assert.False(JobRunner.IsActTool(UnrestrictedSnippetRequest.Tool));
+        Assert.False(JobRunner.IsActTool(AgentWriteRequest.Tool));
+        Assert.False(JobRunner.IsActTool(AgentDocumentTools.Checkpoint));
     }
 
     [Fact]

@@ -2277,12 +2277,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             CommandInProgressScope.RetryAbandoned(services.StateFor, instance, services.SettingsFor);
     }
 
-    // Null for a job that is no write, or when the flag cannot be read. Any write job may hold the flag: the open-session
-    // capture does in every mode (#60).
+    /// <summary>The jobs that change documents: only their results say what the flag is afterwards.</summary>
+    internal static bool IsActTool(string? tool) =>
+        tool is UnrestrictedSnippetActRequest.Tool or AgentWriteActRequest.Tool or AgentDocumentTools.CleanupAct;
+
+    // How long a flag read for the receipt is retried while SolidWorks rejects calls: then it is unknown.
+    private static readonly TimeSpan ReceiptReadWindow = TimeSpan.FromMilliseconds(300);
+
+    // Null for a job that changes nothing, or when the flag cannot be read soon. In every mode: the open-session capture holds
+    // the flag too (#60).
     private bool? ReadCommandFlag(RunMessage run)
     {
-        if (!IsWriteTool(run.Tool) || services.Connection.Instance is not { App: ISldWorks } instance)
+        if (!IsActTool(run.Tool) || services.Connection.Instance is not { App: ISldWorks } instance)
             return null;
+        using var phase = JobMeasurements.Phase("commandFlagReceipt");
+        using var brief = services.Sta.Filter.Brief(ReceiptReadWindow);
         try { return services.SettingsFor(instance).CommandInProgress; }
 #pragma warning disable CA1031 // Only for the receipt: it never fails the job, whose own calls report a lost SolidWorks.
         catch (Exception) { return null; }
@@ -2291,21 +2300,28 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private JobFinding? CommandFlagFinding(RunMessage run, bool? before)
     {
+        if (!IsActTool(run.Tool))
+            return null;
         var after = ReadCommandFlag(run);
-        if (services.DataRoot.Instance is not null && after is not null)
-            services.Log.Event("job.commandInProgressAfter", $"{run.JobId} before={before?.ToString() ?? "unread"} after={after}");
-        var owed = IsWriteTool(run.Tool) && services.Connection.Instance is { App: ISldWorks } instance &&
+        if (services.DataRoot.Instance is not null)
+            services.Log.Event("job.commandInProgressAfter",
+                $"{run.JobId} before={before?.ToString() ?? "unknown"} after={after?.ToString() ?? "unknown"}");
+        var owed = services.Connection.Instance is { App: ISldWorks } instance &&
             CommandInProgressScope.HasAbandoned(services.StateFor(instance).Journal);
+        return DescribeCommandFlag(owed, before, after);
+    }
+
+    /// <summary>What an act's result says about the flag, or nothing when it is not known to be on and nothing is owed.</summary>
+    internal static JobFinding? DescribeCommandFlag(bool owed, bool? before, bool? after)
+    {
         if (!owed && after != true)
             return null;
         var what = owed ? "SW-Agent could not switch it off yet and goes on trying." :
             before == true ? "It was already on before this write, and SW-Agent holds nothing now." :
             "It came on during this write and SW-Agent holds nothing now: the snippet or an add-in set it, or SolidWorks kept it.";
-        return new(CommandFlagFindingKind, "", "SolidWorks' CommandInProgress flag is on, so parts of its screen and menus may not update. " +
-            what + " If SolidWorks behaves oddly, restart SolidWorks: that clears it.");
+        return new(JobFinding.CommandInProgressOn, "", "SolidWorks' CommandInProgress flag is on, so parts of its screen and menus " +
+            "may not update. " + what + " If SolidWorks behaves oddly, restart SolidWorks: that clears it.");
     }
-
-    internal const string CommandFlagFindingKind = "commandInProgressOn";
 
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {

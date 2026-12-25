@@ -18,7 +18,7 @@ namespace SwAgent.Host.Journal;
 /// without it, and a restore that does not take never fails the work under it.
 /// </summary>
 /// <remarks>
-/// <para>SolidWorks <b>counts</b> the flag (SPEC/12 "The flag is counted"): every <c>true</c> set needs its own <c>false</c>, and it
+/// <para>SolidWorks <b>counts</b> the flag (SPEC/12 "The flag is counted", confirmed on 2026; 2024 not tested): every <c>true</c> set needs its own <c>false</c>, and it
 /// reads true until the last one, also after the process that set it has ended. So the rule for everything SW-Agent does with it:
 /// set <c>true</c> only while it reads false; give back exactly one <c>false</c> for that; never set <c>false</c> for anything
 /// else. A <c>true</c> set over a <c>true</c> is one SW-Agent would never give back, and a second <c>false</c> takes away another
@@ -46,9 +46,6 @@ internal sealed class CommandInProgressScope : IDisposable
     private readonly WorkerJournal _journal;
     private readonly CommandInProgressEntry _entry;
     private bool _finished;
-
-    // Whether a part batch is open inside this scope.
-    internal bool BatchOpen { get; set; }
 
     private CommandInProgressScope(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
     {
@@ -84,7 +81,7 @@ internal sealed class CommandInProgressScope : IDisposable
         var started = Stopwatch.GetTimestamp();
         try
         {
-            settings.CommandInProgress = true;
+            SetOn(settings, journal, entry);
             if (settings.CommandInProgress)
             {
                 Journals.GetOrCreateValue(journal).Live = scope;
@@ -101,6 +98,23 @@ internal sealed class CommandInProgressScope : IDisposable
     }
 
     /// <summary>
+    /// Sets `true` for an entry. A call SolidWorks refused (RPC_E_CALL_REJECTED, SERVERCALL_RETRYLATER) never ran, so the entry
+    /// then owes nothing: a `false` for it would take another holder's.
+    /// </summary>
+    internal static void SetOn(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        try
+        {
+            settings.CommandInProgress = true;
+        }
+        catch (COMException error) when (ComErrors.IsRejected(error.HResult))
+        {
+            _ = Journals.GetOrCreateValue(journal).Paid.Add(entry.Id);
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Whether the entry is the one of the scope open now, which a part batch may nest in: the flag it journaled is being held,
     /// not left behind.
     /// </summary>
@@ -114,12 +128,12 @@ internal sealed class CommandInProgressScope : IDisposable
     /// <exception cref="IOException">A batch is already open in the scope.</exception>
     internal static IDisposable? BorrowForBatch(WorkerJournal journal)
     {
-        if (!Journals.TryGetValue(journal, out var tracking) || tracking.Live is not { } scope)
+        if (!Journals.TryGetValue(journal, out var tracking) || tracking.Live is null)
             return null;
-        if (scope.BatchOpen)
+        if (tracking.BatchOpen)
             throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
-        scope.BatchOpen = true;
-        return new Borrowed(scope);
+        tracking.BatchOpen = true;
+        return new Borrowed(tracking);
     }
 
     /// <summary>Whether a `false` is still to be given.</summary>
@@ -131,7 +145,7 @@ internal sealed class CommandInProgressScope : IDisposable
         if (!Journals.GetOrCreateValue(journal).Owed.TryAdd(entry.Id, Stopwatch.GetTimestamp()))
             return;
         journal.Log?.Event("journal.commandInProgressLeft",
-            $"CommandInProgress could not be set back to false: the call or the journal failed. Entry {entry.Id} is retried later.");
+            $"CommandInProgress is not yet given back: the call or the journal failed. Entry {entry.Id} is retried later.");
     }
 
     /// <summary>
@@ -177,29 +191,38 @@ internal sealed class CommandInProgressScope : IDisposable
     }
 
     /// <summary>
-    /// Gives the one `false` an entry owes and removes the entry, or only removes it when the flag already reads false. It never
-    /// sets `false` a second time: a flag that still reads true afterwards is held by someone else.
+    /// Gives the one `false` an entry owes and removes the entry, or only removes it when nothing is owed: the flag reads false,
+    /// or this worker already gave the `false` and only the journal write failed. Within one worker a `false` that returned is
+    /// therefore not given again. A flag that still reads true afterwards is held by someone else.
+    /// <para>Two windows are accepted, each of which can give a second `false` and so take another holder's count: a `false` that
+    /// SolidWorks ran but that still reported a failure is given again; and a worker that dies, or cannot write its journal,
+    /// between the `false` and the removal leaves an entry the next worker's replay gives once more.</para>
     /// </summary>
-    /// <returns>False when a call or the journal failed, so the entry stays.</returns>
+    /// <exception cref="Exception">A call or the journal failed; the entry may stay.</exception>
+    internal static void GiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        var paid = Journals.GetOrCreateValue(journal).Paid;
+        var given = false;
+        if (!paid.Contains(entry.Id) && settings.CommandInProgress)
+        {
+            settings.CommandInProgress = false;
+            _ = paid.Add(entry.Id);
+            given = true;
+        }
+        journal.Restored(entry);
+        _ = paid.Remove(entry.Id);
+        if (given && settings.CommandInProgress)
+            journal.Log?.Event("journal.commandInProgressStillOn",
+                $"CommandInProgress still reads true after SW-Agent gave back its own (entry {entry.Id}): another holder has it.");
+    }
+
+    /// <summary><see cref="GiveBack"/> where a failure is retried later.</summary>
+    /// <returns>False when a call or the journal failed and the entry stays.</returns>
     internal static bool TryGiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
     {
         try
         {
-            var stillOn = false;
-            if (settings.CommandInProgress)
-            {
-                settings.CommandInProgress = false;
-                // The `false` is given: the entry goes before anything else can fail, so it is never given twice.
-                journal.Restored(entry);
-                stillOn = settings.CommandInProgress;
-            }
-            else
-            {
-                journal.Restored(entry);
-            }
-            if (stillOn)
-                journal.Log?.Event("journal.commandInProgressStillOn",
-                    $"CommandInProgress still reads true after SW-Agent gave back its own (entry {entry.Id}): another holder has it.");
+            GiveBack(settings, journal, entry);
             return true;
         }
         catch (Exception error) when (IsFlagFailure(error))
@@ -237,11 +260,18 @@ internal sealed class CommandInProgressScope : IDisposable
         // Entry id → when its give-back first failed.
         internal Dictionary<string, long> Owed { get; } = new(StringComparer.Ordinal);
         internal CommandInProgressScope? Live { get; set; }
+
+        // Entries whose `false` was given, or was never owed, and that only have to leave the journal.
+        internal HashSet<string> Paid { get; } = new(StringComparer.Ordinal);
+
+        // Whether a part batch is open inside a hold. Kept here, not on the scope: a Kit write lifts the hold and takes a new one
+        // while the batch stays open.
+        internal bool BatchOpen { get; set; }
     }
 
-    private sealed class Borrowed(CommandInProgressScope scope) : IDisposable
+    private sealed class Borrowed(Tracking tracking) : IDisposable
     {
-        public void Dispose() => scope.BatchOpen = false;
+        public void Dispose() => tracking.BatchOpen = false;
     }
 
     private static bool IsFlagFailure(Exception error) =>

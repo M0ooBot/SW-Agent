@@ -18,6 +18,9 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
     /// <summary>How many of the next <c>CommandInProgress</c> sets are refused, as a rejected call is; the value stays.</summary>
     public int RejectSets { get; set; }
 
+    /// <summary>Run as a set is refused: what another holder does meanwhile.</summary>
+    public Action? OnReject { get; set; }
+
     public Dictionary<(PreferenceType Type, int Id), JsonElement> Preferences { get; } = [];
 
     /// <summary>Open documents (by the key they are journaled by) with each setting's values.</summary>
@@ -37,6 +40,9 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
     /// <summary>Read at each set and added to its event (the journal on disk, for example).</summary>
     public Func<string>? Snapshot { get; set; }
 
+    /// <summary>Another holder's <c>true</c>, taken without a call of SW-Agent's.</summary>
+    public void AddForeignHold() => Holds++;
+
     public bool CommandInProgress
     {
         get
@@ -50,6 +56,7 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
             if (RejectSets > 0)
             {
                 RejectSets--;
+                OnReject?.Invoke();
                 throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
             }
             if (!StickyCommand)

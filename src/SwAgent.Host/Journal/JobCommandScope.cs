@@ -166,21 +166,14 @@ internal sealed class JobCommandScope : IDisposable
     private sealed class Lifted : IDisposable
     {
         private readonly JobCommandScope _job;
-        private readonly bool _batchOpen;
 
         internal Lifted(JobCommandScope job)
         {
             _job = job;
-            _batchOpen = job._snippet!.BatchOpen;
             job._snippet!.Dispose();
             job._snippet = null;
         }
 
-        public void Dispose()
-        {
-            _job._snippet = CommandInProgressScope.Enter(_job._settings, _job._journal);
-            if (_job._snippet is { } again)
-                again.BatchOpen = _batchOpen; // a batch opened before the write is still open in the hold taken again
-        }
+        public void Dispose() => _job._snippet = CommandInProgressScope.Enter(_job._settings, _job._journal);
     }
 }

@@ -1898,6 +1898,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private void Tell(string line) => Raise(Notice, line, "notice");
 
+    private readonly OncePerInstance _commandFlagNotice = new();
+
     // A job's fault and Windows' crash report this close together are one incident, told to the user once.
     private static readonly TimeSpan SameIncident = TimeSpan.FromMinutes(2);
 
@@ -2146,8 +2148,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (result.Findings is { Count: > 0 } findings)
                 {
                     // The scheduler sends a dedicated, per-document notice for a read-only handoff.
+                    var tellFlag = false;
+                    if (findings.Any(finding => finding.Kind == JobFinding.CommandInProgressOn))
+                    {
+                        lock (_gate)
+                            tellFlag = _commandFlagNotice.First(FaultedInstance(_jobRanOn, result.JobId, _connection, _lastAttached));
+                    }
                     var summary = string.Join(Environment.NewLine, findings
                         .Where(finding => finding.Kind is not ("leftReadOnly" or JobFinding.ServerFault or JobFinding.ServerFaultCaught)) // a fault is told on its own
+                        .Where(finding => tellFlag || finding.Kind != JobFinding.CommandInProgressOn) // said once for each SolidWorks
                         .Select(finding => $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}"));
                     if (summary.Length != 0)
                         Tell(summary);

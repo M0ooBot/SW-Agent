@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Journal;
@@ -109,6 +110,97 @@ public sealed class CommandFlagCountingTests : IDisposable
         scope.Dispose();
 
         Assert.Empty(events);
+        Assert.Empty(journal.Entries);
+    }
+
+    // A Kit save lifts the hold inside a batch and takes a new one: closing the batch must still let the next one open.
+    [Fact]
+    public void A_second_batch_opens_after_one_with_a_write_inside()
+    {
+        var journal = Open();
+        using (JobCommandScope.Begin(_settings, journal, CommandInProgressMode.ReadsAndSnippet))
+        {
+            JobCommandScope.Snippet(() =>
+            {
+                using (Batch(journal))
+                {
+                    using (JobCommandScope.Write())
+                        Assert.Equal(0, _settings.Holds);
+                    Assert.Throws<IOException>(() => Batch(journal));
+                }
+
+                using (Batch(journal))
+                    Assert.Equal(1, _settings.Holds);
+                return 0;
+            });
+        }
+
+        Assert.Equal(0, _settings.Holds);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_false_already_given_is_not_given_again_when_only_the_journal_write_failed()
+    {
+        var path = Path.Combine(_root, "locked.json");
+        var journal = WorkerJournal.Open(new JournalStore(path), 42, Started, (_, _) => true, _log, TimeProvider.System, swMajor: 34);
+        var scope = CommandInProgressScope.Enter(_settings, journal)!;
+        _settings.AddForeignHold();
+
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            scope.Dispose();
+        Assert.Equal(1, _settings.Holds); // ours is given, theirs stays
+        Assert.Single(journal.Entries);
+        Retry(journal, idleLimit: null);
+
+        Assert.Equal(1, _settings.Holds);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_refused_true_owes_nothing_even_when_another_holder_comes_meanwhile()
+    {
+        var events = new List<string>();
+        var settings = new FakeSettings(events) { RejectSets = 1 };
+        settings.OnReject = settings.AddForeignHold;
+        var journal = Open();
+
+        Assert.Null(CommandInProgressScope.Enter(settings, journal));
+
+        Assert.Equal(1, settings.Holds);
+        Assert.Empty(events);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_batch_whose_true_was_refused_gives_nothing_back()
+    {
+        _settings.RejectSets = 1;
+        _settings.OnReject = _settings.AddForeignHold;
+        var journal = Open();
+
+        Assert.ThrowsAny<COMException>(() => Batch(journal));
+
+        Assert.Equal(1, _settings.Holds);
+        Assert.Empty(journal.Entries);
+    }
+
+    // A normal install (mode off): a rejected give-back after Kit.Batch must not wait for a new worker.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_batch_give_back_refused_in_mode_off_is_retried_by_this_worker(bool job)
+    {
+        var journal = Open();
+        using var scope = job ? JobCommandScope.Begin(_settings, journal, CommandInProgressMode.Off) : null;
+        var batch = Batch(journal);
+        _settings.RejectSets = 1;
+        Assert.Throws<AggregateException>(batch.Dispose);
+        Assert.Equal(1, _settings.Holds);
+
+        Retry(journal, idleLimit: CommandInProgressScope.IdleRetryFor);
+
+        Assert.Equal(0, _settings.Holds);
         Assert.Empty(journal.Entries);
     }
 
