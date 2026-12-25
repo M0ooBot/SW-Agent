@@ -165,6 +165,8 @@ The full geometry of C's mate ends is proven by the copy taken before the edit, 
 A possible **data loss** goes with (c): suppressing the only occurrence of a part with *unsaved changes* may drop them. For virtual parts it did (09-assembly-edits.md). The live copy of such parts is taken only when the script names a call that
 reaches the part's document (`ComponentDocumentAccess`), and suppression is not such a call [read]. If experiment 3 confirms it, component suppression must trigger that copy. This makes the promise stronger.
 
+Experiment 3b confirmed it (2026-12-25, SolidWorks 2024 and 2026): a part without a window is closed, clean or changed, and its unsaved changes are lost. Since then every loaded part with unsaved changes and no window is copied before a checked assembly edit, whatever the snippet names, and a part the edit unloads is accepted as such (fault c). The full verification of a suppressed *mated* component (4.2) is not built.
+
 ### 4.4 The moved stamp
 
 The stamp check protects against anything changing the assembly while the copy is made, and should stay. Read the stamp directly before and after each of our own two calls (saving the copy, opening it hidden). If it moved **only inside one
