@@ -234,8 +234,11 @@ internal sealed class StepOutputChange
         RequireScope(manifest);
         if (manifest.Stage == OutputChangeStage.Verified)
             throw new InvalidOperationException("A verified publication needs an explicit confirmed restore.");
-        if (manifest.Stage is OutputChangeStage.Restored or OutputChangeStage.Conflict)
+        if (manifest.Stage == OutputChangeStage.Conflict)
             return manifest;
+        // An earlier recovery restored it, but the path may have been written since: report that, and leave the file alone.
+        if (manifest.Stage == OutputChangeStage.Restored)
+            return HoldsOriginal() ? manifest : manifest with { Stage = OutputChangeStage.Conflict };
         Save(manifest with { Stage = OutputChangeStage.RestorePending });
 
         var occupant = _output.Find(_name);
@@ -278,6 +281,12 @@ internal sealed class StepOutputChange
         }
         return Finish(_output.Find(_name) == manifest.Original?.Identity
             ? OutputChangeStage.Restored : OutputChangeStage.Conflict);
+
+        bool HoldsOriginal()
+        {
+            using var current = _output.Find(_name) is null ? null : _output.OpenForBackup(_name);
+            return current?.State == manifest.Original;
+        }
 
         StepOutputManifest Finish(OutputChangeStage stage)
         {

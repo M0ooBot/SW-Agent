@@ -1,6 +1,7 @@
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Time.Testing;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
@@ -109,9 +110,11 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
     private readonly InstanceSlot? _study;
+    private readonly TimeProvider _time;
 
     private BridgeUnderTest(BridgeSetup setup)
     {
+        _time = setup.Time;
         DataRoot = setup.ExistingDataRoot ?? new DataRoot(Path.Combine(_temp.Path, "data"));
         // A named test instance is a test instance in its data root too, as the product's --instance makes it.
         if (setup.Instance is { } instance && DataRoot.Instance is null)
@@ -128,7 +131,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         {
             if (args.Contains("--fake-loaded-child-edit", StringComparer.Ordinal))
                 args = [.. args, "--fake-loaded-backups", DataRoot.BackupsDir];
-            if (args.Contains("--fake-agent-write", StringComparer.Ordinal))
+            if (args.Contains("--fake-agent-write", StringComparer.Ordinal) || args.Contains("--fake-paired-edit", StringComparer.Ordinal) ||
+                args.Contains("--fake-loaded-restore", StringComparer.Ordinal))
                 args = [.. args, "--fake-agent-backups", DataRoot.BackupsDir];
             var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
             return options with { Launch = options.Launch with { Slot = slot } };
@@ -303,10 +307,24 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Host.DisposeAsync();
-        if (_study is { } study)
-            await study.DisposeAsync();
+        var stopped = StopAsync();
+        // A stop with a job in flight waits for it on the bridge's clock. A test that fails while its fake clock holds a
+        // job would wait here for ever and never report the failure, so a slow stop lets that clock run at real speed.
+        if (_time is FakeTimeProvider clock)
+        {
+            var step = TimeSpan.FromMilliseconds(250);
+            while (await Task.WhenAny(stopped, Task.Delay(step)) != stopped)
+                clock.Advance(step);
+        }
+        await stopped;
         _temp.Dispose();
+
+        async Task StopAsync()
+        {
+            await Host.DisposeAsync();
+            if (_study is { } study)
+                await study.DisposeAsync();
+        }
     }
 
     /// <summary>An MCP client over a pipe.</summary>
