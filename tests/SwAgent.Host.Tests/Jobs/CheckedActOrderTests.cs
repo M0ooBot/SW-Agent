@@ -32,12 +32,18 @@ public sealed partial class CheckedActRecheckTests
     [InlineData("closed-edit", "")]
     [InlineData("create-part", "")]
     [InlineData("create-assembly", "")]
+    [InlineData("export-batch", "")]
+    [InlineData("export-loaded", "")]
+    [InlineData("live-edit-referenced", "disk+checkpoint")]
+    [InlineData("live-edit-disk-backup", "disk")]
+    [InlineData("live-save-disk-backup", "")]
     public Task The_full_recheck_follows_the_last_backup_and_precedes_acting(string route, string backups) => OnSta(() =>
     {
         using var act = new ActHarness(route);
 
-        act.Run(stopAtRecheck: true);
+        var ended = act.Run(stopAtRecheck: true);
 
+        Assert.True(ended is Reached, ended.ToString());
         Assert.Equal([$"recheck [{backups}]"], act.Events);
     });
 
@@ -121,11 +127,13 @@ public sealed partial class CheckedActRecheckTests
             File.WriteAllText(Source, "saved part");
 
             var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified";
-            var open = name is not ("export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
+            var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
             Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
+            // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
+            var derived = name == "live-edit-referenced" ? new Part() : null;
             var commandInProgress = false;
             _app = StandIn.Create<ISldWorks>(
-                ("GetDocuments", _ => open ? new object[] { Part.Model } : []),
+                ("GetDocuments", _ => derived is not null ? [Part.Model, derived.Model] : open ? new object[] { Part.Model } : []),
                 ("get_ActiveDoc", _ => open ? Part.Model : null),
                 ("get_CommandInProgress", _ => commandInProgress),
                 ("set_CommandInProgress", args =>
@@ -136,10 +144,10 @@ public sealed partial class CheckedActRecheckTests
 
             var route = name switch
             {
-                "live-edit" or "live-edit-untitled" => AgentWritePlan.LiveEdit,
-                "live-save" => AgentWritePlan.LiveSave,
+                "live-edit" or "live-edit-untitled" or "live-edit-referenced" or "live-edit-disk-backup" => AgentWritePlan.LiveEdit,
+                "live-save" or "live-save-disk-backup" => AgentWritePlan.LiveSave,
                 "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
-                "export-live" or "export-closed" => AgentWritePlan.Export,
+                "export-live" or "export-closed" or "export-batch" or "export-loaded" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
                 "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
                 "create-assembly" => AgentWritePlan.CreateAssembly,
@@ -154,11 +162,20 @@ public sealed partial class CheckedActRecheckTests
                 parameters["r3HeavyLease"] = "lease";
             }
 #endif
+            var inventory = open ? AgentDocuments.Inventory(_app) : [];
             var document = open
-                ? (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(_app).Single(), AgentWritePreflight.Wire)!
+                ? (JsonObject)JsonSerializer.SerializeToNode(inventory[0], AgentWritePreflight.Wire)!
                 : null;
             var evidence = new JsonObject();
-            if (name == "live-edit")
+            if (name == "export-batch")
+                evidence[AgentWritePreflight.BatchEvidence] = new JsonObject();
+            if (name == "export-loaded")
+                evidence["loadedExport"] = new JsonObject();
+            // SPEC/11 §6.4 item 7.
+            if (name == "live-edit-referenced")
+                evidence[AgentWritePreflight.LoadedPartEvidence] = JsonSerializer.SerializeToNode(
+                    new LoadedPartEdit([], [inventory[1]], LeaveDependents: true), AgentWritePreflight.Wire);
+            if (name is "live-edit" or "live-edit-referenced" or "live-edit-disk-backup")
                 evidence["disk"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(Source), AgentWritePreflight.Wire);
             if (name == "create-assembly")
                 evidence["componentInputs"] = new JsonArray();
@@ -171,7 +188,12 @@ public sealed partial class CheckedActRecheckTests
             }
             var request = new AgentWriteRequest(new InstanceRef(Environment.ProcessId, DateTimeOffset.UnixEpoch), "ctx.SetResult(1);",
                 "edits-open-document", [], null, parameters, null, null, "agent-managed", purpose, "worker");
-            var weaker = name == "first-save-unverified" ? RecoveryLevels.UnverifiedCopy : null;
+            var weaker = name switch
+            {
+                "first-save-unverified" => RecoveryLevels.UnverifiedCopy,
+                "live-edit-disk-backup" or "live-save-disk-backup" => RecoveryLevels.DiskBackup,
+                _ => null,
+            };
             _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, null, document,
                 evidence, RecoveryLevel: weaker);
         }

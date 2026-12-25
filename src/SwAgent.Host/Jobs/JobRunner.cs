@@ -1017,11 +1017,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
     }
 
-    // A change refused before its first backup leaves an empty folder, which retains nothing.
-    internal static JobFinding? RetainedBackupFinding(string backup) =>
-        Directory.Exists(backup) && Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories).Any()
-            ? new JobFinding("backupRetained", backup, "The work and manifest are retained for this change.")
-            : null;
+    // A change refused before its first backup leaves an empty folder, which retains nothing. This runs while another failure is
+    // being reported, so a folder that cannot be read is reported as retained instead of replacing that failure.
+    internal static JobFinding? RetainedBackupFinding(string backup)
+    {
+        try
+        {
+            if (!Directory.Exists(backup) || !Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories).Any())
+                return null;
+        }
+        catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException)
+        {
+            return new("backupRetained", backup, "The folder could not be read, so it is treated as retaining the work for this change.");
+        }
+        return new("backupRetained", backup, "The work and manifest are retained for this change.");
+    }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)

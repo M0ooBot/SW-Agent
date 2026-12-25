@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -98,6 +100,29 @@ public sealed partial class CheckedActRecheckTests
             Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void A_backup_folder_that_cannot_be_read_is_reported_as_retained()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var sealedFolder = new DirectoryInfo(Path.Combine(root, "sealed"));
+        sealedFolder.Create();
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory,
+            AccessControlType.Deny);
+        var access = sealedFolder.GetAccessControl();
+        access.AddAccessRule(deny);
+        sealedFolder.SetAccessControl(access);
+        try
+        {
+            Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
+        }
+        finally
+        {
+            access.RemoveAccessRule(deny);
+            sealedFolder.SetAccessControl(access);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static AgentWriteRequest Request(string? expectedState = null, string[]? targets = null) =>
