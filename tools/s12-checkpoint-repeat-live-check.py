@@ -19,8 +19,9 @@ The script takes C:\SwAgentBuild\write-speed-measuring.lock itself and refuses t
 Cases (each runs even when an earlier one fails):
   repeat  a freshly opened assembly: the write succeeds, reports checkpointRepeated, keeps one checkpoint folder and adds one
           component, once.
-  dirty   the same with an unsaved component, which stays unsaved.
+  dirty   the same with an unsaved component open in no window of its own, which is copied first and stays unsaved.
   large   the same on an assembly of --parts parts; prints the write's time against the job's 600 s limit.
+  input   a freshly opened assembly and a declared closed part: the write reports checkpointRepeated and inserts it once.
   spline  the STEP export of an open part with a spline is refused as not overridable; the same part, closed, exports.
 
 A write that succeeds without a repeat shows nothing about it: the case ends unknown. Only all ok is PASSED.
@@ -39,7 +40,7 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["repeat", "dirty", "large", "spline"]
+CASES = ["repeat", "dirty", "large", "input", "spline"]
 
 BUILD = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
@@ -70,6 +71,7 @@ void Assemble(string leaf, string[] parts)
     Save(assembly, leaf);
 }
 Save(Box(0.04), "a.SLDPRT");
+Save(Box(0.03), "extra.SLDPRT");
 var many = Enumerable.Range(0, count).Select(index => $"p{index}.SLDPRT").ToArray();
 for (var index = 0; index < count; index++)
     Save(Box(0.02 + 0.0005 * index), many[index]);
@@ -93,11 +95,19 @@ var first = ((object[])assembly.GetComponents(true)).Cast<Component2>().First();
 _ = assembly.AddComponent5(first.GetPathName(), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
 ctx.SetResult(((object[])assembly.GetComponents(true)).Length);
 '''
+# A declared part that is closed until the edit: the worker opens it itself.
+INSERT = r'''
+var assembly = (AssemblyDoc)ctx.Document!;
+_ = assembly.AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
+ctx.SetResult(((object[])assembly.GetComponents(true)).Length);
+'''
 COUNT = 'ctx.SetResult(((object[])((AssemblyDoc)ctx.Sw.ActiveDoc).GetComponents(true)).Length);'
+# Through the assembly, so that the part gets no window: an unsaved part with one is not copied before the edit.
 DIRTY = r'''
-var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
-((Dimension)part.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;
-part.EditRebuild3();
+var assembly = (AssemblyDoc)ctx.Sw.ActiveDoc;
+var part = (ModelDoc2)((object[])assembly.GetComponents(true)).Cast<Component2>().First().GetModelDoc2();
+part.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);
+part.SetSaveFlag();
 ctx.SetResult(part.GetSaveFlag());
 '''
 DIRTY_FLAG = 'ctx.SetResult(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"))).GetSaveFlag());'
@@ -168,14 +178,16 @@ def check(args):
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             r.ok("open", flag_check.OPEN, params=dict(paths="|".join(fixtures + "\\" + leaf for leaf in leaves)))
 
-        def added(name, leaf, before, dirty=None):
+        def added(name, leaf, before, dirty=None, code=ADD, inputs=(), params=None):
             assembly = r.describe(fixtures + "\\" + leaf)
-            result, seconds = r.write(name, ADD, targets=[assembly])
+            result, seconds = r.write(name, code, targets=[assembly, *inputs], params=params)
             repeated = result.get("checkpointRepeated")
             count = r.ok("count the components", COUNT)["result"]
             good = bool(result.get("ok")) and count == before + 1
             if dirty:
-                good = good and r.ok("still unsaved", DIRTY_FLAG, params=dict(path=dirty))["result"] is True
+                # A successful edit drops the copies it did not need from the list, so the report says how many were made.
+                copied = "componentCopies" in result and (result.get("componentCopyReport") or {}).get("made", 0) >= 1
+                good = good and copied and r.ok("still unsaved", DIRTY_FLAG, params=dict(path=dirty))["result"] is True
             if good and repeated:
                 good = len(r.checkpoint_folders(result)) == 1
             verdict = good if not good or repeated else "unknown"
@@ -187,15 +199,18 @@ def check(args):
             added("repeat", "one.SLDASM", 1)
 
         def dirty():
-            open_only("a.SLDPRT", "one.SLDASM")
-            part = fixtures + "\\a.SLDPRT"
-            r.ok("change the component's part", DIRTY, params=dict(path=part))
-            r.ok("show the assembly", flag_check.OPEN, params=dict(paths=fixtures + "\\one.SLDASM"))
-            added("dirty", "one.SLDASM", 1, dirty=part)
+            open_only("one.SLDASM")
+            r.ok("change the component's part", DIRTY)
+            added("dirty", "one.SLDASM", 1, dirty=fixtures + "\\a.SLDPRT")
 
         def large():
             open_only("large.SLDASM")
             added("large", "large.SLDASM", args.parts)
+
+        def declared():
+            open_only("a.SLDPRT", "one.SLDASM")
+            extra = fixtures + "\\extra.SLDPRT"
+            added("input", "one.SLDASM", 1, code=INSERT, inputs=[extra], params=dict(input=extra))
 
         def spline():
             part = fixtures + "\\spline.SLDPRT"
@@ -217,7 +232,7 @@ def check(args):
             closed = export("spline-closed", part)
             expect("spline: the closed file exports", bool(closed.get("ok")), closed)
 
-        cases = dict(repeat=repeat, dirty=dirty, large=large, spline=spline)
+        cases = dict(repeat=repeat, dirty=dirty, large=large, input=declared, spline=spline)
         for case in args.cases:
             # One case's failure, or crash, must not stop the others.
             try:

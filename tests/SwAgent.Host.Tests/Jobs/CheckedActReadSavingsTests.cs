@@ -619,6 +619,38 @@ public sealed partial class CheckedActRecheckTests
         Assert.DoesNotContain("acting", act.Events);
     });
 
+    // A loaded part missing from the document list is in no session read, so the repeat compares its state itself.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task An_unlisted_part_is_compared_across_the_repeat(bool changed) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", component: true, unlisted: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (changed && phase == "repeat")
+                act.Component!.Part.Drift("stamp");
+        };
+
+        var error = act.RunThrough();
+
+        Assert.Equal(2, copies);
+        if (changed)
+        {
+            Assert.Contains("changed while the capture was repeated", Assert.IsAssignableFrom<IOException>(error).Message,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("acting", act.Events);
+        }
+        else
+            Assert.Null(error);
+    });
+
     [Fact]
     public Task A_capture_is_repeated_with_a_declared_closed_input() => OnSta(() =>
     {

@@ -459,8 +459,9 @@ internal sealed partial class AgentWriteAct
             // The preflight probes and hashes the saved files, which would break these observations. What it reads is compared with
             // the approved files, and they are observed again from there. The other open documents' files are not among those, so
             // all that are watched are compared across the gap here.
-            VerifyFiles();
+            // Read before the verification, so that a write between the two shows in the comparison afterwards.
             var onDisk = watched.Select(OnDisk).ToArray();
+            VerifyFiles();
             inputWatch.Suspend(report);
             observer?.Dispose();
             observer = null;

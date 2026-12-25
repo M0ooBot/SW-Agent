@@ -145,8 +145,9 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="component">The "empty-assembly" route with one loaded component.</param>
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
+        /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false)
         {
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
@@ -183,7 +184,13 @@ public sealed partial class CheckedActRecheckTests
                     File.WriteAllText(path, "saved component");
                     Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
                     Assembly.Components.Add(Component);
-                    Open.Add(Component.Part);
+                    if (unlisted)
+                    {
+                        Component.Part.Drift("dirty");
+                        Component.Part.Saving = copy => File.WriteAllText(copy, "unlisted copy");
+                    }
+                    else
+                        Open.Add(Component.Part);
                 }
             }
             else if (open)
@@ -348,6 +355,9 @@ public sealed partial class CheckedActRecheckTests
                     files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
                 }
                 evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
+                if (unlisted)
+                    evidence["componentCopiesUnlisted"] =
+                        JsonSerializer.SerializeToNode(new[] { Component!.Part.Path }, AgentWritePreflight.Wire);
                 evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
                 Assembly.SnapshotReads = 0;
             }
