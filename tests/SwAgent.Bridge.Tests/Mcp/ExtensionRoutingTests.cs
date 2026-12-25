@@ -404,14 +404,18 @@ public sealed class ExtensionRoutingTests
         using var drained = await router.WaitForIdleAsync("echo", Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
     }
 
-    [Fact]
-    public async Task Bridge_stop_drains_the_ledger_after_ending_delegated_work()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bridge_stop_drains_the_ledger_after_ending_delegated_work(bool ignoresCancel)
     {
         using var temp = new TempFolder();
         Install(temp.Path, "service");
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             ExistingDataRoot = new(temp.Path), InstallPackage = false,
+            WorkerArgs = ignoresCancel ? ["--fake-ignore-cancel"] : [], KillEnabled = ignoresCancel,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
         });
         var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service_read", Empty, Ct);
         Assert.True(routed.Ok, routed.ToJsonString());
@@ -420,7 +424,39 @@ public sealed class ExtensionRoutingTests
             TimeSpan.FromSeconds(5), "the admitted service job is still running");
         await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
         using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(bridge.DataRoot.ClientJobsDir, id + ".json")));
-        Assert.Equal(JsonValueKind.Object, record.RootElement.GetProperty("outcome").ValueKind);
+        var outcome = record.RootElement.GetProperty("outcome");
+        Assert.Equal(JsonValueKind.Object, outcome.ValueKind);
+        // The job that ignores cancel is one the quit lost.
+        if (ignoresCancel)
+            Assert.Equal("bridge_restarted", outcome.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task A_quit_with_SolidWorks_gone_records_no_fault_against_the_extension()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "service");
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            ExistingDataRoot = new(temp.Path), InstallPackage = false,
+            // No process has this id: the attached SolidWorks reads as exited, as it does when both close at sign-out.
+            WorkerArgs = ["--fake-attached", "999999", "--fake-ignore-cancel", "--fake-hang-extension"], KillEnabled = true,
+            InlineWindow = TimeSpan.FromMilliseconds(500),
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
+        });
+        // echo_service submits the extension's own job; echo_service_read's query carries no extension.
+        var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service", Empty, Ct);
+        Assert.True(routed.Ok, routed.ToJsonString()); // the front end's reply, or the call still pending on a slow start
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().HoldOffDeadline is not null,
+            TimeSpan.FromSeconds(5), "the extension's job is still running");
+        var id = bridge.Host.Supervisor.Snapshot().RunningJob!.Value.Value;
+
+        await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(bridge.DataRoot.ClientJobsDir, id + ".json")));
+        // The job did end as one whose SolidWorks was gone, so only the quit keeps it from counting.
+        Assert.Equal("sw_lost", record.RootElement.GetProperty("outcome").GetProperty("error").GetProperty("code").GetString());
+        Assert.Null(ExtensionFaults.LastSolidWorksFault(temp.Path, "echo"));
     }
 
     [Fact]
@@ -456,6 +492,32 @@ public sealed class ExtensionRoutingTests
         Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
+    [Fact]
+    public async Task A_call_cancelled_before_its_job_is_submitted_creates_no_job()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "service");
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            ExistingDataRoot = new(temp.Path), InstallPackage = false, InlineWindow = TimeSpan.FromMilliseconds(500),
+        });
+        var router = bridge.Host.Router;
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        Directory.CreateDirectory(Path.GetDirectoryName(Marker(temp.Path, "hold-submit"))!);
+        File.WriteAllText(Marker(temp.Path, "hold-submit"), "");
+        var id = AssertPending(await router.CallAsync(Owner, "echo", "echo_job_cancel", Empty, Ct));
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "submit-held")), TimeSpan.FromSeconds(5), "frontend about to submit");
+
+        Assert.True((await router.CancelAsync(Owner, id)).Ok);
+        Assert.Equal(ErrorCode.Cancelled, (await router.PollAsync(Owner, id, TimeSpan.FromSeconds(10), null, Ct)).Error);
+        File.WriteAllText(Marker(temp.Path, "allow-submit"), "");
+
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "submit-refused")), TimeSpan.FromSeconds(10), "the late submission's refusal");
+        var reply = Assert.Single(MarkerLines(Marker(temp.Path, "submit-refused")));
+        Assert.False(JsonNode.Parse(reply)!["ok"]!.GetValue<bool>());
+        Assert.False(Directory.Exists(bridge.DataRoot.ClientJobsDir) && Directory.EnumerateFiles(bridge.DataRoot.ClientJobsDir, "j_*.json").Any());
+    }
+
     [Theory]
     [InlineData("echo_job_cancel", "cancelled")]
     [InlineData("echo_job_crash", "extension_unavailable")]
@@ -472,6 +534,11 @@ public sealed class ExtensionRoutingTests
         var router = bridge.Host.Router;
         Assert.Null(await router.OpenAsync("echo", Ct));
         var routed = await router.CallAsync(Owner, "echo", tool, Empty, Ct);
+        // The inline wait can end before the front end has submitted its job, and a call cancelled that early
+        // has its grant revoked before there is any job to cancel. Wait for the submission first.
+        var marker = Marker(temp.Path, "job-id");
+        await FakeWorkers.Until(() => File.Exists(marker), TimeSpan.FromSeconds(5), "frontend submitted a job");
+        var jobId = Assert.Single(MarkerLines(marker));
         if (routed.Has("pending"))
         {
             var id = AssertPending(routed);
@@ -480,10 +547,7 @@ public sealed class ExtensionRoutingTests
                 var (_, error) = await agent.CallAsync("sw_cancel", new { id });
                 Assert.False(error);
             }
-            // A long poll also returns at a stage change (the cancellation reaching the job), so poll until it ends.
-            var (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
-            for (var poll = 0; poll < 5 && !isError && done["pending"] is not null; poll++)
-                (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            var (done, isError) = await PollToEndAsync(id);
             Assert.True(isError, done.ToJsonString());
             Assert.Equal(routedError, done["error"]?["code"]?.GetValue<string>());
         }
@@ -492,13 +556,9 @@ public sealed class ExtensionRoutingTests
             Assert.False(routed.Ok);
             Assert.Equal(routedError, routed.Error?.ToWire());
         }
-        var marker = Marker(temp.Path, "job-id");
-        await FakeWorkers.Until(() => File.Exists(marker) && new FileInfo(marker).Length > 0,
-            TimeSpan.FromSeconds(5), "frontend submitted a job");
-        var jobId = File.ReadAllText(marker);
         if (tool == "echo_job_crash")
             await ReleaseHeldJobAsync(bridge, jobId);
-        var (job, jobError) = await agent.CallAsync("sw_change", new { id = jobId, waitSeconds = 5 });
+        var (job, jobError) = await PollToEndAsync(jobId);
         if (tool == "echo_job_crash")
         {
             Assert.False(jobError, job.ToJsonString());
@@ -508,6 +568,15 @@ public sealed class ExtensionRoutingTests
         {
             Assert.True(jobError, job.ToJsonString());
             Assert.Equal("cancelled", job["error"]?["code"]?.GetValue<string>());
+        }
+
+        // A long poll also returns at a stage change (the cancellation reaching the job), so poll until it ends.
+        async Task<(JsonObject Result, bool IsError)> PollToEndAsync(string id)
+        {
+            var (result, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            for (var poll = 0; poll < 5 && !isError && result["pending"] is not null; poll++)
+                (result, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            return (result, isError);
         }
     }
 

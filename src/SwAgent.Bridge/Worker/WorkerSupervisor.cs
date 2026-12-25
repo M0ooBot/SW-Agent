@@ -61,6 +61,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// </summary>
     public TimeSpan? StopPickupWait { get; init; }
 
+    /// <summary>How long a kill has to end the worker before SW-Agent gives up on it, the worker taken to be running still.</summary>
+    public TimeSpan KillExitWait { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>The waits before each restart; their count is the restart cap.</summary>
     public IReadOnlyList<TimeSpan> RestartBackoff { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 
@@ -82,6 +85,12 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 
     /// <summary>Tests only: simulates a transport failure after a run frame might have reached the worker.</summary>
     public Func<JobId, bool>? ForceRunWriteFailure { get; init; }
+
+    /// <summary>Tests only: thrown from the kill of a worker, after its processes were ended.</summary>
+    public Action? AfterKill { get; init; }
+
+    /// <summary>Tests only: true for a kill that Windows accepts and that ends nothing.</summary>
+    public Func<bool>? SpareOnKill { get; init; }
 #endif
 
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
@@ -234,6 +243,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private long _clockRevision;
 
     private static readonly TimeSpan ClockRenewal = TimeSpan.FromSeconds(2);
+
+    // Task.Delay drops fractions of a millisecond: a shorter wait is over before it begins, and a loop that waits for a moment
+    // still ahead would turn without ever yielding.
+    private static readonly TimeSpan ShortestWait = TimeSpan.FromMilliseconds(1);
+
+    private const string KillFailedText = "SW-Agent could not stop its worker process";
+
+    // How long a kill that reported a failure is given to show that the worker ended all the same.
+    private static readonly TimeSpan KillCheck = TimeSpan.FromSeconds(5);
     private IReadOnlyList<string>? _writeCapabilities;
     private bool _ready;
     private DateTimeOffset? _readyAt;
@@ -261,6 +279,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _recoveryReport;
     private (int Pid, DateTimeOffset Start)? _lastAttached;
     private volatile bool _killedAtStop;
+    private volatile bool _lostJobAtStop;
+    private (JobId Job, WorkerEndKind Kind, bool InputHeld)? _kill; // the kill of this worker with that job in flight
+    private ResultMessage? _resultDuringKill; // a result set aside because a kill had claimed its job
+    private string? _killFailure; // why the last kill left the worker running; read by the loop that asked for it
     private ConnectionState? _lastKnownConnection;
     private SelectionMessage _selection;
     private long _selectionVersion;
@@ -543,7 +565,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         RefreshHold();
         lock (_gate)
         {
-            var hold = HoldLocked(_time.GetUtcNow());
+            var hold = HoldLocked();
             return _jobInFlight == jobId ? hold : hold with { Held = false };
         }
     }
@@ -772,6 +794,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <summary>Whether Quit had to kill the worker (it did not exit when asked): a quit report may be due (SPEC/01 §6).</summary>
     public bool KilledAtStop => _killedAtStop;
 
+    /// <summary>A quit ended with a job's result unread, however its worker ended.</summary>
+    public bool LostJobAtStop => _lostJobAtStop;
+
     /// <summary>Tray Retry (SPEC/01 §5.1): in <c>start_failed</c>, start again; in <c>left_open</c>, replace the worker, which waits and replays again.</summary>
     public void Retry() => _commands.Writer.TryWrite(Command.Retry);
 
@@ -828,6 +853,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             }
             if (taken)
                 await loop.ConfigureAwait(false);
+            else
+            {
+                // The loop will not judge the job in flight in time: report it lost, or the quit would wait for it for ever.
+                WorkerProcess? worker;
+                lock (_gate)
+                    worker = _worker;
+                if (worker is not null && LostJob(worker) is { } end)
+                    WorkerEnded?.Invoke(end);
+            }
         }
         await _stop.CancelAsync().ConfigureAwait(false);
     }
@@ -1130,15 +1164,17 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (outcome.End is { } end)
                 WorkerEnded?.Invoke(end);
             TaskCompletionSource<string?>? stopped;
+            bool stillRunning;
             lock (_gate)
             {
                 stopped = _stopNowDone;
                 _stopNowDone = null;
+                stillRunning = _previous is { Exited.IsCompleted: false };
                 if (outcome.End?.Kind == WorkerEndKind.DeadlineKill)
                     _unresponsiveAfterKill = true; // SPEC/02 §6: until the next worker's recovery stage or ready
             }
-            stopped?.TrySetResult(outcome.End?.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill
-                ? null : "the worker ended before it was stopped");
+            stopped?.TrySetResult(outcome.End?.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill ? null
+                : stillRunning ? KillFailedText : "the worker ended before it was stopped");
             switch (outcome.Kind)
             {
                 case OutcomeKind.Stopped:
@@ -1175,7 +1211,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     failures++;
                     // A worker that ended while waiting or replaying leaves the recovery to the next;
                     // one that finished replaying settled it; a kill for a failed start changes nothing.
-                    recoverNext = outcome.Stage switch
+                    recoverNext = outcome.HadJob || outcome.Stage switch
                     {
                         RecoveryStage.Waiting or RecoveryStage.Replaying or RecoveryStage.LeftOpen => true,
                         RecoveryStage.Done => false,
@@ -1250,6 +1286,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _recoveryStage = null;
             _waitingDialog = null;
             _jobInFlight = null;
+            _kill = null;
             _holdOffDeadline = null;
             _kitVersion = null;
             _writeCapabilities = null;
@@ -1264,6 +1301,18 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var outcome = await ServeAsync(worker, recovering).ConfigureAwait(false);
             lock (_gate)
                 return outcome with { Stage = _recoveryStage };
+        }
+#pragma warning disable CA1031 // With a job in flight the failure must still name the job; without one it goes on up.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            // Serving failed with a job in flight: end the job, or it never would, and recover what it may have left.
+            if (_kill is not null)
+                await WaitForExitAsync(worker, KillCheck).ConfigureAwait(false);
+            if (LostJob(worker) is not { } end)
+                throw;
+            _log.Event("worker.supervisorError", ex.ToString());
+            return FailedStart($"serving the worker failed: {ex.GetType().Name}: {ex.Message}") with { End = end, HadJob = true };
         }
         finally
         {
@@ -1328,7 +1377,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 readyWait = _readyAt is not null ? Task.Delay(Timeout.Infinite, pass.Token) : _readyReceived.Task;
                 var now = _time.GetUtcNow();
                 var remaining = _ready ? null : _startClock!.Remaining(now, _options.ReadyTimeout);
-                readyTimeout = remaining is { } r ? Task.Delay(r, _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
+                readyTimeout = remaining is { } r
+                    ? Task.Delay(Max(r, ShortestWait), _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
                 // A start that reports nothing (not recovering) and is not ready 20 s in: SolidWorks is
                 // not answering its attach (SPEC/01 §5.4). A start the bridge made recovering is never
                 // one: its worker says waiting before it binds, however late its process gets there.
@@ -1358,6 +1408,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     return await EndedAsync(worker, WorkerEndKind.Exited, why ?? "it closed its pipe and exited").ConfigureAwait(false);
                 _log.Event("worker.pipeClosed", why ?? "the worker closed its pipe but is still running");
                 await StopWorkerAsync(worker, why ?? "it closed its pipe").ConfigureAwait(false);
+                if (!worker.Exited.IsCompleted)
+                {
+                    // It outlived its kill, so it has not ended. No result can come from it now: its job is reported lost.
+                    var lost = LostJob(worker);
+                    return FailedStart($"the worker (pid {worker.Pid}) closed its pipe and could not be stopped") with { End = lost, HadJob = true };
+                }
                 return await EndedAsync(worker, WorkerEndKind.Stopped, why ?? "it closed its pipe").ConfigureAwait(false);
             }
 
@@ -1404,13 +1460,57 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     var outcome = await HandleCommandAsync(worker, next).ConfigureAwait(false);
                     if (outcome is not null)
-                        return outcome;
+                        return outcome.Kind == OutcomeKind.Stopped ? await AtQuitAsync(worker, reader, outcome).ConfigureAwait(false) : outcome;
                 }
             }
 
             if (_stop.IsCancellationRequested)
-                return new Outcome(OutcomeKind.Stopped);
+                return await AtQuitAsync(worker, reader, new Outcome(OutcomeKind.Stopped)).ConfigureAwait(false);
         }
+    }
+
+    // A quit can end this loop with the job still unanswered: the worker killed, exited, or left running. Nothing reads its result
+    // after this, so the job is reported lost here; the quit waits for it (a change records what its stage allows, as after a crash).
+    private async Task<Outcome> AtQuitAsync(WorkerProcess worker, Task reader, Outcome outcome)
+    {
+        if (worker.Exited.IsCompleted)
+            await Task.WhenAny(reader, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false); // its result may still be in the pipe
+        return outcome with { End = LostJob(worker) };
+    }
+
+    // The end to report for a job in flight that this supervisor will read no result for; null without one.
+    private WorkerEnd? LostJob(WorkerProcess worker)
+    {
+        int? exitCode = worker.Exited.IsCompletedSuccessfully ? worker.Exited.Result : null;
+        JobId job;
+        bool inputHeld;
+        InstanceRef? ranOn;
+        lock (_gate)
+        {
+            if (_jobInFlight is not { } inFlight)
+                return null;
+            job = inFlight;
+            inputHeld = _killingActJob is not null && _inputHeldAtActKill;
+            ranOn = FaultedInstance(_jobRanOn, job, _connection, _lastAttached);
+        }
+        var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
+        // A kill counts only once the worker has in fact ended.
+        var killedBy = _kill is { } made && made.Job == job && worker.Exited.IsCompleted ? made.Kind : (WorkerEndKind?)null;
+        var (kind, why) = _killedAtStop ? (WorkerEndKind.Stopped, "its worker was stopped by force")
+            : killedBy is { } by ? (by, "its worker was stopped by force")
+            : exitCode is not null ? (WorkerEndKind.Exited, "its worker exited")
+            : (WorkerEndKind.Stopped, worker.Exited.IsCompleted ? "its worker had not finished" : "its worker had not ended and may still be running");
+        if (_kill is { } stopped && stopped.Job == job)
+            inputHeld |= stopped.InputHeld;
+        _log.Event("worker.jobLost", $"pid={worker.Pid} job={job}: {why}");
+        if (_stopRequested)
+            _lostJobAtStop = true;
+        return new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName)
+        {
+            Quitting = _stopRequested,
+            Killed = _killedAtStop || killedBy is not null,
+            StillRunning = !worker.Exited.IsCompleted,
+        };
     }
 
     private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command)
@@ -1486,10 +1586,21 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (command.Act is { } act && command.JobId is { } actJob)
                     return await StopActAsync(worker, actJob, act).ConfigureAwait(false);
                 _log.Event("worker.stopNow", $"pid={worker.Pid} job={command.JobId}: tray Stop now");
-                if (!await KillWhenNoHoldAsync(worker, $"tray Stop now for job {command.JobId}", () => JobInFlight(command.JobId), TimeSpan.Zero).ConfigureAwait(false))
+                try
                 {
-                    command.Done?.TrySetResult(worker.Exited.IsCompleted ? "the worker ended before it was stopped" : "the call finished while SW-Agent waited for the SolidWorks dialog");
-                    return null;
+                    if (!await KillWhenNoHoldAsync(worker, $"tray Stop now for job {command.JobId}", () => JobInFlight(command.JobId),
+                        TimeSpan.Zero, kind: WorkerEndKind.StoppedFromTray).ConfigureAwait(false))
+                    {
+                        command.Done?.TrySetResult(worker.Exited.IsCompleted ? "the worker ended before it was stopped"
+                            : _killFailure ?? "the call finished while SW-Agent waited for the SolidWorks dialog");
+                        return null;
+                    }
+                }
+                catch
+                {
+                    lock (_gate)
+                        _stopNowDone = command.Done; // answered once the job has ended (RunAsync), as after a kill
+                    throw;
                 }
                 lock (_gate)
                     _stopNowDone = command.Done; // answered once the job has ended (RunAsync)
@@ -1516,7 +1627,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 if (_trayStopMode != TrayStopMode.Legacy)
                     ClaimActKillLocked(job);
-            }).ConfigureAwait(false))
+            }, kind: WorkerEndKind.DeadlineKill).ConfigureAwait(false))
             return null;
         return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: {why}").ConfigureAwait(false);
     }
@@ -1524,6 +1635,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private async Task<Outcome?> StopActAsync(WorkerProcess worker, JobId job, ActStop act)
     {
         var why = $"tray Stop now for job {job}";
+        _killFailure = null;
         bool Current() => JobInFlight(job);
         bool WaitingForCancel()
         {
@@ -1535,19 +1647,19 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (act.Cooperative && WaitingForCancel())
             {
                 _log.Event("worker.stopCancelsJob", $"pid={worker.Pid}: {why}; cancelling the owned-document act");
-                var until = _time.GetUtcNow() + _options.StopJobWait;
+                var asked = _time.GetTimestamp();
                 // The same clock bounds waiting for the run, the cancel write, and the job's response.
                 _ = SendActCancelAsync(job, worker, act);
-                while (await HeldAgainWithinAsync(worker, WaitingForCancel, until).ConfigureAwait(false))
+                while (await HeldAgainWithinAsync(worker, WaitingForCancel, _options.StopJobWait, asked).ConfigureAwait(false))
                 {
                     await WaitWhileHeldAsync(worker, why, WaitingForCancel, "worker.stopWaitsForDialog").ConfigureAwait(false);
-                    until = _time.GetUtcNow() + _options.StopJobWait;
+                    asked = _time.GetTimestamp();
                 }
             }
 
             var killed = WaitingForCancel() && await KillWhenNoHoldAsync(worker, why, WaitingForCancel,
                 act.Cooperative ? _options.StopJobWait : TimeSpan.Zero,
-                onKill: () => ClaimActKillLocked(job)).ConfigureAwait(false);
+                onKill: () => ClaimActKillLocked(job), kind: WorkerEndKind.StoppedFromTray).ConfigureAwait(false);
             if (!killed && await KillForDeadlineAsync(worker, job).ConfigureAwait(false) is { } deadline)
             {
                 lock (_gate)
@@ -1558,17 +1670,23 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 why = $"tray Force stop for job {job}";
                 killed = await KillWhenNoHoldAsync(worker, why, Current, TimeSpan.Zero,
-                    onKill: () => ClaimActKillLocked(job)).ConfigureAwait(false);
+                    onKill: () => ClaimActKillLocked(job), kind: WorkerEndKind.StoppedFromTray).ConfigureAwait(false);
             }
             if (!killed)
             {
-                act.Done.TrySetResult(worker.Exited.IsCompleted ? "the worker ended before it was stopped" : null);
+                act.Done.TrySetResult(worker.Exited.IsCompleted ? "the worker ended before it was stopped" : _killFailure);
                 return null;
             }
 
             lock (_gate)
                 _stopNowDone = act.Done; // answer after WorkerEnded is published
             return await EndedAsync(worker, WorkerEndKind.StoppedFromTray, $"killed: {why}").ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_gate)
+                _stopNowDone = act.Done; // the Stop is answered however this ends, once the job has (RunAsync)
+            throw;
         }
         finally
         {
@@ -1627,7 +1745,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         _log.Event("worker.recycle", $"pid={worker.Pid}: {why}");
         var killed = await StopWorkerAsync(worker, "recycling: " + why).ConfigureAwait(false);
         if (!worker.Exited.IsCompleted)
-            return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
+        {
+            if (_stopRequested)
+                return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
+            // It outlived its kill: a failed start, so that Retry works. No worker starts beside it, and the one that
+            // starts once it has ended recovers.
+            return FailedStart($"the worker (pid {worker.Pid}) could not be stopped to recycle it") with { HadJob = true };
+        }
         _log.Event("worker.recycled", $"pid={worker.Pid} exited with code {ExitText(await worker.Exited.ConfigureAwait(false))}{(killed ? " after a kill: the next worker recovers" : "")}; starting the new worker");
         return new Outcome(OutcomeKind.Recycled, Killed: killed);
     }
@@ -1705,7 +1829,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             return false;
         }
         bool Due() => JobInFlight(job);
-        while (await HeldAgainWithinAsync(worker, Due, _time.GetUtcNow() + _options.StopJobWait).ConfigureAwait(false))
+        while (await HeldAgainWithinAsync(worker, Due, _options.StopJobWait).ConfigureAwait(false))
             await WaitWhileHeldAsync(worker, why, Due, "worker.shutdownWaitsForDialog").ConfigureAwait(false);
         if (worker.Exited.IsCompleted || !Due())
         {
@@ -1728,8 +1852,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     // grace of §5.3; zero kills at once (Stop now). True when it killed; false when the worker exited, or the kill
     // stopped being due (the job finished), meanwhile.
     private async Task<bool> KillWhenNoHoldAsync(WorkerProcess worker, string why, Func<bool> due, TimeSpan afterHold,
-        JobId? deadlineJob = null, Action? onKill = null)
+        JobId? deadlineJob = null, Action? onKill = null, WorkerEndKind kind = WorkerEndKind.Stopped)
     {
+        _killFailure = null;
+        _resultDuringKill = null;
+        string? incomplete = null;
         Action? held = deadlineJob is { } job
             ? () => SetLateJobClock(job, _time.GetUtcNow() + afterHold, paused: true)
             : null;
@@ -1738,11 +1865,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var waited = await WaitWhileHeldAsync(worker, why, due, "worker.killWaitsForDialog", held).ConfigureAwait(false);
             if (waited && afterHold > TimeSpan.Zero && !worker.Exited.IsCompleted && due())
             {
-                var until = _time.GetUtcNow() + afterHold;
+                var closed = _time.GetTimestamp();
                 if (deadlineJob is { } jobId)
-                    SetLateJobClock(jobId, until, paused: false);
+                    SetLateJobClock(jobId, _time.GetUtcNow() + afterHold, paused: false);
                 _log.Event("worker.killAfterDialog", string.Create(CultureInfo.InvariantCulture, $"pid={worker.Pid}: {why}; the dialog closed: the kill waits {afterHold.TotalSeconds:0.#} s more"));
-                if (await HeldAgainWithinAsync(worker, due, until).ConfigureAwait(false))
+                if (await HeldAgainWithinAsync(worker, due, afterHold, closed).ConfigureAwait(false))
                     continue;
             }
             lock (_gate)
@@ -1752,16 +1879,75 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     _log.Event("worker.killNotNeeded", $"pid={worker.Pid}: {why}; {(worker.Exited.IsCompleted ? "it exited" : "the call finished")} before the kill");
                     return false;
                 }
-                if (HoldLocked(_time.GetUtcNow()).Held)
+                if (HoldLocked().Held)
                     continue;
                 _log.Event("worker.kill", $"pid={worker.Pid}: {why}");
                 onKill?.Invoke();
-                worker.Kill();
+                // Kept should anything below throw: the end of the job in flight then still says this kill ended it.
+                _kill = _jobInFlight is { } ended ? (ended, kind, _killingActJob is not null && _inputHeldAtActKill) : null;
+                Action? failure = null;
+                var spare = false;
+#if DEBUG
+                failure = _options.AfterKill;
+                spare = _options.SpareOnKill?.Invoke() == true;
+#endif
+                if (!spare)
+                    incomplete = worker.Kill(failure);
                 break;
             }
         }
-        await worker.Exited.ConfigureAwait(false);
-        return true;
+        if (incomplete is not null)
+            _log.Event("worker.killIncomplete", $"pid={worker.Pid}: {incomplete}");
+        // Never without a limit: Windows can take a kill and still leave the process (stuck in a driver, say).
+        if (await WaitForExitAsync(worker, incomplete is null ? _options.KillExitWait : KillCheck).ConfigureAwait(false))
+            return true;
+        KillFailed(worker, why);
+        return false;
+    }
+
+    // The worker outlived its kill. It is not reported ended: its job stays in flight, its result is taken, and a stop can be
+    // asked again. _kill stays, so that the job still ends as stopped by this kill should the worker end later.
+    private void KillFailed(WorkerProcess worker, string why)
+    {
+        ResultMessage? late;
+        lock (_gate)
+        {
+            _killingActJob = null;
+            _deadlineKill = null;
+            if (_runSent is { } dispatch)
+                dispatch.EndedByActKill = false;
+            late = _resultDuringKill;
+            _resultDuringKill = null;
+            PulseHoldLocked();
+        }
+        _killFailure = KillFailedText;
+        _log.Event("worker.killFailed", $"pid={worker.Pid}: {why}");
+        if (late is not null)
+            OnMessage(worker, late);
+        bool finished;
+        lock (_gate)
+            finished = _kill is { } made && _jobInFlight != made.Job;
+        if (finished)
+        {
+            // The job finished while the kill was given its time: there is nothing left to stop, or to tell.
+            _killFailure = "the call had finished";
+            RaiseChanged();
+            RaiseAvailability();
+            return;
+        }
+        if (_stopRequested)
+            return;
+        string notice;
+        lock (_gate)
+        {
+            notice = _jobInFlight is null
+                ? KillFailedText + ". Quit SW-Agent to end it."
+                : KillFailedText + ". Press Stop now to try again, or quit SW-Agent to end it.";
+            _notice = notice;
+        }
+        Tell(notice);
+        RaiseChanged();
+        RaiseAvailability();
     }
 
     // SPEC/02 §6: while a dialog holds the running job's call, waits for it to close, with no limit, telling the user at
@@ -1782,7 +1968,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     if (!due())
                         break;
-                    var hold = HoldLocked(_time.GetUtcNow());
+                    var hold = HoldLocked();
                     held = hold.Held ? hold.Dialog : null;
                     _killWaitsFor = held;
                     changed = _holdChanged.Task;
@@ -1816,11 +2002,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     // The time a worker still has once a hold has ended (SPEC/02 §5.3's grace, §6's shutdown wait): true when a dialog
     // holds the call again before it is over; false when it is over, the worker has exited, or the kill is not due.
-    private async Task<bool> HeldAgainWithinAsync(WorkerProcess worker, Func<bool> due, DateTimeOffset until)
+    // Measured by timestamps from "since" (now when not given): Windows setting its clock back would lengthen a wait for a
+    // wall-clock time.
+    private async Task<bool> HeldAgainWithinAsync(WorkerProcess worker, Func<bool> due, TimeSpan within, long? since = null)
     {
+        var start = since ?? _time.GetTimestamp();
         while (true)
         {
-            var now = _time.GetUtcNow();
             if (worker.Exited.IsCompleted || !due())
                 return false;
             Task changed;
@@ -1828,13 +2016,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 if (!due())
                     return false;
-                if (HoldLocked(now).Held)
+                if (HoldLocked().Held)
                     return true;
-                if (now >= until)
+                if (_time.GetElapsedTime(start) >= within)
                     return false;
                 changed = _holdChanged.Task;
             }
-            var step = until - now;
+            var step = Max(within - _time.GetElapsedTime(start), ShortestWait);
             if (step > TimeSpan.FromMilliseconds(250))
                 step = TimeSpan.FromMilliseconds(250);
             await Task.WhenAny(worker.Exited, changed, Task.Delay(step, _time)).ConfigureAwait(false);
@@ -1849,11 +2037,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     }
 
     // Holds _gate. SPEC/02 §5.3: the dialog the watchdog sees, and whether it holds the running job's call.
-    private HoldState HoldLocked(DateTimeOffset now)
+    private HoldState HoldLocked()
     {
         if (_watch.Starting || _watch.Dialog is not { } dialog)
             return HoldState.None; // a starting SolidWorks's dialog holds no call (SPEC/11 §14)
-        return new HoldState(dialog, _jobInFlight is { } job && HoldRule.IsHeld(job, _heartbeat, now));
+        return new HoldState(dialog, _jobInFlight is { } job && _heartbeat is { } beat && HoldRule.IsHeld(job, beat, _time.GetElapsedTime(beat.Received)));
     }
 
     // Holds _gate: whoever waits on a hold (a kill) looks again.
@@ -1874,7 +2062,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         string? notice = null;
         lock (_gate)
         {
-            var hold = HoldLocked(_time.GetUtcNow());
+            var hold = HoldLocked();
             held = hold.Held;
             dialog = hold.Dialog;
             transition = held != _heldReported;
@@ -1944,10 +2132,18 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             readyAt = _readyAt;
             hadJob = _jobInFlight is not null;
             inputHeld = _killingActJob is not null && _inputHeldAtActKill;
+            // A worker that ends after outliving a kill still ends as that kill meant.
+            if (_kill is { } made && made.Job == _jobInFlight && worker.Exited.IsCompleted)
+                (kind, inputHeld) = (made.Kind, inputHeld || made.InputHeld);
             ranOn = _jobInFlight is { } job ? FaultedInstance(_jobRanOn, job, _connection, _lastAttached) : null;
         }
         var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
-        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName);
+        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited, inputHeld, worker.PipeName)
+        {
+            Quitting = _stopRequested,
+        };
+        if (_stopRequested && hadJob)
+            _lostJobAtStop = true;
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
         _log.Event("worker.ended", text);
@@ -2104,8 +2300,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     // The act kill and result compete under this gate. Once the kill wins, the worker-end
                     // result must carry ownership reconciliation, even if a result was already buffered.
-                    if (!ReferenceEquals(sender, _worker) || _killingActJob == result.JobId)
+                    if (!ReferenceEquals(sender, _worker))
                         return;
+                    if (_killingActJob == result.JobId)
+                    {
+                        _resultDuringKill = result;
+                        return;
+                    }
                     // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for that SolidWorks when the
                     // job failed of it; a warning when the job caught it and carried on.
                     var failedOfFault = result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true;
@@ -2182,7 +2383,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     if (_jobInFlight == heartbeat.JobId)
-                        _heartbeat = new Heartbeat(heartbeat.JobId, _time.GetUtcNow(), heartbeat.InComCallSince);
+                        _heartbeat = Heartbeat.Next(_heartbeat, heartbeat.JobId, heartbeat.InComCallSince, _time);
                 }
                 RefreshHold();
                 break;
@@ -2430,7 +2631,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var recoveryDialog = state == BridgeState.WaitingForSolidWorks && _waitingDialog is { } title
             ? _watch.Dialog ?? new SeenDialog(0, title, null, _since)
             : null;
-        var hold = HoldLocked(now);
+        var hold = HoldLocked();
         return SlotAnswer.For(new SlotSituation(
             state,
             _connection?.State ?? _readyConnectionState,

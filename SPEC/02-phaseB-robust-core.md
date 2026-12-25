@@ -339,6 +339,10 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 - **Stop now** (tray, shown while a job runs): kills the running job's worker and runs recovery as a
   deadline kill does; the job ends `cancelled` with "stopped from the tray". It is the tray's
   equivalent of a deadline kill, not of `sw_cancel` (which stays cooperative).
+- **A kill the worker outlives** (30 s; 5 s when the kill itself reports a failure): the worker is not taken as
+  ended. Its job stays in flight and its result is still taken, the tray says SW-Agent could not stop its worker,
+  and Stop now may be asked again. A recycle ends as a failed start (Retry), a quit goes on, and no second worker
+  starts beside the first. Should it end later, its job ends as stopped by that kill.
 - `Unresponsive` (§5.1 rows 5 and 11) runs from a deadline passing until the new worker's `recovery`
   stage or `ready`.
 - **A recovering worker holds while a dialog of the SolidWorks it waited for is up, even with nothing to
@@ -358,6 +362,16 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   ended, is killed (the kill, too, waits for a dialog that holds the call). `shutdown` goes out only
   once no job is in flight; then the 30 s wait for the worker's own exit, and a kill if it does not. The
   dev install's quit wait (§15) times out with a message naming the dialog case.
+- **A job the quit gets no result for** (its worker killed, exited, left running with the kill switched off, or
+  the Stop never taken by the supervisor's loop) is ended by the bridge, so that the quit itself ends. Its
+  outcome is unknown and it answers `bridge_restarted`, which tells the agent to look at the change list before
+  retrying a write (a deadline or tray kill the quit overtook keeps
+  `timeout` or `cancelled`). A change records what its stage allows, as after a worker crash: nothing was
+  written if the act boundary was not crossed; otherwise its backups are kept and it keeps whatever recovery
+  its route offers. A preflight, a checkpoint or a change still at its backup has written nothing, so it ends `cancelled`, saying so. A killed owned-document job also lists the documents that may still be open. The quit
+  report (A§6) is written for any such job, not only after the quit's own kill.
+- **A recovery running at quit** is recorded only if it finished (`restored`, `conflict` or `verified`).
+  Cancelled, still queued, refused or lost, the change keeps its stage and the next start recovers it.
 - Steps 1, 5 and 6 (marking and restoring a change) arrive with changes in Phase E1; Phase B leaves no
   stub for them.
 
