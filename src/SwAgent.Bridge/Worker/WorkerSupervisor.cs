@@ -1188,7 +1188,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     failures++;
                     // A worker that ended while waiting or replaying leaves the recovery to the next;
                     // one that finished replaying settled it; a kill for a failed start changes nothing.
-                    recoverNext = outcome.Stage switch
+                    recoverNext = outcome.HadJob || outcome.Stage switch
                     {
                         RecoveryStage.Waiting or RecoveryStage.Replaying or RecoveryStage.LeftOpen => true,
                         RecoveryStage.Done => false,
@@ -1278,12 +1278,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             lock (_gate)
                 return outcome with { Stage = _recoveryStage };
         }
-        catch
+#pragma warning disable CA1031 // With a job in flight the failure must still name the job; without one it goes on up.
+        catch (Exception ex)
+#pragma warning restore CA1031
         {
-            // Serving failed with a job in flight: report it before the finally below forgets it, or it would never end.
-            if (LostJob(worker) is { } end)
-                WorkerEnded?.Invoke(end);
-            throw;
+            // Serving failed with a job in flight: end the job, or it never would, and recover what it may have left.
+            if (LostJob(worker) is not { } end)
+                throw;
+            _log.Event("worker.supervisorError", ex.ToString());
+            return FailedStart($"serving the worker failed: {ex.GetType().Name}: {ex.Message}") with { End = end, HadJob = true };
         }
         finally
         {
