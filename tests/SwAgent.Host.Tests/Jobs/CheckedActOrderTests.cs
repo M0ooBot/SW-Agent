@@ -133,13 +133,14 @@ public sealed partial class CheckedActRecheckTests
         private readonly string _root = Directory.CreateTempSubdirectory().FullName;
         private readonly ISldWorks _app;
         private readonly AgentWritePlan _plan;
-        private Part? Activated;
+        private Part? _activated;
         private readonly DataRoot _data;
 
         internal ActHarness(string name, int bystanders = 0)
         {
             var assembly = name == "empty-assembly";
-            var exporting = name == "export-run";
+            var batch = name == "export-batch-run";
+            var exporting = name == "export-run" || batch;
             var withInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
@@ -147,7 +148,7 @@ public sealed partial class CheckedActRecheckTests
             File.WriteAllText(Source, "saved part");
 
             var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "empty-assembly";
-            var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
+            var open = name is not ("export-batch" or "export-batch-run" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
                 "create-assembly-input" or "heavy-fixture");
             Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
@@ -171,11 +172,11 @@ public sealed partial class CheckedActRecheckTests
                     var parts = Open.Select(part => (object)part.Model);
                     return Target is null ? parts.ToArray() : parts.Prepend(Target).ToArray();
                 }),
-                ("get_ActiveDoc", _ => Activated?.Model ?? Target),
+                ("get_ActiveDoc", _ => _activated?.Model ?? Target),
                 ("ActivateDoc3", args =>
                 {
-                    Activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
-                    return Activated.Model;
+                    _activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
+                    return _activated.Model;
                 }),
                 ("GetCurrentWorkingDirectory", _ => _root),
                 ("SetCurrentWorkingDirectory", _ => true),
@@ -202,7 +203,7 @@ public sealed partial class CheckedActRecheckTests
                     if (PrivateCopy is { } copy && copy.Title == (string)args[0]!)
                     {
                         Open.Remove(copy);
-                        Activated = null;
+                        _activated = null;
                     }
                     Closing?.Invoke();
                     return null;
@@ -219,7 +220,8 @@ public sealed partial class CheckedActRecheckTests
                 "live-edit" or "live-edit-untitled" or "live-edit-referenced" or "live-edit-disk-backup" => AgentWritePlan.LiveEdit,
                 "live-save" or "live-save-disk-backup" => AgentWritePlan.LiveSave,
                 "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
-                "export-live" or "export-closed" or "export-batch" or "export-loaded" or "export-run" => AgentWritePlan.Export,
+                "export-live" or "export-closed" or "export-batch" or "export-loaded" or "export-run" or
+                    "export-batch-run" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
                 "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
                 "create-assembly" or "create-assembly-input" => AgentWritePlan.CreateAssembly,
@@ -239,12 +241,38 @@ public sealed partial class CheckedActRecheckTests
                 ? (JsonObject)JsonSerializer.SerializeToNode(inventory[0], AgentWritePreflight.Wire)!
                 : null;
             var evidence = new JsonObject();
-            if (exporting)
+            if (exporting && !batch)
             {
                 var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
                 Destination = Path.Combine(folder, "part.step");
                 evidence["files"] = new ClosedStepInputs(Source, LivePartWritePreflight.ReadFile(Source), folder,
                     StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)), "part.step", OutputTree: []).ToJson();
+            }
+            if (batch)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                var targets = new JsonArray();
+                foreach (var leaf in new[] { "one.step", "two.step" })
+                {
+                    var part = Path.Combine(_root, Path.ChangeExtension(leaf, ".sldprt"));
+                    File.WriteAllText(part, "saved part " + leaf);
+                    Batch.Add((part, Path.Combine(folder, leaf)));
+                    targets.Add(new JsonObject
+                    {
+                        ["target"] = part,
+                        ["fileName"] = leaf,
+                        ["files"] = new ClosedStepInputs(part, LivePartWritePreflight.ReadFile(part), folder,
+                            StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)), leaf, OutputTree: []).ToJson(),
+                    });
+                }
+                evidence[AgentWritePreflight.BatchEvidence] = new JsonObject
+                {
+                    ["outputFolder"] = folder,
+                    ["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)),
+                        AgentWritePreflight.Wire),
+                    ["outputTree"] = new JsonArray(),
+                    ["targets"] = targets,
+                };
             }
             if (name == "export-batch")
                 evidence[AgentWritePreflight.BatchEvidence] = new JsonObject();
@@ -296,6 +324,8 @@ public sealed partial class CheckedActRecheckTests
         }
 
         internal Part Part { get; }
+        /// <summary>The sources and STEP files of the "export-batch-run" route.</summary>
+        internal List<(string Source, string Destination)> Batch { get; } = [];
         /// <summary>The STEP file of the "export-run" route.</summary>
         internal string? Destination { get; private set; }
         /// <summary>The copy the "export-run" route opened to export from.</summary>
@@ -355,9 +385,10 @@ public sealed partial class CheckedActRecheckTests
                 },
                 (runtime, _, _) =>
                 {
-                    if (Destination is { } step)
-                        ((AgentWriteAct.Runtime)runtime).Export(SwPath.From(Source, CallerContext.Windows),
-                            SwPath.From(step, CallerContext.Windows));
+                    IEnumerable<(string, string)> exports = Destination is { } step ? [(Source, step)] : Batch;
+                    foreach (var (source, destination) in exports)
+                        ((AgentWriteAct.Runtime)runtime).Export(SwPath.From(source, CallerContext.Windows),
+                            SwPath.From(destination, CallerContext.Windows));
                     Snippet?.Invoke();
                     return null;
                 }, Findings.Add, TestContext.Current.CancellationToken)

@@ -315,6 +315,46 @@ public sealed partial class CheckedActRecheckTests
         Assert.Null(act.Result);
     });
 
+    [Fact]
+    public Task A_batch_compares_the_session_inside_each_publication_only() => OnSta(() =>
+    {
+        using var act = new ActHarness("export-batch-run", bystanders: 1);
+        var (after, publishing) = (-1, default(int?));
+        act.Snippet = () => after = act.Bystanders[0].ContentReads;
+        act.Publishing = () => publishing ??= act.Bystanders[0].ContentReads;
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(after, publishing);
+        Assert.All(act.Batch, item => Assert.True(File.Exists(item.Destination)));
+    });
+
+    [Theory]
+    [InlineData("in-snippet")]
+    [InlineData("in-preflight")]
+    [InlineData("before-publishing")]
+    public Task A_batch_tampered_with_before_publishing_publishes_nothing_and_names_the_change(string moment) => OnSta(() =>
+    {
+        using var act = new ActHarness("export-batch-run", bystanders: 1);
+        void Change() => Tamper(act.Bystanders[0], "property");
+        var rechecks = 0;
+        if (moment == "in-snippet")
+            act.Snippet = Change;
+        else if (moment == "in-preflight")
+            act.Rechecking = () =>
+            {
+                if (++rechecks == 2)
+                    Change();
+            };
+        else
+            act.Publishing = Change;
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("Bystander0", error.Message, StringComparison.Ordinal);
+        Assert.All(act.Batch, item => Assert.False(File.Exists(item.Destination)));
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")
