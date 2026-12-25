@@ -134,9 +134,9 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Null(act.RunThrough());
 
-        // The baseline before the snippet and the comparison after it; no capture in between.
-        Assert.Equal(1, atSnippet);
-        Assert.Equal(2, act.Bystanders[0].ContentReads);
+        // The baseline and the check after the checkpoint before the snippet, the comparison after it; no capture at the start of it.
+        Assert.Equal(2, atSnippet);
+        Assert.Equal(3, act.Bystanders[0].ContentReads);
     });
 
     [Theory]
@@ -188,8 +188,8 @@ public sealed partial class CheckedActRecheckTests
         act.RunThrough();
 
         Assert.Equal(["recheck []", "acting", "newDocument"], act.Events);
-        // The baseline and one capture after the inputs opened, which is also the comparison.
-        Assert.Equal(2, act.Bystanders[0].ContentReads);
+        // The baseline, the check after the preflight, and one capture after the inputs opened, which is also the comparison.
+        Assert.Equal(3, act.Bystanders[0].ContentReads);
         Assert.Equal(1, act.Input!.ContentReads);
     });
 
