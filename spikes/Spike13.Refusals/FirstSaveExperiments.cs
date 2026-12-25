@@ -53,6 +53,8 @@ internal sealed partial class Experiments
             new { component = component.Name2, suppression = component.GetSuppression2(), path, modelLoaded = model is not null, same });
     }
 
+    private const string NotReached = " (state not reached)";
+
     // 1a: an unsaved part inside an open saved assembly, inserted by hand when the API refuses to.
     private async Task UnsavedPartInAssembly(bool hand)
     {
@@ -110,15 +112,17 @@ internal sealed partial class Experiments
             var component = Reads.Components(doc).Find(c => !(c.GetPathName() ?? "").EndsWith("holder-anchor.SLDPRT",
                 StringComparison.OrdinalIgnoreCase));
             var rows = new List<(string State, bool Seen, object Row)>();
-            if (component is null)
+            // A part that was saved during the hand step is no longer the case asked about.
+            if (component is null || part.GetPathName().Length != 0)
                 return rows;
             string name = component.Name2;
             foreach (var (label, state) in new[] { ("resolved", Resolved), ("lightweight", Lightweight), ("suppressed", Suppressed) })
             {
                 int result = Reads.Component(doc, name).SetSuppression2(state);
                 Probe.Collect();
+                int now = Reads.Component(doc, name).GetSuppression2();
                 var (seen, row) = Holds(app, Reads.Component(doc, name), part);
-                rows.Add((label, seen, new { result, row, part = References(part) }));
+                rows.Add((InState(now, state) ? label : label + NotReached, seen, new { result, now, row, part = References(part) }));
             }
             Reads.Component(doc, name).SetSuppression2(Resolved);
             Probe.SaveAs(part, Path.Combine(folder, "saved-later.SLDPRT"));
@@ -128,10 +132,13 @@ internal sealed partial class Experiments
         });
         const string question = "Is an unsaved part held by a saved assembly visible to the walk (same object or incomplete path)";
         if (states.Count == 0)
-            verdicts.Add("1a", question + "?", "unknown", new { viaApi, note = "Not inserted. Run with --only 1a --hand." });
+            verdicts.Add("1a", question + "?", "unknown",
+                new { viaApi, note = "Not inserted, or saved during the hand step. Run with --only 1a --hand." });
         else
             foreach (var (label, seen, row) in states.Where(s => s.State != "after the part was saved"))
-                verdicts.Add("1a", $"{question}, component {label}?", seen, new { viaApi, row, all = states.Select(s => s.Row) });
+                verdicts.Add("1a", $"{question}, component {label}?",
+                    label.EndsWith(NotReached, StringComparison.Ordinal) ? "unknown" : seen ? "yes" : "no",
+                    new { viaApi, row, all = states.Select(s => s.Row) });
     }
 
     // 1b: a virtual part, opened in its own window.
@@ -313,11 +320,13 @@ internal sealed partial class Experiments
             Probe.SaveAs(below, sub);
             var states = new List<object>();
             var found = new List<bool>();
+            bool set = true;
             foreach (var (path, state) in new[] { (quiet, Suppressed), (light, Lightweight) })
             {
                 var top = p.NewAssembly(app);
                 var component = Probe.Add((AssemblyDoc)top, sub, 0, 0, 0);
                 int changed = component.SetSuppression2(state);
+                set &= InState(component.GetSuppression2(), state);
                 Probe.SaveAs(top, path);
                 foreach (bool traverse in new[] { true, false })
                 {
@@ -327,9 +336,9 @@ internal sealed partial class Experiments
                     states.Add(new { state, changed, traverse, names, listed });
                 }
             }
-            return new { found, states };
+            return new { set, found, states };
         });
         verdicts.Add("1d", "With traversal, is the part below the suppressed and below the lightweight sub-assembly listed?",
-            result.found[0] && result.found[2], result);
+            !result.set ? "unknown" : result.found[0] && result.found[2] ? "yes" : "no", result);
     }
 }

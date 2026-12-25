@@ -7,7 +7,7 @@ namespace SwAgent.Spikes.Spike13;
 
 internal sealed partial class Experiments
 {
-    private sealed record PartNames(string Path, string Cut, string Pattern);
+    private sealed record PartNames(string Path, string Cut, string Sketch, string Pattern);
 
     private sealed record FeatureRead(string Name, string Type, bool? Suppressed, bool SuppressedSimple, bool RolledBack,
         string Content);
@@ -23,6 +23,7 @@ internal sealed partial class Experiments
         bool prompt = app.GetUserPreferenceToggle(dimensionPrompt);
         app.SetUserPreferenceToggle(dimensionPrompt, false);
         Feature cut;
+        string cutSketch = "";
         try
         {
             doc.ClearSelection2(true);
@@ -36,6 +37,7 @@ internal sealed partial class Experiments
             Probe.Require(doc.AddDimension2(-0.007, 0.012, 0) is not null, "dimension the line");
             sketches.InsertSketch(true);
             var sketch = (Feature)doc.FeatureByPositionReverse(0);
+            cutSketch = sketch.Name;
             cut = Cut(doc, sketch, reverse: false) ?? Cut(doc, sketch, reverse: true)
                 ?? throw new InvalidOperationException("The cut was not made.");
         }
@@ -59,7 +61,7 @@ internal sealed partial class Experiments
             ?? throw new InvalidOperationException("The pattern was not made.");
         doc.EditRebuild3();
         Probe.SaveAs(doc, path);
-        return new(path, cut.Name, pattern.Name);
+        return new(path, cut.Name, cutSketch, pattern.Name);
     }
 
     private static Feature? Cut(ModelDoc2 doc, Feature sketch, bool reverse)
@@ -84,7 +86,7 @@ internal sealed partial class Experiments
         throw new InvalidOperationException("No such edge.");
     }
 
-    // Each feature's state, dimensions and, for a sketch, its points, segments and relations. A failed read is text in the row.
+    // Each feature's state and dimensions. A failed read is text in the row.
     private static List<FeatureRead> ReadFeatures(ModelDoc2 doc)
     {
         var rows = new List<FeatureRead>();
@@ -103,29 +105,10 @@ internal sealed partial class Experiments
                     feature.IsRolledBack(), Reads.Json(new
                     {
                         dimensions = Reads.Try(() => Reads.Dimensions(current)),
-                        sketch = type == "ProfileFeature" ? Reads.Try(() => SketchRead(current)) : null,
                     })));
                 Walk(feature.GetFirstSubFeature() as Feature, nested: true);
             }
         }
-    }
-
-    private static object SketchRead(Feature feature)
-    {
-        var sketch = (Sketch)feature.GetSpecificFeature2();
-        static double R(double value) => Math.Round(value, 10);
-        return new
-        {
-            points = (sketch.GetSketchPoints2() as object[] ?? []).OfType<SketchPoint>()
-                .Select(point => new { x = R(point.X), y = R(point.Y), z = R(point.Z) }).ToList(),
-            segments = (sketch.GetSketchSegments() as object[] ?? []).OfType<SketchSegment>()
-                .Select(segment => new { type = segment.GetType(), construction = segment.ConstructionGeometry, length = R(segment.GetLength()) })
-                .ToList(),
-            relations = (sketch.RelationManager.GetRelations((int)swSketchRelationFilterType_e.swAll) as object[] ?? [])
-                .OfType<SketchRelation>()
-                .Select(relation => new { type = relation.GetRelationType(), relation.Suppressed, entities = relation.GetEntitiesCount() })
-                .ToList(),
-        };
     }
 
     private static void SetSuppressed(ModelDoc2 doc, string name, bool suppress)
@@ -134,18 +117,12 @@ internal sealed partial class Experiments
         doc.EditRebuild3();
     }
 
-    // What a reopened private copy of the part reads.
-    private static List<FeatureRead> ReadCopy(ISldWorks app, ModelDoc2 doc, string path)
-    {
-        Probe.SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent);
-        var copy = OpenHidden(app, path);
-        try { return ReadFeatures(copy); }
-        finally { app.QuitDoc(copy.GetTitle()); }
-    }
-
     private static bool Failed(List<FeatureRead> rows) => rows.Any(row => row.Content.Contains("error:", StringComparison.Ordinal));
 
-    // 2a: what can be read of a suppressed feature, in the part, in its private copy, and after unsuppressing.
+    private static bool Reports(List<FeatureRead> rows, string name) => rows.Exists(row => row.Name == name && row.Suppressed == true);
+
+    // 2a: how suppressed features report themselves. Whether their sketches compare is asked of the product's own reader, through
+    // a real checkpoint, by end_to_end.py.
     private async Task SuppressedFeatures()
     {
         string folder = Folder("2a");
@@ -154,31 +131,24 @@ internal sealed partial class Experiments
             var names = BuildFeatures(app, folder);
             var doc = Docs.Find(app, names.Path) ?? throw new InvalidOperationException("The part is not open.");
             var baseline = ReadFeatures(doc);
-            var steps = new List<(string Step, List<FeatureRead> Part, List<FeatureRead> Copy)>();
             SetSuppressed(doc, names.Cut, true);
-            steps.Add(("cut suppressed", ReadFeatures(doc), ReadCopy(app, doc, Path.Combine(folder, "copy-cut.SLDPRT"))));
+            var cut = ReadFeatures(doc);
             SetSuppressed(doc, names.Pattern, true);
-            steps.Add(("cut and pattern suppressed", ReadFeatures(doc), ReadCopy(app, doc, Path.Combine(folder, "copy-both.SLDPRT"))));
+            var both = ReadFeatures(doc);
             SetSuppressed(doc, names.Pattern, false);
             SetSuppressed(doc, names.Cut, false);
-            return (Baseline: baseline, Steps: steps, After: ReadFeatures(doc));
+            return (Names: names, Baseline: baseline, Cut: cut, Both: both, After: ReadFeatures(doc));
         });
-        var evidence = new
-        {
-            baseline = result.Baseline,
-            steps = result.Steps.Select(s => new { step = s.Step, part = s.Part, copy = s.Copy }),
-            after = result.After,
-        };
-        verdicts.Add("2a", "Does IsSuppressed2 report the suppressed features?",
-            result.Steps.TrueForAll(s => s.Part.Exists(row => row.Suppressed == true)), evidence);
-        verdicts.Add("2a", "Are dimensions and sketches readable while features are suppressed?",
-            result.Steps.TrueForAll(s => !Failed(s.Part) && !Failed(s.Copy)), evidence);
-        verdicts.Add("2a", "Do suppressed features read the same dimensions and sketches as before suppression?",
-            result.Steps.TrueForAll(s => s.Part.TrueForAll(row =>
-                result.Baseline.Exists(was => was.Name == row.Name && was.Content == row.Content))), evidence);
-        verdicts.Add("2a", "Does the reopened private copy read exactly what the part reads?",
-            result.Steps.TrueForAll(s => s.Part.SequenceEqual(s.Copy)), evidence);
-        verdicts.Add("2a", "After unsuppressing, is everything read equal to before?",
+        var evidence = new { result.Names, baseline = result.Baseline, cut = result.Cut, both = result.Both, after = result.After };
+        verdicts.Add("2a", "Does IsSuppressed2 report the cut, and then the cut and the pattern?",
+            Reports(result.Cut, result.Names.Cut) && Reports(result.Both, result.Names.Cut) &&
+            Reports(result.Both, result.Names.Pattern), evidence);
+        verdicts.Add("2a", "Does the suppressed cut's sketch report suppressed too?",
+            Reports(result.Both, result.Names.Sketch), evidence);
+        verdicts.Add("2a", "Are dimensions readable while features are suppressed, with every expected row present?",
+            !Failed(result.Cut) && !Failed(result.Both) && new[] { result.Names.Cut, result.Names.Sketch, result.Names.Pattern }
+                .All(name => result.Both.Exists(row => row.Name == name)), evidence);
+        verdicts.Add("2a", "After unsuppressing, is everything read here equal to before?",
             result.After.SequenceEqual(result.Baseline), evidence);
     }
 
@@ -186,19 +156,24 @@ internal sealed partial class Experiments
     private async Task RolledBack()
     {
         string folder = Folder("2b");
-        var rows = await p.Run("2b.run", app =>
+        var read = await p.Run("2b.run", app =>
         {
             var names = BuildFeatures(app, folder);
             var doc = Docs.Find(app, names.Path) ?? throw new InvalidOperationException("The part is not open.");
             Probe.Require(doc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, names.Cut),
                 "move the rollback bar");
-            var read = ReadFeatures(doc);
+            var rows = ReadFeatures(doc);
+            bool? last = doc.FeatureByPositionReverse(0) is Feature feature ? feature.IsRolledBack() : null;
             doc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, "");
-            return read;
+            return (Rows: rows, Last: last);
         });
-        verdicts.Add("2b", "Does IsRolledBack flag the features below the bar?", rows.Exists(row => row.RolledBack), rows);
+        bool moved = read.Rows.Exists(row => row.RolledBack);
+        verdicts.Add("2b", "Does IsRolledBack flag the features below the bar?", moved, read.Rows);
+        verdicts.Add("2b", "Is the last feature, FeatureByPositionReverse(0), reported as rolled back?",
+            read.Last is { } value ? value ? "yes" : "no" : "unknown", read.Rows);
         verdicts.Add("2b", "Does IsSuppressed2 report every rolled-back feature as suppressed?",
-            !rows.Exists(row => row.RolledBack) ? "unknown" :
-                rows.TrueForAll(row => !row.RolledBack || row.Suppressed == true) ? "yes" : "no", rows);
+            !moved ? "unknown" : read.Rows.TrueForAll(row => !row.RolledBack || row.Suppressed == true) ? "yes" : "no", read.Rows);
+        verdicts.Add("2b", "Is no row suppressed without being rolled back?",
+            !moved ? "unknown" : read.Rows.TrueForAll(row => row.Suppressed != true || row.RolledBack) ? "yes" : "no", read.Rows);
     }
 }

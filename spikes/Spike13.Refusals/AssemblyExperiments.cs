@@ -11,6 +11,11 @@ internal sealed partial class Experiments
     private const int Lightweight = (int)swComponentSuppressionState_e.swComponentLightweight;
     private const int Resolved = (int)swComponentSuppressionState_e.swComponentResolved;
 
+    // What a component reads after SetSuppression2: resolved and lightweight each have a fuller form.
+    private static bool InState(int reads, int wanted) => reads == wanted ||
+        wanted == Resolved && reads == (int)swComponentSuppressionState_e.swComponentFullyResolved ||
+        wanted == Lightweight && reads == (int)swComponentSuppressionState_e.swComponentFullyLightweight;
+
     // Two cylinders in an assembly, the first fixed: concentric and distance between them, coincident with an assembly plane.
     private (string A, string B, string Assembly) BuildMated(ISldWorks app, string folder)
     {
@@ -74,7 +79,10 @@ internal sealed partial class Experiments
         app.GetOpenDocumentByName(path) as ModelDoc2 ?? throw new InvalidOperationException($"{path} is not open.");
 
     private sealed record MateState(string[] Names, List<object> Rows, List<object> Resolutions, List<object> Components,
-        Dictionary<string, string> Assembly);
+        Dictionary<string, string> Assembly)
+    {
+        public bool Reached { get; init; }
+    }
 
     // 3a: what SolidWorks reports for the mates of a suppressed component.
     private async Task MatesOfSuppressed()
@@ -105,13 +113,27 @@ internal sealed partial class Experiments
             int result = Reads.Component(doc, name).SetSuppression2(state);
             doc.EditRebuild3();
             Probe.Collect();
-            p.Log.Event(step + ".set", new { name, state, result, reads = Reads.Component(doc, name).GetSuppression2() });
-            return ReadMates(doc, identities);
+            int reads = Reads.Component(doc, name).GetSuppression2();
+            p.Log.Event(step + ".set", new { name, state, result, reads });
+            return ReadMates(doc, identities) with { Reached = InState(reads, state) };
         });
         var suppressed = await Change("3a.suppressed", Suppressed);
         p.Log.Event("3a.suppressed", suppressed);
         var after = await Change("3a.unsuppressed", Resolved);
         p.Log.Event("3a.after", after);
+        if (!suppressed.Reached)
+        {
+            foreach (string question in new[]
+            {
+                "Are all mates still listed, by the same names, while a mated component is suppressed?",
+                "Does every mate's stored identity resolve with status 0 while the component is suppressed?",
+                "Is at least one mate end unresolved while the component is suppressed?",
+                "Does every unresolved end name a component that is suppressed?",
+                "After unsuppressing, is everything read equal to before?",
+            })
+                verdicts.Add("3a", question, "unknown", new { note = "The component did not become suppressed.", suppressed });
+            return;
+        }
 
         var endsOfSuppressed = suppressed.Rows.Select(Reads.Json).ToArray();
         verdicts.Add("3a", "Are all mates still listed, by the same names, while a mated component is suppressed?",
@@ -147,7 +169,8 @@ internal sealed partial class Experiments
         verdicts.Add("3a", "Does every unresolved end name a component that is suppressed?",
             unresolved.Count == 0 ? "unknown" : unresolved.TrueForAll(e => e.ownerSuppressed) ? "yes" : "no", unresolved);
         var changed = Reads.Differences(before.Assembly, after.Assembly);
-        verdicts.Add("3a", "After unsuppressing, is everything read equal to before?", changed.Length == 0,
+        verdicts.Add("3a", "After unsuppressing, is everything read equal to before?",
+            !after.Reached ? "unknown" : changed.Length == 0 ? "yes" : "no",
             new { changed, before = before.Rows, after = after.Rows });
     }
 
@@ -239,17 +262,16 @@ internal sealed partial class Experiments
                 suppressed.reads == Suppressed ? suppressed.open ? "yes" : "no" : "unknown", evidence);
             if (dirty)
                 verdicts.Add("3b", $"{variant}: are the unsaved changes still there after unsuppressing?",
-                    after.state is not null && Reads.Json(after.state) == Reads.Json(before.state), evidence);
+                    before.state is not { Mark: "unsaved", Dirty: true } || suppressed.reads != Suppressed ? "unknown" :
+                        after.state is not null && Reads.Json(after.state) == Reads.Json(before.state) ? "yes" : "no", evidence);
             await p.Run("3b.close", app => Probe.CloseAllOwn(app, p.Log));
         }
     }
 
-    private static object PartState(ModelDoc2 model) => new
-    {
-        mark = ModelReads.CustomProperty(model, "SpikeMark"),
-        dimensions = Reads.Features(model).SelectMany(Reads.Dimensions).ToList(),
-        dirty = model.GetSaveFlag(),
-    };
+    private sealed record PartRow(string? Mark, List<double> Dimensions, bool Dirty);
+
+    private static PartRow PartState(ModelDoc2 model) => new(ModelReads.CustomProperty(model, "SpikeMark"),
+        Reads.Features(model).SelectMany(Reads.Dimensions).ToList(), model.GetSaveFlag());
 
     // 3d: does anything but the update stamp move while a private copy of a freshly opened assembly is made?
     private async Task StampDuringCapture()
