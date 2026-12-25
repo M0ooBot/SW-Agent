@@ -12,6 +12,8 @@ const string Usage = """
     Spike12.ChangeNotices <2024|2026> <all | cost | delivery | matrix | hand> [options]
       --preset pilot       16 runs, dirty, plain: does the full read report "content" on each changed document?
       --preset decide      38 cases, dirty, one mode (--modes plain or self-cip); a miss is run again by itself
+      --preset decide-clean  decide's cases on clean documents and the saved-again ones, for the narrower rule
+      --stop-on-miss       a clean change that nothing tells of is run again at once; a repeat ends the run
       --cases id,id        only these cases (ids as part.prop-add)        --groups g,g     only these groups
       --states clean,dirty  the documents' save flag before the change     --modes plain,self-cip,cip,gfx,self
       --settle-ms 1500     wait before the second read                    --counts 1,15,50 --repeats 2   (cost)
@@ -42,6 +44,7 @@ var version = SwInstalls.Parse(args[0]);
 var command = args[1];
 string[]? only = null, groups = null;
 string? preset = null;
+var stopOnMiss = false;
 string[]? chosenStates = null, chosenModes = null;
 var counts = new[] { 1, 15, 50 };
 int settleMs = 1500, repeats = 2;
@@ -55,6 +58,7 @@ for (var i = 2; i < args.Length; i++)
         case "--cases": only = List(); break;
         case "--groups": groups = List(); break;
         case "--preset": preset = Value(); break;
+        case "--stop-on-miss": stopOnMiss = true; break;
         case "--states": chosenStates = List(); break;
         case "--modes": chosenModes = List(); break;
         case "--counts": counts = List().Select(int.Parse).ToArray(); break;
@@ -66,12 +70,13 @@ for (var i = 2; i < args.Length; i++)
 }
 if (preset is not null)
 {
-    if (!Case.Presets.TryGetValue(preset, out var ids) || command != "matrix" || only is not null || groups is not null || chosenStates is not null ||
+    var clean = preset == "decide-clean";
+    if (!Case.Presets.TryGetValue(clean ? "decide" : preset, out var ids) || command != "matrix" || only is not null || groups is not null || chosenStates is not null ||
         chosenModes is { Length: not 1 } || chosenModes is not null && chosenModes[0] is not ("plain" or "self-cip") ||
         preset == "pilot" && chosenModes is not null && chosenModes[0] != "plain")
         throw new ArgumentException("--preset pilot or decide goes with matrix and no case, group or state; decide takes --modes plain or self-cip.");
-    only = ids;
-    chosenStates = ["dirty"];
+    only = clean ? [.. ids, .. Case.Transient] : ids;
+    chosenStates = [clean ? "clean" : "dirty"];
     chosenModes ??= ["plain"];
 }
 string[] states = chosenStates ?? ["clean", "dirty"], modes = chosenModes ?? ["plain", "self-cip", "cip", "gfx", "self"];
@@ -205,6 +210,17 @@ try
         {
             cancelled.Token.ThrowIfCancellationRequested();
             await One(test, state, mode, 0);
+            if ((preset == "decide-clean" || stopOnMiss) && state == "clean" && rows.Count > 0 && Report.NarrowMiss(rows[^1]))
+            {
+                planned.Add(test.Id + "|" + state + "|" + mode + "|again");
+                WritePlan();
+                await One(test, state, mode, 1);
+                if (stopOnMiss && Report.NarrowMiss(rows[^1]))
+                {
+                    log.Event("run.stoppedOnMiss", new { test = test.Id, state, mode });
+                    break;
+                }
+            }
         }
         // decide: each run with a miss is made again by itself, so that a chance one is told from a repeatable one.
         if (preset == "decide")

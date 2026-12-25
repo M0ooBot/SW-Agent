@@ -182,6 +182,22 @@ internal static class SelfTest
             Case.Presets["pilot"].Concat(Case.Presets["pilot"].Select(id => Case.All.Single(c => c.Id == id).ControlId)).Distinct().Count() == 16,
             "the presets name cases, and the pilot is 16 runs");
 
+        // The narrower rule, for documents clean at the start.
+        static DocResult Clean(bool flag = false, bool stamp = false, bool visible = false, params string[] events) =>
+            new("part", false, true, stamp, stamp, stamp, visible, false, false, false, false, null, null,
+                [.. events.Select(e => new NoticeAt(e, "during", 1))], [], []) { FlagSet = flag, StampMoved = stamp };
+        Check(Clean(flag: true, events: "X").Narrow == "flag" && Clean(stamp: true).Narrow == "cheap" && Clean(visible: true).Narrow == "cheap" &&
+            Clean(events: "RenameItemNotify").Narrow == "notice" && Clean().Narrow == "MISSED", "what tells of a clean document's change");
+        Check(Doc(content: true, dirty: true).Narrow == "dirty" && Doc().Narrow == "not seen", "a dirty document is read in full");
+        var lost = Row("lost", Clean());
+        List<Row> twice = [quietControl, lost, lost with { Attempt = 1 }];
+        Check(Report.NarrowMiss(lost) && Report.NarrowDecision(twice, [.. twice.Select(r => r.Key)]).Answer.StartsWith("NO:", StringComparison.Ordinal),
+            "a repeated miss of a clean document is a no");
+        Check(Report.NarrowDecision([quietControl, lost], [lost.Key]).Repeated.Length == 0 &&
+            !Report.NarrowMiss(Row("told", Clean(events: "E"))), "one miss, or a notice, is no no");
+        Check(Report.Markdown([quietControl, lost], [lost.Key]).Contains("## Narrower rule, clean documents:", StringComparison.Ordinal),
+            "the narrower rule has its section");
+
         ComparisonChecks(Check);
         DeliveryChecks(Check);
 
@@ -276,6 +292,8 @@ internal static class SelfTest
         var two = Build(before: [Read(), Read("asm", 2), Read("target", 3)], after: [Read(), Read("asm", 2, feature: "B"), Read("target", 3, feature: "B")]);
         check(two.Documents.Length == 2 && !Part(two).FullSees && two.Documents.Single(d => d.Document == "asm").Content,
             "each document is compared with itself, and the target with nothing");
+        check(Part(Build(cheap: [Read(stamp: 2)])) is { StampMoved: true, FlagSet: false }, "the stamp is told by itself");
+        check(Part(Build(cheap: [Read() with { Dirty = true }])) is { FlagSet: true, StampMoved: false }, "the save flag is told by itself");
         check(Part(Build(cheap: [Read(identity: 9)])).Membership, "a replaced document is a new member");
         var moved = Part(Build(after: [Read("elsewhere", path: "elsewhere")], cheap: [Read("elsewhere", path: "elsewhere")]));
         check(moved.Renamed, "a document saved under another name is followed by its identity");

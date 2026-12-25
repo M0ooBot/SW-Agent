@@ -292,6 +292,23 @@ internal static class Tamper
     private static Component2 VirtualComponent(ModelDoc2 asm) =>
         Components(asm).FirstOrDefault(c => c.IsVirtual) ?? throw new InvalidOperationException("No virtual component.");
 
+    /// <summary>Sketch3 where there is one, else (assembly, derived part) the first plane.</summary>
+    private static void Rename(ModelDoc2 doc) =>
+        (Features(doc).FirstOrDefault(f => f.Name == "Sketch3") ?? Feature(doc, "Front Plane")).Name = "Renamed";
+
+    private static void Save(ModelDoc2 doc)
+    {
+        int errors = 0, warnings = 0;
+        Probe.Require(doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), $"save (errors {errors})");
+    }
+
+    /// <summary>A change saved before the check: the save flag is false again by then.</summary>
+    private static Mutation AndSave(ModelDoc2 doc, Func<string> read, Action change) => new(read, () =>
+    {
+        change();
+        Save(doc);
+    });
+
     private static string Selection(ModelDoc2 doc) =>
         ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
 
@@ -436,10 +453,7 @@ internal static class Tamper
         ["cfgprop-change"] = c => Property(c.Doc, "Default", m => m.Set2("P_cfg", "b")),
         ["cfgprop-delete"] = c => Property(c.Doc, "Default", m => m.Delete2("P_cfg")),
 
-        // Sketch3 where there is one; an assembly's first plane; else (the derived part) the last feature of the tree.
-        ["feat-rename"] = c => new(() => Tree(c.Doc), () => (Features(c.Doc).FirstOrDefault(f => f.Name == "Sketch3")
-            ?? Features(c.Doc).FirstOrDefault(f => f.Name == "Front Plane" && c.Doc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-            ?? Features(c.Doc).Last()).Name = "Renamed"),
+        ["feat-rename"] = c => new(() => Tree(c.Doc), () => Rename(c.Doc)),
         ["dim-rename"] = c => new(
             () => string.Join(",", ((Dimension?)c.Doc.Parameter("D1@Boss-Extrude1"))?.FullName, ((Dimension?)c.Doc.Parameter("Depth@Boss-Extrude1"))?.FullName),
             () => ((Dimension)c.Doc.Parameter("D1@Boss-Extrude1")).Name = "Depth"),
@@ -472,7 +486,9 @@ internal static class Tamper
         ["force-rebuild"] = c => new(() => c.Doc.GetUpdateStamp().ToString(CultureInfo.InvariantCulture), () => c.Doc.ForceRebuild3(false)),
 
         ["eq-add"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).Add2(-1, "\"gv2\" = 3", true)),
-        ["eq-change"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).set_Equation(0, "\"gv\" = 21")),
+        // The plain Equation setter left a configured part's equation as it was.
+        ["eq-change"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr())
+            .SetEquationAndConfigurationOption(0, "\"gv\" = 21", (int)swInConfigurationOpts_e.swAllConfiguration, null)),
         ["eq-delete"] = c => new(() => Equations(c.Doc), () => ((EquationMgr)c.Doc.GetEquationMgr()).Delete(1)),
 
         ["material"] = c => new(
@@ -747,5 +763,19 @@ internal static class Tamper
                 Probe.Require(status == 0, $"rename the component's document (status {status})");
             });
         },
+
+        // ---- changed and saved again before the check ----
+        ["rename-and-save"] = c => AndSave(c.Doc, () => Tree(c.Doc), () => Rename(c.Doc)),
+        ["dim-and-save"] = c => AndSave(c.Doc, () => Dimension(c.Doc, "D1@Boss-Extrude1"), () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.1)),
+        ["prop-and-save"] = c => AndSave(c.Doc, () => Properties(c.Doc), () => c.Doc.Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
+        ["save-close-reopen"] = c => new(() => Tree(c.Doc), () =>
+        {
+            Rename(c.Doc);
+            Save(c.Doc);
+            var path = c.Doc.GetPathName();
+            c.App.QuitDoc(c.Doc.GetTitle());
+            Probe.Open(c.App, path);
+            c.Fixtures.Activate(c.App, "target");
+        }),
     };
 }

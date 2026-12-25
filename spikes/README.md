@@ -742,6 +742,8 @@ cd C:\SwAgentBuild\write-speed-notices
 .\spikes\run.ps1 -Spike spike12 2026 matrix --preset pilot          # 16 runs: stop unless it passes
 .\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide         # 38 cases, dirty, plain
 .\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide --modes self-cip
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide-clean   # the narrower rule; also --modes self-cip
+.\spikes\run.ps1 -Spike spike12 2026 matrix --states clean --modes plain --stop-on-miss
 .\spikes\run.ps1 -Spike spike12 2026 delivery                       # can a notice be pending, late, lost?
 .\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain,self-cip  # the tamper matrix, the two that matter most
 .\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self    # the other modes

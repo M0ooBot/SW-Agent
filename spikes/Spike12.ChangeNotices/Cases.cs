@@ -45,6 +45,13 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         ],
     };
 
+    /// <summary><c>decide</c>'s cases on clean documents, with the changes that are saved again before the check.</summary>
+    public static readonly string[] Transient =
+    [
+        "part.save-as", "part.rename-and-save", "part.dim-and-save", "part.prop-and-save", "part.save-close-reopen",
+        "other.rename-and-save", "other.dim-and-save", "asm.rename-and-save", "drw.view-move",
+    ];
+
     private static IEnumerable<string> Ids(string victim, string ops) => ops.Split(' ').Select(op => victim + "." + op);
 
     /// <summary>The no-change control to compare a case with.</summary>
@@ -122,6 +129,10 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("subassembly", "sub", "prop-add feat-rename inner-suppress");
         Add("save-as", "part", "save-as");
         Add("save-as", "asm", "comp-rename-document", active: true, changes: "other");
+
+        Add("transient", "part", "rename-and-save dim-and-save prop-and-save save-close-reopen");
+        Add("transient", "other", "rename-and-save dim-and-save");
+        Add("transient", "asm", "rename-and-save");
 
         // Every victim has a no-change control with the target active and one with itself active.
         foreach (var victim in cases.Select(c => c.Victim).Distinct().ToList())

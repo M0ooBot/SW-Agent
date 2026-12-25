@@ -174,6 +174,9 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
             var c = Match(cheap, x);
             var y = Match(after, x);
             var membership = b is null || c is null || y is null || b.Identity != c.Identity || x.Identity != y.Identity;
+            var flagSet = b is not null && c is not null && !b.Dirty && c.Dirty;
+            var stampMoved = b is not null && c is not null && b.Stamp != c.Stamp;
+            var configurationMoved = b is not null && c is not null && b.Configuration != c.Configuration;
             return new DocResult(x.Name, x.Dirty,
                 x.Content is not null && y?.Content is not null && !x.Content.SameAs(y.Content),
                 y is not null && Moved(x, y),
@@ -187,7 +190,8 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 x.Error, y?.Error,
                 Phases(notices, x.Name, t),
                 notices.Where(n => n.Document == x.Name && n.At > t.LastCheck && n.At <= t.ReadBack).Select(n => n.Event).ToArray(),
-                notices.Where(n => n.Document == x.Name && n.At >= t.OwnStart && n.At <= t.OwnEnd).Select(n => n.Event).ToArray());
+                notices.Where(n => n.Document == x.Name && n.At >= t.OwnStart && n.At <= t.OwnEnd).Select(n => n.Event).ToArray())
+            { FlagSet = flagSet, StampMoved = stampMoved, ConfigurationMoved = configurationMoved };
         });
         // A document that was not there at the baseline is read by any check: it is new.
         var added = opened.Where(name => name != "target").Select(name => new DocResult(name, false, false, false, false, false, false,

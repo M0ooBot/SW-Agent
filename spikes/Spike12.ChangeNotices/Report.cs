@@ -19,6 +19,22 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
     bool Selection, bool FeatureCount, bool Membership, bool Renamed, string? BaselineError, string? AfterError,
     NoticeAt[] Notices, string[] Late, string[] OwnRead)
 {
+    /// <summary>The save flag, the stamp and the configuration, each by itself, at the last check against the baseline.</summary>
+    public bool FlagSet { get; init; }
+
+    public bool StampMoved { get; init; }
+
+    public bool ConfigurationMoved { get; init; }
+
+    /// <summary>
+    /// How the narrower rule (SPEC/12: a document clean at the start is proven untouched by no notice and unchanged cheap checks;
+    /// every other one is read in full) would learn of this change: <c>flag</c> the save flag alone says so, <c>cheap</c> another
+    /// cheap check, <c>notice</c> only a notice, <c>MISSED</c> nothing. <c>dirty</c> is read in full anyway.
+    /// </summary>
+    public string Narrow => NoEvidence ? "no evidence" : !FullSees ? "not seen" : WasDirty ? "dirty" : FlagSet ? "flag"
+        : StampMoved || ConfigurationMoved || Membership || Visible || Selection || Renamed ? "cheap"
+        : Counted.Length > 0 ? "notice" : "MISSED";
+
     /// <summary>The baseline could not be read, so nothing can be said about this document, whatever the second read did.</summary>
     public bool NoEvidence => BaselineError is not null;
 
@@ -239,6 +255,54 @@ public static class Report
         return (answer, repeated, first.Where(m => !again.Contains(m)).ToArray(), extendable);
     }
 
+    /// <summary>A run of a case in which a clean document's change reached the narrower rule by nothing.</summary>
+    public static bool NarrowMiss(Row r) => !r.Control && r.Documents.Any(d => d.Narrow == "MISSED");
+
+    /// <summary>The narrower rule's answer: only a miss the run of the case by itself repeats is a "no".</summary>
+    public static (string Answer, string[] Repeated, string[] NotRepeated) NarrowDecision(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned)
+    {
+        static IEnumerable<string> Missed(Row r) => r.Control ? [] : r.Documents.Where(d => d.Narrow == "MISSED")
+            .Select(d => $"{r.Case} {r.State}/{r.Mode}: {d.Document} ({d.Differences})");
+        var first = rows.Where(r => r.Attempt == 0).SelectMany(Missed).Distinct().ToList();
+        var again = rows.Where(r => r.Attempt > 0).SelectMany(Missed).ToHashSet();
+        var repeated = first.Where(again.Contains).ToArray();
+        var answer = repeated.Length > 0 ? "NO: a miss repeated"
+            : !Sound(Status(rows, planned)) ? "no repeated miss so far, but the run is not sound"
+            : "no repeated miss";
+        return (answer, repeated, first.Where(m => !again.Contains(m)).ToArray());
+    }
+
+    private static string NarrowSection(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned)
+    {
+        var text = new StringBuilder();
+        var changes = rows.Where(r => !r.Control && r.State == "clean" && r.Attempt == 0).ToList();
+        if (changes.Count == 0)
+            return "";
+        var (answer, repeated, notRepeated) = NarrowDecision(rows, planned);
+        var documents = changes.SelectMany(r => r.Documents).ToList();
+        string Count(string how) => $"{how} {documents.Count(d => d.Narrow == how)}";
+        text.AppendLine($"\n## Narrower rule, clean documents: {answer}\n");
+        text.AppendLine("A clean document is proven untouched by no notice and unchanged cheap checks; a dirty one is read in full. " +
+            $"Changed clean documents, by what tells: {Count("flag")}, {Count("cheap")}, {Count("notice")}, {Count("MISSED")}; " +
+            $"changed documents already dirty (read in full): {documents.Count(d => d.Narrow == "dirty")}.\n");
+        foreach (var line in repeated.Select(m => "- repeated: " + m).Concat(notRepeated.Select(m => "- not repeated: " + m)))
+            text.AppendLine(line);
+        text.AppendLine("\n| Case|Mode|Changed document|Clean at start|Save flag set|What tells|Full read differs in|Notices|Other changed documents |");
+        text.AppendLine("|---|---|---|---|---|---|---|---|---|");
+        foreach (var r in changes)
+        {
+            var own = r.Own;
+            var others = string.Join("; ", r.Documents.Where(d => d.Document != r.Subject && d.FullSees).Select(d => d.Document + ": " + d.Narrow));
+            text.AppendLine($"| {r.Case}|{r.Mode}|{r.Subject}|{(own is null ? "?" : Yes(!own.WasDirty))}|{(own is null ? "?" : Yes(own.FlagSet))}|" +
+                $"{(!r.Evidence ? "no evidence" : !r.Applied ? "not applied" : own?.Narrow ?? "?")}|{own?.Differences}|{string.Join(", ", own?.Counted ?? [])}|{others} |");
+        }
+        text.AppendLine("\n### Changes that leave the save flag false on a clean document\n");
+        text.AppendLine("| Case|Mode|Full read differs in|What tells |\n|---|---|---|---|");
+        foreach (var r in changes.Where(r => r.Evidence && r.Applied && r.Own is { WasDirty: false, FlagSet: false }))
+            text.AppendLine($"| {r.Case}|{r.Mode}|{(r.Own!.FullSees ? r.Own.Differences : "nothing")}|{r.Own.Narrow} |");
+        return text.ToString();
+    }
+
     public static string Markdown(IReadOnlyList<Row> rows, IReadOnlyList<string>? planned, string? preset = null)
     {
         var text = new StringBuilder("# Change notices against the full read\n\n");
@@ -274,6 +338,8 @@ public static class Report
         text.AppendLine($"\nPlanned runs: {planned?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown (no plan.json)"}. " +
             $"Finished: {rows.Count}. Missing: {missing.Count}. Runs with a failure or an unreadable baseline: {rows.Count(r => !r.Evidence)}.\n");
         Table("Verdict|Runs", Verdicts.Select(v => $"{v}|{verdicts.Values.Count(x => x == v)}"));
+
+        text.Append(NarrowSection(rows, planned));
 
         var misses = rows.SelectMany(r => r.Misses.Select(d => (r, d))).ToList();
         text.AppendLine($"\n## Misses: {misses.Count} (the full read sees a change; no notice, and stamp, save flag and configuration unchanged)\n");
