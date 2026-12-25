@@ -77,7 +77,7 @@ public sealed class JournaledPartBatchTests : IDisposable
         var settings = new FakeSettings([]);
         var batch = JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => true, () => { },
             _ => { }, TestContext.Current.CancellationToken, suppressGraphics: false);
-        settings.StickyCommand = true;
+        settings.RejectSets = 2; // the batch's own give-back, and the retry the next batch makes
         var primary = new IOException("The script failed.");
         var failure = Assert.Throws<AggregateException>(() => batch.Abort(primary));
         Assert.Same(primary, failure.InnerExceptions[0]);

@@ -214,6 +214,21 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_cancel_between_the_queue_and_the_worker_still_reaches_the_job()
+    {
+        Start("--fake-attached", "4242");
+        await Ready();
+        // The job has left the queue and the port does not hold it yet: there is nothing in flight to cancel.
+        _scheduler!.BeforeDispatch = job =>
+        {
+            Assert.True(_scheduler.Cancel(job.Id, "s1").Ok);
+            return null;
+        };
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+    }
+
+    [Fact]
     public async Task A_legacy_worker_receives_no_clock_opt_in_or_control_frame()
     {
         var supervisor = Start("--fake-attached", "4242");
@@ -892,6 +907,8 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
         {
             StopJobWait = TimeSpan.FromSeconds(30),
+            // This clock is moved half a minute at a time, which must not use up the time the kill has to end the worker.
+            KillExitWait = TimeSpan.FromMinutes(10),
         }, clock);
         await Ready();
         var generation = supervisor.Snapshot().WorkerGeneration!;
@@ -1328,6 +1345,223 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
         Assert.True(_log.Has("worker.stopTimedOut"));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"took {clock.Elapsed}");
+    }
+
+    [Fact]
+    public async Task A_stop_wait_ending_within_a_millisecond_does_not_spin()
+    {
+        // The plain fake clock, stepped exactly: its timers run on the stepping thread, so a wait that is over as soon as
+        // it begins keeps that thread in the supervisor's loop and the clock never reaches the end of the wait.
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromMilliseconds(1000.5),
+        }, time);
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        var stopping = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the loop arms its first wait
+
+        var stepping = Task.Run(async () =>
+        {
+            for (var step = 0; step < 40; step++)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(50));
+                await Task.Delay(20, TestContext.Current.CancellationToken);
+            }
+        }, TestContext.Current.CancellationToken);
+        await stepping.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).IsDone);
+        Assert.True(_log.Has("worker.kill")); // the wait ran out: the job did not end by itself
+        Assert.False(_log.Has("worker.deadlineKill")); // nor at its own 30 s deadline, on the real clock
+    }
+
+    [Fact]
+    public async Task A_clock_set_back_during_a_stop_does_not_lengthen_its_wait()
+    {
+        var time = new SteppedBackClock(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(2),
+        }, time);
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        var stopping = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the loop arms its first wait
+        var mark = time.GetTimestamp();
+        time.SetBack = TimeSpan.FromHours(1);
+        Assert.True(time.GetTimestamp() >= mark); // only the wall clock moved
+
+        for (var step = 0; step < 100 && !stopping.IsCompleted; step++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).IsDone);
+        Assert.True(_log.Has("worker.kill")); // the wait ran out: the job did not end by itself, as it does in the end
+        Assert.False(_log.Has("worker.deadlineKill")); // nor at its own 30 s deadline, on the real clock
+    }
+
+#if DEBUG
+    // Windows takes the kill and the process stays: stuck in a driver, say.
+    [Fact]
+    public async Task A_recycle_whose_kill_ends_nothing_recovers_once_the_worker_is_gone()
+    {
+        var kills = 0;
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-attached", "4242", "--fake-ignore-shutdown") with
+        {
+            ShutdownWait = TimeSpan.FromSeconds(1),
+            KillExitWait = TimeSpan.FromSeconds(1),
+            RestartBackoff = [TimeSpan.FromMilliseconds(50)],
+            SpareOnKill = () => Interlocked.Increment(ref kills) == 1,
+        });
+        await Ready();
+        using var old = Process.GetProcessById(supervisor.Snapshot().WorkerPid!.Value);
+
+        var recycled = supervisor.RecycleAsync("test");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "the failed start");
+
+        Assert.NotNull(await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.False(old.HasExited);
+        Assert.Equal(1, Starts); // never a second worker beside it
+        old.Kill();
+        await old.WaitForExitAsync(TestContext.Current.CancellationToken);
+        supervisor.Retry();
+        await FakeWorkers.Until(() => Starts == 2, Wait, "the next worker");
+        await Ready();
+        Assert.Equal([false, true], RecoveringStarts);
+    }
+
+    [Fact]
+    public async Task A_worker_that_closes_its_pipe_and_outlives_the_kill_is_not_said_to_have_ended()
+    {
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-shutdown") with
+        {
+            ShutdownWait = TimeSpan.FromSeconds(1),
+            KillExitWait = TimeSpan.FromSeconds(1),
+            RestartBackoff = [TimeSpan.FromMilliseconds(50)],
+            SpareOnKill = static () => true,
+        });
+        await Ready();
+        using var old = Process.GetProcessById(supervisor.Snapshot().WorkerPid!.Value);
+        try
+        {
+            var result = (await Done(Submit("sw_query", JobKind.Query, """{"code":"close-pipe"}"""))).Result!;
+
+            Assert.Equal(ErrorCode.QueryFailed, result.Error);
+            Assert.Contains("may still be running", result.ToJson().ToJsonString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("worker ended", result.ToJson().ToJsonString(), StringComparison.Ordinal);
+            Assert.False(old.HasExited);
+            Assert.Equal(1, Starts);
+        }
+        finally
+        {
+            old.Kill();
+        }
+    }
+
+    [Fact]
+    public async Task A_quit_whose_kill_ends_nothing_still_ends()
+    {
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-attached", "4242",
+            "--fake-ignore-cancel", "--fake-ignore-shutdown") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(1),
+            ShutdownWait = TimeSpan.FromSeconds(1),
+            KillExitWait = TimeSpan.FromSeconds(1),
+            SpareOnKill = static () => true,
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        using var old = Process.GetProcessById(supervisor.Snapshot().WorkerPid!.Value);
+        try
+        {
+            await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+            Assert.True((await Done(job)).IsDone);
+            Assert.False(old.HasExited);
+            Assert.True(_log.Has("worker.killFailed"));
+        }
+        finally
+        {
+            old.Kill();
+        }
+    }
+
+    [Fact]
+    public async Task A_result_that_arrives_while_a_kill_ends_nothing_is_still_taken()
+    {
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            KillExitWait = TimeSpan.FromSeconds(8),
+            SpareOnKill = static () => true,
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"sleep:3000"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the running job");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // its run is written before the kill claims it
+
+        var answer = await supervisor.ForceStopAsync(job.Id, supervisor.Snapshot().WorkerGeneration!)
+            .WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal("the call had finished", answer);
+        var result = (await Done(job)).Result!;
+        Assert.True(result.Ok, result.ToJson().ToJsonString());
+        Assert.True(_log.Has("worker.killFailed"));
+        Assert.Null(supervisor.Snapshot().Notice);
+    }
+
+    [Fact]
+    public async Task A_stop_whose_kill_ends_nothing_says_so_and_can_be_asked_again()
+    {
+        var kills = 0;
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            KillExitWait = TimeSpan.FromSeconds(1),
+            SpareOnKill = () => Interlocked.Increment(ref kills) == 1,
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+
+        var first = await supervisor.StopNowAsync(job.Id).WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal("SW-Agent could not stop its worker process", first);
+        Assert.False(job.IsDone);
+        Assert.Contains("Press Stop now", supervisor.Snapshot().Notice, StringComparison.Ordinal);
+        Assert.Null(await supervisor.StopNowAsync(job.Id).WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).IsDone);
+    }
+#endif
+
+    [Fact]
+    public async Task A_stop_the_loop_has_not_taken_reports_the_job_in_flight_lost()
+    {
+        // The loop sits in a tray Stop now, waiting far past the pickup limit for a job that ignores cancel.
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(60),
+            StopPickupWait = TimeSpan.FromSeconds(1),
+        });
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        _ = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.True(_log.Has("worker.stopTimedOut"));
+        Assert.Equal(ErrorCode.BridgeRestarted, (await Done(job)).Result!.Error);
     }
 
     [Fact]

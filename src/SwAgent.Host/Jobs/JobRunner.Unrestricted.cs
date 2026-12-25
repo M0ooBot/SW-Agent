@@ -126,7 +126,8 @@ internal sealed partial class JobRunner
                 }, _ => { }, distinguishFileClaims: true);
                 var context = new ScriptContext(app, parameters, dryRun: false, model, reporter,
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                script.ExecuteScript(kit, context);
+                try { script.ExecuteScript(kit, context); }
+                finally { (kit as UnrestrictedKitRuntime)?.CloseBatches(); }
                 return context.TryGetResult(out var result) ? result : null;
             }
         }, findings, cancel);

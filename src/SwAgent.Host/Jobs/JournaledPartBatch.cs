@@ -90,19 +90,19 @@ internal sealed class JournaledPartBatch : IDisposable
                     throw new IOException($"The hidden feature-tree window flag changed for '{_document}'.");
             });
         }
-        // The job may be holding the flag itself (SPEC/12): the batch then journals as if it did not, so a nested batch is refused
-        // in every mode. Its replay value is the flag from before the job's hold, off.
-        var held = _settings.CommandInProgress;
-        if (!held || CommandInProgressScope.IsHolding(_journal))
+        // SolidWorks counts the flag (SPEC/12): the batch sets it only while it reads false, and gives back exactly that one. Inside
+        // the job's own hold it leaves the flag alone.
+        if (CommandInProgressScope.BorrowForBatch(_journal) is { } borrowed)
+        {
+            _restore.Add(borrowed.Dispose);
+        }
+        else if (!_settings.CommandInProgress)
         {
             var command = _journal.BeforeCommandInProgress(false);
-            _restore.Add(() =>
-            {
-                // Back on only while the job's hold is still there: it can end before the batch does (left open, or lifted for a write).
-                SetCommand(held && CommandInProgressScope.IsHolding(_journal));
-                _journal.Restored(command);
-            });
-            SetCommand(true);
+            _restore.Add(() => CommandInProgressScope.GiveBackOrOwe(_settings, _journal, command));
+            CommandInProgressScope.SetOn(_settings, _journal, command);
+            if (!_settings.CommandInProgress)
+                throw new IOException("CommandInProgress did not read back as True.");
         }
 
         // In-memory edits can target an untitled model. A title cannot identify it after worker
@@ -155,6 +155,16 @@ internal sealed class JournaledPartBatch : IDisposable
         _completed(findings);
     }
 
+    /// <summary>Restores a batch the snippet left open, without rebuilding.</summary>
+    /// <returns>False when it had been closed.</returns>
+    internal bool Abandon()
+    {
+        if (!TryFinish())
+            return false;
+        CompleteOrThrow(null, Restore());
+        return true;
+    }
+
     internal void Abort(Exception primary)
     {
         using var phase = JobMeasurements.Phase("rebuild");
@@ -195,13 +205,6 @@ internal sealed class JournaledPartBatch : IDisposable
         }
         if (primary is not null)
             ExceptionDispatchInfo.Capture(primary).Throw();
-    }
-
-    private void SetCommand(bool value)
-    {
-        _settings.CommandInProgress = value;
-        if (_settings.CommandInProgress != value)
-            throw new IOException($"CommandInProgress did not read back as {value}.");
     }
 
     private bool[] ReadGraphics(GraphicsTarget target) =>

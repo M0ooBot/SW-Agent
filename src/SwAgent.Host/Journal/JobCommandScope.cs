@@ -8,10 +8,10 @@ namespace SwAgent.Host.Journal;
 /// <summary>What of a write runs with <c>ISldWorks.CommandInProgress</c> held (SPEC/12).</summary>
 internal enum CommandInProgressMode
 {
-    /// <summary>Only the open-session capture holds it (#60). The default until a live test passes.</summary>
+    /// <summary>Only the open-session capture (#60) and <c>Kit.Batch</c> hold it.</summary>
     Off,
 
-    /// <summary>SW-Agent's own reads around the write: its named read sections.</summary>
+    /// <summary>Also SW-Agent's own reads around the write: its named read sections. The default.</summary>
     Reads,
 
     /// <summary>The reads and the snippet.</summary>
@@ -19,10 +19,11 @@ internal enum CommandInProgressMode
 }
 
 /// <summary>
-/// The development switch for a live A/B of <see cref="CommandInProgressMode"/> on one build: the file <see cref="FileName"/> in
-/// a test instance's data root holding <c>off</c>, <c>reads</c> or <c>reads+snippet</c> (any case). A normal install never reads
-/// it, so a snippet cannot change what later jobs do. The worker reads it once, so a write's preflight and act, which run on one
-/// worker generation, cannot differ; restart the worker to change it.
+/// The setting of <see cref="CommandInProgressMode"/>: the file <see cref="FileName"/> in the data root holding <c>off</c>,
+/// <c>reads</c> or <c>reads+snippet</c> (any case). No file is <see cref="CommandInProgressMode.Reads"/>; a file that cannot be
+/// read or holds anything else is <see cref="CommandInProgressMode.Off"/>, since someone set out to change the default. The
+/// worker reads it once, so a write's preflight and act, which run on one worker generation, cannot differ; restart the worker to
+/// change it.
 /// </summary>
 internal static class CommandInProgressSetting
 {
@@ -35,14 +36,12 @@ internal static class CommandInProgressSetting
 
     private static CommandInProgressMode Read(DataRoot data, Action<string, string> log)
     {
-        if (data.Instance is null)
-            return CommandInProgressMode.Off;
         var path = Path.Combine(data.Root, FileName);
         string text;
         try
         {
             if (!File.Exists(path))
-                return CommandInProgressMode.Off;
+                return CommandInProgressMode.Reads;
             text = File.ReadAllText(path).Trim();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -113,8 +112,8 @@ internal sealed class JobCommandScope : IDisposable
     internal static IDisposable? Write() => _current is { _snippet: not null } job ? new Lifted(job) : null;
 
     /// <summary>
-    /// Runs the snippet, with the flag held in <see cref="CommandInProgressMode.ReadsAndSnippet"/>. When the job holds the flag at
-    /// all, a flag that was off before the snippet is off after it, also when the snippet left it on.
+    /// Runs the snippet, with the flag held in <see cref="CommandInProgressMode.ReadsAndSnippet"/>. Only SW-Agent's own hold is
+    /// given back: a <c>true</c> the snippet or an add-in set and left is theirs, and the job's result says it is on.
     /// </summary>
     internal static T Snippet<T>(Func<T> snippet) => _current is { } job ? job.Run(snippet) : snippet();
 
@@ -126,8 +125,7 @@ internal sealed class JobCommandScope : IDisposable
             return snippet();
         // One rejected call ends every further call here that is not needed to give the flag back.
         var rejected = false;
-        var before = Flag(ref rejected);
-        if (_mode == CommandInProgressMode.ReadsAndSnippet && !rejected)
+        if (_mode == CommandInProgressMode.ReadsAndSnippet)
             _snippet = CommandInProgressScope.Enter(_settings, _journal);
         var start = _observed is null ? null : Flag(ref rejected);
         try
@@ -139,9 +137,6 @@ internal sealed class JobCommandScope : IDisposable
             var end = _observed is null ? null : Flag(ref rejected);
             _snippet?.Dispose();
             _snippet = null;
-            rejected |= CommandInProgressScope.HasAbandoned(_journal);
-            if (_mode != CommandInProgressMode.Off && before == false && !rejected)
-                ClearLeftOn();
             _observed?.Invoke($"{_mode} start={Show(start)} end={Show(end)}");
         }
 
@@ -161,24 +156,6 @@ internal sealed class JobCommandScope : IDisposable
         {
             rejected = true;
             return null;
-        }
-    }
-
-    // The snippet, or an add-in while it ran, left the flag on. It cannot be told apart, so the clear is logged.
-    private void ClearLeftOn()
-    {
-        using var phase = JobMeasurements.Phase(CommandInProgressScope.PhaseName);
-        try
-        {
-            if (!_settings.CommandInProgress)
-                return;
-            _settings.CommandInProgress = false;
-            _journal.Log?.Event("journal.commandInProgressCleared",
-                "CommandInProgress was off before the snippet and on after it (set by the snippet, or by an add-in meanwhile); it was set off.");
-        }
-        catch (Exception error) when (IsFlagFailure(error))
-        {
-            _journal.Log?.Event("journal.commandInProgressLeft", $"The flag left on after the snippet could not be set back: {error.Message}");
         }
     }
 

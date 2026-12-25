@@ -8,11 +8,14 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Host.Journal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
 internal sealed record AssemblyOccurrence(string Identity, string Name, string Path, string Configuration,
     int Suppression, bool Fixed, bool Virtual, double[]? Transform, bool? DocumentDirty);
+/// <summary>Where one component is and whether its part has unsaved changes.</summary>
+internal sealed record AssemblyPlacement(string Name, double[]? Transform, bool? DocumentDirty);
 internal sealed record AssemblyMate(string Identity, string Name, string Type, bool Suppressed, int Error, bool Warning,
     double[] Dimensions, AssemblyMateEndpoint[] Endpoints, int? NativeType = null, int? Alignment = null,
     bool? Flipped = null, bool? RotationLocked = null, int? FirstArcCondition = null, int? SecondArcCondition = null,
@@ -82,8 +85,26 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
 
+    /// <summary>Only the placements and save flags of the components, for a few calls each instead of a full read.</summary>
+    internal static AssemblyPlacement[] ReadPlacements(ModelDoc2 model, CancellationToken cancel)
+    {
+        using var flag = JobCommandScope.Reads();
+        using var reads = new AssemblyReads();
+        var raw = ReadNativeArray(((AssemblyDoc)model).GetComponents(false), "assembly occurrences");
+        reads.KeepAll(raw);
+        return [.. raw.Select(item =>
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (item is not Component2 component)
+                throw new IOException("The assembly returned an unreadable occurrence.");
+            var child = reads.Keep(component.GetModelDoc2()) as ModelDoc2;
+            return new AssemblyPlacement(component.Name2, reads.Keep(component.Transform2)?.ArrayData as double[], child?.GetSaveFlag());
+        })];
+    }
+
     internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("assemblyRead");
         using var flag = JobCommandScope.Reads();
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");

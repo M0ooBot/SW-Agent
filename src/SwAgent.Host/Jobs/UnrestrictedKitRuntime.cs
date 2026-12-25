@@ -23,6 +23,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     : IAgentNativeSaveRuntime, ILivePartSaveRuntime, IDocumentExportRuntime, IModelBatchRuntime, IFirstSavePartRuntime
 {
     private readonly HashSet<string> _batched = new(StringComparer.Ordinal);
+    private readonly List<(string Title, JournaledPartBatch Batch)> _batches = [];
 
     public ISldWorks App => read.App;
 
@@ -98,12 +99,38 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         if (!_batched.Add(state.DocumentRef))
             throw new InvalidOperationException($"'{state.Title}' already had its batch in this snippet.");
         RequireHolding();
-        return JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
+        var batch = JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
             () => Declared(AgentDocuments.Observe(app, document), "Kit.Batch"), RequireHolding, issues =>
             {
                 foreach (var issue in issues)
                     report(new("rebuildWarning", state.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
             }, cancel);
+        _batches.Add((state.Title, batch));
+        return batch;
+    }
+
+    /// <summary>
+    /// Restores what a batch the snippet never disposed still holds: graphics, the tree and <c>CommandInProgress</c>, which
+    /// would otherwise stay on in the user's SolidWorks until another worker replayed the journal. Never throws over the
+    /// snippet's own outcome.
+    /// </summary>
+    internal void CloseBatches()
+    {
+        foreach (var (title, batch) in _batches)
+        {
+            try
+            {
+                if (batch.Abandon())
+                    report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch: SW-Agent restored its settings without rebuilding."));
+            }
+#pragma warning disable CA1031 // Reported; the journal keeps what did not restore.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch, and not every setting was restored: " + error.Message));
+            }
+        }
+        _batches.Clear();
     }
 
     /// <summary><c>Kit.Docs.FirstSaveOpenPart</c>: a declared untitled target saved to a new path in the output folder.</summary>

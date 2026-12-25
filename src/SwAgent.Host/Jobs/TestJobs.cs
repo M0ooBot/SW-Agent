@@ -170,9 +170,15 @@ internal static class TestJobs
         args.RejectUnknown();
         var old = settings.CommandInProgress;
         var entry = journal.BeforeCommandInProgress(old);
-        Change(() => settings.CommandInProgress = true, holdMs, () =>
+        // SolidWorks counts the flag (SPEC/12): set only while it is off, and give back only that.
+        Change(() =>
         {
-            settings.CommandInProgress = old;
+            if (!old)
+                settings.CommandInProgress = true;
+        }, holdMs, () =>
+        {
+            if (!old && settings.CommandInProgress)
+                settings.CommandInProgress = false;
             journal.Restored(entry);
         }, cancel);
         return new JsonObject

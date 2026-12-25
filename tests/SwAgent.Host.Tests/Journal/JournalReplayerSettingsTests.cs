@@ -89,6 +89,8 @@ public sealed class JournalReplayerSettingsTests : IDisposable
             new PreferenceEntry("second", Start.AddSeconds(1), PreferenceType.Toggle, 9, PreferenceEntry.ToJson(false)),
             new CommandInProgressEntry("c1", Start, false),
             new CommandInProgressEntry("c2", Start.AddSeconds(1), true));
+        _settings.CommandInProgress = true;
+        _events.Clear();
 
         Assert.Equal(ReplayOutcome.Done, Replayer().Replay(Instance).Outcome);
         Assert.Equal(["commandInProgress False", "preference 9 true"], _events);
@@ -119,17 +121,16 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     public void A_command_setting_that_does_not_take_is_retained_until_readback_succeeds()
     {
         _settings.CommandInProgress = true;
-        _settings.StickyCommand = true;
+        _settings.RejectSets = 1;
         Seed(new CommandInProgressEntry("c", Start, false));
         var replayer = Replayer();
 
         var pass = replayer.Replay(Instance);
 
         Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
-        Assert.Contains("CommandInProgress did not read back", pass.Summary, StringComparison.Ordinal);
+        Assert.Contains("CommandInProgress not set back", pass.Summary, StringComparison.Ordinal);
         Assert.IsType<CommandInProgressEntry>(Assert.Single(Store.Load()!.EntriesFor(42, Start)));
 
-        _settings.StickyCommand = false;
         Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
         Assert.False(_settings.CommandInProgress);
         Assert.Empty(Store.Load()!.EntriesFor(42, Start));

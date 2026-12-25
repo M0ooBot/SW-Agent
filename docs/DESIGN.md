@@ -754,7 +754,7 @@ and the next worker read it. Entries:
 | Entry | Replay |
 |---|---|
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
-| `CommandInProgress` set (`Kit.Batch`; the open-session capture's reads, #60; with the development setting, a write's other reads and the snippet, SPEC/12) | reset |
+| `CommandInProgress` set, which SolidWorks counts: one `false` is given per entry (`Kit.Batch`; the open-session capture's reads, #60; a write's other reads and, when set, the snippet, SPEC/12) | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
@@ -1108,9 +1108,10 @@ writable (P5-5 above; P5-4's hint when that fails).
     (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
     read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
-  - *(SPEC/12, off by default until a live test passes)* the same scope (`CommandInProgressScope`) can be held in named read
-    sections around a write's other reads, never over SW-Agent's own document writes, and, as a further development setting,
-    over the snippet. `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
+  - *(SPEC/12, on by default since 2026-12-25)* the same scope (`CommandInProgressScope`) is held in named read sections around
+    a write's other reads, never over SW-Agent's own document writes; `command-in-progress.txt` in the data root switches this
+    off, or adds the snippet (`reads+snippet`, not the default). SolidWorks counts the flag, so SW-Agent sets it only while it
+    reads false and gives back exactly that one (SPEC/12 "The flag is counted"). `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the
@@ -1704,6 +1705,31 @@ of the act. A checkpoint capture ends by reading the live content again and chec
 state, the saved file, the copy, the active document and the open inventory. That end of the capture
 is its validation before `Acting`; it is not repeated right after.
 
+**No read is repeated where nothing lies between the two** (SPEC/12). Each comparison is against the
+same fixed baseline, so the last one before a step with an effect (the snippet, a save, a publish)
+and the last one of the write find everything an earlier one would. None of these changes a
+baseline, the last check before `Acting`, the last check before a save or publication, or the final
+check:
+
+- A bystander check does not read the target's content, which it does not compare.
+- A live assembly edit reads, before the snippet, only the inputs the worker opened; an assembly
+  creation compares the capture it takes after opening its inputs.
+- An export checks the session, the source, the private copies and the checkpoint inside the
+  publication, after the snippet, the repeated preflight and the ownership walk; a batch compares
+  the session inside each publication, and once on its own when nothing gets that far.
+- The repeated preflight does not probe the content of a target the act holds a verified checkpoint
+  of, in the state the checkpoint was taken. A change since then is refused by the session
+  comparison that follows.
+- A first save compares its saved file with the content and geometry its checkpoint capture read;
+  the checkpoint is validated just before the save.
+- A live assembly edit starts from the repeated preflight's read of the assembly. From that read to
+  the checkpoint's own copy, each component's save state and its position to the default tolerance
+  must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
+  source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
+  assembly once more, to say when the cause is a change since approval.
+- When the repeated preflight refuses an export before its publication, the session and checkpoint
+  comparison runs first, so a change the snippet made is reported as that.
+
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the
 bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
@@ -2133,6 +2159,8 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
     STA thread. If the runtime rejects one, the script is compiled again without timing, so a bad
     rewrite cannot fail in the middle of a write. A failed or oversized rewrite also leaves the
     script as compiled.
+  - Each capture of the open documents' state adds one line to the worker log
+    (`job.capture <job> ms= documents= dirty=`); the same switch turns it off.
   - Switch, for development: while `script-call-timing.off` exists in the data root, scripts run as
     compiled. It is read at each compile, and the two modes are cached apart. The worker log's
     `script.calls` line says which mode each script ran in.

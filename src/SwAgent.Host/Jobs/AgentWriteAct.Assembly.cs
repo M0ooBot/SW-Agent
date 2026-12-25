@@ -30,7 +30,9 @@ internal sealed partial class AgentWriteAct
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
-        var baseline = AgentAssemblySnapshot.Read(model, cancel);
+        // SPEC/12: the repeated preflight read the assembly moments ago, and passed only if it matched what was approved. A change
+        // since then is refused before Acting by the checkpoint's comparison of the source with this read.
+        var baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
         if (AgentAssemblyEditPreflight.LightweightBlocker(baseline) is { } lightweight)
             throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
@@ -63,7 +65,7 @@ internal sealed partial class AgentWriteAct
         var postContent = new Dictionary<Guid, PartRead>();
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
-            throw new IOException("The live assembly state changed after approval.");
+            throw new IOException(ChangedAfterApproval + ".");
         // SPEC/11 §6.4 item 6 (#64 reviews): a snippet the broad scan finds able to reach the parts' documents gets a live copy of every
         // loaded part with unsaved changes before it runs, in every mode, taken before the checkpoint so a failed copy costs nothing. A
         // part with unsaved changes cannot be reloaded to its state before the edit, so the copy is what the refusal names for recovery.
@@ -92,8 +94,21 @@ internal sealed partial class AgentWriteAct
         }
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values, Wire);
-        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
+        AgentDocumentCheckpoint checkpoint;
+        try
+        {
+            checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
+                RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase,
+                splines: splines, unchangedSince: true);
+        }
+        catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
+        {
+            // The checkpoint compares against the preflight's read, so a change since approval fails it in whatever it differs
+            // first. Read the assembly once more, on this failure only, to name the cause as such.
+            if (ChangedSinceApproval())
+                throw new IOException($"{ChangedAfterApproval}. {refused.Message}", refused);
+            throw;
+        }
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
         VerifyDisk();
@@ -130,7 +145,11 @@ internal sealed partial class AgentWriteAct
                 if (part.Model.Visible || ui.Active(_app) != target || !inventory.ToHashSet().SetEquals(ui.Inventory(_app)))
                     throw new IOException($"SolidWorks did not keep the exact worker-opened input '{input.Path}' loaded.");
             }
-            openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
+            // Only the starting state of the inputs this worker opened is ever taken from here; every other document has its own
+            // from beforeSession.
+            if (opened.Count != 0)
+                openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal,
+                    only: opened.Select(document => document.Identity).ToHashSet());
             CaptureProtectedPartContent();
             Exception? bodyFailure = null;
 #pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.
@@ -303,6 +322,19 @@ internal sealed partial class AgentWriteAct
             finally { ComObjects.Release(activated); }
         }
 
+        // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
+        // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
+        // are refused under that name by the checkpoint itself (SourceDrift).
+        bool ChangedSinceApproval()
+        {
+            try { return !baseline.Compare(model, AgentAssemblySnapshot.Read(model, cancel), options.TransformTolerance).IsEmpty; }
+            catch (Exception unread) when (unread is IOException or InvalidOperationException or InvalidCastException or
+                System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.InvalidComObjectException)
+            {
+                return false; // The checkpoint's own refusal stands.
+            }
+        }
+
         void VerifyDisk()
         {
             if (observer is not null)
@@ -316,10 +348,14 @@ internal sealed partial class AgentWriteAct
 
         void CaptureProtectedPartContent()
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
+                // A part already held is not looked up again.
+                if (protectedContent.ContainsKey(part.Identity))
+                    continue;
                 using var current = AgentDocuments.Resolve(_app, part.Path);
-                if (current.Model is PartDoc && !protectedContent.ContainsKey(part.Identity))
+                if (current.Model is PartDoc)
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
                         ReadProtectedPart(current), inContextPaths.Contains(part.Path), workerOpenedPaths.Contains(part.Path)));
             }
@@ -503,6 +539,7 @@ internal sealed partial class AgentWriteAct
 
         static PartRead ReadProtectedPart(AgentDocument document)
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
             return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
@@ -565,28 +602,33 @@ internal sealed partial class AgentWriteAct
         void RestoreSession(AgentAssemblySnapshot after, AssemblyDifference difference)
         {
             var heldPaths = after.Components.Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
-            foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
+            // Timed around the capture below, which keeps its own phase.
+            using (JobMeasurements.PhaseUnlessInPhase("restoreSession"))
             {
-                var inventory = AgentDocuments.Inventory(_app);
-                using var part = AgentDocuments.Resolve(_app, input.Path);
-                if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
-                    throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
-                foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
                 {
-                    using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
-                    if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
-                        throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    var inventory = AgentDocuments.Inventory(_app);
+                    using var part = AgentDocuments.Resolve(_app, input.Path);
+                    if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
+                        throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
+                    foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                    {
+                        using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
+                        if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
+                            throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    }
+                    AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
+                    RequireHolding();
+                    _app.CloseDoc(input.Title);
+                    RequireHolding();
+                    if (ui.Inventory(_app).Contains(input))
+                        throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
                 }
-                AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
-                RequireHolding();
-                _app.CloseDoc(input.Title);
-                RequireHolding();
-                if (ui.Inventory(_app).Contains(input))
-                    throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
+                if (beforeSession.Active is { } active)
+                    Activate(active);
             }
-            if (beforeSession.Active is { } active)
-                Activate(active);
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
+            using var compared = JobMeasurements.PhaseUnlessInPhase("restoreSession");
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
             var admitted = new HashSet<Guid>();
             foreach (var change in difference.ChangedComponents)
@@ -652,14 +694,21 @@ internal sealed partial class AgentWriteAct
 
             var dirtyLoadedParts = after.Components.Where(item => item.DocumentDirty == true)
                 .Select(item => BindPart(item, captureEmbeddedContent: false).Document.Identity).ToHashSet();
-            foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))
+            // One listing finds every document to compare, instead of one lookup for each.
+            var compare = expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)).ToArray();
+            var wanted = compare.ToHashSet();
+            var open = AgentDocuments.OpenDocuments(_app, (_, candidate) => wanted.Contains(ui.Identify(candidate).Identity));
+            using var release = new Releasing(open);
+            var byIdentity = open.ToDictionary(document => ui.Identify(document.Model).Identity);
+            foreach (var identity in compare)
             {
                 var previous = beforeSession.Models.GetValueOrDefault(identity) ??
                     openedState?.Models.GetValueOrDefault(identity) ??
                     throw new IOException("The worker-opened input lacks a verified starting state.");
                 var observed = current.Models[identity];
                 var doc = previous.Selection.Document;
-                using var bystander = AgentDocuments.Resolve(_app, doc.Path.Length == 0 ? "doc:" + doc.Title : doc.Path);
+                var bystander = byIdentity.GetValueOrDefault(identity) ??
+                    throw new IOException($"The protected document '{doc.Title}' is no longer open.");
                 var state = observed.State;
                 if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
@@ -771,6 +820,18 @@ internal sealed partial class AgentWriteAct
             (copyIntact ? $"The checked copy from before the edit is '{checkpoint}'."
                 : $"The copy taken before the edit, '{checkpoint}', changed or cannot be read, so do not rely on it.");
     }
+
+    private sealed class Releasing(AgentDocument[] documents) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var document in documents)
+                document.Dispose();
+        }
+    }
+
+    // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
+    internal const string ChangedAfterApproval = "The live assembly state changed after approval";
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.
     private sealed record ProtectedPart(string Path, string Title, bool Dirty, PartRead Read, bool InContext, bool WorkerOpened);

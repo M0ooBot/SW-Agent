@@ -437,6 +437,12 @@ public sealed record JobFinding(string Kind, string Path, string Detail)
     /// caught it and carried on: the bridge keeps a warning, not a restart (issue #12).
     /// </summary>
     public const string ServerFaultCaught = "solidWorksFaultCaught";
+
+    /// <summary>
+    /// The kind of the finding an act carries when SolidWorks' <c>CommandInProgress</c> flag is left on (SPEC/12). Every such
+    /// result carries it; the tray says it once for each SolidWorks session.
+    /// </summary>
+    public const string CommandInProgressOn = "commandInProgressOn";
 }
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>

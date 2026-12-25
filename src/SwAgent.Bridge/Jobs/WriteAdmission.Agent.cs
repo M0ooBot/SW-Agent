@@ -856,7 +856,8 @@ internal sealed partial class WriteAdmission
             !MatchesCheckpoint(receipt, reference, Path.Combine(backupsDirectory, "checkpoints"))))
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not return a complete verified checkpoint for the requested document.")
                 .WithField("observation", receipt);
-        return FinishScopedAct(running, ChangeStage.Preflight, result, outcome: result.Ok ? "checkpointed" : "failed");
+        return FinishScopedAct(running, ChangeStage.Preflight, result,
+            outcome: result.Ok ? "checkpointed" : running.Job.EndedWorker is { Quitting: true } ? "cancelled" : "failed");
     }
 
     private bool MatchesLiveWriteReceipt(string id, AgentWritePlan plan, JsonObject receipt)
