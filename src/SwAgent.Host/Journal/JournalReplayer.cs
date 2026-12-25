@@ -93,7 +93,8 @@ internal sealed class JournalReplayer<TDoc>(
         ArgumentNullException.ThrowIfNull(instance);
         var state = states.For(instance);
         var settingsLeft = new List<string>();
-        if (ReplaySettings(instance, state.Journal, settingsLeft) is { } lost)
+        var putBack = new List<string>(); // options a snippet had changed when its worker stopped
+        if (ReplaySettings(instance, state.Journal, settingsLeft, putBack) is { } lost)
             return lost;
         var host = hostFor(instance);
 
@@ -116,7 +117,7 @@ internal sealed class JournalReplayer<TDoc>(
 
         var hidden = new HiddenDoc<TDoc>(host, state.Journal, state.Leftovers, state.Unrestored, log, time);
         var stillOpen = new List<string>();
-        var report = new List<string>();
+        var report = new List<string>(putBack);
         var entries = state.Journal.Entries.OfType<HiddenOpenEntry>().Reverse().ToList();
         foreach (var gone in _scopes.Keys.Except(entries.Select(e => e.Id)).ToList())
             _scopes.Remove(gone);
@@ -265,7 +266,7 @@ internal sealed class JournalReplayer<TDoc>(
     /// is added to <paramref name="left"/>.
     /// </summary>
     /// <returns>A pass that ends the replay (SolidWorks went away), or null to go on.</returns>
-    private ReplayPass? ReplaySettings(AttachedInstance instance, WorkerJournal journal, List<string> left)
+    private ReplayPass? ReplaySettings(AttachedInstance instance, WorkerJournal journal, List<string> left, List<string> putBack)
     {
         var entries = journal.Entries;
         var commands = entries.OfType<CommandInProgressEntry>().ToList();
@@ -301,6 +302,9 @@ internal sealed class JournalReplayer<TDoc>(
             var oldest = group.First();
             if (Step(left, $"user preference {oldest.Preference}", () =>
                 {
+                    // Said only for a snippet's option that had really changed; SW-Agent's own temporary changes go back silently.
+                    var changed = group.All(e => e.Watch) && WatchedOptions.Find(oldest.ValueType, oldest.Preference) is not null &&
+                        !PreferenceEntry.SameValue(oldest.ValueType, settings.GetPreference(oldest.ValueType, oldest.Preference), oldest.Old);
                     settings.SetPreference(oldest.ValueType, oldest.Preference, oldest.Old);
                     var now = settings.GetPreference(oldest.ValueType, oldest.Preference);
                     if (!PreferenceEntry.SameValue(oldest.ValueType, now, oldest.Old))
@@ -311,9 +315,14 @@ internal sealed class JournalReplayer<TDoc>(
                     }
                     journal.Remove([.. group.Select(e => e.Id)]);
                     log.Event("replay.preference", $"{oldest.ValueType} preference {oldest.Preference} set back to {oldest.Old.GetRawText()}");
+                    if (changed)
+                        putBack.Add($"the SolidWorks option '{WatchedOptions.Find(oldest.ValueType, oldest.Preference)!.Name}' was put back to " +
+                            $"{WatchedOptions.Value(oldest.ValueType, oldest.Preference, oldest.Old)}: a snippet had changed it when SW-Agent's worker stopped");
                 }))
                 return Lost($"user preference {oldest.Preference} was being set back");
         }
+        // What did not go back is told to the user and retried while the worker is idle.
+        PreferenceRestore.Owe(journal, [.. journal.Entries.OfType<PreferenceEntry>().Where(e => !e.Owed).Select(e => e.Id)]);
 
         foreach (var group in graphics)
         {

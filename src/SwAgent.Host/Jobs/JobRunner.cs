@@ -1232,7 +1232,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return WithCommandFlag(FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds), outcome);
+            return WithNotes(FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds), outcome);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1249,12 +1249,17 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var value = ToElement(shaped.Value);
         var timing = outcome.Timing(compileMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return WithCommandFlag(
+        return WithNotes(
             ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters }, outcome);
     }
 
-    private static ResultMessage WithCommandFlag(ResultMessage result, Outcome outcome) =>
-        outcome.CommandFlag is { } finding ? result with { Findings = [finding] } : result;
+    private static ResultMessage WithNotes(ResultMessage result, Outcome outcome)
+    {
+        List<JobFinding> notes = [.. outcome.OptionNotes ?? []];
+        if (outcome.CommandFlag is { } flag)
+            notes.Insert(0, flag);
+        return notes.Count == 0 ? result : result with { Findings = notes };
+    }
 
 #if HOLD_OFF_PROBE
     private static string? PrivateWriteProbeCode(JsonElement payload)
@@ -2276,6 +2281,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         if (services.Connection.Instance is not { App: ISldWorks } instance)
             return null;
         RetryCommandFlag();
+        RetryPreferences();
         if (!IsWriteTool(run.Tool))
             return null;
         var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
@@ -2284,6 +2290,20 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         Action<string>? observed = services.DataRoot.Instance is null ? null :
             seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
         return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
+    }
+
+    private void RetryPreferences()
+    {
+        if (services.Connection.Instance is { App: ISldWorks } instance)
+            PreferenceRestore.Retry(services.StateFor, instance, services.SettingsFor);
+    }
+
+    // Tool jobs are the ones that run snippets that may write; a query or a verified read cannot set an option.
+    private SnippetOptionWatch? WatchOptions(RunMessage run, Action<JobFinding> report)
+    {
+        if (run.Kind != JobKind.Tool || services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        return SnippetOptionWatch.Begin(() => services.SettingsFor(instance), () => services.StateFor(instance).Journal, report);
     }
 
     private void RetryCommandFlag()
@@ -2380,11 +2400,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     using var command = CommandScope(run);
+                    var optionNotes = new List<JobFinding>();
+                    using var options = WatchOptions(run, optionNotes.Add);
                     var flagBefore = ReadCommandFlag(run);
                     var outcome = execute();
                     // The retry once the job's SolidWorks calls have returned, then what the flag really is, for the receipt.
                     RetryCommandFlag();
-                    outcome = outcome with { CommandFlag = CommandFlagFinding(run, flagBefore) };
+                    RetryPreferences();
+                    outcome = outcome with { CommandFlag = CommandFlagFinding(run, flagBefore), OptionNotes = optionNotes };
                     outcome = outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
                     // Only a write names its route, and only a write reports where its time went.
                     return job.Route is null ? outcome : outcome with
@@ -2473,6 +2496,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
         /// <summary>What a write's receipt says when SolidWorks' <c>CommandInProgress</c> is left on (SPEC/12).</summary>
         public JobFinding? CommandFlag { get; init; }
+
+        /// <summary>What the job's snippet did to watched SolidWorks options.</summary>
+        public IReadOnlyList<JobFinding>? OptionNotes { get; init; }
 
         /// <summary>The relaxable rules a successful job continued past (SPEC/11 §2.3): an observed read's waiver.</summary>
         public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }

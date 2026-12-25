@@ -403,6 +403,12 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 - Each entry is removed when the worker sets the state back normally **and has read the value back** (a set-back that does not take keeps the entry). Replay order:
   `commandInProgress`, `preference`, `graphics`, `documentVisible`, then the `hiddenOpen` sweep (A§6),
   so documents are closed with graphics and visibility as the user had them.
+- **Per-user options** (added 2026-12-25). A preference entry no live scope holds is retried at each job's start and end and
+  while the worker is idle, with the back-off and short window of the `CommandInProgress` give-back; one whose restore failed
+  is marked `owed` and told to the user (`sw_status.unrestoredOptions`, the tray, the quit report) until it goes back, as is one
+  whose SolidWorks is gone. Around every write snippet the options of `WatchedOptions` are read, journaled (`watch`) and
+  compared: a change by a raw call is reported with both values and left, unless the snippet threw or was cancelled, or its
+  worker died (the replay then puts it back and says so).
 - **Who writes them in Phase B:** nothing in the product (`Kit.Batch`, `Kit.Prefs` and the hold-off
   arrive later). The worker's journal API (`WorkerJournal`) gains a `Before…`/`Restored…` pair per
   type, which later `Kit` code calls; in Phase B the Debug test jobs (§7.3) call it, so a kill can land

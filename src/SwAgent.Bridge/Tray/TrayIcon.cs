@@ -32,6 +32,8 @@ internal sealed partial class TrayIcon : IDisposable
     private AutoModeWindow? _autoModeWindow;
     private readonly string _title;
     private readonly ToolStripMenuItem _status;
+    private readonly ToolStripMenuItem _options = new() { Enabled = false, Visible = false };
+    private string _announcedOptions = "";
     private readonly ToolStripMenuItem _stopNow;
     private readonly ToolStripMenuItem _forceStop;
     private readonly ToolStripMenuItem _releaseInput;
@@ -111,6 +113,7 @@ internal sealed partial class TrayIcon : IDisposable
         _knowledgeRollback = new ToolStripMenuItem("Roll back knowledge", null, (_, _) => RollbackKnowledge()) { Visible = false };
         var menu = new ContextMenuStrip();
         menu.Items.Add(_status);
+        menu.Items.Add(_options);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_stopNow);
         menu.Items.Add(_releaseInput);
@@ -697,6 +700,22 @@ internal sealed partial class TrayIcon : IDisposable
         _restart.Enabled = snapshot.State == BridgeState.Ready;
         AnnounceUnreachable(snapshot);
         Announce(snapshot);
+        ShowUnrestoredOptions();
+    }
+
+    // The options that did not go back: in the menu while any is left, and said once when the list changes.
+    private void ShowUnrestoredOptions()
+    {
+        var options = _host.UnrestoredOptions();
+        var text = string.Join(Environment.NewLine, options);
+        _options.Visible = options.Count > 0;
+        _options.Text = Fit(options.Count == 1 ? options[0] : options.Count + " SolidWorks options are not set back", 120);
+        _options.ToolTipText = text;
+        if (text == _announcedOptions)
+            return;
+        _announcedOptions = text;
+        if (options.Count > 0)
+            Notify(Fit(text, 250), ToolTipIcon.Warning);
     }
 
     private void RefreshReleaseInput(SupervisorSnapshot snapshot, bool quitting)

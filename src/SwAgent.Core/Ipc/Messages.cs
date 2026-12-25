@@ -443,6 +443,9 @@ public sealed record JobFinding(string Kind, string Path, string Detail)
     /// result carries it; the tray says it once for each SolidWorks session.
     /// </summary>
     public const string CommandInProgressOn = "commandInProgressOn";
+
+    /// <summary>The kind of the finding that says a snippet changed a per-user SolidWorks option.</summary>
+    public const string UserOptionChanged = "userOptionChanged";
 }
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>

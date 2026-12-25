@@ -206,7 +206,41 @@ internal sealed class WorkerJournal : IWorkerJournal
     {
         if (!PreferenceEntry.IsValueOf(type, old))
             throw new ArgumentException($"{old.GetRawText()} is not a {type} preference value.", nameof(old));
-        return Write(new PreferenceEntry(JournalEntry.NewId(), _time.GetUtcNow(), type, preference, old.Clone()));
+        return Write(new PreferenceEntry(JournalEntry.NewId(), _time.GetUtcNow(), type, preference, old.Clone(),
+            Says: WatchedOptions.Says(type, preference, old)));
+    }
+
+    /// <summary>Records the watched options before a snippet, in one write.</summary>
+    /// <param name="values">Each option's type, id and value now.</param>
+    /// <returns>The entries, to remove once the snippet has been compared.</returns>
+    /// <exception cref="IOException">The journal could not be written.</exception>
+    public PreferenceEntry[] BeforeSnippetOptions(IReadOnlyList<(PreferenceType Type, int Id, JsonElement Value)> values)
+    {
+        var at = _time.GetUtcNow();
+        PreferenceEntry[] entries = [.. values.Select(value => new PreferenceEntry(JournalEntry.NewId(), at, value.Type, value.Id,
+            value.Value.Clone(), Watch: true, Says: WatchedOptions.Says(value.Type, value.Id, value.Value)))];
+        Append(entries);
+        return entries;
+    }
+
+    /// <summary>Marks preference entries whose restore failed, keeping their order.</summary>
+    /// <param name="ids">The entries.</param>
+    /// <exception cref="IOException">The journal could not be written.</exception>
+    public void MarkOwed(IReadOnlyCollection<string> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var next = _document with
+        {
+            Instances = [.. _document.Instances.Select(section => section.IsFor(_swPid, _swStart)
+                ? section with
+                {
+                    Entries = [.. section.Entries.Select(entry =>
+                        entry is PreferenceEntry preference && ids.Contains(preference.Id) ? preference with { Owed = true } : entry)],
+                }
+                : section)],
+        };
+        _store.Save(next);
+        _document = next;
     }
 
     /// <summary>The state an entry describes is back as it was: the entry goes.</summary>

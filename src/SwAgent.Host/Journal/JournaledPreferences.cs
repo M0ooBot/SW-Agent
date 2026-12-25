@@ -20,6 +20,7 @@ internal sealed class JournaledPreferences(ISolidWorksSettings settings, WorkerJ
         {
             var original = settings.GetPreference(type, id);
             var entry = journal.BeforePreference(type, id, original);
+            PreferenceRestore.Hold(journal, [entry.Id]);
             try
             {
                 SetAndVerify(value, "apply");
@@ -28,9 +29,20 @@ internal sealed class JournaledPreferences(ISolidWorksSettings settings, WorkerJ
             }
             finally
             {
-                // The durable original remains available if either COM or readback fails.
-                SetAndVerify(original, "restore");
-                journal.Restored(entry);
+                // The durable original remains available if either COM or readback fails, and is retried from then on.
+                var restored = false;
+                try
+                {
+                    SetAndVerify(original, "restore");
+                    restored = true;
+                    journal.Restored(entry);
+                }
+                finally
+                {
+                    PreferenceRestore.Release(journal, [entry.Id]);
+                    if (!restored)
+                        PreferenceRestore.Owe(journal, [entry.Id]);
+                }
             }
         }
         finally
