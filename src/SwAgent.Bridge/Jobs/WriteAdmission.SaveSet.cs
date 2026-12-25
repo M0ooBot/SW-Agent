@@ -84,7 +84,7 @@ internal sealed partial class WriteAdmission
         }
 
         var display = Approval(running, plan.Request.Effect,
-            $"{plan.Request.Purpose} Each source will have a checked copy for manual recovery. Parts are saved before the assembly.",
+            $"{plan.Request.Purpose} Each source will have a checked copy for manual recovery. Parts are saved before the assembly.{plan.DestinationAdvice()}",
             "Save", scope.Targets[0].Destination, plan.Request.ExtensionBinding is null ? plan.Request.Code : null,
             paths, scope.OutputFolder, hash) with
         {

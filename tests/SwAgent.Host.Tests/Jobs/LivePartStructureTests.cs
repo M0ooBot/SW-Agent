@@ -328,7 +328,93 @@ public sealed class LivePartStructureTests
         Assert.Equal(disconnected, error.HResult);
     }
 
+    private static ModelDoc2 PartWithFeature(object? state, bool suppressed)
+    {
+        var feature = StandIn.Create<Feature>(("get_Name", _ => "Cut1"), ("GetTypeName2", _ => "ICE"), ("IsSuppressed2", _ => state),
+            ("IsSuppressed", _ => suppressed), ("GetFirstSubFeature", _ => null),
+            ("GetNextFeature", _ => null));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature));
+    }
+
+    [Fact]
+    public void A_suppressed_feature_is_recorded_only_when_the_capture_opts_in()
+    {
+        var live = LivePartStructure.Capture(PartWithFeature(Unsuppressed, suppressed: false), CancellationToken.None,
+            recordSuppressed: true);
+        var copy = LivePartStructure.Capture(PartWithFeature(OneSuppressed, suppressed: true), CancellationToken.None,
+            recordSuppressed: true);
+
+        Assert.Equal(["0|Cut1|ICE"], live.Features);
+        Assert.Equal(["0|Cut1|ICE|suppressed"], copy.Features);
+        Assert.False(live.SameAs(copy));
+        var strict = Assert.Throws<IOException>(() =>
+            LivePartStructure.Capture(PartWithFeature(OneSuppressed, suppressed: true), CancellationToken.None));
+        Assert.Contains("suppressed feature 'Cut1'", strict.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_suppressed_feature_that_cannot_be_read_refuses()
+    {
+        var unreadable = Assert.Throws<IOException>(() => LivePartStructure.Capture(PartWithFeature(state: null, suppressed: true),
+            CancellationToken.None, recordSuppressed: true));
+
+        Assert.Contains("cannot be read", unreadable.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unreadable_sketch_allows_a_weaker_backup_only_without_a_suppressed_feature()
+    {
+        var spline = StandIn.Create<ISplineSegment>(("get_ConstructionGeometry", _ => false),
+            ("GetType", _ => (int)swSketchSegments_e.swSketchSPLINE));
+
+        var plain = Assert.Throws<IOException>(() => LivePartStructure.Capture(PartWithSketch(spline), CancellationToken.None,
+            recordSuppressed: true));
+        var suppressed = Assert.Throws<IOException>(() => LivePartStructure.Capture(PartWithSketch(spline, suppressed: true),
+            CancellationToken.None, recordSuppressed: true));
+
+        Assert.True(LivePartStructure.IsUnverifiableGeometry(plain));
+        Assert.False(LivePartStructure.IsUnverifiableGeometry(suppressed));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void A_sketch_met_before_a_suppressed_feature_keeps_its_waivable_rule(bool sketchFirst, bool waivable)
+    {
+        var block = StandIn.Create<Sketch>(("get_RelationManager", _ => null),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
+            ("GetSketchBlockInstances", _ => new object[] { new object() }), ("GetSketchTextSegments", _ => null));
+        Feature Row(string name, bool isSketch, bool suppressed, Feature? next) => StandIn.Create<Feature>(("get_Name", _ => name),
+            ("GetTypeName2", _ => isSketch ? "ProfileFeature" : "ICE"), ("IsSuppressed2", _ => new[] { suppressed }),
+            ("GetSpecificFeature2", _ => block), ("GetFirstSubFeature", _ => null),
+            ("GetNextFeature", _ => next));
+        var first = sketchFirst
+            ? Row("Sketch1", true, false, Row("Cut1", false, true, null))
+            : Row("Cut1", false, true, Row("Sketch1", true, false, null));
+        var model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => first));
+
+        var refused = Assert.Throws<IOException>(() => LivePartStructure.Capture(model, CancellationToken.None,
+            recordSuppressed: true));
+
+        Assert.Equal(waivable, LivePartStructure.IsUnverifiableGeometry(refused));
+    }
+
+    [Fact]
+    public void A_difference_in_suppression_is_named_and_the_checkpoint_states_the_gap()
+    {
+        const string live = """{"Features":[],"Structure":{"Features":["0|Cut1|ICE"],"Sketches":[]}}""";
+        const string copy = """{"Features":[],"Structure":{"Features":["0|Cut1|ICE|suppressed"],"Sketches":[]}}""";
+
+        Assert.Equal("feature tree: position 0 differs in suppression", AgentDocuments.FirstContentDifference(live, copy));
+        Assert.Empty(AgentDocuments.SuppressedObservationGap(live));
+        Assert.StartsWith("suppressed features: 1.", Assert.Single(AgentDocuments.SuppressedObservationGap(copy)),
+            StringComparison.Ordinal);
+    }
+
     private static readonly bool[] Unsuppressed = [false];
+    private static readonly bool[] OneSuppressed = [true];
 
     // SPEC/12: a consumed sketch is met before its feature and again under it, and its geometry is read once when SolidWorks hands
     // out the same object. The recorded rows are the same either way.
@@ -372,7 +458,7 @@ public sealed class LivePartStructureTests
         return (StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed)), () => reads);
     }
 
-    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool is3D = false)
+    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool is3D = false, bool suppressed = false)
     {
         var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
         var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
@@ -384,7 +470,7 @@ public sealed class LivePartStructureTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
         var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => is3D ? "3DProfileFeature" : "ProfileFeature"),
-            ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
+            ("IsSuppressed2", _ => suppressed ? OneSuppressed : Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
         return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension));
     }

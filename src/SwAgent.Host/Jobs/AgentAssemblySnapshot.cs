@@ -66,6 +66,15 @@ internal sealed class AssemblyObjectObservations
     }
 }
 
+/// <summary>A mate end SolidWorks returned no geometry for; the ends of a suppressed component's mates are such.</summary>
+/// <param name="mate">The mate's name.</param>
+/// <param name="component">The component the end belongs to, when SolidWorks names one.</param>
+internal sealed class UnresolvedMateEndpointException(string mate, string? component)
+    : IOException($"Mate '{mate}' returned an unresolved endpoint.")
+{
+    internal string? Component { get; } = component;
+}
+
 internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccurrence[] Components, AssemblyMate[] Mates,
     AssemblyEquation[] Equations, AssemblyFeature[]? Features = null, AssemblyEquationSettings? EquationSettings = null,
     string[]? Configurations = null, ReadModelContent.ReadProperty[]? Properties = null)
@@ -200,7 +209,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     if (owner is not null && ReferenceEquals(reads.Keep(owner.GetModelDoc2()), model))
                         owner = null;
                     var reference = reads.Keep(entity.Reference) ??
-                        throw new IOException($"Mate '{feature.Name}' returned an unresolved endpoint.");
+                        throw new UnresolvedMateEndpointException(feature.Name, owner?.Name2);
                     var endpointType = entity.ReferenceType2;
                     if (endpointType <= 0) throw new IOException($"Mate '{feature.Name}' has an unknown endpoint type.");
                     string portable = PortableReference(owner, reference, endpointType);

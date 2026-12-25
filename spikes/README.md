@@ -16,6 +16,7 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
 | `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); runs beside other SolidWorks sessions and touches only its own. Findings: `docs/spikes/11-*.md` |
+| `Spike13.Refusals/` | The live facts behind three refusals of checked writes (`docs/spikes/checked-write-refusals.md` section 6); `<2024\|2026> [--only ...] [--hand]`. Holds the measuring lock while it runs. `end_to_end.py` there drives the product through a test-instance bridge: a first save beside an open assembly and drawing, and a real checkpoint of a part with suppressed features |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
