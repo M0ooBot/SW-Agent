@@ -15,8 +15,12 @@ using Xunit;
 namespace SwAgent.Host.Tests.Jobs;
 
 /// <summary>SPEC/12: the cheap target check of a checked act, and the checkpoint capture as its own validation.</summary>
+[Collection(TestFrame)]
 public sealed partial class CheckedActRecheckTests
 {
+    /// <summary>The collection of the tests that show a window of this process as SolidWorks' frame: one at a time.</summary>
+    internal const string TestFrame = "test frame window";
+
     private static readonly string[] Configurations = ["Default"];
 
     public interface IPartModel : ModelDoc2, PartDoc;
@@ -213,7 +217,23 @@ public sealed partial class CheckedActRecheckTests
     {
         private int _stamp = 20;
         private bool _dirty;
-        private string _title = "Bracket";
+        internal string Title { get; set; } = "Bracket";
+        internal bool Visible { get; set; } = true;
+        private int _faces;
+        /// <summary>The faces of its one solid body; zero for a part without a body.</summary>
+        internal int Faces { get => Follows?.Invoke() ?? _faces; set => _faces = value; }
+        /// <summary>For a reopened copy: the faces of the part it was copied from, as they are now.</summary>
+        internal Func<int>? Follows { get; init; }
+        internal bool ReadOnly { get; set; }
+
+        /// <summary>How often its feature tree was walked: one per content read.</summary>
+        internal int ContentReads { get; private set; }
+
+        /// <summary>The persistent references of its selected entities.</summary>
+        internal List<byte[]> Picks { get; } = [];
+
+        /// <summary>Pairs of references SolidWorks calls one entity although their bytes differ.</summary>
+        internal List<(byte, byte)> SameEntities { get; } = [];
 
         internal string Path { get; set; } = "";
         internal string[] Properties { get; set; } = [];
@@ -232,6 +252,14 @@ public sealed partial class CheckedActRecheckTests
                 }),
                 ("GetType2", _ => (int)swCustomInfoType_e.swCustomInfoText));
             var extension = StandIn.Create<ModelDocExtension>(
+                ("GetPersistReference3", args => (byte[])args[0]!),
+                ("IsSamePersistentID", args =>
+                {
+                    var (first, second) = (((byte[])args[0]!)[0], ((byte[])args[1]!)[0]);
+                    return first == second || SameEntities.Contains((first, second))
+                        ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
+                }),
+                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ => 0),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
@@ -245,11 +273,39 @@ public sealed partial class CheckedActRecheckTests
             Model = StandIn.Create<IPartModel>(
                 ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
-                ("GetPathName", _ => Path), ("GetTitle", _ => _title), ("GetSaveFlag", _ => _dirty),
-                ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null),
-                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))));
+                ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
+                ("get_Visible", _ => Visible), ("IsOpenedReadOnly", _ => ReadOnly),
+                ("set_Visible", args =>
+                {
+                    Visible = (bool)args[0]!;
+                    return null;
+                }),
+                ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true), ("get_MaterialPropertyValues", _ => null),
+                ("GetMaterialPropertyName2", args =>
+                {
+                    args[1] = "";
+                    return "";
+                }), ("GetConfigurationNames", _ => Configurations),
+                ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
+                ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
+                ("FirstFeature", _ =>
+                {
+                    ContentReads++;
+                    return null;
+                }),
+                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => Picks.Count),
+                    ("GetSelectedObject6", args => Picks[(int)args[0]! - 1]),
+                    ("GetSelectedObjectType3", _ => 2), ("GetSelectedObjectMark", _ => 0))));
         }
+
+        // A solid body whose copy keeps the face count it had; two bodies coincide in place, and topology tells them apart.
+        private static Body2 Body(int faces) => StandIn.Create<Body2>(("Copy", _ => Body(faces)), ("GetFaceCount", _ => faces),
+            ("GetEdgeCount", _ => 12), ("GetVertexCount", _ => 8), ("get_Name", _ => "Body1"),
+            ("GetCoincidenceTransform2", args =>
+            {
+                args[1] = StandIn.Create<MathTransform>(("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }));
+                return true;
+            }));
 
         internal void Drift(string kind)
         {
@@ -258,7 +314,7 @@ public sealed partial class CheckedActRecheckTests
             else if (kind == "dirty")
                 _dirty = true;
             else if (kind == "title")
-                _title = "Renamed";
+                Title = "Renamed";
             else if (kind == "path")
                 Path = @"C:\elsewhere\Bracket.sldprt";
         }
@@ -269,12 +325,16 @@ public sealed partial class CheckedActRecheckTests
     {
         private string? _open;
 
+        /// <summary>The documents the copy refers to, which are open in their own windows.</summary>
+        internal string[] Loaded { get; set; } = [];
+
         public bool GetDocumentVisible(int type) => true;
         public void SetDocumentVisible(bool visible, int type) { }
         public IReadOnlyList<OpenDocument> OpenDocuments() =>
-            _open is null ? [] : [new OpenDocument(_open, System.IO.Path.GetFileName(_open), false)];
+            [.. Loaded.Select(path => new OpenDocument(path, System.IO.Path.GetFileName(path), true)),
+                .. _open is null ? Array.Empty<OpenDocument>() : [new OpenDocument(_open, System.IO.Path.GetFileName(_open), false)]];
         public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() => [];
-        public IReadOnlyList<string> Dependencies(string path) => [];
+        public IReadOnlyList<string> Dependencies(string path) => Loaded;
 
         public ModelDoc2? Open(string path, int type, out int errors, out int warnings)
         {

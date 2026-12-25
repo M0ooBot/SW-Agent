@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Timing;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Host.Journal;
@@ -68,6 +69,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// <returns>The documents, in SolidWorks' order.</returns>
     internal static DependencyNode[] ReadDependencies(ISldWorks app, CancellationToken cancel)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("dependencies");
         using var reads = JobCommandScope.Reads();
         var documents = AgentDocuments.OpenDocuments(app);
         try

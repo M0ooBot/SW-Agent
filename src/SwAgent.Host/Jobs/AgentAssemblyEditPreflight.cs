@@ -40,7 +40,7 @@ internal sealed record AssemblyEditFile(string Path, WriteFileState State);
 internal static class AgentAssemblyEditPreflight
 {
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
-        AgentDocument resolved, CancellationToken cancel)
+        AgentDocument resolved, CancellationToken cancel, Action<AgentAssemblySnapshot>? observe = null)
     {
         const string route = AgentWritePlan.LiveAssemblyEdit;
         var app = (ISldWorks)instance.App;
@@ -63,6 +63,7 @@ internal static class AgentAssemblyEditPreflight
         if (assembly.GetLightWeightComponentCount() > 0)
             throw AgentWritePreflight.Block(route, ResolveLightweight, SafetyRules.BackupAssemblyCheckpoint);
         var snapshot = AgentAssemblySnapshot.Read(resolved.Model, cancel);
+        observe?.Invoke(snapshot);
         if (snapshot.VerifiedStructureBlocker() is { } structuralReason)
             throw AgentWritePreflight.Block(route, structuralReason, SafetyRules.BackupAssemblyCheckpoint);
         if (LightweightBlocker(snapshot) is { } lightweight)
