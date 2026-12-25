@@ -1,3 +1,5 @@
+using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Tests.Support;
 using SwAgent.Host.Verification;
 using Xunit;
 
@@ -30,6 +32,56 @@ public sealed class ReadModelStateTests
         var after = new ReadModelState(138, false, "Default", Content("Extrude", 0.020));
 
         Assert.True(before.SameAs(after));
+    }
+
+    // SPEC/12: one FullName per dimension, and a consumed sketch's dimensions read once; the recorded names and values stay.
+    [Fact]
+    public void A_consumed_sketch_and_each_name_are_read_once_and_the_content_is_the_same()
+    {
+        var shared = new ConsumedSketch(sameObject: true);
+        var distinct = new ConsumedSketch(sameObject: false);
+
+        var once = ReadModelContent.Capture(shared.Model, null, CancellationToken.None);
+        var twice = ReadModelContent.Capture(distinct.Model, null, CancellationToken.None);
+
+        Assert.True(once.SameAs(twice));
+        Assert.Equal(["Boss-Extrude1", "Sketch1", "Sketch1"], once.Features);
+        Assert.Equal([new("D1@Sketch1", 0.01), new("D1@Sketch1", 0.01)], once.Dimensions);
+        Assert.Equal((1, 1), (shared.Lookups, shared.Names));
+        Assert.Equal((2, 2), (distinct.Lookups, distinct.Names));
+    }
+
+    /// <summary>A sketch met at the top level before its feature, and again as that feature's sub-feature.</summary>
+    private sealed class ConsumedSketch
+    {
+        internal ConsumedSketch(bool sameObject)
+        {
+            var dimension = StandIn.Create<Dimension>(("get_FullName", _ =>
+            {
+                Names++;
+                return "D1@Sketch1";
+            }), ("GetSystemValue3", _ => new[] { 0.01 }));
+            var display = StandIn.Create<DisplayDimension>(("GetDimension", _ => dimension));
+            Feature boss = null!;
+            Feature Sketch() => StandIn.Create<Feature>(("get_Name", _ => "Sketch1"),
+                ("GetFirstDisplayDimension", _ =>
+                {
+                    Lookups++;
+                    return display;
+                }),
+                ("GetNextDisplayDimension", _ => null), ("GetFirstSubFeature", _ => null), ("GetNextSubFeature", _ => null),
+                ("GetNextFeature", _ => boss));
+            var consumed = Sketch();
+            boss = StandIn.Create<Feature>(("get_Name", _ => "Boss-Extrude1"), ("GetFirstDisplayDimension", _ => null),
+                ("GetFirstSubFeature", _ => sameObject ? consumed : Sketch()), ("GetNextFeature", _ => null));
+            var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+            var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
+            Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed), ("get_Extension", _ => extension));
+        }
+
+        internal ModelDoc2 Model { get; }
+        internal int Lookups { get; private set; }
+        internal int Names { get; private set; }
     }
 
     private static ReadModelContent Content(string feature, double dimension) =>

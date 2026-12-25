@@ -8,6 +8,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Host.Connection;
 using SwAgent.Internal;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 
 namespace SwAgent.Host.Jobs;
 
@@ -42,6 +43,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         var sketches = new List<string>();
         var rawSketches = evidence is not null ? new List<string>() : null;
         var tiltedCopySketches = evidence is { ReopenedCopy: true } ? new List<string>() : null;
+        using var visits = new FeatureVisits<(string[] Sketch, string[] Raw, string[] TiltedCopy)>();
         Walk(model.FirstFeature(), nesting: 0);
         if (rawSketches is not null)
             evidence!.RawStructure = new([.. features], [.. rawSketches]);
@@ -68,14 +70,29 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                             new[] { alsoUnsuppressedIn })) != false))
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
                     if (type is "ProfileFeature" or "3DProfileFeature")
-                        ReadSketch(feature, type == "3DProfileFeature", sketches, cancel, requireUnconstrained, compareRelations,
-                            splines, evidence, rawSketches, tiltedCopySketches);
+                        ReadSketchOnce(feature, type == "3DProfileFeature");
                     Walk(feature.GetFirstSubFeature(), nesting + 1);
                     next = nesting == 0 ? feature.GetNextFeature() : feature.GetNextSubFeature();
                 }
                 finally { ComObjects.Release(current); }
                 current = next;
             }
+        }
+
+        // A consumed sketch is met twice and read once; its rows are recorded at each visit, as before.
+        void ReadSketchOnce(Feature feature, bool is3D)
+        {
+            if (visits.TryGet(feature, out var earlier))
+            {
+                sketches.AddRange(earlier.Sketch);
+                rawSketches?.AddRange(earlier.Raw);
+                tiltedCopySketches?.AddRange(earlier.TiltedCopy);
+                return;
+            }
+            var (first, raw, tilted) = (sketches.Count, rawSketches?.Count ?? 0, tiltedCopySketches?.Count ?? 0);
+            ReadSketch(feature, is3D, sketches, cancel, requireUnconstrained, compareRelations, splines, evidence, rawSketches,
+                tiltedCopySketches);
+            visits.Add(feature, ([.. sketches.Skip(first)], [.. rawSketches?.Skip(raw) ?? []], [.. tiltedCopySketches?.Skip(tilted) ?? []]));
         }
 
         static bool? Suppression(object? value) => value switch

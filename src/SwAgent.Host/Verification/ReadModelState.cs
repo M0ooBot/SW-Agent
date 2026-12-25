@@ -45,6 +45,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
     {
         var features = new List<string>();
         var dimensions = new List<ReadDimension>();
+        using var visits = new FeatureVisits<ReadDimension[]>();
         WalkFeatures(model.FirstFeature(), subfeatures: false);
         var properties = ReadProperties(model, configuration, cancel);
         return new(features.Order(StringComparer.Ordinal).ToArray(),
@@ -63,7 +64,14 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 
                     features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
-                    ReadDimensions(feature, dimensions, cancel);
+                    if (visits.TryGet(feature, out var earlier))
+                        dimensions.AddRange(earlier);
+                    else
+                    {
+                        var start = dimensions.Count;
+                        ReadDimensions(feature, dimensions, cancel);
+                        visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
+                    }
                     WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth + 1);
                     next = subfeatures ? feature.GetNextSubFeature() : feature.GetNextFeature();
                 }
@@ -86,11 +94,13 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 if (current is not DisplayDimension display || dimensions.Count >= 1_000_000)
                     throw new InvalidOperationException("SolidWorks did not return a complete dimension inventory.");
                 parameter = display.GetDimension();
-                if (parameter is not Dimension dimension || string.IsNullOrEmpty(dimension.FullName) ||
+                var dimension = parameter as Dimension;
+                var name = dimension?.FullName;
+                if (dimension is null || string.IsNullOrEmpty(name) ||
                     dimension.GetSystemValue3((int)swInConfigurationOpts_e.swThisConfiguration, null)
                         is not double[] { Length: 1 } values || !double.IsFinite(values[0]))
                     throw new InvalidOperationException($"A dimension of '{feature.Name}' could not be read.");
-                dimensions.Add(new(dimension.FullName, values[0]));
+                dimensions.Add(new(name, values[0]));
                 next = feature.GetNextDisplayDimension(display);
             }
             finally

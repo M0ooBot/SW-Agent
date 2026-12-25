@@ -330,6 +330,48 @@ public sealed class LivePartStructureTests
 
     private static readonly bool[] Unsuppressed = [false];
 
+    // SPEC/12: a consumed sketch is met before its feature and again under it, and its geometry is read once when SolidWorks hands
+    // out the same object. The recorded rows are the same either way.
+    [Fact]
+    public void A_consumed_sketch_is_read_once_and_recorded_at_both_visits()
+    {
+        var (shared, sharedReads) = Consumed(sameObject: true);
+        var (twice, twiceReads) = Consumed(sameObject: false);
+
+        var once = LivePartStructure.Capture(shared, CancellationToken.None);
+        var again = LivePartStructure.Capture(twice, CancellationToken.None);
+
+        Assert.True(once.SameAs(again));
+        Assert.Equal(2, once.Sketches.Count(row => row == "sketch|" + Sketch));
+        Assert.Equal((1, 2), (sharedReads(), twiceReads()));
+    }
+
+    private static (ModelDoc2 Model, Func<int> Reads) Consumed(bool sameObject)
+    {
+        var reads = 0;
+        var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
+        var sketch = StandIn.Create<Sketch>(
+            ("get_RelationManager", _ => relations),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ =>
+            {
+                reads++;
+                return null;
+            }),
+            ("GetSketchSegments", _ => null), ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
+        Feature boss = null!;
+        // The sketch's next sibling at the top level is its consumer.
+        Feature SketchFeature() => StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => "ProfileFeature"),
+            ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
+            ("GetNextSubFeature", _ => null), ("GetNextFeature", _ => boss));
+        var consumed = SketchFeature();
+        boss = StandIn.Create<Feature>(("get_Name", _ => "Boss-Extrude1"), ("GetTypeName2", _ => "Extrusion"),
+            ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetFirstSubFeature", _ => sameObject ? consumed : SketchFeature()),
+            ("GetNextFeature", _ => null));
+        return (StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed)), () => reads);
+    }
+
     private static ModelDoc2 PartWithSketch(SketchSegment segment, bool is3D = false)
     {
         var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
