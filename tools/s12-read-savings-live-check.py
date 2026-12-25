@@ -168,7 +168,7 @@ EXPORT = 'Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Pa
 FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("title"), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
 LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 
-# firstsave last: it closes the fixtures, whose assembly and drawing its ownership check cannot see into.
+# firstsave runs last, in a SolidWorks of its own.
 CASES = ["clean", "selection", "export", "input", "loose", "dirtycomponent", "tree", "firstsave"]
 
 
@@ -240,12 +240,18 @@ def main():
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
     release = take_lock()
     try:
-        check(args)
+        # firstsave gets a SolidWorks of its own: its ownership check cannot see into the fixtures' assembly and drawing.
+        failed = []
+        for cases in ([case for case in args.cases if case != "firstsave"], [case for case in args.cases if case == "firstsave"]):
+            if cases:
+                failed += check(args, cases)
+        if failed:
+            raise SystemExit("FAILED: " + ", ".join(failed))
     finally:
         release()
 
 
-def check(args):
+def check(args, chosen):
     r = Run(args)
     Path(wsl(r.data) + "/command-in-progress.txt").write_text(args.command_in_progress, encoding="ascii")
     failed = []
@@ -262,8 +268,10 @@ def check(args):
         r.start_bridge("auto")
         fixtures = r.folder + r"\fixtures"
         ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
-        solo, other, component, extra, assembly = r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0]),
-                                                       output=fixtures)["result"]
+        solo = other = component = extra = assembly = None
+        if chosen != ["firstsave"]:
+            solo, other, component, extra, assembly = r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0]),
+                                                           output=fixtures)["result"]
 
         # An output folder must not hold an open part (the output inventory and its backup refuse it), so each write gets an empty one.
         def empty_folder(name):
@@ -312,7 +320,6 @@ def check(args):
                     expect(name, refused_for(result, Path(changed.replace("\\", "/")).stem) and not written, result)
 
         def firstsave():
-            r.ok("close the fixtures", "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());")
             title = r.ok("a new part", NEW_PART)["result"]
             result = r.checked("first save", FIRST_SAVE, effects="writes-new-files", targets=[r.describe("doc:" + title)],
                                params=dict(title=title, fileName="first.SLDPRT"), output=empty_folder("firstsave"))
@@ -338,7 +345,7 @@ def check(args):
 
         cases = dict(clean=clean, selection=selection, export=export, firstsave=firstsave, input=with_input, loose=loose,
                      dirtycomponent=dirtycomponent, tree=tree)
-        for case in args.cases:
+        for case in chosen:
             # One case's failure, or crash, must not stop the others.
             try:
                 cases[case]()
@@ -353,8 +360,7 @@ def check(args):
     finally:
         r.close()
     print(f"Evidence: {r.folder}\\evidence.jsonl")
-    if failed:
-        raise SystemExit("FAILED: " + ", ".join(failed))
+    return failed
 
 
 if __name__ == "__main__":
