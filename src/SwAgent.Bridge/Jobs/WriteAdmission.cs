@@ -386,10 +386,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     Durable: new(record.Id, record.Tool), Origin: new(record.Owner.Client, null)));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
-            if (job.EndedWorker is { Quitting: true })
-                return; // the record keeps its stage, for the next start to recover
             var result = recovery.ToJson();
             var state = ReceiptText(result, "stage");
+            // Quitting, only a recovery that finished is recorded: cancelled, never run, refused or lost with its worker, the
+            // record keeps its stage for the next start to recover.
+            if (_stopping && (!recovery.Ok || state is not ("restored" or "conflict" or "verified")))
+                return;
             if (UsesAgentFileRestore(record) && recovery.Ok &&
                 (!PathIdentity.Comparer.Equals(ReceiptText(result, "destination"), Path.Combine(target.Request.OutputFolder, target.Request.FileName)) ||
                     state is ("restored" or "verified") && ReceiptText(result, "changeId") != id))
@@ -502,8 +504,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 Origin: new(record.Owner.Client, null)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
-        if (job.EndedWorker is { Quitting: true })
-            return; // the record keeps its stage, for the next start to recover
+        // As in ReconcileAsync: quitting, only a recovery that finished is recorded.
+        if (_stopping && (!recovered.Ok || ReceiptText(recovered.ToJson(), "stage") == "retryable"))
+            return;
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
         {
             changes.RecordRecoveryAttempt(record.Id, recovered);
