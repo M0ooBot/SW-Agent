@@ -1626,13 +1626,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (act.Cooperative && WaitingForCancel())
             {
                 _log.Event("worker.stopCancelsJob", $"pid={worker.Pid}: {why}; cancelling the owned-document act");
-                var until = _time.GetUtcNow() + _options.StopJobWait;
+                var asked = _time.GetTimestamp();
                 // The same clock bounds waiting for the run, the cancel write, and the job's response.
                 _ = SendActCancelAsync(job, worker, act);
-                while (await HeldAgainWithinAsync(worker, WaitingForCancel, until).ConfigureAwait(false))
+                while (await HeldAgainWithinAsync(worker, WaitingForCancel, _options.StopJobWait, asked).ConfigureAwait(false))
                 {
                     await WaitWhileHeldAsync(worker, why, WaitingForCancel, "worker.stopWaitsForDialog").ConfigureAwait(false);
-                    until = _time.GetUtcNow() + _options.StopJobWait;
+                    asked = _time.GetTimestamp();
                 }
             }
 
@@ -1802,7 +1802,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             return false;
         }
         bool Due() => JobInFlight(job);
-        while (await HeldAgainWithinAsync(worker, Due, _time.GetUtcNow() + _options.StopJobWait).ConfigureAwait(false))
+        while (await HeldAgainWithinAsync(worker, Due, _options.StopJobWait).ConfigureAwait(false))
             await WaitWhileHeldAsync(worker, why, Due, "worker.shutdownWaitsForDialog").ConfigureAwait(false);
         if (worker.Exited.IsCompleted || !Due())
         {
@@ -1837,11 +1837,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var waited = await WaitWhileHeldAsync(worker, why, due, "worker.killWaitsForDialog", held).ConfigureAwait(false);
             if (waited && afterHold > TimeSpan.Zero && !worker.Exited.IsCompleted && due())
             {
-                var until = _time.GetUtcNow() + afterHold;
+                var closed = _time.GetTimestamp();
                 if (deadlineJob is { } jobId)
-                    SetLateJobClock(jobId, until, paused: false);
+                    SetLateJobClock(jobId, _time.GetUtcNow() + afterHold, paused: false);
                 _log.Event("worker.killAfterDialog", string.Create(CultureInfo.InvariantCulture, $"pid={worker.Pid}: {why}; the dialog closed: the kill waits {afterHold.TotalSeconds:0.#} s more"));
-                if (await HeldAgainWithinAsync(worker, due, until).ConfigureAwait(false))
+                if (await HeldAgainWithinAsync(worker, due, afterHold, closed).ConfigureAwait(false))
                     continue;
             }
             lock (_gate)
@@ -1939,8 +1939,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     // The time a worker still has once a hold has ended (SPEC/02 §5.3's grace, §6's shutdown wait): true when a dialog
     // holds the call again before it is over; false when it is over, the worker has exited, or the kill is not due.
-    private async Task<bool> HeldAgainWithinAsync(WorkerProcess worker, Func<bool> due, DateTimeOffset until)
+    // Measured by timestamps from "since" (now when not given): Windows setting its clock back would lengthen a wait for a
+    // wall-clock time.
+    private async Task<bool> HeldAgainWithinAsync(WorkerProcess worker, Func<bool> due, TimeSpan within, long? since = null)
     {
+        var start = since ?? _time.GetTimestamp();
         while (true)
         {
             var now = _time.GetUtcNow();
@@ -1953,11 +1956,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     return false;
                 if (HoldLocked(now).Held)
                     return true;
-                if (now >= until)
+                if (_time.GetElapsedTime(start) >= within)
                     return false;
                 changed = _holdChanged.Task;
             }
-            var step = Max(until - now, ShortestWait);
+            var step = Max(within - _time.GetElapsedTime(start), ShortestWait);
             if (step > TimeSpan.FromMilliseconds(250))
                 step = TimeSpan.FromMilliseconds(250);
             await Task.WhenAny(worker.Exited, changed, Task.Delay(step, _time)).ConfigureAwait(false);

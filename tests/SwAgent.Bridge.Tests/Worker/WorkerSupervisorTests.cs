@@ -1377,6 +1377,40 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_clock_set_back_during_a_stop_does_not_lengthen_its_wait()
+    {
+        var time = new SteppedBackClock(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(2),
+        }, time);
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the held job");
+        var stopping = supervisor.StopNowAsync(job.Id, supervisor.Snapshot().WorkerGeneration);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the loop arms its first wait
+        time.SetBack = TimeSpan.FromHours(1);
+
+        for (var step = 0; step < 100 && !stopping.IsCompleted; step++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).IsDone);
+    }
+
+    // The wall clock can be set back; timestamps and timers go on.
+    private sealed class SteppedBackClock(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        public TimeSpan SetBack { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() - SetBack;
+    }
+
+    [Fact]
     public async Task A_stop_the_loop_has_not_taken_reports_the_job_in_flight_lost()
     {
         // The loop sits in a tray Stop now, waiting far past the pickup limit for a job that ignores cancel.
