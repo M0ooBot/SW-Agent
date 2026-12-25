@@ -12,6 +12,15 @@ namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class FirstSaveDestinationTests
 {
+    private static readonly string SavedFolder = Directory.CreateTempSubdirectory("SwAgentSaved").FullName;
+
+    private static string Saved(string leaf)
+    {
+        var path = Path.Combine(SavedFolder, leaf);
+        File.WriteAllText(path, "");
+        return path;
+    }
+
     public interface IAssemblyModel : ModelDoc2, AssemblyDoc;
 
     public interface IDrawingModel : ModelDoc2, DrawingDoc;
@@ -24,7 +33,7 @@ public sealed class FirstSaveDestinationTests
     [Fact]
     public void An_open_assembly_that_only_holds_other_saved_files_does_not_hold_the_new_part()
     {
-        Require(Assembly("", Component(@"C:\work\other.sldprt", model: null), Component(@"C:\work\loaded.sldprt", Model("loaded", @"C:\work\loaded.sldprt"))));
+        Require(Assembly("", Component(Saved("other.sldprt"), model: null), Component(@"C:\work\loaded.sldprt", Model("loaded", @"C:\work\loaded.sldprt"))));
     }
 
     [Theory]
@@ -120,9 +129,9 @@ public sealed class FirstSaveDestinationTests
     [Fact]
     public void Only_a_holder_with_an_unloaded_sub_assembly_is_named_as_unread()
     {
-        Assert.Empty(Require(Assembly(@"C:\work\flat.sldasm", Component(@"C:\work\part.sldprt", model: null))));
+        Assert.Empty(Require(Assembly(@"C:\work\flat.sldasm", Component(Saved("part.sldprt"), model: null))));
         Assert.Equal([@"C:\work\top.sldasm"],
-            Require(Assembly(@"C:\work\top.sldasm", Component(@"C:\work\sub.sldasm", model: null))));
+            Require(Assembly(@"C:\work\top.sldasm", Component(Saved("sub.sldasm"), model: null))));
     }
 
     [Fact]
@@ -130,7 +139,7 @@ public sealed class FirstSaveDestinationTests
     {
         Require(Drawing("", model: null));
         Require(Drawing(@"C:\work\other.sldprt", Model("other", @"C:\work\other.sldprt")));
-        Assert.Equal(["Sheet"], Require(Drawing(@"C:\work\sub.sldasm", model: null)));
+        Assert.Equal(["Sheet"], Require(Drawing(Saved("sub.sldasm"), model: null)));
 
         Assert.Throws<IOException>(() => Require(Drawing("", Source)));
         Assert.Throws<IOException>(() => Require(Drawing("Part7", model: null)));
@@ -232,6 +241,19 @@ public sealed class FirstSaveDestinationTests
         var refusal = Assert.Throws<IOException>(() => Require(mirrored));
 
         Assert.Contains("does not list", refusal.Message, StringComparison.Ordinal);
+    }
+
+    // An unsaved part has no file: a component or view that is not loaded and has none may be it, whatever path is reported.
+    [Fact]
+    public void An_unloaded_component_or_view_without_a_file_refuses()
+    {
+        const string missing = @"C:\nowhere-at-all\Part3.sldprt";
+
+        var component = Assert.Throws<IOException>(() => Require(Assembly("", Component(missing, model: null))));
+        var view = Assert.Throws<IOException>(() => Require(Drawing(missing, model: null)));
+
+        Assert.Contains("has no file at", component.Message, StringComparison.Ordinal);
+        Assert.Contains("in a view", view.Message, StringComparison.Ordinal);
     }
 
     [Fact]
