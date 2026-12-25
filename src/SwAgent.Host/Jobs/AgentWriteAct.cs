@@ -772,6 +772,20 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
     // preflight waivers; a new one is scope drift.
+    // SPEC/12: an export compares the session only after the repeated preflight. When that preflight refuses, the snippet's own
+    // change is often why, and its refusal is the one to report: "submit a fresh request" would have the agent run the same snippet
+    // again. So compare then, and keep the preflight's refusal only when the comparison finds nothing. A passing export pays nothing.
+    private void RecheckBeforePublishing(Action compare)
+    {
+        try { Recheck(); }
+        catch (Exception refused) when (refused is not (OperationCanceledException or CleanupStageInterrupted or CleanupBudgetStop) &&
+            !ComErrors.IsDisconnect(refused) && !ComErrors.IsServerFault(refused))
+        {
+            compare();
+            throw;
+        }
+    }
+
     // checkpointed: the document this act holds a verified checkpoint of, in the state the checkpoint was taken.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null,
         AgentDocumentState? checkpointed = null)

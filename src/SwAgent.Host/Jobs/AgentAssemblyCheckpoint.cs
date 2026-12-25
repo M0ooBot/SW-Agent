@@ -37,6 +37,11 @@ internal static class AgentAssemblyCheckpoint
         var virtualRoot = Path.Combine(Path.GetTempPath(), "swx" + instance.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "VC~~");
         using var embeddedIdentities = new UiDocumentScope();
         using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, splines, cancel);
+        // The baseline is the repeated preflight's read, taken before this capture. Compare does not see a save flag flipping or a move
+        // within the edit's tolerance, so those are checked strictly up to here, before our own copy and reopen. From there on the
+        // edit's tolerance applies, as it did to this comparison before.
+        if (unchangedSince && SourceDrift(baseline, AgentAssemblySnapshot.ReadPlacements(live.Model, cancel)) is { } drift)
+            throw new IOException($"{AgentWriteAct.ChangedAfterApproval}: {drift}");
         requireHold();
         phase?.Invoke("saveAs.begin");
         var extension = live.Model.Extension;
@@ -137,10 +142,7 @@ internal static class AgentAssemblyCheckpoint
         var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
         if (!sourceDifference.IsEmpty)
-            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
-        if (unchangedSince && SourceDrift(baseline, sourceAfter) is { } drift)
-            throw new IOException("The live assembly structure changed during checkpoint capture: " + drift);
-        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
+            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
         if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
             embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
                 item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))
@@ -186,16 +188,18 @@ internal static class AgentAssemblyCheckpoint
     /// What <see cref="AgentAssemblySnapshot.Compare"/> lets pass between two reads that nothing was meant to happen between: a
     /// component's save flag flipping, and a move within the edit's own tolerance. Null when there is none.
     /// </summary>
-    internal static string? SourceDrift(AgentAssemblySnapshot baseline, AgentAssemblySnapshot after)
+    internal static string? SourceDrift(AgentAssemblySnapshot baseline, IReadOnlyList<AssemblyPlacement> now)
     {
-        var byName = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        if (now.Count != baseline.Components.Length)
+            return "the number of components changed.";
+        var byName = now.ToDictionary(item => item.Name, StringComparer.Ordinal);
         foreach (var before in baseline.Components)
         {
-            if (!byName.TryGetValue(before.Name, out var now))
-                continue; // Compare reports a missing or renamed occurrence.
-            if (before.DocumentDirty != now.DocumentDirty)
+            if (!byName.TryGetValue(before.Name, out var current))
+                return $"'{before.Name}' is no longer a component.";
+            if (before.DocumentDirty != current.DocumentDirty)
                 return $"the save state of '{before.Name}' changed.";
-            if (!AgentAssemblySnapshot.SameTransform(before.Transform, now.Transform, AgentAssemblySnapshot.DefaultTolerance))
+            if (!AgentAssemblySnapshot.SameTransform(before.Transform, current.Transform, AgentAssemblySnapshot.DefaultTolerance))
                 return $"'{before.Name}' moved.";
         }
         return null;

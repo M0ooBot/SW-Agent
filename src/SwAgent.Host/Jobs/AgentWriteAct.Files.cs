@@ -138,7 +138,10 @@ internal sealed partial class AgentWriteAct
             RequireHolding();
             // Full preflight needs an exclusive filesystem probe. Run it before Publish acquires
             // the exact original for rename. The callbacks recheck the scope with that handle held.
-            Recheck();
+            if (native)
+                Recheck();
+            else
+                RecheckBeforePublishing(CheckProtected);
             manifest = transaction.Publish(manifest, () =>
             {
                 RequireHolding();

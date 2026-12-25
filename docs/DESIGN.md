@@ -1717,9 +1717,13 @@ check:
   comparison that follows.
 - A first save compares its saved file with the content and geometry its checkpoint capture read;
   the checkpoint is validated just before the save.
-- A live assembly edit starts from the repeated preflight's read of the assembly. The checkpoint
-  compares the source with it before `Acting`, including each component's save state and position
-  to the default tolerance, whatever tolerance the edit allows.
+- A live assembly edit starts from the repeated preflight's read of the assembly. From that read to
+  the checkpoint's own copy, each component's save state and its position to the default tolerance
+  must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
+  source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
+  assembly once more, to say when the cause is a change since approval.
+- When the repeated preflight refuses an export before its publication, the session and checkpoint
+  comparison runs first, so a change the snippet made is reported as that.
 
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the

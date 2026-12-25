@@ -153,7 +153,7 @@ internal sealed partial class AgentWriteAct
                 RequireUnchangedSource(target);
             ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
             RequireHolding();
-            Recheck();
+            RecheckBeforePublishing(Compare);
             var uninspected = AgentWritePreflight.WaivedOwnershipGaps(_plan, _plan.Evidence[AgentWritePreflight.BatchEvidence]!.AsObject());
             foreach (var target in targets.Where(target => target.Error is null && target.Stage is not null))
             {

@@ -65,7 +65,7 @@ internal sealed partial class AgentWriteAct
         var postContent = new Dictionary<Guid, PartRead>();
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
-            throw new IOException("The live assembly state changed after approval.");
+            throw new IOException(ChangedAfterApproval + ".");
         // SPEC/11 §6.4 item 6 (#64 reviews): a snippet the broad scan finds able to reach the parts' documents gets a live copy of every
         // loaded part with unsaved changes before it runs, in every mode, taken before the checkpoint so a failed copy costs nothing. A
         // part with unsaved changes cannot be reloaded to its state before the edit, so the copy is what the refusal names for recovery.
@@ -94,9 +94,21 @@ internal sealed partial class AgentWriteAct
         }
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values, Wire);
-        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
-            unchangedSince: true);
+        AgentDocumentCheckpoint checkpoint;
+        try
+        {
+            checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
+                RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase,
+                splines: splines, unchangedSince: true);
+        }
+        catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
+        {
+            // The checkpoint compares against the preflight's read, so a change since approval fails it in whatever it differs
+            // first. Read the assembly once more, on this failure only, to name the cause as such.
+            if (ChangedSinceApproval())
+                throw new IOException($"{ChangedAfterApproval}. {refused.Message}", refused);
+            throw;
+        }
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
         VerifyDisk();
@@ -302,6 +314,15 @@ internal sealed partial class AgentWriteAct
                     throw new IOException($"Could not activate the expected model '{document.Title}' ({errors}).");
             }
             finally { ComObjects.Release(activated); }
+        }
+
+        bool ChangedSinceApproval()
+        {
+            try { return AgentAssemblySnapshot.Read(model, cancel).Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>(); }
+            catch (Exception unread) when (unread is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                return false; // The checkpoint's own refusal stands.
+            }
         }
 
         void VerifyDisk()
@@ -713,6 +734,9 @@ internal sealed partial class AgentWriteAct
                 document.Dispose();
         }
     }
+
+    // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
+    internal const string ChangedAfterApproval = "The live assembly state changed after approval";
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.
     private sealed record ProtectedPart(string Path, string Title, bool Dirty, PartRead Read, bool InContext, bool WorkerOpened);
