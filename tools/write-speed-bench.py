@@ -1036,7 +1036,7 @@ if (step == "part")
     d.ForceRebuild3(false);
     Save(d, path);
     var configurations = 1;
-    while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 80)
+    while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 400)
     {
         _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
             ?? throw new InvalidOperationException("No configuration.");
@@ -1253,8 +1253,8 @@ var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 ctx.SetResult(doc.Extension.get_CustomPropertyManager("").Get("Description"));
 """
 
-# The part the checked first save and export work on, built from the mix the real parts' scripts used: 156 curves through XYZ points
-# (profiles of two curves joined into composites, plus guides) and a loft. No sketch splines. Untimed preparation.
+# The part the checked first save and export work on, built from the mix the real parts' scripts used: 96 curves through XYZ points (30
+# profiles of two curves each, joined into composites, and 36 guides) and a loft. No sketch splines. Untimed preparation.
 REAL_CURVES = r"""
 var doc = ctx.Document!;
 const int Sections = 30, Half = 40;
@@ -1299,7 +1299,12 @@ ctx.SetResult(doc.GetTitle());
 """
 
 
-def real_files(scale="full"):
+# The writes that open the big parts. The set can be built and run without them (--without-big) while those are not yet generated;
+# the figure over all writes is then not judged.
+BIG_WRITES = ("r-dump-suppress", "r-dump-suppress-guided", "r-open-errors", "r-open-errors-unsaved", "r-open-errors-guided")
+
+
+def real_files(scale="full", big=True):
     """Every file of the real set's fixtures in build order: the step, the name and its parameters. One big, one middle and one
     small part are generated; the others are copies of them under new names."""
     at = SCALES[scale]
@@ -1316,23 +1321,24 @@ def real_files(scale="full"):
               ("assembly", "asm-10.SLDASM", dict(parts="|".join(mids[:9]), occurrences=18)),
               ("assembly", "asm-33.SLDASM", dict(parts="|".join(mids), occurrences=40)),
               ("drawing", "drawn.SLDDRW", dict(parts="drawn.SLDASM"))]
-    return steps
+    return [step for step in steps if big or not step[1].startswith("big")]
 
 
 def real_root(scale):
     return REAL_ROOT if scale == "full" else REAL_ROOT + "-smoke"
 
 
-def check_manifest(folder, scale):
+def check_manifest(folder, scale, big=True):
     """Before a run: the pristine fixtures are all there, as built, and the large ones are as large as asked."""
     pristine = Path(folder, "pristine")
     require((pristine / "manifest.json").exists(), "Generate the fixtures first: real-fixtures")
     manifest = json.loads((pristine / "manifest.json").read_text(encoding="utf-8"))
     at = SCALES[scale]
-    for step, name, params in real_files(scale):
+    for step, name, params in real_files(scale, big):
         require((pristine / name).exists() and manifest["sizes"].get(name) == (pristine / name).stat().st_size,
                 "A fixture is missing or changed since it was built", name)
-    for name, megabytes in (("big.SLDPRT", at["big"]), ("big2.SLDPRT", at["big"]), ("mid-00.SLDPRT", at["mid"])):
+    large = [("big.SLDPRT", at["big"]), ("big2.SLDPRT", at["big"])] if big else []
+    for name, megabytes in large + [("mid-00.SLDPRT", at["mid"])]:
         require(manifest["sizes"][name] >= megabytes * 1_000_000, "A fixture is below its size", name)
     return manifest
 
@@ -1348,16 +1354,28 @@ def judge(result):
     found = result["summary"]["overall"]
     if not found or found["total"]["median"] is None:
         return False, ["Acceptance (FAIL): no weighted figures."]
-    ok = all(abs(found["total"][k] - REAL_TARGET[k]) <= 0.25 * REAL_TARGET[k] for k in ("median", "p90"))
-    lines = [f"over all {found['total']['median']:.1f} / {found['total']['p90']:.1f} against {REAL_TARGET['median']} / "
-             f"{REAL_TARGET['p90']} within a quarter: {'ok' if ok else 'outside'}"]
+    partial = result.get("meta", {}).get("withoutBig")
+    if partial:
+        weights = sum(REAL_WEIGHTS.values())
+        have = sum(weight for (_, name), weight in REAL_WEIGHTS.items() if name not in BIG_WRITES)
+        ok = True
+        lines = [f"over all: NOT JUDGED YET, the big-part writes did not run; these writes carry {have:.1f} of {weights:.1f} "
+                 f"({100 * have / weights:.0f} %) of the weight"]
+    else:
+        ok = all(abs(found["total"][k] - REAL_TARGET[k]) <= 0.25 * REAL_TARGET[k] for k in ("median", "p90"))
+        lines = [f"over all {found['total']['median']:.1f} / {found['total']['p90']:.1f} against {REAL_TARGET['median']} / "
+                 f"{REAL_TARGET['p90']} within a quarter: {'ok' if ok else 'outside'}"]
     for name, should in REAL_SHOULD_TAKE.items():
+        if partial and name in BIG_WRITES:
+            lines.append(f"{name}: not judged yet")
+            continue
         values = [s["total"] for s in result.get("samples", []) if s["write"] == name and s["ok"]]
         median = quantile(values, 0.5)
         within = median is not None and should / 1.5 <= median <= should * 1.5
         ok &= within
         lines.append(f"{name}: {number(median)} against {should}: {'ok' if within else 'outside'}")
-    return ok, [f"Acceptance ({'PASS' if ok else 'FAIL'}), limits {limits_hash()}. Only the old build's result can accept the set."] + lines
+    verdict_ = ("PARTIAL, " if partial else "") + ("PASS" if ok else "FAIL")
+    return ok and not partial, [f"Acceptance ({verdict_}), limits {limits_hash()}. Only the old build's result can accept the set."] + lines
 
 
 def acceptance(result):
@@ -1672,7 +1690,7 @@ def record_attempt(result):
     print(f"Acceptance attempts so far ({ATTEMPTS}):")
     for line in path.read_text(encoding="utf-8").splitlines():
         attempt = json.loads(line)
-        print(f"  {attempt['at']} {attempt['commit'][:8]} limits {attempt['limits']}: {'PASS' if attempt['passed'] else 'FAIL'}; "
+        print(f"  {attempt['at']} {attempt['commit'][:8]} limits {attempt['limits']}: {'PASS' if attempt['passed'] else 'not passed (see its lines)'}; "
               + attempt["lines"][1])
     return passed
 
@@ -1693,6 +1711,7 @@ class Bench:
         # The real set has no levels of its own: each write opens what it needs, and a sample's level is its documents.
         self.levels = [0] if args.set == "real" else [int(level) for level in args.levels.split(",")]
         self.scale = getattr(args, "scale", "full")
+        self.big = not getattr(args, "without_big", False)
         self.root = real_root(self.scale)
         # With three arms one set of fixtures is restored from a pristine copy before each turn, rather than generated three times.
         self.restoring = args.set == "small" and (len(self.instances) == 3 or bool(self.instances[0].fast))
@@ -2050,20 +2069,21 @@ class Bench:
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
         self.real_context(41, "drawn.SLDASM")
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
-        nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
-        self.real_context(9, *nine)
-        self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
-        if guided:
+        if self.big:
+            nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
             self.real_context(9, *nine)
-            self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
-        opened = dict(path=path("big.SLDPRT"), round=n)
-        self.real_context(1)
-        self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
-        if guided:
+            self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
+            if guided:
+                self.real_context(9, *nine)
+                self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
+            opened = dict(path=path("big.SLDPRT"), round=n)
             self.real_context(1)
-            self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
-        self.real_context(2, "big2.SLDPRT:unsaved")
-        self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
+            self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
+            if guided:
+                self.real_context(1)
+                self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
+            self.real_context(2, "big2.SLDPRT:unsaved")
+            self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
         self.real_context(6, *unsaved[:6])
         self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
         for windows in (1, 8):
@@ -2098,7 +2118,7 @@ class Bench:
         if (folder / "pristine" / "manifest.json").exists():
             # Built already. work holds what the last run edited, so nothing is taken from it again: rebuild only after --delete.
             try:
-                check_manifest(folder, self.scale)
+                check_manifest(folder, self.scale, self.big)
             except Failed as error:
                 raise Failed(f"The fixtures do not match their manifest; remove them with real-fixtures --delete. {error}") from error
             self.record("fixtures.kept", root=self.root)
@@ -2109,7 +2129,7 @@ class Bench:
         (folder / ".bench-fixtures").write_text("write-speed-bench", encoding="utf-8")
         self.switch(self.instances[0])
         built = {}
-        for step, name, params in real_files(self.scale):
+        for step, name, params in real_files(self.scale, self.big):
             if (work / name).exists():
                 continue
             temporary = "tmp-" + name
@@ -2118,7 +2138,8 @@ class Bench:
                 if step == "copy":
                     shutil.copyfile(work / params["source"], work / temporary)
                 else:
-                    minutes = 15 if name.startswith("big") else 3 if step == "part" else 10
+                    # Generator limits, not the fixtures: a part grows by one configuration at a time until it is large enough.
+                    minutes = 240 if name.startswith("big") else 30 if step == "part" else 20
                     result = self.finish(self.current.client.call(
                         "sw_run_snippet", effects="unrestricted", purpose=f"SPEC/12 real fixtures: {name}.", code=REAL_FIXTURES,
                         params=dict(params, step=step, name=temporary, pid=self.pid, folder=self.root + r"\work"),
@@ -2131,7 +2152,7 @@ class Bench:
         self.mirror(self.root + r"\work", self.root + r"\pristine")
         sizes = {p.name: p.stat().st_size for p in (folder / "pristine").iterdir() if p.suffix.lower().startswith(".sld")}
         (folder / "pristine" / "manifest.json").write_text(json.dumps(dict(sizes=sizes, built=built), default=str), encoding="utf-8")
-        check_manifest(folder, self.scale)
+        check_manifest(folder, self.scale, self.big)
 
     def fixtures(self):
         count = max((level - 2 for level in self.levels if level > 1), default=0)
@@ -2227,7 +2248,8 @@ class Bench:
             if self.args.set == "real":
                 free = float(ps("(Get-PSDrive C).Free / 1e9"))
                 require(free >= REAL_FREE_GB, f"A real run needs {REAL_FREE_GB} GB free on C:", free)
-                meta["fixtures"] = check_manifest(wsl(self.root), self.scale)
+                meta["fixtures"] = check_manifest(wsl(self.root), self.scale, self.big)
+                meta["withoutBig"] = not self.big
             elif self.restoring:
                 meta["fixtures"] = self.fixtures()
                 self.record("fixtures", **meta["fixtures"])
@@ -2394,6 +2416,7 @@ def main(argv=None):
     one.add_argument("--plan", help='segments instead of --rounds, e.g. "15:2 50:3 1,15:2?" (no warm-up); "?" runs a segment only if a '
                      'write at its level is still open; levels must be in --levels')
     one.add_argument("--scale", default="full", choices=list(SCALES), help="the real set's fixtures; smoke backs nothing")
+    one.add_argument("--without-big", action="store_true", help="real set: skip the writes that need the big parts")
     one.add_argument("--plan-skip", help="a path prefix: the file <prefix>-<segment> ends that segment early")
     one.add_argument("--wait-for", help="generate the fixtures, then start timing only once this file exists")
     one.add_argument("--rest", type=int, default=120, help="seconds the lock is left free between holds")
@@ -2404,6 +2427,7 @@ def main(argv=None):
     build.add_argument("--instance")
     build.add_argument("--delete", action="store_true")
     build.add_argument("--scale", default="full", choices=list(SCALES))
+    build.add_argument("--without-big", action="store_true", help="leave the two big parts out")
     build.add_argument("--no-release", action="store_true", help="leave the spike's SolidWorks open")
     fast = commands.add_parser("fast-mode", help="the whole off / reads / reads+snippet comparison in one command")
     fast.add_argument("--commit", default="ad228056")
@@ -2439,7 +2463,7 @@ def main(argv=None):
             return 0
         require(args.ready and args.instance, "real-fixtures needs --ready and --instance, or --delete")
         bench = Bench(argparse.Namespace(ready=args.ready, instance=[args.instance], levels="1", rounds=0, warmup=0, only=None,
-                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=not args.no_release, rest=0, plan=None,
+                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=not args.no_release, rest=0, plan=None, without_big=args.without_big,
                                          plan_skip=None, wait_for=None, set="real", scale=args.scale))
         try:
             bench.real_fixtures()
