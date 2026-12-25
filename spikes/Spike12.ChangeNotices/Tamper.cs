@@ -591,7 +591,12 @@ internal static class Tamper
             const int Rename = (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames;
             var update = c.App.GetUserPreferenceToggle(Rename);
             c.App.SetUserPreferenceToggle(Rename, false);
-            try { Component(c.Doc, "other").Name2 = "renamed"; }
+            try
+            {
+                SelectComponent(c.Doc, "other");
+                Component(c.Doc, "other").Name2 = "renamed";
+                c.Doc.ClearSelection2(true);
+            }
             finally { c.App.SetUserPreferenceToggle(Rename, update); }
         }),
         ["comp-delete"] = c => new(() => ComponentRows(c.Doc), () =>
