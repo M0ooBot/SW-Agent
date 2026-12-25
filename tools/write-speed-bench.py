@@ -690,9 +690,10 @@ def without_overlap(old, new, intervals):
     return trimmed, sorted(hit, key=str)
 
 
-def merge(results):
+def merge(results, append=False):
     """One result from runs of different levels or writes of one installed product, summarized again. A later run replaces the
-    earlier samples of the same write at the same level, so a corrected write can be run again on its own."""
+    earlier samples of the same write at the same level, so a corrected write can be run again on its own. With append, the runs add
+    rounds to one another instead: each run's rounds are numbered apart, so rounds still pair up across the two products."""
     first = results[0]["meta"]
     built = lambda meta: (meta.get("product") or {}).get("hashes")
     for result in results[1:]:
@@ -705,7 +706,10 @@ def merge(results):
     for index, result in enumerate(results):
         for sample in result["samples"]:
             latest[key(sample)] = index
-    samples = [sample for index, result in enumerate(results) for sample in result["samples"] if latest[key(sample)] == index]
+    if append:
+        samples = [dict(sample, round=100 * index + sample["round"]) for index, result in enumerate(results) for sample in result["samples"]]
+    else:
+        samples = [sample for index, result in enumerate(results) for sample in result["samples"] if latest[key(sample)] == index]
     pairs = [result["meta"].get("pair") for result in results]
     meta = dict(first, rounds=max(result["meta"]["rounds"] for result in results), runs=[result["meta"] for result in results],
                 pair="+".join(sorted(set(pairs))) if all(pairs) else None)
@@ -1229,12 +1233,13 @@ def main(argv=None):
     three = commands.add_parser("merge", help="combine the result files of runs that split the set")
     three.add_argument("out")
     three.add_argument("results", nargs="+")
+    three.add_argument("--append", action="store_true", help="add the runs' rounds together instead of letting a later run replace a write")
     args = parser.parse_args(argv)
     if args.command == "install":
         install(args)
         return 0
     if args.command == "merge":
-        result = merge([json.loads(Path(path).read_text(encoding="utf-8")) for path in args.results])
+        result = merge([json.loads(Path(path).read_text(encoding="utf-8")) for path in args.results], args.append)
         Path(args.out).write_text(json.dumps(result, indent=1), encoding="utf-8")
         print(table(result))
         return 0

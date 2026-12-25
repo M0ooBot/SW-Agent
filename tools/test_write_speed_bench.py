@@ -179,6 +179,11 @@ class Merging(unittest.TestCase):
                               result([sample("c-create-part", 9.0)])])
         self.assertEqual([(s["write"], s["total"]) for s in merged["samples"]], [("c-first-save", 2.0), ("c-create-part", 9.0)])
 
+    def test_appended_runs_add_rounds_and_keep_them_apart(self):
+        one = result([sample("c-create-part", 1.0) | dict(round=0)])
+        merged = bench.merge([one, one], append=True)
+        self.assertEqual([s["round"] for s in merged["samples"]], [0, 100])
+
     def test_runs_of_another_revision_do_not_merge(self):
         with self.assertRaises(bench.Failed):
             bench.merge([result([sample("c-create-part", 1.0)]), result([sample("c-create-part", 1.0)], revision="34.1.1")])
