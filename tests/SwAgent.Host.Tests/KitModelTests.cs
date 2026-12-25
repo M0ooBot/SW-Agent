@@ -113,6 +113,21 @@ public sealed class KitModelTests : IDisposable
         Assert.Equal(readAgain ? ["Sketch1", "Sketch1"] : ["Sketch1"], Column<string>(read, "Dimensions", "Feature"));
     }
 
+    [Fact]
+    public void A_component_below_another_feature_keeps_its_sub_features()
+    {
+        var own = Shown("D1@Sketch1@box.Assembly", 0.01);
+        var theirs = Shown("D1@Sketch1@pin.Part", 0.5);
+        var sketch = Node("Sketch1", "ProfileFeature", null, [theirs], sibling: true);
+        var component = Node("pin-2", "Reference", null, [], child: sketch, sibling: true);
+        var pattern = Node("LocalLPattern1", "LocalLPattern", null, [], child: component);
+        var first = Node("Sketch1", "ProfileFeature", pattern, [own]);
+
+        var read = Run($"Read.Model(@\"{Assembly}\", ModelParts.Dimensions)", Doc(Assembly, first, type: 2));
+
+        Assert.Equal(["D1@Sketch1@box.Assembly", "D1@Sketch1@pin.Part"], Names(read, "Dimensions"));
+    }
+
     [Theory]
     [InlineData(500, false)]
     [InlineData(501, true)]

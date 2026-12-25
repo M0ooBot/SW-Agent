@@ -91,7 +91,8 @@ internal static partial class KitReader
         private readonly HashSet<string> _topLevel = new(StringComparer.Ordinal);
 
         // A consumed sketch comes before its consumer in the tree and again under it: it is read once, at top level. A
-        // component's sub-features are another document's, whose names can repeat this one's, so none of them is skipped.
+        // component's sub-features are another document's, whose names can repeat this one's, so nothing below a component,
+        // however deep the component is, is skipped.
         public void ReadTopLevel(Feature feature, FeatureInfo row)
         {
             _topLevel.Add(row.Name);
@@ -114,7 +115,7 @@ internal static partial class KitReader
                     {
                         var name = child.Name ?? string.Empty;
                         if (!skipTopLevel || !_topLevel.Contains(name))
-                            Read(child, name, skipTopLevel, depth + 1);
+                            Read(child, name, skipTopLevel && child.GetTypeName2() != ComponentType, depth + 1);
                         next = rows.Cut ? null : child.GetNextSubFeature();
                     }
                 }
