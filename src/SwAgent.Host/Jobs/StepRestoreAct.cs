@@ -106,15 +106,55 @@ internal static class StepRestoreAct
         CancellationToken cancel)
     {
         RequireRevision(instance, request.ServiceOpenStep, WriteCapabilities.ClosedStepRecovery);
+        NativeClosureRestoreGuard? closure = null;
+        try
+        {
+            return Replay(request, data, () => closure = NativeClosureRestoreGuard.Start(request.NativeClosure, cancel),
+                CheckOwnership, CheckClosureDestination, cancel);
+        }
+        finally
+        {
+            closure?.Dispose();
+        }
+
+        void CheckOwnership()
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
+                    verifyClosedDependencies: false, cancel);
+                closure?.Verify(instance, null, cancel);
+            }
+            catch (IOException error) when (error is not WritePreflight.BusyException &&
+                (error.HResult & 0xffff) is not (32 or 33))
+            {
+                throw new RecoveryOwnershipException(error);
+            }
+        }
+
+        void CheckClosureDestination()
+        {
+            if (closure is null)
+                return;
+            var destination = Path.Combine(request.OutputFolder, request.FileName);
+            try { closure.Verify(instance, File.Exists(destination) ? destination : null, cancel); }
+            catch (IOException error) { throw new RecoveryOwnershipException(error); }
+        }
+    }
+
+    /// <summary>The disk part of <see cref="Recover"/>; what it asks SolidWorks comes in as the three actions.</summary>
+    internal static JsonObject Replay(WriteRecoveryRequest request, DataRoot data, Action start, Action checkOwnership,
+        Action checkDestination, CancellationToken cancel)
+    {
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         OutputDirectory? output = null;
         OutputDirectory? work = null;
-        NativeClosureRestoreGuard? closure = null;
         var replayStarted = false;
         try
         {
-            closure = NativeClosureRestoreGuard.Start(request.NativeClosure, cancel);
-            CheckOwnership();
+            start();
+            checkOwnership();
             output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
             work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
             var transaction = new StepOutputChange(output, work, request.FileName);
@@ -124,13 +164,14 @@ internal static class StepRestoreAct
             cancel.ThrowIfCancellationRequested();
             if (manifest.Stage == OutputChangeStage.Verified)
             {
-                CheckClosureDestination();
+                checkDestination();
                 return transaction.Report(manifest);
             }
-            replayStarted = true;
-            var recovered = transaction.Recover(manifest, CheckOwnership);
+            // A recovery that finished before only reads the file, so one that cannot read it now may be asked again.
+            replayStarted = manifest.Stage != OutputChangeStage.Restored;
+            var recovered = transaction.Recover(manifest, checkOwnership);
             if (recovered.Stage == OutputChangeStage.Restored)
-                CheckClosureDestination();
+                checkDestination();
             var outcome = transaction.Report(recovered);
             if (manifest.Stage == OutputChangeStage.Restored && recovered.Stage == OutputChangeStage.Conflict)
                 outcome["detail"] = "A later writer changed the previously restored path.";
@@ -163,32 +204,6 @@ internal static class StepRestoreAct
         {
             work?.Dispose();
             output?.Dispose();
-            closure?.Dispose();
-        }
-
-        void CheckOwnership()
-        {
-            cancel.ThrowIfCancellationRequested();
-            try
-            {
-                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
-                    verifyClosedDependencies: false, cancel);
-                closure?.Verify(instance, null, cancel);
-            }
-            catch (IOException error) when (error is not WritePreflight.BusyException &&
-                (error.HResult & 0xffff) is not (32 or 33))
-            {
-                throw new RecoveryOwnershipException(error);
-            }
-        }
-
-        void CheckClosureDestination()
-        {
-            if (closure is null)
-                return;
-            var destination = Path.Combine(request.OutputFolder, request.FileName);
-            try { closure.Verify(instance, File.Exists(destination) ? destination : null, cancel); }
-            catch (IOException error) { throw new RecoveryOwnershipException(error); }
         }
     }
 
