@@ -32,6 +32,7 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
+/// <item><c>--fake-hang-extension</c>: an extension's own job waits, as with <c>holdoff</c>.</item>
 /// <item><c>--fake-loaded-restore</c>: restores a native batch of closed parts in place under a loaded assembly.</item>
 /// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|checkpoint|recovery</c>: <c>checkpoint</c> stalls a
 /// document checkpoint; a negotiated write act (at acting, also an owned
@@ -167,6 +168,7 @@ internal static class Program
     private static bool _noComCall;
     private static bool _notRunning;
     private static bool _holdServiceRead;
+    private static bool _hangExtension;
     private static bool _largeServiceRead;
     private static int? _elevated;
 
@@ -295,6 +297,7 @@ internal static class Program
                 case "--fake-no-com-call": _noComCall = true; break;
                 case "--fake-not-running": _notRunning = true; break;
                 case "--fake-hold-service-read": _holdServiceRead = true; break;
+                case "--fake-hang-extension": _hangExtension = true; break;
                 case "--fake-large-service-read": _largeServiceRead = true; break;
                 case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-shutdown-job-wait": shutdownJobWait = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -760,6 +763,8 @@ internal static class Program
         {
             result = _notRunning
                 ? ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "No SolidWorks (2024 or newer) is running."), new JobTiming(0, 0, 0, 0))
+                : _hangExtension && run.Payload.TryGetProperty("extension", out var extension) && extension.ValueKind == JsonValueKind.Object
+                    ? HoldOff(run, cancel)
                 : run.Kind == JobKind.Query ? Query(run, cancel) : run.Kind == JobKind.Snippet && Snippet(run, cancel) is { } snippet ? snippet : Tool(run, cancel);
         }
         catch (OperationCanceledException)

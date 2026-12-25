@@ -440,14 +440,16 @@ public sealed class ExtensionRoutingTests
         {
             ExistingDataRoot = new(temp.Path), InstallPackage = false,
             // No process has this id: the attached SolidWorks reads as exited, as it does when both close at sign-out.
-            WorkerArgs = ["--fake-attached", "999999", "--fake-ignore-cancel"], KillEnabled = true,
+            WorkerArgs = ["--fake-attached", "999999", "--fake-ignore-cancel", "--fake-hang-extension"], KillEnabled = true,
+            InlineWindow = TimeSpan.FromMilliseconds(500),
             Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
         });
-        var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service_read", Empty, Ct);
-        Assert.True(routed.Ok, routed.ToJsonString());
-        var id = routed.ToJson()["receipt"]!["id"]!.GetValue<string>();
+        // echo_service submits the extension's own job (echo_service_read's query carries no extension), and waits for it.
+        var routed = await bridge.Host.Router.CallAsync(Owner, "echo", "echo_service", Empty, Ct);
+        Assert.True(routed.Has("pending"), routed.ToJsonString());
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().HoldOffDeadline is not null,
-            TimeSpan.FromSeconds(5), "the admitted service job is still running");
+            TimeSpan.FromSeconds(5), "the extension's job is still running");
+        var id = bridge.Host.Supervisor.Snapshot().RunningJob!.Value.Value;
 
         await bridge.Host.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
