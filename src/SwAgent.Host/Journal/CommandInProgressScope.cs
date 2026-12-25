@@ -222,6 +222,24 @@ internal sealed class CommandInProgressScope : IDisposable
         return given;
     }
 
+    /// <summary><see cref="GiveBack"/> where the caller reports the failure itself: it is owed to the retries and thrown on.</summary>
+    internal static void GiveBackOrOwe(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)
+    {
+        try
+        {
+            _ = GiveBack(settings, journal, entry);
+        }
+        catch (Exception error) when (IsFlagFailure(error) && journal.Entries.Any(left => left.Id == entry.Id))
+        {
+            Owe(journal, entry);
+            throw;
+        }
+        catch (Exception error) when (IsFlagFailure(error))
+        {
+            // The entry is gone: nothing is left to give.
+        }
+    }
+
     /// <summary><see cref="GiveBack"/> where a failure is retried later.</summary>
     /// <returns>False when a call or the journal failed and the entry stays.</returns>
     internal static bool TryGiveBack(ISolidWorksSettings settings, WorkerJournal journal, CommandInProgressEntry entry)

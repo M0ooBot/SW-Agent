@@ -119,9 +119,8 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
 - **Edit an open part with agent-v1** (`effects: "edits-open-document"`, the part as the target): change
-  `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. Never set `CommandInProgress` yourself; use
-  `using (Kit.Batch(...))`: SolidWorks counts that flag, and a `true` without its own `false` stays on in the user's
-  session. `Kit.Docs.EditOpenPart` belongs to the legacy live
+  `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. Never set `CommandInProgress` yourself; that batch does it:
+  SolidWorks counts the flag, and a `true` without its own `false` stays on in the user's session. `Kit.Docs.EditOpenPart` belongs to the legacy live
   route and has no grant in an agent-v1 snippet. The assembly edit route (`liveAssemblyEdit`) is for the assembly
   itself (components, mates, assembly features). It never keeps a change to a part the assembly loads: such an
   edit is refused (`scope.assembly-edit-loaded-part`) and the part reloaded from its saved file where SW-Agent can

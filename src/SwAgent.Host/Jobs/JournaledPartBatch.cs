@@ -99,13 +99,7 @@ internal sealed class JournaledPartBatch : IDisposable
         else if (!_settings.CommandInProgress)
         {
             var command = _journal.BeforeCommandInProgress(false);
-            _restore.Add(() =>
-            {
-                if (CommandInProgressScope.TryGiveBack(_settings, _journal, command))
-                    return;
-                CommandInProgressScope.Owe(_journal, command);
-                throw new IOException("CommandInProgress could not be set back; its journal entry is retried later.");
-            });
+            _restore.Add(() => CommandInProgressScope.GiveBackOrOwe(_settings, _journal, command));
             CommandInProgressScope.SetOn(_settings, _journal, command);
             if (!_settings.CommandInProgress)
                 throw new IOException("CommandInProgress did not read back as True.");
