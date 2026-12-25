@@ -891,6 +891,20 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
+    public void Unsaved_changes_of_the_suppressed_part_are_said_to_be_at_risk()
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence Item(int state, bool? dirty) =>
+            new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", state, false, false, null, dirty);
+
+        var said = AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", "Pin-1"),
+            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false);
+
+        Assert.Contains("'Pin-1' had unsaved changes before the edit. SolidWorks drops them", said!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Another_failure_keeps_its_own_message()
     {
         Assert.Null(AgentWriteAct.SuppressedFailure(new IOException("other"), [], [], () => { }, () => true, () => true, "copy", false));

@@ -16,6 +16,8 @@ public sealed class FirstSaveDestinationTests
 
     public interface IDrawingModel : ModelDoc2, DrawingDoc;
 
+    public interface IPartModel : ModelDoc2, PartDoc;
+
     private const string Destination = @"C:\work\new\bracket.sldprt";
     private static readonly ModelDoc2 Source = Model("Part7", "");
 
@@ -218,6 +220,18 @@ public sealed class FirstSaveDestinationTests
         Assert.False(advised.BindsAs(Plan(("outputTree", "other"))));
         Assert.Equal(" A note.", advised.DestinationAdvice());
         Assert.Equal("", bare.DestinationAdvice());
+    }
+
+    [Fact]
+    public void A_part_that_counts_references_and_lists_none_refuses()
+    {
+        var extension = StandIn.Create<ModelDocExtension>(("GetDependencies", _ => null), ("ListExternalFileReferencesCount", _ => 2));
+        var mirrored = StandIn.Create<IPartModel>(("GetTitle", _ => "Mirrored"), ("GetPathName", _ => ""),
+            ("get_Extension", _ => extension));
+
+        var refusal = Assert.Throws<IOException>(() => Require(mirrored));
+
+        Assert.Contains("does not list", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

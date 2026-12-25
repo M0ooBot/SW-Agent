@@ -149,15 +149,21 @@ internal sealed partial class Experiments
         {
             var doc = AnchoredAssembly(app, folder, "virtual");
             var assembly = (AssemblyDoc)doc;
-            int status = assembly.InsertNewVirtualPart(Probe.Plane(doc, 0), out var component);
-            assembly.EditAssembly();
+            // InsertNewVirtualPart returned status 6 and no component here, so a saved part is inserted and made virtual.
+            string source = Path.Combine(folder, "to-virtual.SLDPRT");
+            p.BoxPart(app, source, 5, 5, 5);
+            Probe.Activate(app, doc);
+            var component = Probe.Add(assembly, source, 40, 0, 0);
+            bool status = component.MakeVirtual2(false);
+            doc.EditRebuild3();
+            app.CloseDoc(source);
             ClaimUntitled(app);
-            var model = component?.GetModelDoc2() as ModelDoc2
-                ?? throw new InvalidOperationException($"InsertNewVirtualPart made nothing ({status}).");
+            var model = component.GetModelDoc2() as ModelDoc2
+                ?? throw new InvalidOperationException($"MakeVirtual2 left no model ({status}).");
             var hidden = References(model);
             Probe.Activate(app, model);
             ClaimUntitled(app);
-            var (seen, row) = Holds(app, component!, model);
+            var (seen, row) = Holds(app, component, model);
             return new { status, hidden, windowed = References(model), emptyPath = model.GetPathName().Length == 0, seen, row };
         });
         verdicts.Add("1b", "Does a virtual part in its own window have an empty path (and so look untitled)?", result.emptyPath, result);
@@ -321,6 +327,7 @@ internal sealed partial class Experiments
             var states = new List<object>();
             var found = new List<bool>();
             bool set = true;
+            bool[] bothWays = [true, false];
             foreach (var (path, state) in new[] { (quiet, Suppressed), (light, Lightweight) })
             {
                 var top = p.NewAssembly(app);
@@ -328,7 +335,7 @@ internal sealed partial class Experiments
                 int changed = component.SetSuppression2(state);
                 set &= InState(component.GetSuppression2(), state);
                 Probe.SaveAs(top, path);
-                foreach (bool traverse in new[] { true, false })
+                foreach (bool traverse in bothWays)
                 {
                     var listed = app.GetDocumentDependencies2(path, traverse, false, false) as string[] ?? [];
                     bool names = listed.Contains(part, StringComparer.OrdinalIgnoreCase);

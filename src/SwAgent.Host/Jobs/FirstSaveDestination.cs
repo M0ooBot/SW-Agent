@@ -259,6 +259,9 @@ internal static class FirstSaveDestination
                 var pairs = ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false));
                 if (pairs.Length % 2 != 0)
                     throw Held(holder, "returns an incomplete reference list");
+                // A part mirrored from an unsaved part counts external references and lists none (experiment 1mirrored).
+                if (pairs.Length == 0 && document is PartDoc && extension.ListExternalFileReferencesCount() != 0)
+                    throw Held(holder, "has external references that it does not list, which could be it");
                 for (var index = 0; index < pairs.Length; index += 2)
                 {
                     var path = pairs[index + 1];

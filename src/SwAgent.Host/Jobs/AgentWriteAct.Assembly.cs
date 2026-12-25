@@ -779,6 +779,13 @@ internal sealed partial class AgentWriteAct
         var unsaved = before.Concat(after).Where(item => item.DocumentDirty == true).Select(item => item.Name)
             .Distinct(StringComparer.Ordinal).ToArray();
         var message = SuppressedUnreadableMessage(suppressed, end, disk, checkpoint, copyIntact, fileIntact, unsaved, dirtyBefore);
+        // SolidWorks closes a part without a window when its only occurrence is suppressed, and its unsaved changes with it
+        // (experiment 3b).
+        var dropped = before.Where(item => item.DocumentDirty == true && suppressed.Contains(item.Name, StringComparer.Ordinal))
+            .Select(item => $"'{item.Name}'").ToArray();
+        if (dropped.Length != 0)
+            message += $" {string.Join(", ", dropped)} had unsaved changes before the edit. SolidWorks drops them when suppression " +
+                "unloads a part that has no window of its own, so check the part after unsuppressing it.";
         return new AssemblyVerificationException(message, end);
 
         static bool Holds(Func<bool> check)
