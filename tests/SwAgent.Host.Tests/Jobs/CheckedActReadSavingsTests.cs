@@ -490,6 +490,22 @@ public sealed partial class CheckedActRecheckTests
             Assert.Contains(expected, drift, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public Task An_assembly_edit_compares_its_bystanders_without_looking_each_one_up() => OnSta(() =>
+    {
+        int ListingsAfterTheSnippet(int bystanders)
+        {
+            using var act = new ActHarness("empty-assembly", bystanders);
+            var atSnippet = 0;
+            act.Snippet = () => atSnippet = act.Listings;
+
+            Assert.Null(act.RunThrough());
+            return act.Listings - atSnippet;
+        }
+
+        Assert.Equal(ListingsAfterTheSnippet(1), ListingsAfterTheSnippet(3));
+    });
+
     private static void Tamper(Part part, string change)
     {
         if (change == "property")
