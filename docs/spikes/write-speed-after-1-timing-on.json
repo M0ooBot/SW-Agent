@@ -1,0 +1,1426 @@
+{
+ "meta": {
+  "started": "2026-12-25T09:00:55-05:00",
+  "rounds": 5,
+  "warmup": 0,
+  "set": "small",
+  "unlocked": false,
+  "only": "u-part-edit-save,u-assembly-inspect,u-drawing-edit-pdf,c-part-dimension,c-export-step",
+  "pid": 22524,
+  "pair": "20261225-090055",
+  "revision": "34.0.0",
+  "fixtures": {
+   "parts": 13,
+   "assemblies": [
+    {
+     "level": 15,
+     "unique": 13,
+     "components": 26,
+     "mated": 22,
+     "note": true
+    }
+   ]
+  },
+  "finished": "2026-12-25T09:16:00-05:00",
+  "instance": "wsbench",
+  "product": {
+   "commit": "e100b5716cb2324fa1826665ae366a4e1ec7ee7b",
+   "hashes": {
+    "bridge": "f26dae738151d548a4fa2e932741808e746c735ef2ec35b51f9f19bc26ab819d",
+    "host": "8607bc7dfdd2587520192d49f16a4b83fe6a048dae4f0b28525e5773d7b25668",
+    "kit": "3e49c9dc91001477daa182feff3d129c8f0c56e17a6fea811406366b27b82663"
+   }
+  },
+  "productDirty": false,
+  "cpu": {
+   "median": 16.6,
+   "p90": 20.490000000000002,
+   "min": 11.4,
+   "max": 21.2
+  }
+ },
+ "summary": {
+  "levels": {
+   "15": {
+    "writes": {
+     "u-part-edit-save": {
+      "route": "unrestricted",
+      "weight": 27.0,
+      "runs": 5,
+      "failed": 0,
+      "docs": 15,
+      "total": {
+       "median": 1.8265656330040656,
+       "p90": 1.8442724725871813,
+       "min": 1.5641935629828367,
+       "max": 1.8533955309831072
+      },
+      "before": {
+       "median": 0.745091,
+       "p90": 0.7661956,
+       "min": 0.59392,
+       "max": 0.769308
+      },
+      "snippet": {
+       "median": 0.671366,
+       "p90": 0.6850577999999999,
+       "min": 0.632855,
+       "max": 0.690195
+      },
+      "after": {
+       "median": 0.365977,
+       "p90": 0.4146402,
+       "min": 0.326343,
+       "max": 0.415929
+      },
+      "outside": {
+       "median": 0.007592562982836837,
+       "p90": 0.008719509394900894,
+       "min": 0.0051078849932924,
+       "max": 0.009335495002763317
+      },
+      "added": {
+       "median": 1.1403928849932923,
+       "p90": 1.1766395717914906,
+       "min": 0.9313385629828368,
+       "max": 1.1820295309831073
+      }
+     },
+     "c-export-step": {
+      "route": "checked",
+      "weight": 5.7,
+      "runs": 5,
+      "failed": 0,
+      "docs": 15,
+      "total": {
+       "median": 21.404822915996192,
+       "p90": 21.438039033400127,
+       "min": 21.20497208199231,
+       "max": 21.460124117002124
+      },
+      "before": {
+       "median": 10.092889,
+       "p90": 10.3265968,
+       "min": 9.833254,
+       "max": 10.348114
+      },
+      "snippet": {
+       "median": 9.201531,
+       "p90": 9.263036,
+       "min": 8.995546,
+       "max": 9.266348
+      },
+      "after": {
+       "median": 2.079661,
+       "p90": 2.1067196,
+       "min": 2.050767,
+       "max": 2.120318
+      },
+      "outside": {
+       "median": 0.018994467996424902,
+       "p90": 0.020964902998198198,
+       "min": 0.010395915996191718,
+       "max": 0.02156211700212296
+      },
+      "added": {
+       "median": 12.193776117002123,
+       "p90": 12.40013711279657,
+       "min": 11.972566467996424,
+       "max": 12.409276915996193
+      }
+     },
+     "c-part-dimension": {
+      "route": "checked",
+      "weight": 3.1,
+      "runs": 5,
+      "failed": 0,
+      "docs": 15,
+      "total": {
+       "median": 15.114335360995028,
+       "p90": 15.189241833001143,
+       "min": 14.70802776401979,
+       "max": 15.209981657011667
+      },
+      "before": {
+       "median": 12.595022,
+       "p90": 12.651701000000001,
+       "min": 12.242268,
+       "max": 12.670635
+      },
+      "snippet": {
+       "median": 0.143146,
+       "p90": 0.1478922,
+       "min": 0.135121,
+       "max": 0.150037
+      },
+      "after": {
+       "median": 2.361586,
+       "p90": 2.3906762,
+       "min": 2.315244,
+       "max": 2.396035
+      },
+      "outside": {
+       "median": 0.007690360995027845,
+       "p90": 0.008115524206927205,
+       "min": 0.007519096985355134,
+       "max": 0.008190657011667213
+      },
+      "added": {
+       "median": 14.964298360995029,
+       "p90": 15.050299233001143,
+       "min": 14.56517376401979,
+       "max": 15.074860657011667
+      }
+     },
+     "u-drawing-edit-pdf": {
+      "route": "unrestricted",
+      "weight": 0,
+      "runs": 5,
+      "failed": 0,
+      "docs": 15,
+      "total": {
+       "median": 2.622542727011023,
+       "p90": 2.8311453717935366,
+       "min": 2.511149865022162,
+       "max": 2.9674522269924637
+      },
+      "before": {
+       "median": 0.618652,
+       "p90": 0.6922900000000001,
+       "min": 0.600667,
+       "max": 0.714566
+      },
+      "snippet": {
+       "median": 1.504287,
+       "p90": 1.6664406,
+       "min": 1.479196,
+       "max": 1.760159
+      },
+      "after": {
+       "median": 0.468345,
+       "p90": 0.480712,
+       "min": 0.408733,
+       "max": 0.48805
+      },
+      "outside": {
+       "median": 0.006261315008837531,
+       "p90": 0.00848420981770639,
+       "min": 0.004677226992463535,
+       "max": 0.008591865022161915
+      },
+      "added": {
+       "median": 1.0966797270110231,
+       "p90": 1.1774719717935365,
+       "min": 1.031953865022162,
+       "max": 1.2072932269924637
+      }
+     },
+     "u-assembly-inspect": {
+      "route": "unrestricted",
+      "weight": 10.0,
+      "runs": 5,
+      "failed": 0,
+      "docs": 15,
+      "total": {
+       "median": 1.7217018310038839,
+       "p90": 1.8207247802056372,
+       "min": 1.6072076259879395,
+       "max": 1.8830695530050434
+      },
+      "before": {
+       "median": 0.874031,
+       "p90": 0.8938324,
+       "min": 0.811413,
+       "max": 0.895948
+      },
+      "snippet": {
+       "median": 0.494538,
+       "p90": 0.5466472,
+       "min": 0.410317,
+       "max": 0.573976
+      },
+      "after": {
+       "median": 0.332797,
+       "p90": 0.38271540000000004,
+       "min": 0.316211,
+       "max": 0.404079
+      },
+      "outside": {
+       "median": 0.008824788000572514,
+       "p90": 0.009133319804347683,
+       "min": 0.007968621006527954,
+       "max": 0.009177831003883918
+      },
+      "added": {
+       "median": 1.2160478310038838,
+       "p90": 1.2785239802056372,
+       "min": 1.1527116259879395,
+       "max": 1.3090935530050434
+      }
+     }
+    },
+    "groups": {
+     "everyday": {
+      "total": {
+       "median": 1.8265656330040656,
+       "p90": 21.20497208199231
+      },
+      "before": {
+       "median": 0.769308,
+       "p90": 10.294321
+      },
+      "snippet": {
+       "median": 0.658011,
+       "p90": 8.995546
+      },
+      "after": {
+       "median": 0.365977,
+       "p90": 2.086322
+      },
+      "outside": {
+       "median": 0.007795530983107257,
+       "p90": 0.010395915996191718
+      },
+      "added": {
+       "median": 1.1685546330040655,
+       "p90": 12.386427407997132
+      }
+     },
+     "checked": {
+      "total": {
+       "median": 21.230634467996424,
+       "p90": 21.460124117002124
+      },
+      "before": {
+       "median": 10.294321,
+       "p90": 12.6233
+      },
+      "snippet": {
+       "median": 9.018484,
+       "p90": 9.266348
+      },
+      "after": {
+       "median": 2.086322,
+       "p90": 2.382638
+      },
+      "outside": {
+       "median": 0.012445407997134339,
+       "p90": 0.02156211700212296
+      },
+      "added": {
+       "median": 12.386427407997132,
+       "p90": 15.013457096985356
+      }
+     },
+     "unrestricted": {
+      "total": {
+       "median": 1.727207621006528,
+       "p90": 1.8533955309831072
+      },
+      "before": {
+       "median": 0.761527,
+       "p90": 0.890659
+      },
+      "snippet": {
+       "median": 0.658011,
+       "p90": 0.690195
+      },
+      "after": {
+       "median": 0.35067,
+       "p90": 0.415929
+      },
+      "outside": {
+       "median": 0.007795530983107257,
+       "p90": 0.009335495002763317
+      },
+      "added": {
+       "median": 1.1685546330040655,
+       "p90": 1.232669621006528
+      }
+     }
+    }
+   }
+  },
+  "overall": {
+   "total": {
+    "median": 1.8265656330040656,
+    "p90": 21.20497208199231
+   },
+   "before": {
+    "median": 0.769308,
+    "p90": 10.294321
+   },
+   "snippet": {
+    "median": 0.658011,
+    "p90": 8.995546
+   },
+   "after": {
+    "median": 0.365977,
+    "p90": 2.086322
+   },
+   "outside": {
+    "median": 0.007795530983107257,
+    "p90": 0.010395915996191718
+   },
+   "added": {
+    "median": 1.1685546330040655,
+    "p90": 12.386427407997132
+   }
+  },
+  "failed": [],
+  "set": "small",
+  "notRun": [
+   [
+    1,
+    "c-assembly-suppress"
+   ],
+   [
+    1,
+    "c-create-part"
+   ],
+   [
+    1,
+    "c-export-step"
+   ],
+   [
+    1,
+    "c-first-save"
+   ],
+   [
+    1,
+    "c-loaded-part-dimension"
+   ],
+   [
+    1,
+    "c-part-dimension"
+   ],
+   [
+    1,
+    "u-assembly-edit-save"
+   ],
+   [
+    1,
+    "u-assembly-inspect"
+   ],
+   [
+    1,
+    "u-drawing-edit-pdf"
+   ],
+   [
+    1,
+    "u-open-read-close"
+   ],
+   [
+    1,
+    "u-part-edit-save"
+   ],
+   [
+    15,
+    "c-assembly-suppress"
+   ],
+   [
+    15,
+    "c-create-part"
+   ],
+   [
+    15,
+    "c-first-save"
+   ],
+   [
+    15,
+    "c-loaded-part-dimension"
+   ],
+   [
+    15,
+    "u-assembly-edit-save"
+   ],
+   [
+    15,
+    "u-open-read-close"
+   ],
+   [
+    50,
+    "c-assembly-suppress"
+   ],
+   [
+    50,
+    "c-create-part"
+   ],
+   [
+    50,
+    "c-export-step"
+   ],
+   [
+    50,
+    "c-first-save"
+   ],
+   [
+    50,
+    "c-loaded-part-dimension"
+   ],
+   [
+    50,
+    "c-part-dimension"
+   ],
+   [
+    50,
+    "u-assembly-edit-save"
+   ],
+   [
+    50,
+    "u-assembly-inspect"
+   ],
+   [
+    50,
+    "u-drawing-edit-pdf"
+   ],
+   [
+    50,
+    "u-open-read-close"
+   ],
+   [
+    50,
+    "u-part-edit-save"
+   ]
+  ],
+  "covered": 0.13594538438705847
+ },
+ "samples": [
+  {
+   "write": "u-part-edit-save",
+   "level": 15,
+   "docs": 15,
+   "round": 0,
+   "ok": true,
+   "total": 1.8265656330040656,
+   "changeId": "c_01MAPRA9R7NA53EF5BAYJWQ9ZY",
+   "started": "2026-12-25T09:05:14-05:00",
+   "ended": "2026-12-25T09:05:16-05:00",
+   "cpu": 19.6,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [
+     "bench.SLDPRT"
+    ],
+    "result": {
+     "broken": [],
+     "mass": 0.025294166979927743
+    }
+   },
+   "before": 0.745091,
+   "snippet": 0.658011,
+   "after": 0.415929,
+   "outside": 0.0075346330040655385,
+   "added": 1.1685546330040655
+  },
+  {
+   "write": "c-export-step",
+   "level": 15,
+   "docs": 15,
+   "round": 0,
+   "ok": true,
+   "total": 21.230634467996424,
+   "changeId": "c_01MAPRABHXVK9AQ9R9Q2001GGV",
+   "started": "2026-12-25T09:05:16-05:00",
+   "ended": "2026-12-25T09:05:37-05:00",
+   "cpu": 14.0,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "success",
+    "route": "export",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "backup-restore",
+    "skipped": null,
+    "waivers": [
+     "proof.export-ownership"
+    ],
+    "saved": [],
+    "result": null
+   },
+   "before": 9.833254,
+   "snippet": 9.258068,
+   "after": 2.120318,
+   "outside": 0.018994467996424902,
+   "added": 11.972566467996424
+  },
+  {
+   "write": "c-part-dimension",
+   "level": 15,
+   "docs": 15,
+   "round": 0,
+   "ok": true,
+   "total": 15.114335360995028,
+   "changeId": "c_01MAPRB096G2EDXJEM3J6PC6F1",
+   "started": "2026-12-25T09:05:37-05:00",
+   "ended": "2026-12-25T09:05:52-05:00",
+   "cpu": 13.55,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0732421875,
+   "receipt": {
+    "outcome": "success",
+    "route": "live-edit",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "manual-checked-copy",
+    "skipped": null,
+    "waivers": [],
+    "saved": [],
+    "result": 0.012
+   },
+   "before": 12.595022,
+   "snippet": 0.150037,
+   "after": 2.361586,
+   "outside": 0.007690360995027845,
+   "added": 14.964298360995029
+  },
+  {
+   "write": "u-drawing-edit-pdf",
+   "level": 15,
+   "docs": 15,
+   "round": 0,
+   "ok": true,
+   "total": 2.9674522269924637,
+   "changeId": "c_01MAPRBN2RGXD23XBW4N2T20V1",
+   "started": "2026-12-25T09:05:58-05:00",
+   "ended": "2026-12-25T09:06:01-05:00",
+   "cpu": 16.6,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0615234375,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "notes": 1,
+     "bytes": 59791
+    }
+   },
+   "before": 0.714566,
+   "snippet": 1.760159,
+   "after": 0.48805,
+   "outside": 0.004677226992463535,
+   "added": 1.2072932269924637
+  },
+  {
+   "write": "u-assembly-inspect",
+   "level": 15,
+   "docs": 15,
+   "round": 0,
+   "ok": true,
+   "total": 1.8830695530050434,
+   "changeId": "c_01MAPRBQZY0SFETN405NAKTN4P",
+   "started": "2026-12-25T09:06:01-05:00",
+   "ended": "2026-12-25T09:06:03-05:00",
+   "cpu": 18.2,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.05615234375,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "unverified-copy",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "components": 26,
+     "broken": [],
+     "mass": 0.16770071200346445
+    }
+   },
+   "before": 0.895948,
+   "snippet": 0.573976,
+   "after": 0.404079,
+   "outside": 0.009066553005043332,
+   "added": 1.3090935530050434
+  },
+  {
+   "write": "u-part-edit-save",
+   "level": 15,
+   "docs": 15,
+   "round": 1,
+   "ok": true,
+   "total": 1.8533955309831072,
+   "changeId": "c_01MAPRGBVZJPPRKH7WDR9KE78Y",
+   "started": "2026-12-25T09:08:33-05:00",
+   "ended": "2026-12-25T09:08:35-05:00",
+   "cpu": 19.4,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.001953125,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [
+     "bench.SLDPRT"
+    ],
+    "result": {
+     "broken": [],
+     "mass": 0.022994697239670916
+    }
+   },
+   "before": 0.761527,
+   "snippet": 0.671366,
+   "after": 0.412707,
+   "outside": 0.007795530983107257,
+   "added": 1.1820295309831073
+  },
+  {
+   "write": "c-export-step",
+   "level": 15,
+   "docs": 15,
+   "round": 1,
+   "ok": true,
+   "total": 21.460124117002124,
+   "changeId": "c_01MAPRGDPFFHH00V8NE01C6N3T",
+   "started": "2026-12-25T09:08:35-05:00",
+   "ended": "2026-12-25T09:08:56-05:00",
+   "cpu": 14.350000000000001,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "success",
+    "route": "export",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "backup-restore",
+    "skipped": null,
+    "waivers": [
+     "proof.export-ownership"
+    ],
+    "saved": [],
+    "result": null
+   },
+   "before": 10.092889,
+   "snippet": 9.266348,
+   "after": 2.079325,
+   "outside": 0.02156211700212296,
+   "added": 12.193776117002123
+  },
+  {
+   "write": "c-part-dimension",
+   "level": 15,
+   "docs": 15,
+   "round": 1,
+   "ok": true,
+   "total": 15.158132096985355,
+   "changeId": "c_01MAPRH2MTRQ3TXE5TF9E8TAP7",
+   "started": "2026-12-25T09:08:56-05:00",
+   "ended": "2026-12-25T09:09:11-05:00",
+   "cpu": 13.3,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "success",
+    "route": "live-edit",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "manual-checked-copy",
+    "skipped": null,
+    "waivers": [],
+    "saved": [],
+    "result": 0.013000000000000001
+   },
+   "before": 12.6233,
+   "snippet": 0.144675,
+   "after": 2.382638,
+   "outside": 0.007519096985355134,
+   "added": 15.013457096985356
+  },
+  {
+   "write": "u-drawing-edit-pdf",
+   "level": 15,
+   "docs": 15,
+   "round": 1,
+   "ok": true,
+   "total": 2.511149865022162,
+   "changeId": "c_01MAPRHQHDZE1SSBPWSNTRBW2N",
+   "started": "2026-12-25T09:09:17-05:00",
+   "ended": "2026-12-25T09:09:20-05:00",
+   "cpu": 18.7,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "notes": 1,
+     "bytes": 59648
+    }
+   },
+   "before": 0.614629,
+   "snippet": 1.479196,
+   "after": 0.408733,
+   "outside": 0.008591865022161915,
+   "added": 1.031953865022162
+  },
+  {
+   "write": "u-assembly-inspect",
+   "level": 15,
+   "docs": 15,
+   "round": 1,
+   "ok": true,
+   "total": 1.6205727880005725,
+   "changeId": "c_01MAPRHT07CS27M77Y0FBVSBEY",
+   "started": "2026-12-25T09:09:20-05:00",
+   "ended": "2026-12-25T09:09:22-05:00",
+   "cpu": 18.75,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "unverified-copy",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "components": 26,
+     "broken": [],
+     "mass": 0.16770071200346445
+    }
+   },
+   "before": 0.869067,
+   "snippet": 0.410317,
+   "after": 0.332364,
+   "outside": 0.008824788000572514,
+   "added": 1.2102557880005724
+  },
+  {
+   "write": "u-part-edit-save",
+   "level": 15,
+   "docs": 15,
+   "round": 2,
+   "ok": true,
+   "total": 1.5641935629828367,
+   "changeId": "c_01MAPRJ97Y8X78N4B29PST4YNG",
+   "started": "2026-12-25T09:09:35-05:00",
+   "ended": "2026-12-25T09:09:37-05:00",
+   "cpu": 18.6,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [
+     "bench.SLDPRT"
+    ],
+    "result": {
+     "broken": [],
+     "mass": 0.025294166979927743
+    }
+   },
+   "before": 0.59392,
+   "snippet": 0.632855,
+   "after": 0.329826,
+   "outside": 0.007592562982836837,
+   "added": 0.9313385629828368
+  },
+  {
+   "write": "c-export-step",
+   "level": 15,
+   "docs": 15,
+   "round": 2,
+   "ok": true,
+   "total": 21.404822915996192,
+   "changeId": "c_01MAPRJAS1Z6F894GN8FG23Q03",
+   "started": "2026-12-25T09:09:37-05:00",
+   "ended": "2026-12-25T09:09:58-05:00",
+   "cpu": 13.0,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "success",
+    "route": "export",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "backup-restore",
+    "skipped": null,
+    "waivers": [
+     "proof.export-ownership"
+    ],
+    "saved": [],
+    "result": null
+   },
+   "before": 10.348114,
+   "snippet": 8.995546,
+   "after": 2.050767,
+   "outside": 0.010395915996191718,
+   "added": 12.409276915996193
+  },
+  {
+   "write": "c-part-dimension",
+   "level": 15,
+   "docs": 15,
+   "round": 2,
+   "ok": true,
+   "total": 15.209981657011667,
+   "changeId": "c_01MAPRJZP18QWXRN0GGFJ0AH0H",
+   "started": "2026-12-25T09:09:58-05:00",
+   "ended": "2026-12-25T09:10:14-05:00",
+   "cpu": 13.0,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "success",
+    "route": "live-edit",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "manual-checked-copy",
+    "skipped": null,
+    "waivers": [],
+    "saved": [],
+    "result": 0.012
+   },
+   "before": 12.670635,
+   "snippet": 0.135121,
+   "after": 2.396035,
+   "outside": 0.008190657011667213,
+   "added": 15.074860657011667
+  },
+  {
+   "write": "u-drawing-edit-pdf",
+   "level": 15,
+   "docs": 15,
+   "round": 2,
+   "ok": true,
+   "total": 2.5480893150088377,
+   "changeId": "c_01MAPRKMH0TZDD8SNAWBGMN6RK",
+   "started": "2026-12-25T09:10:20-05:00",
+   "ended": "2026-12-25T09:10:22-05:00",
+   "cpu": 15.799999999999999,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "notes": 1,
+     "bytes": 59825
+    }
+   },
+   "before": 0.600667,
+   "snippet": 1.504287,
+   "after": 0.436874,
+   "outside": 0.006261315008837531,
+   "added": 1.0438023150088378
+  },
+  {
+   "write": "u-assembly-inspect",
+   "level": 15,
+   "docs": 15,
+   "round": 2,
+   "ok": true,
+   "total": 1.727207621006528,
+   "changeId": "c_01MAPRKQ13RQCBEXPCFVP93G20",
+   "started": "2026-12-25T09:10:22-05:00",
+   "ended": "2026-12-25T09:10:24-05:00",
+   "cpu": 17.9,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "unverified-copy",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "components": 26,
+     "broken": [],
+     "mass": 0.16770071200346445
+    }
+   },
+   "before": 0.874031,
+   "snippet": 0.494538,
+   "after": 0.35067,
+   "outside": 0.007968621006527954,
+   "added": 1.232669621006528
+  },
+  {
+   "write": "u-part-edit-save",
+   "level": 15,
+   "docs": 15,
+   "round": 3,
+   "ok": true,
+   "total": 1.8305878849932924,
+   "changeId": "c_01MAPRRCDKKJC6ABN71H5TVJTZ",
+   "started": "2026-12-25T09:12:55-05:00",
+   "ended": "2026-12-25T09:12:57-05:00",
+   "cpu": 20.1,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.03564453125,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [
+     "bench.SLDPRT"
+    ],
+    "result": {
+     "broken": [],
+     "mass": 0.022994697239670916
+    }
+   },
+   "before": 0.769308,
+   "snippet": 0.690195,
+   "after": 0.365977,
+   "outside": 0.0051078849932924,
+   "added": 1.1403928849932923
+  },
+  {
+   "write": "c-export-step",
+   "level": 15,
+   "docs": 15,
+   "round": 3,
+   "ok": true,
+   "total": 21.20497208199231,
+   "changeId": "c_01MAPRRE7G1F1FCDSZMWH0QA9H",
+   "started": "2026-12-25T09:12:57-05:00",
+   "ended": "2026-12-25T09:13:18-05:00",
+   "cpu": 13.7,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0224609375,
+   "receipt": {
+    "outcome": "success",
+    "route": "export",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "backup-restore",
+    "skipped": null,
+    "waivers": [
+     "proof.export-ownership"
+    ],
+    "saved": [],
+    "result": null
+   },
+   "before": 9.89705,
+   "snippet": 9.201531,
+   "after": 2.086322,
+   "outside": 0.020069081992311055,
+   "added": 12.00344108199231
+  },
+  {
+   "write": "c-part-dimension",
+   "level": 15,
+   "docs": 15,
+   "round": 3,
+   "ok": true,
+   "total": 14.920158824999817,
+   "changeId": "c_01MAPRS2XZ5C2NEMM85KYRC8MJ",
+   "started": "2026-12-25T09:13:18-05:00",
+   "ended": "2026-12-25T09:13:33-05:00",
+   "cpu": 12.1,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.0166015625,
+   "receipt": {
+    "outcome": "success",
+    "route": "live-edit",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "manual-checked-copy",
+    "skipped": null,
+    "waivers": [],
+    "saved": [],
+    "result": 0.013000000000000001
+   },
+   "before": 12.451119,
+   "snippet": 0.143146,
+   "after": 2.317891,
+   "outside": 0.008002824999817193,
+   "added": 14.777012824999817
+  },
+  {
+   "write": "u-drawing-edit-pdf",
+   "level": 15,
+   "docs": 15,
+   "round": 3,
+   "ok": true,
+   "total": 2.6266850889951456,
+   "changeId": "c_01MAPRSQWMN8F2FTAB23HC9Q6Q",
+   "started": "2026-12-25T09:13:40-05:00",
+   "ended": "2026-12-25T09:13:42-05:00",
+   "cpu": 20.75,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.01513671875,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "notes": 1,
+     "bytes": 59854
+    }
+   },
+   "before": 0.658876,
+   "snippet": 1.493945,
+   "after": 0.468345,
+   "outside": 0.005519088995145527,
+   "added": 1.1327400889951456
+  },
+  {
+   "write": "u-assembly-inspect",
+   "level": 15,
+   "docs": 15,
+   "round": 3,
+   "ok": true,
+   "total": 1.7217018310038839,
+   "changeId": "c_01MAPRSTF3V8GRG2X69HX52KN9",
+   "started": "2026-12-25T09:13:43-05:00",
+   "ended": "2026-12-25T09:13:44-05:00",
+   "cpu": 20.9,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.013671875,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "unverified-copy",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "components": 26,
+     "broken": [],
+     "mass": 0.16770071200346445
+    }
+   },
+   "before": 0.890659,
+   "snippet": 0.505654,
+   "after": 0.316211,
+   "outside": 0.009177831003883918,
+   "added": 1.2160478310038838
+  },
+  {
+   "write": "u-part-edit-save",
+   "level": 15,
+   "docs": 15,
+   "round": 4,
+   "ok": true,
+   "total": 1.6497954950027633,
+   "changeId": "c_01MAPRT8WD724QGWXZBQKG0883",
+   "started": "2026-12-25T09:13:57-05:00",
+   "ended": "2026-12-25T09:13:59-05:00",
+   "cpu": 13.85,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.009765625,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [
+     "bench.SLDPRT"
+    ],
+    "result": {
+     "broken": [],
+     "mass": 0.025294166979927743
+    }
+   },
+   "before": 0.636765,
+   "snippet": 0.677352,
+   "after": 0.326343,
+   "outside": 0.009335495002763317,
+   "added": 0.9724434950027634
+  },
+  {
+   "write": "c-export-step",
+   "level": 15,
+   "docs": 15,
+   "round": 4,
+   "ok": true,
+   "total": 21.404911407997133,
+   "changeId": "c_01MAPRTAG5TN5DXC99YZKAQ0HG",
+   "started": "2026-12-25T09:13:59-05:00",
+   "ended": "2026-12-25T09:14:20-05:00",
+   "cpu": 14.7,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.005859375,
+   "receipt": {
+    "outcome": "success",
+    "route": "export",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "backup-restore",
+    "skipped": null,
+    "waivers": [
+     "proof.export-ownership"
+    ],
+    "saved": [],
+    "result": null
+   },
+   "before": 10.294321,
+   "snippet": 9.018484,
+   "after": 2.079661,
+   "outside": 0.012445407997134339,
+   "added": 12.386427407997132
+  },
+  {
+   "write": "c-part-dimension",
+   "level": 15,
+   "docs": 15,
+   "round": 4,
+   "ok": true,
+   "total": 14.70802776401979,
+   "changeId": "c_01MAPRTZD82BS1ZEJ6NK8SR27S",
+   "started": "2026-12-25T09:14:20-05:00",
+   "ended": "2026-12-25T09:14:35-05:00",
+   "cpu": 11.4,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.00439453125,
+   "receipt": {
+    "outcome": "success",
+    "route": "live-edit",
+    "recoveryLevel": "verified-checkpoint",
+    "verificationLevel": "full",
+    "recoveryGuarantee": "manual-checked-copy",
+    "skipped": null,
+    "waivers": [],
+    "saved": [],
+    "result": 0.012
+   },
+   "before": 12.242268,
+   "snippet": 0.142854,
+   "after": 2.315244,
+   "outside": 0.007661764019788464,
+   "added": 14.56517376401979
+  },
+  {
+   "write": "u-drawing-edit-pdf",
+   "level": 15,
+   "docs": 15,
+   "round": 4,
+   "ok": true,
+   "total": 2.622542727011023,
+   "changeId": "c_01MAPRVM08KZZR0PHMVQF3BS73",
+   "started": "2026-12-25T09:14:41-05:00",
+   "ended": "2026-12-25T09:14:44-05:00",
+   "cpu": 18.1,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.00341796875,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "disk-backup",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "notes": 1,
+     "bytes": 59740
+    }
+   },
+   "before": 0.618652,
+   "snippet": 1.525863,
+   "after": 0.469705,
+   "outside": 0.008322727011023101,
+   "added": 1.0966797270110231
+  },
+  {
+   "write": "u-assembly-inspect",
+   "level": 15,
+   "docs": 15,
+   "round": 4,
+   "ok": true,
+   "total": 1.6072076259879395,
+   "changeId": "c_01MAPRVPJJ0R3YGGJGBFCKM07R",
+   "started": "2026-12-25T09:14:44-05:00",
+   "ended": "2026-12-25T09:14:46-05:00",
+   "cpu": 21.2,
+   "buildsDuring": false,
+   "otherSolidWorks": [],
+   "wslLoad": 0.00341796875,
+   "receipt": {
+    "outcome": "ok",
+    "route": "unrestricted",
+    "recoveryLevel": "unverified-copy",
+    "verificationLevel": "reduced",
+    "recoveryGuarantee": null,
+    "skipped": [
+     "model content",
+     "file content",
+     "documents opened by path"
+    ],
+    "waivers": [
+     "mode.unrestricted"
+    ],
+    "saved": [],
+    "result": {
+     "components": 26,
+     "broken": [],
+     "mass": 0.16770071200346445
+    }
+   },
+   "before": 0.811413,
+   "snippet": 0.454496,
+   "after": 0.332797,
+   "outside": 0.008501625987939576,
+   "added": 1.1527116259879395
+  }
+ ],
+ "warmup": []
+}
