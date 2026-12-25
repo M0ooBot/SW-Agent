@@ -64,11 +64,14 @@ Built; not yet measured or proven against SolidWorks. **Off by default** until t
   SW-Agent's own writes (new documents, opens and hidden reopens, saves, activations, closes, visibility, rebuilds) are outside
   them, and a call added later is outside unless it is put inside one. Restores, splits and package dry runs are not covered.
 - **Snippet** (`reads+snippet`): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes, and lifted
-  over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads; a protected part's reload).
+  over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads).
   `Kit.Batch`'s own rebuild stays under it. A `Kit` write called inside a `Kit.Batch` leaves the flag off for the rest of the snippet.
 - **Cost:** each read section that is not nested makes five flag calls and two journal writes. Against a stand-in with one
   document, one new part costs 72 extra calls with `reads` and 77 with `reads+snippet`; an unrestricted act 42 and 57, plus 5 in its
-  preflight; a checkpoint with its validation 50.
+  preflight; a checkpoint with its validation 50. (Counted before the holder, assembly feature, protected-setting and assembly
+  comparison sections were added.) One section was measured at 4.2 to 4.4 ms.
+- **Later, after the A/B:** one journal entry per job, the flag toggled under it, would drop the two journal writes per section.
+  Not built: the A/B comes first.
 - A flag that was already on is left alone. A flag off before the snippet is set off after it, also when the snippet left it on
   (`journal.commandInProgressCleared`). The flag cannot be told apart by who set it, so this also clears one an add-in set during
   the snippet. A killed worker's journal entry sets it back.

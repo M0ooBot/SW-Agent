@@ -293,6 +293,7 @@ internal static class AgentAssemblyEditCleanup
 
     private static Removals PlanRemovals(ModelDoc2 model, AgentAssemblySnapshot baseline, Receipt receipt)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var ext = reads.Keep(model.Extension);
         if (CleanupGraphBlocker(baseline) is { } reason)

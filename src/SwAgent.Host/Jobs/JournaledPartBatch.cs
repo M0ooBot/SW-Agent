@@ -97,7 +97,8 @@ internal sealed class JournaledPartBatch : IDisposable
             var command = _journal.BeforeCommandInProgress(false);
             _restore.Add(() =>
             {
-                SetCommand(held);
+                // Back on only while the job's hold is still there: it can end before the batch does (left open, or lifted for a write).
+                SetCommand(held && CommandInProgressScope.IsHolding(_journal));
                 _journal.Restored(command);
             });
             SetCommand(true);

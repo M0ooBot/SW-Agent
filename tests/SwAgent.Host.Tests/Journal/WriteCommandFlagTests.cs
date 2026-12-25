@@ -294,6 +294,148 @@ public sealed class WriteCommandFlagTests : IDisposable
         Assert.Empty(journal.Entries);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_batch_the_snippet_left_open_is_restored_to_off_after_the_hold_ended(bool snippetThrows)
+    {
+        var journal = OpenJournal();
+        var settings = new FakeSettings([]);
+        using var job = JobCommandScope.Begin(settings, journal, Both);
+        JournaledPartBatch batch = null!;
+
+        var error = Record.Exception(() => JobCommandScope.Snippet(() =>
+        {
+            batch = Batch(settings, journal);
+            return snippetThrows ? throw new IOException("The snippet failed.") : 0;
+        }));
+        var primary = error ?? new IOException("The Kit.Batch scope must finish inside the snippet.");
+        Assert.Same(primary, Record.Exception(() => batch.Abort(primary))); // Abort restores, then rethrows
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_batch_closed_after_a_write_lifted_the_hold_leaves_the_flag_off()
+    {
+        var journal = OpenJournal();
+        var settings = new FakeSettings([]);
+        using var job = JobCommandScope.Begin(settings, journal, Both);
+
+        JobCommandScope.Snippet(() =>
+        {
+            using (Batch(settings, journal))
+            using (JobCommandScope.Write())
+                Assert.False(settings.CommandInProgress);
+            Assert.False(settings.CommandInProgress);
+            Assert.Empty(journal.Entries);
+            return 0;
+        });
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData((int)Reads)]
+    [InlineData((int)Both)]
+    public Task A_hidden_read_from_inside_the_snippet_opens_and_closes_without_the_flag(int number) => OnSta(() =>
+    {
+        var mode = (CommandInProgressMode)number;
+        var file = Path.Combine(_root, "closed.SLDPRT");
+        File.WriteAllText(file, "saved");
+        var copy = _sw.Part("closed", listed: false);
+        var hidden = new HiddenDoc<ModelDoc2>(new CopyHost(_sw, copy), new RecordingJournal([]), new LeftoverDocuments(),
+            new UnrestoredVisibility(), _log, TimeProvider.System);
+        var request = new UnrestrictedSnippetRequest(new(42, DateTimeOffset.UnixEpoch), "test-worker", "-", "Fixture.", [file], null, [],
+            10, "session-1");
+        var journal = OpenJournal();
+        var read = new JobKitRuntime(() => _sw.App, CallerContext.Windows, _ => hidden, Ct);
+        var kit = new UnrestrictedKitRuntime(read, _sw.App, new(request, "34.0.0", [], [file], []), journal, () => true, _ => { }, Ct);
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, mode);
+        _sw.Events.Clear();
+
+        JobCommandScope.Snippet(() =>
+        {
+            _ = kit.WithHidden(SwPath.From(file, CallerContext.Windows), _ => 0);
+            _sw.Record("afterRead");
+            return 0;
+        });
+
+        _sw.Expect("OpenDoc", false);
+        _sw.Expect("QuitDoc", false);
+        _sw.Expect("afterRead", mode == Both);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    });
+
+    [Theory]
+    [InlineData("holders", "inventory")]
+    [InlineData("lightweight", "inventory")]
+    [InlineData("assemblyFeatures", "content Part1")]
+    [InlineData("protectedSettings", "preference")]
+    [InlineData("assemblyCompare", "extension")]
+    public Task The_smaller_reads_around_a_write_hold_the_flag(string read, string call) => OnSta(() =>
+    {
+        var part = _sw.Part("Part1");
+        var host = new SldWorksHiddenDocHost(_sw.App, 42, DateTimeOffset.UnixEpoch);
+        var snapshot = new AgentAssemblySnapshot("Default", [], [], []);
+        var journal = OpenJournal();
+        using var job = JobCommandScope.Begin(new SldWorksSettings(_sw.App), journal, Reads);
+        _sw.Events.Clear();
+
+        object? result = read switch
+        {
+            "holders" => host.ReferencedByVisibleDocuments(),
+            "lightweight" => host.LightweightHolder([@"C:\Work\child.SLDPRT"]),
+            "assemblyFeatures" => AgentAssemblyCheckpoint.Features(part, Ct),
+            "protectedSettings" => ProtectedPartSettings.Read(part),
+            _ => snapshot.Compare(part, snapshot, AgentAssemblySnapshot.DefaultTolerance),
+        };
+
+        _sw.Expect(call, true);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    });
+
+    [Fact]
+    public async Task A_job_first_retries_a_restore_that_did_not_take()
+    {
+        var data = new DataRoot(_root);
+        using var sta = new StaRunner("retry STA", new ComMessageFilter());
+        var finder = new FakeFinder();
+        var instance = new AttachedInstance(42, DateTimeOffset.UnixEpoch, "34.0.0", _sw.App);
+        finder.Next(instance);
+        var connection = new SolidWorksConnection(sta, finder, null, _log, (_, _) => null);
+        await sta.RunAsync(connection.TryAttach).WaitAsync(Ct);
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System, (_, _) => true);
+        var settings = new FakeSettings([]);
+        await sta.RunAsync(() => Abandon(settings, states.For(instance).Journal)).WaitAsync(Ct);
+        var runner = new JobRunner(new JobRunnerServices(sta, connection, states.For, new Dictionary<string, IToolHandler>(), _log,
+            TimeProvider.System, data, _ => { })
+        {
+            SettingsFor = _ => settings,
+        });
+
+        // Any job, also one that is no write: here a tool the worker does not have.
+        _ = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(new { }),
+            CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "status"), Ct).WaitAsync(Ct);
+
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(states.For(instance).Journal.Entries);
+    }
+
+    /// <summary>Leaves the flag on with its journal entry, as a restore SolidWorks rejected does.</summary>
+    private static void Abandon(FakeSettings settings, WorkerJournal journal)
+    {
+        var scope = CommandInProgressScope.Enter(settings, journal)!;
+        settings.ThrowNext = Marshal.GetExceptionForHR(unchecked((int)0x80010001));
+        settings.FailCalls = 2;
+        scope.Dispose();
+        Assert.True(settings.CommandInProgress);
+        Assert.Single(journal.Entries);
+    }
+
     [Fact]
     public void A_worker_killed_inside_the_snippet_and_its_batch_is_replayed_to_off()
     {
@@ -581,6 +723,7 @@ public sealed class WriteCommandFlagTests : IDisposable
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0), ("GetDependencies", _ => null),
                 ("get_CustomPropertyManager", _ => properties),
+                ("GetUserPreferenceInteger", _ => { Record("preference"); return 0; }),
                 ("SaveAs3", args =>
                 {
                     var destination = (string)args[0]!;
@@ -594,7 +737,9 @@ public sealed class WriteCommandFlagTests : IDisposable
                 ("GetType", _ => (int)swDocumentTypes_e.swDocPART), ("GetTitle", _ => title), ("GetPathName", _ => path),
                 ("GetSaveFlag", _ => !saved), ("GetUpdateStamp", _ => 1), ("get_Visible", _ => true),
                 ("get_ConfigurationManager", _ => manager), ("GetActiveConfiguration", _ => configuration),
-                ("GetConfigurationNames", _ => ConfigurationNames), ("get_Extension", _ => extension),
+                ("GetConfigurationNames", _ => ConfigurationNames), ("get_Extension", _ => { Record("extension"); return extension; }),
+                ("get_MaterialPropertyValues", _ => null),
+                ("GetMaterialPropertyName2", args => { args[1] = ""; return ""; }),
                 ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))),
                 ("FirstFeature", _ => { Record("content " + title); return null; }),
                 ("GetBodies2", _ => null), ("FeatureByPositionReverse", _ => { Record("health"); return null; }), ("GetActiveSketch2", _ => null), ("IsEditingSelf", _ => true),

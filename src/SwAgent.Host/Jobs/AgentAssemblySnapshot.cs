@@ -541,6 +541,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal AssemblyDifference Compare(ModelDoc2 model, AgentAssemblySnapshot after, double tolerance)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
         var currentComponents = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
