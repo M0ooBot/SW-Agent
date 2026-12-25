@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\SolidWorksInterop.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike12</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <!-- The builders and the dialog watch of spike 11, unchanged. -->
+    <Compile Include="..\Spike11.Safety\Probe.cs" Link="Spike11\Probe.cs" />
+    <Compile Include="..\Spike11.Safety\DialogWatch.cs" Link="Spike11\DialogWatch.cs" />
+  </ItemGroup>
+</Project>
