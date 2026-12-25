@@ -51,6 +51,10 @@ if ($Spike -eq 'spike12') {
     if (-not (Test-Path -LiteralPath (Join-Path $source '..\src\SwAgent.Host\SwAgent.Host.csproj') -PathType Leaf)) {
         throw "spike12 needs the whole repository: run the run.ps1 of a full copy of it on a local drive (C:\SwAgentBuild\<branch>\spikes)."
     }
+    # Another agent's timing must not share the PC with a build.
+    if (Test-Path -LiteralPath 'C:\SwAgentBuild\write-speed-measuring.lock') {
+        throw 'C:\SwAgentBuild\write-speed-measuring.lock exists: a measurement is running. Build and run again when it is gone.'
+    }
     $project = Join-Path $source 'Spike12.ChangeNotices\Spike12.ChangeNotices.csproj'
     dotnet build $project -c Release -nologo -m:2 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }

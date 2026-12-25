@@ -13,14 +13,23 @@ internal sealed class Fixtures12(string root)
     public string Work { get; } = Path.Combine(root, "work");
     private string Pristine { get; } = Path.Combine(root, "pristine");
 
-    public static readonly string[] Names = ["part", "other", "asm", "drw", "derived", "target"];
+    /// <summary>Every name a case may use. <c>untitled</c> and <c>virtual</c> have no file of their own.</summary>
+    public static readonly string[] Names =
+        ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual"];
 
-    public static string FileName(string name) => name + name switch { "asm" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
+    private readonly Dictionary<string, DocRead> _pristine = [];
+    private int _serial;
+
+    /// <summary>A number no file of this run has had yet, for names a case invents.</summary>
+    public int Next() => ++_serial + System.Environment.ProcessId * 1000;
+
+    public static string FileName(string name) => name + name switch { "asm" or "lwasm" or "vasm" or "sub" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
 
     public string PathOf(string name) => Path.Combine(Work, FileName(name));
 
     public void Build(Probe p, ISldWorks app)
     {
+        _probe = p;
         Directory.CreateDirectory(Work);
         Part(p, app, "part", 40, 30, 10);
         Part(p, app, "other", 30, 30, 8);
@@ -64,12 +73,97 @@ internal sealed class Fixtures12(string root)
 
         var target = p.NewPart(app);
         Probe.SaveAs(target, PathOf("target"));
-        Probe.CloseAllOwn(app, p.Log);
+        CloseAll(app, p.Log);
+
+        foreach (var name in new[] { "loose", "readonly", "lwpart", "inner", "vpart" })
+            Part(p, app, name, 24, 18, 7);
+        CloseAll(app, p.Log);
+        Assembly(p, app, "lwasm", "lwpart.SLDPRT");
+        Assembly(p, app, "sub", "inner.SLDPRT");
+        Assembly(p, app, "vasm", "sub.SLDASM", "vpart.SLDPRT");
+        // vpart becomes a virtual component of vasm, saved inside it.
+        Probe.Open(app, PathOf("vasm"));
+        var vasm = Find(app, "vasm");
+        Probe.Activate(app, vasm);
+        var component = ((object[])((AssemblyDoc)vasm).GetComponents(true)).Cast<Component2>().Single(c => c.Name2.StartsWith("vpart", StringComparison.OrdinalIgnoreCase));
+        Probe.Require(component.MakeVirtual2(false), "make vpart virtual");
+        vasm.EditRebuild3();
+        int errors = 0, warnings = 0;
+        Probe.Require(vasm.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), $"save vasm (errors {errors})");
+        CloseAll(app, p.Log);
         Copy(Work, Pristine);
+
+        // What each document reads as when nothing has been done to it.
+        foreach (var victim in Case.All.Select(c => c.Victim).Distinct())
+        {
+            Reset();
+            Open(app, victim);
+            // A document that cannot be read even now is kept as it is: its runs then have no evidence, and say so.
+            foreach (var row in Observer.Full(app).Where(r => r.Name is not ("untitled" or "target")))
+                _pristine.TryAdd(victim + "/" + row.Name, row);
+            CloseAll(app, p.Log);
+        }
     }
 
-    /// <summary>The fresh files back over the working folder; only when nothing is open.</summary>
-    public void Reset() => Copy(Pristine, Work);
+    private void Assembly(Probe p, ISldWorks app, string name, params string[] files)
+    {
+        var asm = p.NewAssembly(app);
+        var x = 0.0;
+        foreach (var file in files)
+        {
+            var path = Path.Combine(Work, file);
+            Probe.Open(app, path);
+            Probe.Activate(app, asm);
+            Probe.Add((AssemblyDoc)asm, path, x, 0, 0);
+            x += 60;
+        }
+        asm.EditRebuild3();
+        Probe.SaveAs(asm, PathOf(name));
+        CloseAll(app, p.Log);
+    }
+
+    /// <summary>Closes everything and proves it: a document left open would carry one case's changes into the next.</summary>
+    public static void CloseAll(ISldWorks app, JsonLog log)
+    {
+        Probe.CloseAllOwn(app, log);
+        var left = Observer.Documents(app).Select(d => d.GetTitle()).ToList();
+        if (left.Count > 0)
+        {
+            // An assembly's hidden documents go with it; a second pass takes what only the first one released.
+            Probe.CloseAllOwn(app, log);
+            left = Observer.Documents(app).Select(d => d.GetTitle()).ToList();
+        }
+        if (left.Count > 0)
+            throw new InvalidOperationException("Documents are still open: " + string.Join(", ", left));
+    }
+
+    /// <summary>The fresh files back over the working folder, and no others; only when nothing is open.</summary>
+    public void Reset()
+    {
+        foreach (var file in Directory.GetFiles(Work))
+        {
+            var name = Path.GetFileName(file);
+            if (!name.StartsWith('~') && !File.Exists(Path.Combine(Pristine, name)))
+                File.Delete(file);
+        }
+        Copy(Pristine, Work);
+    }
+
+    /// <summary>Every document just opened reads as it did when the fixtures were built.</summary>
+    public void RequirePristine(ISldWorks app)
+    {
+        var victim = _opened;
+        foreach (var row in Observer.Full(app).Where(r => r.Name is not ("untitled" or "target")))
+        {
+            if (!_pristine.TryGetValue(victim + "/" + row.Name, out var was))
+                throw new InvalidOperationException($"{row.Name} is open but was not in the pristine session.");
+            Probe.Require(was.Error == row.Error && was.Configuration == row.Configuration && was.Visible == row.Visible &&
+                (was.Content is null ? row.Content is null : row.Content is not null && was.Content.SameAs(row.Content)) &&
+                (row.Selection?.Picks.Count ?? 0) == 0, $"find {row.Name} as it was built ({row.Error})");
+        }
+    }
+
+    private string _opened = "";
 
     private static void Copy(string from, string to)
     {
@@ -86,17 +180,53 @@ internal sealed class Fixtures12(string root)
     /// Opens the case's session: the assembly (which loads part and other), the drawing, the derived part, the part in its own
     /// window and the write's stand-in target, which ends up active. <c>other</c> stays loaded without a window.
     /// </summary>
-    public void Open(ISldWorks app)
+    public void Open(ISldWorks app, string victim)
     {
+        _opened = victim;
         foreach (var name in new[] { "asm", "drw", "derived", "part", "target" })
             Probe.Open(app, PathOf(name));
+        switch (victim)
+        {
+            case "loose": // hidden, and not as anyone's component
+                app.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
+                try { Probe.Open(app, PathOf("loose")); }
+                finally { app.DocumentVisible(true, (int)swDocumentTypes_e.swDocPART); }
+                break;
+            case "readonly":
+                Probe.Open(app, PathOf("readonly"), swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
+                break;
+            case "lwasm":
+                Probe.Open(app, PathOf("lwasm"), swOpenDocOptions_e.swOpenDocOptions_Silent |
+                    swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight | swOpenDocOptions_e.swOpenDocOptions_LoadLightweight);
+                break;
+            case "vasm" or "sub": // vasm holds sub and the virtual component
+                Probe.Open(app, PathOf("vasm"));
+                break;
+            case "untitled":
+                NewUntitled(app);
+                break;
+        }
         // The part gets a window of its own; other stays loaded only as the assembly's component.
         Activate(app, "part");
         Activate(app, "target");
     }
 
-    public ModelDoc2 Find(ISldWorks app, string name) =>
-        app.GetOpenDocumentByName(PathOf(name)) as ModelDoc2 ?? throw new InvalidOperationException($"{name} is not open.");
+    public ModelDoc2 Find(ISldWorks app, string name) => name switch
+    {
+        "untitled" or "virtual" => Observer.Documents(app).SingleOrDefault(d => Observer.NameOf(d) == name),
+        _ => app.GetOpenDocumentByName(PathOf(name)) as ModelDoc2,
+    } ?? throw new InvalidOperationException($"{name} is not open.");
+
+    private Probe? _probe;
+
+    /// <summary>A part that was never saved.</summary>
+    private void NewUntitled(ISldWorks app)
+    {
+        var doc = _probe!.NewPart(app);
+        Probe.Extrude(doc, Probe.Plane(doc, 0), sm => Probe.Rect(sm, 0, 0, 24, 18), 7 * Probe.Mm);
+        Probe.Extrude(doc, Probe.Plane(doc, 0), sm => Probe.Circle(sm, 0, 0, 5), 15 * Probe.Mm);
+        doc.EditRebuild3();
+    }
 
     public void Activate(ISldWorks app, string name) => Probe.Activate(app, Find(app, name));
 

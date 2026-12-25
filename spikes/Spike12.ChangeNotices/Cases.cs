@@ -3,22 +3,34 @@ namespace SwAgent.Spikes.Spike12;
 /// <summary>
 /// One tamper case. <paramref name="Victim"/> is the fixture document the change is aimed at (every open document is measured,
 /// so what a change drags along is seen too); <paramref name="Active"/> activates the victim before the baseline, for the calls
-/// that work on the active document only.
+/// that work on the active document only. <paramref name="Changes"/> names the document the change is made to and read back
+/// from, when that is not the victim.
 /// </summary>
-public sealed record Case(string Id, string Group, string Victim, string Op, bool Active = false, bool Control = false)
+public sealed record Case(string Id, string Group, string Victim, string Op, bool Active = false, bool Control = false, string? Changes = null)
 {
+    public string Subject => Changes ?? Victim;
+
+    /// <summary>Cases whose setup or reopening must not be followed by the save that makes documents clean.</summary>
+    public static readonly IReadOnlySet<string> KeepsUnsaved = new HashSet<string>
+    {
+        "undo", "reload", "close-reopen", "save", "rebuild-on-activate", "rebuild-on-save",
+    };
+
+    /// <summary>The no-change control to compare a case with.</summary>
+    public string ControlId => Victim + (Active ? ".ctl-nothing-active" : ".ctl-nothing");
+
     public static readonly IReadOnlyList<Case> All = Build();
 
     private static List<Case> Build()
     {
         var cases = new List<Case>();
-        void Add(string group, string victim, string ops, bool active = false, bool control = false)
+        void Add(string group, string victim, string ops, bool active = false, bool control = false, string? changes = null)
         {
             foreach (var op in ops.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                cases.Add(new($"{victim}.{op}", group, victim, op, active, control));
+                cases.Add(new($"{victim}.{op}", group, victim, op, active, control, changes));
         }
 
-        Add("control", "part", "ctl-nothing ctl-reads ctl-rebuild-target ctl-change-target ctl-save-target ctl-new-close", control: true);
+        Add("control", "part", "ctl-reads ctl-rebuild-target ctl-change-target ctl-save-target ctl-new-close", control: true);
         Add("control", "part", "ctl-activate", control: true);
         Add("control", "asm", "ctl-activate", control: true);
         Add("control", "drw", "ctl-activate", control: true);
@@ -53,10 +65,39 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("lifecycle", "drw", "save reload close-reopen");
 
         // A change made through another open document.
-        Add("through-other", "asm", "incontext-suppress incontext-dim", active: true);
-        Add("through-other", "asm", "component-model-prop component-model-dim");
+        Add("through-other", "asm", "incontext-suppress incontext-dim", active: true, changes: "part");
+        Add("through-other", "asm", "component-model-prop component-model-dim", changes: "other");
         Add("through-other", "part", "propagate-dim propagate-suppress");
         Add("derived", "derived", "prop-add feat-rename rebuild");
+
+        Add("save-undo", "part", "save-undo");
+        Add("window", "part", "window-close");
+        Add("window", "other", "window-open");
+        Add("definition", "part", "modify-definition");
+        Add("definition", "other", "modify-definition");
+        Add("older-calls", "part", "dim-value-legacy prop-add-legacy prop-change-legacy prop-delete-legacy material-legacy");
+        Add("older-calls", "part", "feat-suppress-legacy feat-unsuppress-legacy", active: true);
+        Add("older-calls", "asm", "comp-suppress-legacy", active: true);
+        Add("auto-rebuild", "part", "rebuild-on-activate rebuild-on-save");
+        Add("auto-rebuild", "other", "rebuild-on-activate rebuild-on-save");
+        Add("untitled", "untitled", "prop-add feat-rename dim-value feat-suppress");
+        Add("hidden-open", "loose", "prop-add feat-rename dim-value feat-suppress");
+        Add("read-only", "readonly", "prop-add feat-rename dim-value feat-suppress reload");
+        Add("lightweight", "asm", "comp-resolve");
+        Add("lightweight", "lwasm", "resolve-all");
+        Add("virtual", "vasm", "virtual-prop-add virtual-dim", changes: "virtual");
+        Add("virtual", "vasm", "virtual-rename");
+        Add("subassembly", "vasm", "sub-suppress");
+        Add("subassembly", "sub", "prop-add feat-rename inner-suppress");
+        Add("save-as", "part", "save-as");
+        Add("save-as", "asm", "comp-rename-document", active: true, changes: "other");
+
+        // Every victim has a no-change control with the target active and one with itself active.
+        foreach (var victim in cases.Select(c => c.Victim).Distinct().ToList())
+        {
+            cases.Add(new($"{victim}.ctl-nothing", "control", victim, "ctl-nothing", Control: true));
+            cases.Add(new($"{victim}.ctl-nothing-active", "control", victim, "ctl-nothing", Active: true, Control: true));
+        }
         return cases;
     }
 }

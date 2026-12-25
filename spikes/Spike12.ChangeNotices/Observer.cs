@@ -17,7 +17,7 @@ public sealed record Notice(long At, string Document, string Event, bool OnSta);
 /// One open document as the check reads it: the cheap values, and what <c>ClosedStepAct.CaptureSession</c> compares (content,
 /// visibility, selection). A read that failed is recorded in place of its value.
 /// </summary>
-internal sealed record DocRead(string Name, nint Identity, int Stamp, bool Dirty, string? Configuration, bool Visible, int Features,
+internal sealed record DocRead(string Name, string Path, nint Identity, int Stamp, bool Dirty, string? Configuration, bool Visible, int Features,
     ReadModelContent? Content, UiSelection? Selection, string? Error);
 
 /// <summary>
@@ -91,8 +91,12 @@ internal sealed class Observer : IDisposable
 
     public static List<ModelDoc2> Documents(ISldWorks app) => (app.GetDocuments() as object[] ?? []).Cast<ModelDoc2>().ToList();
 
+    /// <summary>The file name; <c>untitled</c> for a document never saved, <c>virtual</c> for a component kept inside its
+    /// assembly (their titles differ from run to run).</summary>
     public static string NameOf(ModelDoc2 model) =>
-        Path.GetFileNameWithoutExtension(model.GetPathName() is { Length: > 0 } path ? path : model.GetTitle()).ToLowerInvariant();
+        model.GetTitle().Contains('^', StringComparison.Ordinal) ? "virtual"
+        : model.GetPathName() is { Length: > 0 } path ? System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant()
+        : "untitled";
 
     private static nint IdentityOf(ModelDoc2 model)
     {
@@ -102,7 +106,7 @@ internal sealed class Observer : IDisposable
     }
 
     /// <summary>The cheap check of the proposal, plus the other values a check could re-read for little: nothing walks the model.</summary>
-    public static List<DocRead> Cheap(ISldWorks app) => Documents(app).Select(model => new DocRead(NameOf(model), IdentityOf(model),
+    public static List<DocRead> Cheap(ISldWorks app) => Documents(app).Select(model => new DocRead(NameOf(model), model.GetPathName(), IdentityOf(model),
         model.GetUpdateStamp(), model.GetSaveFlag(), (model.ConfigurationManager?.ActiveConfiguration as Configuration)?.Name,
         model.Visible, model.GetFeatureCount(), null, null, null)).ToList();
 
@@ -129,7 +133,7 @@ internal sealed class Observer : IDisposable
             catch (Exception error) { errors.Add("model: " + error.Message); }
             try { selection = UiSelection.Capture(scope, model); }
             catch (Exception error) { errors.Add("selection: " + error.Message); }
-            rows.Add(new(NameOf(model), IdentityOf(model), state?.Stamp ?? model.GetUpdateStamp(), state?.Dirty ?? model.GetSaveFlag(),
+            rows.Add(new(NameOf(model), model.GetPathName(), IdentityOf(model), state?.Stamp ?? model.GetUpdateStamp(), state?.Dirty ?? model.GetSaveFlag(),
                 state is null ? null : state.Configuration, model.Visible, model.GetFeatureCount(), state?.Content, selection,
                 errors.Count == 0 ? null : string.Join("; ", errors)));
         }

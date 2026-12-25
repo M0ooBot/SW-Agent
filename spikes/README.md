@@ -730,25 +730,31 @@ Spike 1:
 ## Running spike 12 (change notices against the full read)
 
 Starts one SolidWorks (minimised) and drives only that one, on documents it generates under `C:\SwAgentSpikes\fixtures\`. It
-refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given; the timings of `cost` are only
-good on an otherwise quiet PC. It compiles against the product worker, so run it from a full copy of the repository on a local
-drive (`C:\SwAgentBuild\<branch>\`, rsync without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
+refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given, and to build or start while
+`C:\SwAgentBuild\write-speed-measuring.lock` exists. The timings of `cost` are only good on an otherwise quiet PC. It compiles
+against the product worker, so run it from a full copy of the repository on a local drive (`C:\SwAgentBuild\<branch>\`, rsync
+without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
 
 ```powershell
 cd C:\SwAgentBuild\write-speed-notices
-.\spikes\run.ps1 -Spike spike12 selftest                         # no SolidWorks
-.\spikes\run.ps1 -Spike spike12 2026 cost                        # 1, 15, 50 documents
-.\spikes\run.ps1 -Spike spike12 2026 delivery                    # can a notice be pending, late, lost?
-.\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain        # the tamper matrix, first pass
-.\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self # CommandInProgress, graphics off, the subscriber's own changes
-.\spikes\run.ps1 -Spike spike12 2026 hand --states dirty         # the changes only a person can make (interactive terminal)
+.\spikes\run.ps1 -Spike spike12 selftest                            # no SolidWorks
+.\spikes\run.ps1 -Spike spike12 2026 delivery                       # can a notice be pending, late, lost?
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain,self-cip  # the tamper matrix, the two that matter most
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self    # the other modes
+.\spikes\run.ps1 -Spike spike12 2026 cost                           # 1, 15, 50 documents
+.\spikes\run.ps1 -Spike spike12 2026 hand --states dirty            # the changes only a person can make (interactive terminal)
 ```
 
 `2024` in place of `2026` repeats a run on SolidWorks 2024. `all` does cost, delivery and the whole matrix in one session.
-`--cases part.dim-value,asm.comp-move` or `--groups drawing` narrow a run. Each run writes `result.md` (misses first),
-`result.json`, `rows.jsonl` (one line per case as it finishes) and `spike12.jsonl` under `C:\SwAgentSpikes\runs\<run>\`;
-`spike12 report <rows.jsonl> <folder>` rebuilds the table after an interrupted run.
+`--cases part.dim-value,asm.comp-move` or `--groups drawing` narrow a run; the victims' no-change controls are added. Each run
+writes `result.md`, `result.json`, `plan.json`, `rows.jsonl` (one line per case as it finishes) and `spike12.jsonl` under
+`C:\SwAgentSpikes\runs\<run>\`; `spike12 report <rows.jsonl> <folder>` rebuilds the table (it reads `plan.json` beside the rows).
 
-Verdicts: `MISS` the full read sees a change and there is no notice and no changed stamp, flag or configuration; `weak` only a
-selection or view notice caught it; `full-read-blind` / `nothing-sees` the change happened and the full read does not show it;
-`failed` / `not-applied` no evidence either way (read these before drawing a conclusion).
+**Read the first line of `result.md`.** `INCOMPLETE` (planned runs are missing) or `NO CONCLUSION` (something failed, was not
+applied, had no control or an unreadable baseline) mean that no misses is not a result; the program then exits 3.
+
+Verdicts: `MISS` the full read sees a change and there is no notice and no changed stamp, flag or configuration;
+`miss-before-restore` the same for a check made while CommandInProgress or graphics-off was still in force; `weak` only notices
+the no-change control raises too, or selection and view notices; `by-ref-only` only events the worker's sink refuses today;
+`full-read-blind` / `nothing-sees` the full read does not report the changed document; `failed`, `not-applied`, `no-control` no
+evidence.

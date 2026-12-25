@@ -11,9 +11,22 @@ public sealed record Added(int Count, long Start, long End);
 /// <summary>Can a notice still be pending, late or lost when the check runs?</summary>
 internal static class Delivery
 {
-    public static Added AddProperties(ISldWorks app, Fixtures12 fixtures, int count, bool inProgress, ref int serial)
+    private sealed record Kind(string Name, string Event, string Document, int Count, bool Countable);
+
+    // The five kinds of change, the notice each should raise, and whether a read can count the changes made so far.
+    private static readonly Kind[] Kinds =
+    [
+        new("property", "AddCustomPropertyNotify", "part", 300, true),
+        new("rename", "RenameItemNotify", "part", 200, true),
+        new("rebuild", "RegenPostNotify2", "part", 60, false),
+        new("suppression", "SuppressionStateChangeNotify", "part", 60, false),
+        new("assembly", "ComponentVisibleChangeNotify", "asm", 100, false),
+    ];
+
+    /// <summary>Makes <paramref name="count"/> changes of one kind; runs in the child.</summary>
+    public static Added Change(ISldWorks app, Fixtures12 fixtures, string kind, int count, bool inProgress, ref int serial)
     {
-        var manager = fixtures.Find(app, "part").Extension.get_CustomPropertyManager("");
+        var doc = fixtures.Find(app, Kinds.Single(k => k.Name == kind).Document);
         var before = app.CommandInProgress;
         var start = Stopwatch.GetTimestamp();
         try
@@ -21,7 +34,7 @@ internal static class Delivery
             if (inProgress)
                 app.CommandInProgress = true;
             for (var i = 0; i < count; i++)
-                manager.Add3("N" + ++serial, 30, "x", 2);
+                Once(doc, kind, ++serial);
         }
         finally
         {
@@ -31,106 +44,169 @@ internal static class Delivery
         return new(count, start, Stopwatch.GetTimestamp());
     }
 
-    private const string Event = "AddCustomPropertyNotify";
+    private static void Once(ModelDoc2 doc, string kind, int serial)
+    {
+        switch (kind)
+        {
+            case "property":
+                doc.Extension.get_CustomPropertyManager("").Add3("N" + serial, 30, "x", 2);
+                break;
+            case "rename":
+                Renamable(doc).Name = "R" + serial;
+                break;
+            case "rebuild":
+                var dimension = (Dimension)doc.Parameter("D1@Boss-Extrude1");
+                dimension.SystemValue += serial % 2 == 0 ? 0.0005 : -0.0005;
+                doc.EditRebuild3();
+                break;
+            case "suppression":
+                var feature = Features(doc).Single(f => f.Name == "Boss-Extrude2");
+                var suppressed = ((bool[])feature.IsSuppressed2(1, null))[0];
+                feature.SetSuppression2(suppressed ? 1 : 0, 1, null);
+                break;
+            default:
+                var other = ((object[])((AssemblyDoc)doc).GetComponents(true)).Cast<Component2>()
+                    .Single(c => c.Name2.StartsWith("other", StringComparison.OrdinalIgnoreCase));
+                other.Visible = other.Visible == 0 ? 1 : 0; // hidden 0, visible 1
+                break;
+        }
+    }
+
+    private static IEnumerable<Feature> Features(ModelDoc2 doc)
+    {
+        for (var f = doc.FirstFeature() as Feature; f is not null; f = f.GetNextFeature() as Feature)
+            yield return f;
+    }
+
+    /// <summary>The unconsumed sketch, under whichever name a rename has given it.</summary>
+    private static Feature Renamable(ModelDoc2 doc) =>
+        Features(doc).Single(f => f.Name == "Sketch3" || (f.Name.StartsWith('R') && int.TryParse(f.Name.AsSpan(1), out _)));
+
+    /// <summary>How many changes of a countable kind a read shows now (from an arbitrary zero).</summary>
+    private static int Shown(ModelDoc2 doc, string kind) => kind == "property"
+        ? doc.Extension.get_CustomPropertyManager("").Count
+        : Renamable(doc).Name is var name && name.StartsWith('R') && int.TryParse(name.AsSpan(1), out var n) ? n : 0;
+
+    /// <summary>True when any part of the result could not be measured.</summary>
+    public static bool NoEvidence(object? result) =>
+        result is JsonObject o && o.Any(p => p.Value is JsonObject v && v["noEvidence"]?.GetValue<bool>() == true);
 
     public static async Task<JsonObject> Run(Probe p, Fixtures12 fixtures, ChildProcess child)
     {
         var result = new JsonObject();
-        async Task<Added> Add(int count, bool inProgress = false) =>
-            System.Text.Json.JsonSerializer.Deserialize<Added>((await child.Request("add-properties", new { count, inProgress },
+        async Task<Added> Make(Kind kind, int count, bool inProgress = false) =>
+            System.Text.Json.JsonSerializer.Deserialize<Added>((await child.Request("deliver", new { kind = kind.Name, count, inProgress },
                 TimeSpan.FromMinutes(5), p.Cancel))["result"]!.ToJsonString(), Report.Line)!;
 
-        async Task<Observer> Fresh()
+        Task<Observer> Fresh() => p.Run("delivery.open", app =>
         {
-            return await p.Run("delivery.open", app =>
-            {
-                Probe.CloseAllOwn(app, p.Log);
-                fixtures.Reset();
-                fixtures.Open(app);
-                var observer = new Observer();
-                observer.Watch(app);
-                return observer;
-            });
-        }
+            Fixtures12.CloseAll(app, p.Log);
+            fixtures.Reset();
+            fixtures.Open(app, "part");
+            var observer = new Observer();
+            observer.Watch(app);
+            return observer;
+        });
 
         Task End(Observer observer) => p.Run("delivery.end", _ => { observer.Dispose(); Probe.Collect(); });
-        static int Count(Observer o) => o.Notices.Count(n => n.Document == "part" && n.Event == Event);
+        static long[] Arrivals(Observer o, Kind kind) =>
+            o.Notices.Where(n => n.Document == kind.Document && n.Event == kind.Event).Select(n => n.At).ToArray();
 
-        // 1. Is delivery synchronous? A handler that sleeps must then hold up the call that made the change.
+        foreach (var kind in Kinds)
         {
-            var observer = await Fresh();
-            var slow = await p.Run("delivery.slow", app => Observer.Subscribe(fixtures.Find(app, "part"), typeof(DPartDocEvents),
-                name => { if (name == Event) Thread.Sleep(1500); }));
-            var added = await Add(1);
-            result["slowHandler"] = new JsonObject
+            // 1. Is delivery synchronous? A handler that sleeps must then hold up the call that made the change.
             {
-                ["handlerSleepMs"] = 1500,
-                ["changeCallMs"] = Math.Round(Stopwatch.GetElapsedTime(added.Start, added.End).TotalMilliseconds, 1),
-                ["reading"] = "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on",
-            };
-            await p.Run("delivery.slow.end", _ => slow.Dispose());
-            await End(observer);
+                var observer = await Fresh();
+                var fired = 0;
+                var type = kind.Document == "asm" ? typeof(DAssemblyDocEvents) : typeof(DPartDocEvents);
+                var slow = await p.Run("delivery.slow", app => Observer.Subscribe(fixtures.Find(app, kind.Document), type, name =>
+                {
+                    if (name != kind.Event) return;
+                    Interlocked.Increment(ref fired);
+                    Thread.Sleep(1500);
+                }));
+                var added = await Make(kind, 1);
+                result[kind.Name + ".slowHandler"] = new JsonObject
+                {
+                    ["handlerSleepMs"] = 1500, ["handlerRan"] = fired,
+                    ["changeCallMs"] = Math.Round(Stopwatch.GetElapsedTime(added.Start, added.End).TotalMilliseconds, 1),
+                    ["reading"] = "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on",
+                    ["noEvidence"] = fired == 0,
+                };
+                await p.Run("delivery.slow.end", _ => slow.Dispose());
+                await End(observer);
+            }
+
+            // 2. While another client changes: does a read ever show a change whose notice has not arrived, and do any arrive late?
+            foreach (var inProgress in new[] { false, true })
+            {
+                var observer = await Fresh();
+                // One change first: how many notices it raises, and where a countable kind starts.
+                await Make(kind, 1);
+                await Task.Delay(1000, p.Cancel);
+                var each = Arrivals(observer, kind).Length;
+                var baseline = kind.Countable ? await p.Run("delivery.count", app => Shown(fixtures.Find(app, kind.Document), kind.Name)) : 0;
+                var request = Task.Run(() => Make(kind, kind.Count, inProgress));
+                var polls = new List<long>();
+                int violations = 0, worst = 0;
+                while (!request.IsCompleted)
+                {
+                    var (shown, notices, at) = await p.Run("delivery.poll", app =>
+                    {
+                        var doc = fixtures.Find(app, kind.Document);
+                        var value = kind.Countable ? Shown(doc, kind.Name) - baseline : doc.GetUpdateStamp();
+                        return (value, Arrivals(observer, kind).Length - each, Stopwatch.GetTimestamp());
+                    });
+                    polls.Add(at);
+                    if (kind.Countable && each > 0 && shown * each > notices)
+                    {
+                        violations++;
+                        worst = Math.Max(worst, shown - notices / each);
+                    }
+                }
+                var added = await request;
+                var atReturn = Arrivals(observer, kind).Length - each;
+                await Task.Delay(3000, p.Cancel);
+                var arrivals = Arrivals(observer, kind);
+                var during = polls.Count(at => at > added.Start && at < added.End);
+                result[kind.Name + (inProgress ? ".burstCommandInProgress" : ".burst")] = new JsonObject
+                {
+                    ["changes"] = kind.Count, ["noticesPerChange"] = each, ["noticesAtReturn"] = atReturn,
+                    ["noticesAfter3s"] = arrivals.Length - each,
+                    ["lastNoticeAfterReturnMs"] = arrivals.Length == 0 ? null
+                        : Math.Round(Stopwatch.GetElapsedTime(added.End, arrivals.Max()).TotalMilliseconds, 1),
+                    ["pollsDuringTheBurst"] = during,
+                    ["pollsWhereTheReadWasAheadOfTheNotices"] = kind.Countable ? violations : null,
+                    ["largestLead"] = kind.Countable ? worst : null,
+                    ["noEvidence"] = each == 0 || during == 0,
+                };
+                await End(observer);
+            }
         }
 
-        // 2. Do notices arrive while the observer's STA is blocked and pumps nothing?
+        // 3. Do notices arrive while the observer's STA is blocked and pumps nothing?
         {
+            var property = Kinds[0];
             var observer = await Fresh();
-            var adding = p.Run("delivery.blockSta", _ =>
+            var (request, during, at) = await p.Run("delivery.blockSta", _ =>
             {
-                var request = Task.Run(() => Add(20));
+                var making = Task.Run(() => Make(property, 20));
                 Thread.Sleep(8000);
-                return (request, during: Count(observer), at: Stopwatch.GetTimestamp());
+                return (making, Arrivals(observer, property).Length, Stopwatch.GetTimestamp());
             });
-            var (request, during, at) = await adding;
             var added = await request;
             result["blockedSta"] = new JsonObject
             {
-                ["changes"] = 20, ["noticesWhileBlocked"] = during,
-                ["changeFinishedWhileBlocked"] = added.End < at,
+                ["changes"] = 20, ["noticesWhileBlocked"] = during, ["changeFinishedWhileBlocked"] = added.End < at,
+                ["noEvidence"] = Arrivals(observer, property).Length == 0,
             };
             await End(observer);
         }
 
-        // 3. and 4. While another client changes, does a read ever show a change whose notice has not arrived?
-        foreach (var inProgress in new[] { false, true })
-        {
-            var observer = await Fresh();
-            var baseline = await p.Run("delivery.count", app => fixtures.Find(app, "part").Extension.get_CustomPropertyManager("").Count);
-            var request = Task.Run(() => Add(300, inProgress));
-            int polls = 0, seenDuring = 0, violations = 0, worst = 0;
-            while (!request.IsCompleted)
-            {
-                var (changes, notices) = await p.Run("delivery.poll", app =>
-                {
-                    var count = fixtures.Find(app, "part").Extension.get_CustomPropertyManager("").Count - baseline;
-                    return (count, Count(observer));
-                });
-                polls++;
-                if (changes is > 0 and < 300)
-                    seenDuring++;
-                if (changes > notices)
-                {
-                    violations++;
-                    worst = Math.Max(worst, changes - notices);
-                }
-            }
-            var added = await request;
-            var atReturn = Count(observer);
-            await Task.Delay(3000, p.Cancel);
-            var last = observer.Notices.Where(n => n.Document == "part" && n.Event == Event).Select(n => n.At).DefaultIfEmpty(added.End).Max();
-            result[inProgress ? "burstCommandInProgress" : "burst"] = new JsonObject
-            {
-                ["changes"] = 300, ["noticesAtReturn"] = atReturn, ["noticesAfter3s"] = Count(observer),
-                ["lastNoticeAfterReturnMs"] = Math.Round(Stopwatch.GetElapsedTime(added.End, last).TotalMilliseconds, 1),
-                ["polls"] = polls, ["pollsDuringTheBurst"] = seenDuring,
-                ["pollsWhereTheReadWasAheadOfTheNotices"] = violations, ["largestLead"] = worst,
-            };
-            await End(observer);
-        }
-
-        // 5. After a document was replaced under the same name, do the old subscriptions still deliver?
+        // 4. After a document was replaced under the same name, do the old subscriptions still deliver?
         foreach (var how in new[] { "reload", "close-reopen" })
         {
+            var property = Kinds[0];
             var observer = await Fresh();
             await p.Run("delivery." + how, app =>
             {
@@ -144,12 +220,12 @@ internal static class Delivery
                 }
             });
             var soFar = observer.Notices.Where(n => n.Document == "part").Select(n => n.Event).Distinct().ToArray();
-            await Add(3);
+            await Make(property, 3);
             await Task.Delay(1000, p.Cancel);
             result[how] = new JsonObject
             {
                 ["noticesByTheReplacementItself"] = new JsonArray([.. soFar.Select(e => (JsonNode?)JsonValue.Create(e))]),
-                ["changesAfterwards"] = 3, ["noticesOnTheOldSubscription"] = Count(observer),
+                ["changesAfterwards"] = 3, ["noticesOnTheOldSubscription"] = Arrivals(observer, property).Length,
             };
             await End(observer);
         }

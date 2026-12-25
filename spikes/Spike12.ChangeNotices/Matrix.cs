@@ -3,48 +3,58 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Host.Documents;
 using SwAgent.Spikes.Spike11;
 
 namespace SwAgent.Spikes.Spike12;
 
-/// <summary>What one change did, as the process that made it reports it.</summary>
-public sealed record Changed(string Before, string After, long Start, long End, string? Error);
+/// <summary>When the parts of one run happened, in <see cref="Stopwatch"/> ticks.</summary>
+internal sealed record Times(long OwnStart, long OwnEnd, long Start, long End, long FirstCheck, long Restore, long LastCheck, long ReadBack);
 
-/// <summary>Runs the cases: fresh documents, subscribe, baseline read, change from the child, check, settle, full read.</summary>
+/// <summary>Runs the cases: fresh documents, subscribe, baseline read, change, check, restore, check, settle, read back, full read.</summary>
 internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, string rowsPath)
 {
     private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(3);
+    private Tamper.Pending? _pending;
+
     public List<Row> Rows { get; } = [];
 
-    public async Task Run(Case test, string state, string mode, int settleMs, Func<Task<Changed>>? byHand = null)
+    public async Task Run(Case test, string state, string mode, int settleMs, Func<Task<Tamper.Changed>>? byHand = null)
     {
         Observer? observer = null;
+        var self = mode is "self" or "self-cip";
+        var restores = mode is "cip" or "gfx" or "self-cip";
         try
         {
             await p.Run("case.open", app =>
             {
-                Probe.CloseAllOwn(app, p.Log);
+                Fixtures12.CloseAll(app, p.Log);
                 fixtures.Reset();
-                fixtures.Open(app);
+                fixtures.Open(app, test.Victim);
+                fixtures.RequirePristine(app);
                 if (test.Active)
                     fixtures.Activate(app, test.Victim);
             });
+            // A real edit, not SetSaveFlag(): ModifyNotify is used up, as it is on a document the user has worked on.
+            if (state == "dirty")
+                await Request("dirty", new { });
             // What a case needs done first (suppress before an unsuppress, and so on), before the subscription and the baseline.
             if (byHand is null)
                 await Request("setup", new { test = test.Id });
-            await p.Run("case.state", app =>
+            if (state == "clean" && !Case.KeepsUnsaved.Contains(test.Op))
             {
-                foreach (var model in Observer.Documents(app))
+                await p.Run("case.save", app =>
                 {
-                    if (state == "dirty")
-                        model.SetSaveFlag();
-                    else if (test.Op is not ("undo" or "reload" or "close-reopen" or "save") && model.GetSaveFlag() && model.GetPathName().Length > 0)
+                    foreach (var model in Observer.Documents(app))
                     {
-                        int errors = 0, warnings = 0;
-                        model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                        if (model.GetSaveFlag() && model.GetPathName().Length > 0 && !model.IsOpenedReadOnly())
+                        {
+                            int errors = 0, warnings = 0;
+                            model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                        }
                     }
-                }
-            });
+                });
+            }
             long ownStart = 0, ownEnd = 0;
             await p.Run("case.subscribe", app =>
             {
@@ -62,84 +72,125 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
             });
 
             var changed = byHand is not null ? await byHand()
-                : mode == "self" ? await p.Run("case.self", app => Self(app, test))
-                : (await Request("change", new { test = test.Id, mode }))["result"].Deserialize<Changed>(Report.Line)!;
+                : self ? await p.Run("case.self", app =>
+                {
+                    _pending = Tamper.Begin(app, fixtures, test, mode);
+                    return _pending.Changed;
+                })
+                : (await Request("change", new { test = test.Id, mode }))["result"].Deserialize<Tamper.Changed>(Report.Line)!;
 
-            // The check: the first calls after the change returned. Whatever has arrived when they are done is what a rule would see.
-            var (cheap, activeAfter) = await p.Run("case.check", app => (Observer.Cheap(app), Observer.Active(app)));
-            var checkedAt = Stopwatch.GetTimestamp();
+            // The check: the first calls after the change returned. The change is read back only later.
+            var (first, firstActive) = await p.Run("case.check", app => (Observer.Cheap(app), Observer.Active(app)));
+            var firstCheck = Stopwatch.GetTimestamp();
+            long restore = long.MaxValue, lastCheck = firstCheck;
+            var (cheap, activeAfter) = (first, firstActive);
+            if (restores)
+            {
+                restore = self
+                    ? await p.Run("case.restore", _ => _pending!.Restore())
+                    : (await Request("restore", new { }))["result"]!["at"]!.GetValue<long>();
+                (cheap, activeAfter) = await p.Run("case.check2", app => (Observer.Cheap(app), Observer.Active(app)));
+                lastCheck = Stopwatch.GetTimestamp();
+            }
             await Task.Delay(settleMs, p.Cancel);
-            var fullAt = Stopwatch.GetTimestamp();
-            var after = await p.Run("case.after", _ => Observer.Full(_));
+            var readBack = Stopwatch.GetTimestamp();
+            var afterValue = byHand is not null ? "done by hand" + (changed.Before.Length > 0 ? ": " + changed.Before : "")
+                : self ? await p.Run("case.readback", _ => _pending!.ReadBack())
+                : (await Request("readback", new { }))["result"]!["value"]!.GetValue<string>();
+            var after = await p.Run("case.after", app => Observer.Full(app));
 
+            var times = new Times(ownStart, ownEnd, changed.Start, changed.End, firstCheck, restore, lastCheck, readBack);
             var notices = observer!.Notices;
-            var row = Compare(test, state, mode, changed, before, cheapBefore, cheap, after, notices, ownStart, ownEnd, checkedAt, fullAt);
+            var failure = changed.Error;
+            var beforeValue = byHand is not null ? "" : changed.Before;
+            if (beforeValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal) || afterValue.StartsWith(Tamper.Unreadable, StringComparison.Ordinal))
+                failure = Join(failure, "the read-back failed: " + beforeValue + " / " + afterValue);
             if (observer.Failures.Count > 0)
-                row = row with { Failure = Join(row.Failure, "subscription: " + string.Join("; ", observer.Failures)) };
-            if (activeBefore != activeAfter)
-                row = row with { AppEvents = [.. row.AppEvents, $"active {activeBefore} -> {activeAfter}"] };
-            Add(row);
+                failure = Join(failure, "subscription: " + string.Join("; ", observer.Failures));
+            Add(new(test.Id, test.Group, test.Victim, test.Subject, state, mode, test.Active, test.Control, failure, beforeValue,
+                test.Control ? beforeValue : afterValue, Stopwatch.GetElapsedTime(changed.Start, changed.End).TotalMilliseconds,
+                notices.Where(n => n.Document == "(app)" && n.At >= changed.Start && n.At <= lastCheck).Select(n => n.Event).Distinct().ToArray(),
+                activeBefore, activeAfter, Compare(before, cheapBefore, first, cheap, after, notices, times)));
         }
-        catch (Exception error) when (error is not OperationCanceledException and not TimeoutException)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
             p.Log.Event("case.failed", new { test = test.Id, state, mode, error = error.ToString() });
-            Add(new(test.Id, test.Group, test.Victim, state, mode, test.Control, $"{error.GetType().Name}: {error.Message}", "", "", 0, null, null, [], []));
+            Add(new(test.Id, test.Group, test.Victim, test.Subject, state, mode, test.Active, test.Control,
+                $"{error.GetType().Name}: {error.Message}", "", "", 0, [], null, null, []));
+            // A call that never returned leaves a wedged SolidWorks behind: the run ends here, with this row written.
+            if (error is TimeoutException)
+                throw;
         }
         finally
         {
-            await p.Run("case.end", app =>
+            try
             {
-                observer?.Dispose();
-                Probe.Collect();
-            });
-            await Request("release", new { });
+                await p.Run("case.end", app =>
+                {
+                    // A restore not reached because something threw.
+                    _pending?.Restore();
+                    _pending = null;
+                    observer?.Dispose();
+                    Probe.Collect();
+                });
+                await Request("release", new { });
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                p.Log.Event("case.endFailed", new { test = test.Id, error = error.Message });
+            }
         }
-    }
-
-    private Changed Self(ISldWorks app, Case test)
-    {
-        var r = Tamper.Run(app, fixtures, test, "plain");
-        return new(r.Before, r.After, r.Start, r.End, r.Error);
     }
 
     private static string Join(string? a, string b) => a is null ? b : a + "; " + b;
 
-    private static Row Compare(Case test, string state, string mode, Changed changed, List<DocRead> before, List<DocRead> cheapBefore,
-        List<DocRead> cheap, List<DocRead> after, Notice[] notices, long ownStart, long ownEnd, long checkedAt, long fullAt)
+    private static DocResult[] Compare(List<DocRead> before, List<DocRead> cheapBefore, List<DocRead> first, List<DocRead> cheap,
+        List<DocRead> after, Notice[] notices, Times t)
     {
-        // A setup made between subscribing and the change would count here; setup runs before subscribing.
-        var window = notices.Where(n => n.At >= changed.Start && n.At <= checkedAt).ToList();
-        var documents = before.Select(b => b.Name).Union(cheap.Select(c => c.Name)).Where(name => name != "target").Select(name =>
+        // By name; a document saved under another name is found by its COM identity.
+        static DocRead? Match(List<DocRead> rows, DocRead x) =>
+            rows.FirstOrDefault(d => d.Name == x.Name) ?? rows.FirstOrDefault(d => d.Identity == x.Identity);
+        static bool Moved(DocRead a, DocRead b) => a.Stamp != b.Stamp || a.Dirty != b.Dirty || a.Configuration != b.Configuration;
+
+        var opened = cheap.Concat(after).Where(d => Match(before, d) is null).Select(d => d.Name).Distinct();
+        var rows = before.Where(x => x.Name != "target").Select(x =>
         {
-            var x = before.FirstOrDefault(d => d.Name == name);
-            var c = cheap.FirstOrDefault(d => d.Name == name);
-            var y = after.FirstOrDefault(d => d.Name == name);
-            // The check compares cheap reads with cheap reads: a drawing's configuration reads differently through the full path.
-            var b = cheapBefore.FirstOrDefault(d => d.Name == name);
-            var membership = x is null || y is null || c is null || b is null || b.Identity != c.Identity;
-            string[] Events(long from, long to) => notices.Where(n => n.Document == name && n.At > from && n.At <= to).Select(n => n.Event).ToArray();
-            var content = x?.Content is not null && y?.Content is not null && !x.Content.SameAs(y.Content);
-            // The full read's own stamp, flag and configuration: a value that moves only after the check is one the check misses.
-            var later = x is not null && y is not null && (x.Stamp != y.Stamp || x.Dirty != y.Dirty || x.Configuration != y.Configuration);
-            var selection = x?.Selection is not null && y?.Selection is not null && !SamePicks(x.Selection, y.Selection);
-            var cheapDiff = b is not null && c is not null &&
-                (b.Stamp != c.Stamp || b.Dirty != c.Dirty || b.Configuration != c.Configuration);
-            return new DocResult(name, x?.Dirty ?? false, content, later, cheapDiff,
-                x is not null && y is not null && x.Visible != y.Visible, selection,
-                b is not null && c is not null && b.Features != c.Features, membership,
-                y?.Error is { } e && e != x?.Error ? e : null,
-                window.Where(n => n.Document == name).Select(n => n.Event).ToArray(), Events(checkedAt, fullAt), Events(ownStart - 1, ownEnd));
-        }).ToArray();
-        double Ms(long ticks) => Stopwatch.GetElapsedTime(changed.End, ticks).TotalMilliseconds;
-        var mine = window.Where(n => n.Document != "(app)").ToList();
-        return new(test.Id, test.Group, test.Victim, state, mode, test.Control, changed.Error, changed.Before, changed.After,
-            Stopwatch.GetElapsedTime(changed.Start, changed.End).TotalMilliseconds,
-            mine.Count > 0 ? Ms(mine.Min(n => n.At)) : null, mine.Count > 0 ? Ms(mine.Max(n => n.At)) : null,
-            window.Where(n => n.Document == "(app)").Select(n => n.Event).Distinct().ToArray(), documents);
+            // The checks compare cheap reads with cheap reads: a drawing's configuration reads differently through the full path.
+            var b = Match(cheapBefore, x);
+            var f = Match(first, x);
+            var c = Match(cheap, x);
+            var y = Match(after, x);
+            var membership = b is null || c is null || y is null || b.Identity != c.Identity || x.Identity != y.Identity;
+            return new DocResult(x.Name, x.Dirty,
+                x.Content is not null && y?.Content is not null && !x.Content.SameAs(y.Content),
+                y is not null && Moved(x, y),
+                b is not null && c is not null && Moved(b, c),
+                b is not null && f is not null && Moved(b, f),
+                y is not null && x.Visible != y.Visible,
+                x.Selection is not null && y?.Selection is not null && !SamePicks(x.Selection, y.Selection),
+                b is not null && c is not null && b.Features != c.Features,
+                membership,
+                y is not null && x.Path != y.Path,
+                x.Error, y?.Error,
+                Phases(notices, x.Name, t),
+                notices.Where(n => n.Document == x.Name && n.At > t.LastCheck && n.At <= t.ReadBack).Select(n => n.Event).ToArray(),
+                notices.Where(n => n.Document == x.Name && n.At >= t.OwnStart && n.At <= t.OwnEnd).Select(n => n.Event).ToArray());
+        });
+        // A document that was not there at the baseline is read by any check: it is new.
+        var added = opened.Where(name => name != "target").Select(name => new DocResult(name, false, false, false, false, false, false,
+            false, false, true, false, null, null, Phases(notices, name, t), [], []));
+        return rows.Concat(added).ToArray();
     }
 
+    private static NoticeAt[] Phases(Notice[] notices, string document, Times t) => notices
+        .Where(n => n.Document == document && n.At > t.OwnEnd && n.At <= t.LastCheck)
+        .Select(n => new NoticeAt(n.Event,
+            n.At >= t.Restore ? "restored" : n.At < t.Start ? "before" : n.At <= t.End ? "during" : n.At <= t.FirstCheck ? "after" : "gap",
+            Math.Round(Stopwatch.GetElapsedTime(t.End, n.At).TotalMilliseconds, 1)))
+        .ToArray();
+
     // Each full read makes its own document identities, so only the picks are compared, by type, mark and persistent reference.
-    private static bool SamePicks(SwAgent.Host.Documents.UiSelection a, SwAgent.Host.Documents.UiSelection b) =>
+    private static bool SamePicks(UiSelection a, UiSelection b) =>
         a.Picks.Count == b.Picks.Count && a.Picks.Zip(b.Picks).All(pair => pair.First.Type == pair.Second.Type &&
             pair.First.Mark == pair.Second.Mark && pair.First.Entity.SequenceEqual(pair.Second.Entity));
 
@@ -151,7 +202,7 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
         File.AppendAllText(rowsPath, JsonSerializer.Serialize(row, Report.Line) + "\n");
         p.Log.Event("case.done", new
         {
-            row.Case, row.State, row.Mode, row.Verdict, row.Failure,
+            row.Case, row.State, row.Mode, row.Failure,
             misses = row.Misses.Select(d => d.Document + ":" + d.Differences).ToArray(),
         });
     }

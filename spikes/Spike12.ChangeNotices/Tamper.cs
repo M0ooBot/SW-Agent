@@ -21,22 +21,46 @@ internal static class Tamper
     private const int ReplaceValue = (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue;
     private const int This = (int)swInConfigurationOpts_e.swThisConfiguration;
 
+    public const string Unreadable = "unreadable: ";
+
+    /// <summary>What the change call was: the value read before it, when it started and ended, and what it threw.</summary>
+    public sealed record Changed(string Before, long Start, long End, string? Error);
+
+    /// <summary>A change that was made and whose mode is still in force, until <see cref="Restore"/>.</summary>
+    public sealed class Pending(Changed changed, Func<string> read, Action restore)
+    {
+        private bool _restored;
+
+        public Changed Changed { get; } = changed;
+
+        /// <summary>Puts the flag and the graphics back; returns when it started to.</summary>
+        public long Restore()
+        {
+            var at = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (!_restored)
+                restore();
+            _restored = true;
+            return at;
+        }
+
+        public string ReadBack() => Safe(read);
+    }
+
     public static void Setup(ISldWorks app, Fixtures12 fixtures, Case test) =>
         Ops[test.Op](new Context(app, fixtures, test.Victim)).Setup?.Invoke();
 
-    /// <summary>Runs one case's change, in the mode asked. Returns the read-backs and when the call started and ended.</summary>
-    public static (string Before, string After, long Start, long End, string? Error) Run(ISldWorks app, Fixtures12 fixtures, Case test, string mode)
+    /// <summary>Makes one case's change in the mode asked, and leaves the mode in force: the caller checks first.</summary>
+    public static Pending Begin(ISldWorks app, Fixtures12 fixtures, Case test, string mode)
     {
         var mutation = Ops[test.Op](new Context(app, fixtures, test.Victim));
         var before = Safe(mutation.Read);
-        var victim = app.GetOpenDocumentByName(fixtures.PathOf(test.Victim)) as ModelDoc2;
-        string? error = null;
-        long start, end;
+        var flag = mode is "cip" or "self-cip";
+        var victim = mode == "gfx" ? fixtures.Find(app, test.Victim) : null;
         var graphics = new List<ModelView>();
         var tree = true;
-        if (mode == "gfx" && victim is not null)
+        if (victim is not null)
         {
-            if (victim.GetModelViewNames() is not null && victim.GetFirstModelView() is ModelView first)
+            if (victim.GetFirstModelView() is ModelView first)
                 for (var view = first; view is not null; view = view.GetNext() as ModelView)
                 {
                     view.EnableGraphicsUpdate = false;
@@ -46,40 +70,87 @@ internal static class Tamper
             victim.FeatureManager.EnableFeatureTree = false;
         }
         var inProgress = app.CommandInProgress;
-        try
+        string? error = null;
+        if (flag)
+            app.CommandInProgress = true;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { mutation.Apply(); }
+        catch (Exception ex) { error = $"the change threw {ex.GetType().Name}: {ex.Message}"; }
+        var end = System.Diagnostics.Stopwatch.GetTimestamp();
+        return new(new(before, start, end, error), mutation.Read, () =>
         {
-            if (mode == "cip")
-                app.CommandInProgress = true;
-            start = System.Diagnostics.Stopwatch.GetTimestamp();
-            try { mutation.Apply(); }
-            catch (Exception ex) { error = $"{ex.GetType().Name}: {ex.Message}"; }
-            end = System.Diagnostics.Stopwatch.GetTimestamp();
-        }
-        finally
-        {
-            if (mode == "cip")
+            if (flag)
                 app.CommandInProgress = inProgress;
-            if (mode == "gfx")
+            if (victim is null)
+                return;
+            // The change may have closed or reloaded the victim; restoring its views is then moot.
+            try
             {
-                // The change may have closed or reloaded the victim; restoring its views is then moot.
-                try
-                {
-                    foreach (var view in graphics)
-                        view.EnableGraphicsUpdate = true;
-                    if (victim is not null)
-                        victim.FeatureManager.EnableFeatureTree = tree;
-                }
-                catch (System.Runtime.InteropServices.COMException) { }
-                catch (System.Runtime.InteropServices.InvalidComObjectException) { }
+                foreach (var view in graphics)
+                    view.EnableGraphicsUpdate = true;
+                victim.FeatureManager.EnableFeatureTree = tree;
             }
-        }
-        return (before, Safe(mutation.Read), start, end, error);
+            catch (System.Runtime.InteropServices.COMException) { }
+            catch (System.Runtime.InteropServices.InvalidComObjectException) { }
+        });
     }
 
     private static string Safe(Func<string> read)
     {
         try { return read(); }
-        catch (Exception ex) { return $"unreadable: {ex.GetType().Name}: {ex.Message}"; }
+        catch (Exception ex) { return Unreadable + ex.GetType().Name + ": " + ex.Message; }
+    }
+
+    // ---- making a document dirty -----------------------------------------------------------------
+
+    /// <summary>
+    /// A real, small edit of every open document but the target, made before the subscription: what a user's earlier work leaves.
+    /// </summary>
+    public static void Dirty(ISldWorks app, Fixtures12 fixtures)
+    {
+        var active = app.ActiveDoc as ModelDoc2;
+        var documents = Observer.Documents(app).Where(d => Observer.NameOf(d) != "target")
+            .OrderBy(d => d.GetType()).ToList(); // parts, then assemblies, then drawings
+        foreach (var doc in documents)
+        {
+            switch ((swDocumentTypes_e)doc.GetType())
+            {
+                case swDocumentTypes_e.swDocPART when doc.Parameter("D1@Boss-Extrude1") is not null:
+                    SetDimension(doc, "D1@Boss-Extrude1", 1.001);
+                    doc.EditRebuild3();
+                    break;
+                case swDocumentTypes_e.swDocASSEMBLY when Features(doc).Any(f => f.GetTypeName2() == "MateGroup" && f.GetFirstSubFeature() is not null):
+                    var mate = (Dimension)((DisplayDimension)MateFeature(doc).GetFirstDisplayDimension()).GetDimension();
+                    mate.SetSystemValue3(mate.SystemValue + 0.0001, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
+                    doc.EditRebuild3();
+                    break;
+                case swDocumentTypes_e.swDocDRAWING:
+                    var position = (double[])View(doc).Position;
+                    View(doc).Position = new[] { position[0] + 0.001, position[1] };
+                    break;
+            }
+        }
+        foreach (var doc in documents)
+        {
+            // No dimension to nudge, or it did not take: a reference plane, which needs the document active.
+            if (doc.GetSaveFlag())
+                continue;
+            var visible = doc.Visible;
+            Probe.Activate(app, doc);
+            doc.ClearSelection2(true);
+            Probe.Require(Probe.Plane(doc, 0).Select2(false, 0), "select a plane");
+            Probe.Require(doc.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance,
+                0.05, 0, 0, 0, 0) is not null, "insert a plane in " + Observer.NameOf(doc));
+            doc.ClearSelection2(true);
+            if (!visible)
+                app.CloseDoc(doc.GetTitle());
+            Probe.Require(doc.GetSaveFlag(), "dirty " + Observer.NameOf(doc));
+        }
+        // Nothing is left waiting for a rebuild: that is a case of its own.
+        foreach (var doc in documents)
+            doc.EditRebuild3();
+        if (active is not null)
+            Probe.Activate(app, active);
     }
 
     internal sealed class Context(ISldWorks app, Fixtures12 fixtures, string victim)
@@ -186,6 +257,12 @@ internal static class Tamper
         var sketch = (Sketch)Feature(doc, "Sketch3").GetSpecificFeature2();
         return $"segments={(sketch.GetSketchSegments() as object[])?.Length ?? 0},open={doc.SketchManager.ActiveSketch is not null}";
     }
+
+    private static string Stale(ModelDoc2 doc) =>
+        $"needsRebuild={doc.Extension.NeedsRebuild2},stamp={doc.GetUpdateStamp()}";
+
+    private static Component2 VirtualComponent(ModelDoc2 asm) =>
+        Components(asm).FirstOrDefault(c => c.IsVirtual) ?? throw new InvalidOperationException("No virtual component.");
 
     private static string Selection(ModelDoc2 doc) =>
         ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
@@ -539,6 +616,105 @@ internal static class Tamper
             c.Named("derived").EditRebuild3();
             c.Named("asm").EditRebuild3();
             c.Named("drw").EditRebuild3();
+        }),
+
+        // ---- save, then undo past it ----
+        ["save-undo"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")), () => c.Doc.EditUndo2(1), () =>
+        {
+            Suppress(Feature(c.Doc, "Boss-Extrude2"), true);
+            c.Doc.EditRebuild3();
+            int errors = 0, warnings = 0;
+            Probe.Require(c.Doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), "save");
+        }),
+
+        // ---- windows ----
+        // The assembly keeps the part loaded; only its window goes.
+        ["window-close"] = c => new(() => c.Doc.Visible.ToString(), () => c.App.CloseDoc(c.Doc.GetTitle())),
+        ["window-open"] = c => new(() => c.Doc.Visible.ToString(), () =>
+        {
+            Probe.Open(c.App, c.Fixtures.PathOf("other"));
+            Probe.Activate(c.App, c.Doc);
+            c.Fixtures.Activate(c.App, "target");
+        }),
+
+        ["modify-definition"] = c => new(() => F(((ExtrudeFeatureData2)Feature(c.Doc, "Boss-Extrude1").GetDefinition()).GetDepth(true)), () =>
+        {
+            var doc = c.Doc;
+            var feature = Feature(doc, "Boss-Extrude1");
+            var data = (ExtrudeFeatureData2)feature.GetDefinition();
+            Probe.Require(data.AccessSelections(doc, null), "access the definition");
+            data.SetDepth(true, data.GetDepth(true) * 1.2);
+            Probe.Require(feature.ModifyDefinition(data, doc, null), "modify the definition");
+        }),
+
+        // ---- older calls for the same changes ----
+        ["dim-value-legacy"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () =>
+        {
+            var dimension = (Dimension)c.Doc.Parameter("D1@Boss-Extrude1");
+            dimension.SystemValue *= 1.1;
+        }),
+        ["prop-add-legacy"] = c => new(() => Properties(c.Doc), () => c.Doc.AddCustomInfo3("", "Tamper", Text, "x")),
+        ["prop-change-legacy"] = c => new(() => Properties(c.Doc), () => c.Doc.set_CustomInfo2("", "P_doc", "two")),
+        ["prop-delete-legacy"] = c => new(() => Properties(c.Doc), () => c.Doc.DeleteCustomInfo2("", "P_doc")),
+        ["feat-suppress-legacy"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")), () =>
+        {
+            Select(c.Doc, "Boss-Extrude2");
+            c.Doc.EditSuppress2();
+        }),
+        ["feat-unsuppress-legacy"] = c => new(() => Suppressed(Feature(c.Doc, "Boss-Extrude2")), () =>
+        {
+            Select(c.Doc, "Boss-Extrude2");
+            c.Doc.EditUnsuppress2();
+        }, () => { Suppress(Feature(c.Doc, "Boss-Extrude2"), true); c.Doc.EditRebuild3(); }),
+        ["material-legacy"] = c => new(
+            () => ((PartDoc)c.Doc).GetMaterialPropertyName2("Default", out var database) + "|" + database,
+            () => ((PartDoc)c.Doc).SetMaterialPropertyName("SOLIDWORKS Materials", "Plain Carbon Steel")),
+        ["comp-suppress-legacy"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            SelectComponent(c.Doc, "other");
+            c.Doc.EditSuppress2();
+        }),
+
+        // ---- a rebuild SolidWorks does by itself (#66) ----
+        ["rebuild-on-activate"] = c => new(() => Stale(c.Doc), () =>
+        {
+            var errors = 0;
+            c.App.ActivateDoc3(c.Doc.GetTitle(), false, (int)swRebuildOnActivation_e.swRebuildActiveDoc, ref errors);
+            c.Fixtures.Activate(c.App, "target");
+        }, () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.3)),
+        ["rebuild-on-save"] = c => new(() => Stale(c.Doc), () =>
+        {
+            int errors = 0, warnings = 0;
+            Probe.Require(c.Doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), "save");
+        }, () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.3)),
+
+        // ---- lightweight ----
+        ["comp-resolve"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved),
+            () => Component(c.Doc, "other").SetSuppression2((int)swComponentSuppressionState_e.swComponentLightweight)),
+        ["resolve-all"] = c => new(() => ComponentRows(c.Doc), () => c.Asm.ResolveAllLightWeightComponents(false)),
+
+        // ---- virtual components and subassemblies ----
+        ["virtual-prop-add"] = c => new(() => Properties(c.Named("virtual")),
+            () => c.Named("virtual").Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
+        ["virtual-dim"] = c => new(() => Dimension(c.Named("virtual"), "D1@Boss-Extrude1"), () => SetDimension(c.Named("virtual"), "D1@Boss-Extrude1", 1.1)),
+        ["virtual-rename"] = c => new(() => ComponentRows(c.Doc), () => VirtualComponent(c.Doc).Name2 = "renamed"),
+        ["sub-suppress"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "sub").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed)),
+        ["inner-suppress"] = c => new(() => ComponentRows(c.Doc),
+            () => Component(c.Doc, "inner").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed)),
+
+        // ---- a bystander under another name ----
+        ["save-as"] = c =>
+        {
+            var doc = c.Doc;
+            return new(() => doc.GetPathName(), () => Probe.SaveAs(doc, Path.Combine(c.Fixtures.Work, "renamed-" + c.Fixtures.Next() + ".SLDPRT")));
+        },
+        ["comp-rename-document"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            SelectComponent(c.Doc, "other");
+            var status = c.Doc.Extension.RenameDocument("renamed-" + c.Fixtures.Next());
+            Probe.Require(status == 0, $"rename the component's document (status {status})");
         }),
     };
 }
