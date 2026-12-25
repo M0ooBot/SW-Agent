@@ -95,6 +95,14 @@ internal static partial class AgentDocuments
     internal static AgentDocument[] OpenDocuments(ISldWorks app) =>
         [.. FindOpen(app).Select(candidate => new AgentDocument(candidate.Model, candidate.State))];
 
+    /// <summary>
+    /// The open documents <paramref name="take"/> accepts, each with its model. A document it refuses costs only what
+    /// <paramref name="take"/> itself reads. The caller disposes each one.
+    /// </summary>
+    internal static AgentDocument[] OpenDocuments(ISldWorks app, Func<string, ModelDoc2, bool> take) =>
+        [.. FindOpen(app, (_, reference, model) => take(reference, model))
+            .Select(candidate => new AgentDocument(candidate.Model, candidate.State))];
+
     internal static AgentDocumentArtifact[] OwnershipInventory(ISldWorks app)
     {
         if (_registry?.Artifacts.Count is null or 0)

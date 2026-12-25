@@ -375,7 +375,7 @@ public sealed class SolidWorksEventsTests
     /// <summary>A connection point that records Advise and Unadvise and raises events into the advised sinks the way
     /// SolidWorks does: QueryInterface for the event interface, then IDispatch::Invoke through the native vtable with
     /// the arguments as VARIANTs, last to first.</summary>
-    private sealed class FakeConnectionPoint(Guid iid) : IConnectionPoint
+    internal sealed class FakeConnectionPoint(Guid iid) : IConnectionPoint
     {
         private const int VariantSize = 24;
         private int _cookies = 40;

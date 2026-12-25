@@ -2085,6 +2085,7 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
   - `phases`: exclusive times that add up to the job's worker time (`workerMs`). A phase inside
     another takes its time out of it. `compile`, `staQueue` (waiting for the STA thread),
     `preflight`, `recheck` (scope checked again), `snapshot`, `backup`,
+    `lastLook` (an unrestricted act's looks for late documents before Acting, SPEC/11 §7.3),
     `reopenedCopy` (hidden opens of copies, including their comparison), `fileCheck` (saved files
     unchanged), `inputHold`, `boundary` (the bridge commits the change stage), `ownership`,
     `snippet`, `rebuild`, `save`, `verify`, `snapshotDiff` (the session compared after the
