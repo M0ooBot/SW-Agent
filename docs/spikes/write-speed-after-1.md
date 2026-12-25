@@ -142,7 +142,7 @@ Time outside the worker is 0.04 to 0.09 s. Medians of five; "pre:" is the prefli
 | Write, documents | Wall | Largest phases, s | Costliest script call | Unattributed |
 |---|---|---|---|---|
 | suppress component, 15 | 83.5 | pre:preflight 6.6, backup 6.3, reopenedCopy 6.1, recheck 5.9, snapshot 6.7, snapshotDiff 2.2 | SetSuppression2 0.3 | **48.7 (58 %)** |
-| first save, 15 | 33.2 | reopenedCopy 8.1, snapshotDiff 5.9, backup 5.1, pre:preflight 2.6, recheck 2.5, snapshot 2.3 | Kit.Docs.FirstSaveOpenPart 3.0 | 5.6 (17 %) |
+| first save, 15 | 33.2 | reopenedCopy 8.1, snapshotDiff 5.9, backup 5.1, pre:preflight 2.6, recheck 2.5, snapshot 2.3 | Kit.Docs.FirstSaveOpenPart 3.0 | 5.1 (15 %) |
 | first save, 1 | 8.1 | reopenedCopy 2.1, backup 1.7 | Kit.Docs.FirstSaveOpenPart 1.2 | 1.4 (17 %) |
 | STEP export, 50 | 54.0 | snapshotDiff 30.6 (two), snapshot 7.5, reopenedCopy 5.2, backup 3.7 | Kit.Docs.Export 2.0 | 0.15 (0 %) |
 | STEP export, 15 | 22.9 | snapshotDiff 8.9 (two), reopenedCopy 4.5, backup 2.7, snapshot 2.2 | Kit.Docs.Export 1.9 | 0.1 (0 %) |
@@ -173,7 +173,7 @@ What this says to cut next:
 | assembly inspect | 4.1 | 0.9 | snapshotDiff 0.9, snapshot 0.5, backup 0.5, pre:preflight 0.5, recheck 0.5 | get_Transform2 0.1 (60 calls) |
 | part edit and save | 3.7 | 0.6 | snapshotDiff 1.0, snapshot 0.5, recheck 0.5, pre:preflight 0.5 | SetSuppression2 0.1 |
 
-Unattributed is 1 to 2 % on every unrestricted write. About 3 s of each is SW-Agent reading 50 documents five times over.
+Unattributed is 1 to 2 % on every unrestricted write. About 3 s of each is SW-Agent in those five phases, reading the 50 documents before and after.
 
 ## The three refusals, with minimal reproductions (not fixed)
 
