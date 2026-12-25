@@ -101,26 +101,32 @@ void Plate(string path, double width, double height, int holes)
     Save(d, path);
     sw.CloseDoc(d.GetTitle());
 }
-sw.CloseAllDocuments(true);
-Plate(folder + "\\bench.SLDPRT", 0.06, 0.04, 8);
-Plate(folder + "\\spare.SLDPRT", 0.08, 0.05, 10);
-var parts = new List<string>();
-var sizes = ctx.Params.GetString("levels").Split(',').Select(int.Parse).Where(level => level > 1).ToList();
-for (var i = 0; i < sizes.Select(level => level - 2).DefaultIfEmpty(0).Max(); i++)
+// Built in steps of a few documents each: one long snippet that built everything crashed SolidWorks at 48 parts (GDIObjectLeak).
+if (ctx.Params.GetString("step") == "parts")
 {
-    var path = folder + "\\part-" + i.ToString("00") + ".SLDPRT";
-    Plate(path, 0.03 + 0.002 * (i % 5), 0.02 + 0.002 * (i % 3), 4 + i % 8);
-    parts.Add(path);
+    var from = ctx.Params.GetInt("from");
+    if (from < 0)
+    {
+        sw.CloseAllDocuments(true);
+        Plate(folder + "\\bench.SLDPRT", 0.06, 0.04, 8);
+        Plate(folder + "\\spare.SLDPRT", 0.08, 0.05, 10);
+        System.IO.Directory.CreateDirectory(folder + "\\batch");
+        for (var i = 0; i < ctx.Params.GetInt("batch"); i++)
+            Plate(folder + "\\batch\\item-" + i.ToString("00") + ".SLDPRT", 0.04, 0.03, 6);
+    }
+    else
+        for (var i = from; i < ctx.Params.GetInt("to"); i++)
+            Plate(folder + "\\part-" + i.ToString("00") + ".SLDPRT", 0.03 + 0.002 * (i % 5), 0.02 + 0.002 * (i % 3), 4 + i % 8);
+    ctx.SetResult(true);
 }
-System.IO.Directory.CreateDirectory(folder + "\\batch");
-for (var i = 0; i < ctx.Params.GetInt("batch"); i++)
-    Plate(folder + "\\batch\\item-" + i.ToString("00") + ".SLDPRT", 0.04, 0.03, 6);
-// One assembly and drawing per document count: with its parts and the bench part an assembly makes exactly that many open documents.
-var built = new List<object>();
-foreach (var level in sizes)
+else
 {
+    // One assembly and drawing per document count: with its parts and the bench part it makes exactly that many open documents.
+    var level = ctx.Params.GetInt("level");
     var unique = level - 2;
-    var occurrences = unique * 2;
+    var parts = Enumerable.Range(0, unique).Select(i => folder + "\\part-" + i.ToString("00") + ".SLDPRT").ToList();
+    var occurrences = Math.Min(unique * 2, 60);
+    sw.CloseAllDocuments(true);
     var asm = (ModelDoc2)(sw.NewDocument(asmTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No assembly template."));
     var asmPath = folder + "\\asm-" + level + ".SLDASM";
     Save(asm, asmPath);
@@ -154,10 +160,9 @@ foreach (var level in sizes)
     var note = (Note?)drawing.InsertNote("Benchmark note 0");
     drawing.ForceRebuild3(false);
     Save(drawing, folder + "\\asm-" + level + ".SLDDRW");
-    built.Add(new { level, unique, components = assembly.GetComponentCount(false), mated, note = note is not null });
+    ctx.SetResult(new { level, unique, components = assembly.GetComponentCount(false), mated, note = note is not null });
     sw.CloseAllDocuments(true);
 }
-ctx.SetResult(new { parts = parts.Count, assemblies = built });
 """
 
 CONTEXT = r"""
@@ -718,6 +723,14 @@ class Bench:
         self.record("write", **sample)
         return result
 
+    def fixtures(self):
+        count = max((level - 2 for level in self.levels if level > 1), default=0)
+        self.setup("generate the bench, spare and batch parts", FIXTURES, step="parts", batch=BATCH_FILES, **{"from": -1})
+        for first in range(0, count, 8):
+            self.setup(f"generate parts from {first}", FIXTURES, step="parts", to=min(first + 8, count), **{"from": first})
+        return dict(parts=count, assemblies=[self.setup(f"generate the assembly for {level}", FIXTURES, step="assembly", level=level)
+                                             for level in self.levels if level > 1])
+
     def context(self, context):
         self.docs = self.setup(f"{context} open", CONTEXT, context=context, level=self.level)
 
@@ -770,7 +783,7 @@ class Bench:
                     unlocked=self.args.unlocked, only=self.args.only, **commit(), pid=self.pid)
         self.start()
         meta["revision"] = self.revision
-        meta["fixtures"] = self.setup("generate fixtures", FIXTURES, levels=",".join(map(str, self.levels)), batch=BATCH_FILES)
+        meta["fixtures"] = self.fixtures()
         meta["levelShares"] = LEVELS
         self.record("fixtures", **meta["fixtures"])
         warmup = []
