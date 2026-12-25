@@ -404,7 +404,7 @@ internal static class LookupPy
     /// <summary>The ids <c>lookup.py --json -k &lt;k&gt;</c> ranks for each query, in the queries' order.</summary>
     public static List<List<string>> Search((string File, string[] Args) python, string lookup, IReadOnlyList<string> queries, int k)
     {
-        var (exit, output) = Run(python, ["-I", "-c", Driver, lookup, k.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+        var (exit, output) = Run(python, ["-u", "-I", "-c", Driver, lookup, k.ToString(System.Globalization.CultureInfo.InvariantCulture)],
             System.Text.Json.JsonSerializer.Serialize(queries));
         Assert.True(exit == 0, $"Running lookup.py exited {exit}: {output}");
         var runs = JsonNode.Parse(output)!.AsArray();
@@ -437,9 +437,12 @@ internal static class LookupPy
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         var stderr = process.StandardError.ReadToEndAsync();
-        var reading = process.StandardOutput.ReadToEndAsync();
-        if (input is not null)
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        // Written off this thread: a Python that never reads would otherwise block here, before the timeout below.
+        var writing = Task.Run(() =>
         {
+            if (input is null)
+                return;
             try
             {
                 process.StandardInput.Write(input);
@@ -449,13 +452,16 @@ internal static class LookupPy
             {
                 // Python ended without reading its input; the exit code and stderr below say why.
             }
-        }
-        var stdout = reading.Result;
+        });
         if (!process.WaitForExit(60_000))
         {
             process.Kill(entireProcessTree: true);
-            throw new TimeoutException($"{python.File} did not finish in 60 s.");
+            // The kill closes the pipes; the bound covers a process that escaped it and still holds one.
+            Task.WaitAll([stdout, stderr], 10_000);
+            static string Printed(Task<string> read) => read.IsCompletedSuccessfully ? read.Result : "(could not be read)";
+            throw new TimeoutException($"{python.File} did not finish in 60 s.\nstdout: {Printed(stdout)}\nstderr: {Printed(stderr)}");
         }
-        return (process.ExitCode, process.ExitCode == 0 ? stdout : stdout + stderr.Result);
+        writing.Wait();
+        return (process.ExitCode, process.ExitCode == 0 ? stdout.Result : stdout.Result + stderr.Result);
     }
 }
