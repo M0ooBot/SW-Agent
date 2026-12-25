@@ -556,7 +556,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         RefreshHold();
         lock (_gate)
         {
-            var hold = HoldLocked(_time.GetUtcNow());
+            var hold = HoldLocked();
             return _jobInFlight == jobId ? hold : hold with { Held = false };
         }
     }
@@ -1851,7 +1851,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     _log.Event("worker.killNotNeeded", $"pid={worker.Pid}: {why}; {(worker.Exited.IsCompleted ? "it exited" : "the call finished")} before the kill");
                     return false;
                 }
-                if (HoldLocked(_time.GetUtcNow()).Held)
+                if (HoldLocked().Held)
                     continue;
                 _log.Event("worker.kill", $"pid={worker.Pid}: {why}");
                 onKill?.Invoke();
@@ -1905,7 +1905,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     if (!due())
                         break;
-                    var hold = HoldLocked(_time.GetUtcNow());
+                    var hold = HoldLocked();
                     held = hold.Held ? hold.Dialog : null;
                     _killWaitsFor = held;
                     changed = _holdChanged.Task;
@@ -1946,7 +1946,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var start = since ?? _time.GetTimestamp();
         while (true)
         {
-            var now = _time.GetUtcNow();
             if (worker.Exited.IsCompleted || !due())
                 return false;
             Task changed;
@@ -1954,7 +1953,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 if (!due())
                     return false;
-                if (HoldLocked(now).Held)
+                if (HoldLocked().Held)
                     return true;
                 if (_time.GetElapsedTime(start) >= within)
                     return false;
@@ -1975,11 +1974,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     }
 
     // Holds _gate. SPEC/02 §5.3: the dialog the watchdog sees, and whether it holds the running job's call.
-    private HoldState HoldLocked(DateTimeOffset now)
+    private HoldState HoldLocked()
     {
         if (_watch.Starting || _watch.Dialog is not { } dialog)
             return HoldState.None; // a starting SolidWorks's dialog holds no call (SPEC/11 §14)
-        return new HoldState(dialog, _jobInFlight is { } job && HoldRule.IsHeld(job, _heartbeat, now));
+        return new HoldState(dialog, _jobInFlight is { } job && _heartbeat is { } beat && HoldRule.IsHeld(job, beat, _time.GetElapsedTime(beat.Received)));
     }
 
     // Holds _gate: whoever waits on a hold (a kill) looks again.
@@ -2000,7 +1999,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         string? notice = null;
         lock (_gate)
         {
-            var hold = HoldLocked(_time.GetUtcNow());
+            var hold = HoldLocked();
             held = hold.Held;
             dialog = hold.Dialog;
             transition = held != _heldReported;
@@ -2304,7 +2303,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     if (_jobInFlight == heartbeat.JobId)
-                        _heartbeat = new Heartbeat(heartbeat.JobId, _time.GetUtcNow(), heartbeat.InComCallSince);
+                        _heartbeat = Heartbeat.Next(_heartbeat, heartbeat.JobId, heartbeat.InComCallSince, _time);
                 }
                 RefreshHold();
                 break;
@@ -2552,7 +2551,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var recoveryDialog = state == BridgeState.WaitingForSolidWorks && _waitingDialog is { } title
             ? _watch.Dialog ?? new SeenDialog(0, title, null, _since)
             : null;
-        var hold = HoldLocked(now);
+        var hold = HoldLocked();
         return SlotAnswer.For(new SlotSituation(
             state,
             _connection?.State ?? _readyConnectionState,

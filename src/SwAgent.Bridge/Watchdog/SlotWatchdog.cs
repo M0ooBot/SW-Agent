@@ -408,9 +408,26 @@ internal sealed class SlotWatchdog : IDisposable
 
 /// <summary>The running job's last heartbeat, as the bridge received it (SPEC/02 §4.2).</summary>
 /// <param name="JobId">The job.</param>
-/// <param name="At">When it arrived (the bridge's clock).</param>
-/// <param name="InComCallSince">Since when the job's STA is in one outgoing COM call; null when not in one.</param>
-internal sealed record Heartbeat(Core.Jobs.JobId JobId, DateTimeOffset At, DateTimeOffset? InComCallSince);
+/// <param name="Received">The bridge's timestamp when it arrived.</param>
+/// <param name="InComCallSince">Since when the job's STA is in one outgoing COM call, by the worker's clock; null when not in one.</param>
+/// <param name="CallAge">How old that call was when the heartbeat arrived; null when not in one.</param>
+internal sealed record Heartbeat(Core.Jobs.JobId JobId, long Received, DateTimeOffset? InComCallSince, TimeSpan? CallAge)
+{
+    /// <summary>
+    /// The heartbeat that has just arrived. A call's age is read from the two wall clocks when the call is first reported,
+    /// then counted by timestamps: Windows setting its clock back would otherwise make a held call look new, and let the
+    /// worker be killed with its dialog up.
+    /// </summary>
+    public static Heartbeat Next(Heartbeat? previous, Core.Jobs.JobId job, DateTimeOffset? inComCallSince, TimeProvider time)
+    {
+        var received = time.GetTimestamp();
+        TimeSpan? age = inComCallSince is not { } since ? null
+            : previous is { CallAge: { } before } && previous.JobId == job && previous.InComCallSince == since
+                ? before + time.GetElapsedTime(previous.Received, received)
+                : time.GetUtcNow() - since;
+        return new(job, received, inComCallSince, age);
+    }
+}
 
 /// <summary>Whether a dialog of the slot's SolidWorks is up, and whether it holds the running job's call (SPEC/02 §5.3).</summary>
 /// <param name="Dialog">The dialog the watchdog sees, or null.</param>
@@ -442,11 +459,11 @@ internal static class HoldRule
     /// <summary>Whether the job's call is held, a dialog of its SolidWorks being up.</summary>
     /// <param name="job">The running job.</param>
     /// <param name="heartbeat">Its last heartbeat, or null.</param>
-    /// <param name="now">The time.</param>
+    /// <param name="sinceBeat">The time since that heartbeat arrived, by timestamps.</param>
     /// <returns>True when held.</returns>
-    public static bool IsHeld(Core.Jobs.JobId job, Heartbeat? heartbeat, DateTimeOffset now) =>
-        heartbeat is { InComCallSince: { } since } beat
+    public static bool IsHeld(Core.Jobs.JobId job, Heartbeat? heartbeat, TimeSpan sinceBeat) =>
+        heartbeat is { CallAge: { } age } beat
         && beat.JobId == job
-        && now - beat.At <= HeartbeatFresh
-        && now - since >= InCallFor;
+        && sinceBeat <= HeartbeatFresh
+        && age + sinceBeat >= InCallFor;
 }

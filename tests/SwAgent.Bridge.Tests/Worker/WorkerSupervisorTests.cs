@@ -1404,14 +1404,6 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.True((await Done(job)).IsDone);
     }
 
-    // The wall clock can be set back; timestamps and timers go on.
-    private sealed class SteppedBackClock(DateTimeOffset start) : FakeTimeProvider(start)
-    {
-        public TimeSpan SetBack { get; set; }
-
-        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() - SetBack;
-    }
-
     [Fact]
     public async Task A_stop_the_loop_has_not_taken_reports_the_job_in_flight_lost()
     {
