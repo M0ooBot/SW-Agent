@@ -59,6 +59,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         string[] diskFailures;
         string? diskSkipped = null;
         Session before;
+        var late = new HashSet<string>(StringComparer.Ordinal); // documents a look found new or newly unsaved
         using (var copier = ample ? StartDiskCopies(work.Path, diskFiles) : null)
         {
             before = Session.Capture(_app, open.Documents, report, cancel);
@@ -66,7 +67,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             (disk, diskFailures) = copier?.Wait() ?? ([], []);
         }
         TakeLiveCopies(work.Path, [.. open.Documents.Where(document => document.State.Dirty)], liveSkipped, live, liveNames);
-        before = CatchUp(open, before, work.Path, live, liveNames);
+        before = CatchUp(open, before, work.Path, live, liveNames, late);
         if (!ample)
         {
             diskFiles = SelectDiskFiles([.. before.Documents.Select(document => document.State)], outputBefore);
@@ -76,9 +77,15 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 using var copier = StartDiskCopies(work.Path, diskFiles);
                 (disk, diskFailures) = copier.Wait();
                 // The copies took a while: look once more, so that this stays the last look before the act boundary.
-                before = CatchUp(open, before, work.Path, live, liveNames);
+                before = CatchUp(open, before, work.Path, live, liveNames, late);
             }
         }
+        // Saved files the looks turned up after the disk copies were chosen are not copied, and are named.
+        if (diskSkipped is null)
+            diskFailures = [.. diskFailures, .. before.Documents
+                .Where(document => late.Contains(document.State.DocumentRef) && File.Exists(document.State.Path) &&
+                    !diskFiles.Files.Contains(document.State.Path, PathIdentity.Comparer))
+                .Select(document => $"{document.State.Path}: {FoundTooLateForDisk}")];
         var copies = new UnrestrictedCopies(request.ChangeId, [.. live], disk, diskFiles.Limited, diskFailures, liveSkipped, diskSkipped,
             outputBefore?.Files, outputBefore?.Truncated ?? false);
         AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
@@ -305,13 +312,24 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         return references.Count == found ? copy : copy with { References = [.. references] };
     }
 
+    /// <summary>The most rounds of live copies the looks make; what turns unsaved after them is listed instead.</summary>
+    private const int CopyRounds = 3;
+
+    internal const string FoundTooLateForDisk = "Not copied: the document appeared or changed after the disk copies were chosen.";
+
+    internal const string FoundTooLateForLive =
+        "Not copied: it became unsaved too late, after three rounds of copies of documents that appeared or changed.";
+
     // The last look before the act boundary: a document that appeared since the inventory, or that became dirty (the health
-    // reads and our own copies can do that), joins the baseline and, when dirty, gets its live copy. It costs one GetDocuments
-    // call, and one GetSaveFlag call per document that was clean; only a found document is read in full. Copying can change the
-    // list again, so one more look follows a copy, and a further change is refused.
-    private Session CatchUp(OpenModels open, Session before, string root, List<UnrestrictedLiveCopy> live, HashSet<string> used)
+    // reads and our own copies can do that), joins the baseline, so it is subscribed and, when dirty and not a target, vetoed.
+    // A dirty one gets its live copy, and since copying can change the list again, another look follows. After three rounds of
+    // copies the newly dirty ones are listed as failed live copies; the job is never refused for this (a live copy is best
+    // effort). A look costs one GetDocuments call and one GetSaveFlag call per document that was clean; only a found document
+    // is read in full.
+    private Session CatchUp(OpenModels open, Session before, string root, List<UnrestrictedLiveCopy> live, HashSet<string> used,
+        HashSet<string> late)
     {
-        for (var copied = false; ; copied = true)
+        for (var round = 1; ; round++)
         {
             var dirtyByRef = before.Documents.ToDictionary(document => document.State.DocumentRef, document => document.State.Dirty,
                 StringComparer.Ordinal);
@@ -321,13 +339,10 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 return before;
             var unsaved = found.Where(document => document.State.Dirty).ToArray();
             open.Take(found);
-            if (copied)
-                throw SafetyRules.Attach(new IOException(
-                    "Open documents kept appearing or changing while the copies were taken. Nothing was run. Submit a fresh request."),
-                    SafetyRules.PlumbingScopeDrift);
             var documents = before.Documents.ToList();
             foreach (var document in found)
             {
+                late.Add(document.State.DocumentRef);
                 var index = documents.FindIndex(known => known.State.DocumentRef == document.State.DocumentRef);
                 if (index < 0)
                     documents.Add(new(document.State, null));
@@ -337,6 +352,12 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             before = before with { Documents = [.. documents] };
             if (unsaved.Length == 0)
                 return before;
+            if (round > CopyRounds)
+            {
+                live.AddRange(unsaved.Select(document => new UnrestrictedLiveCopy(document.State.DocumentRef, document.State.Title,
+                    document.State.Path, null, FoundTooLateForLive, document.State.Type)));
+                return before;
+            }
             TakeLiveCopies(root, unsaved, NoRoom(root, unsaved.Sum(document => SizeOf(document.State.Path)), "live copies", FreeSpace),
                 live, used);
         }

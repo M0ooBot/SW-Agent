@@ -140,26 +140,99 @@ public sealed class UnrestrictedSnippetInventoryTests
         Assert.Equal("unverified-copy", receipt["recoveryLevel"]!.GetValue<string>());
     });
 
+    [Theory]
+    [InlineData(1L << 50, false)] // room to spare
+    [InlineData(1L << 30, false)] // tight room
+    [InlineData(1L << 50, true)] // opened hidden by another client
+    public void A_clean_document_that_appears_during_a_late_copy_is_advised_and_never_refuses_the_job(long free, bool hidden) =>
+        SolidWorksEventsTests.OnSta(() =>
+        {
+            using var session = new FakeSession("target", "rebuilt");
+            session["rebuilt"].OnHealth = () => session["rebuilt"].Dirty = true; // so a look makes the live copy
+            session["rebuilt"].OnSave = () => session.Add("loaded").Visible = !hidden;
+            session.FreeSpace = _ => free;
+            var advised = 0;
+
+            var receipt = session.Act(session.Request("target"), _ => { }, () => advised = session["loaded"].Point.Live.Count);
+
+            Assert.Equal(1, advised);
+            Assert.Equal("unverified-copy", receipt["recoveryLevel"]!.GetValue<string>());
+            // Its saved file is copied, or named as not copied.
+            var file = session["loaded"].FilePath;
+            var copied = session.Manifest()["disk"]!.AsArray().Any(copy => copy!["source"]!.GetValue<string>() == file);
+            var listed = session.Manifest()["diskFailures"]!.AsArray()
+                .Any(failure => failure!.GetValue<string>() == $"{file}: {UnrestrictedSnippetAct.FoundTooLateForDisk}");
+            Assert.True(free < 1L << 40 ? copied && !listed : listed && !copied);
+        });
+
     [Fact]
-    public void Documents_that_keep_appearing_while_the_copies_are_taken_refuse_the_job() => SolidWorksEventsTests.OnSta(() =>
+    public void Documents_dirtied_one_after_another_by_the_copies_are_each_copied() => SolidWorksEventsTests.OnSta(() =>
     {
-        using var session = new FakeSession("target", "dirty");
-        session["dirty"].Dirty = true;
+        using var session = new FakeSession("target", "a", "b", "c");
+        session["a"].Dirty = true;
+        session["a"].OnSave = () => session["b"].Dirty = true;
+        session["b"].OnSave = () => session["c"].Dirty = true;
+        var vetoes = 0;
+
+        var receipt = session.Act(session.Request("target"), _ => { }, () => vetoes = session["b"].Save() + session["c"].Save());
+
+        var live = session.Manifest()["live"]!.AsArray();
+        Assert.Equal(3, live.Count);
+        Assert.All(live, copy => Assert.True(File.Exists(copy!["copy"]!.GetValue<string>())));
+        Assert.Equal(2, vetoes);
+        Assert.Equal("unverified-copy", receipt["recoveryLevel"]!.GetValue<string>());
+    });
+
+    [Fact]
+    public void What_still_turns_unsaved_after_three_rounds_is_vetoed_and_listed_and_the_job_runs() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target", "late0");
         var added = 0;
         void AddDirty()
         {
-            var next = session.Add("late" + added++);
+            var next = session.Add("late" + ++added);
             next.Dirty = true;
             next.OnSave = AddDirty;
         }
-        session["dirty"].OnSave = AddDirty;
+        session["late0"].Dirty = true;
+        session["late0"].OnSave = AddDirty;
+        var last = (Advised: 0, Veto: 0);
         var boundaries = new List<ChangeBoundary>();
 
-        var error = Assert.Throws<IOException>(() => session.Act(session.Request("target"), boundaries.Add));
+        var receipt = session.Act(session.Request("target"), boundaries.Add,
+            () => last = (session["late4"].Point.Live.Count, session["late4"].Save()));
 
-        Assert.Equal(SafetyRules.PlumbingScopeDrift, error.Data[SafetyRules.DataKey]);
-        Assert.Empty(boundaries);
-        Assert.Equal(2, added); // one round of late copies, then the refusal
+        Assert.Equal(4, added); // the fourth is never copied, so nothing more appears
+        Assert.Contains(ChangeBoundary.Acting, boundaries);
+        Assert.Equal((1, 1), last);
+        var failed = Assert.Single(session.Manifest()["live"]!.AsArray(), copy => copy!["copy"] is null)!;
+        Assert.Equal((session["late4"].FilePath, UnrestrictedSnippetAct.FoundTooLateForLive),
+            (failed["path"]!.GetValue<string>(), failed["error"]!.GetValue<string>()));
+        Assert.Contains(session.Findings, finding => finding.Kind == "liveCopyFailed");
+        Assert.Equal("disk-backup", receipt["recoveryLevel"]!.GetValue<string>());
+    });
+
+    [Fact]
+    public void A_document_that_appears_during_the_tight_room_disk_copies_is_advised() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target", "dirty");
+        session["dirty"].Dirty = true;
+        var live = Path.Combine(session.Data.BackupsDir, ChangeId, UnrestrictedCopies.LiveFolder);
+        FakeDocument? during = null;
+        session.FreeSpace = _ =>
+        {
+            // The first space check after the live copies is the disk copies' own: the first look is over.
+            if (Directory.Exists(live))
+                during ??= session.Add("during");
+            return 1L << 30;
+        };
+        var advised = 0;
+
+        session.Act(session.Request("target"), _ => { }, () => advised = during!.Point.Live.Count);
+
+        Assert.Equal(1, advised);
+        Assert.Contains(session.Manifest()["diskFailures"]!.AsArray(),
+            failure => failure!.GetValue<string>() == $"{during!.FilePath}: {UnrestrictedSnippetAct.FoundTooLateForDisk}");
     });
 
     [Theory]
@@ -296,7 +369,7 @@ public sealed class UnrestrictedSnippetInventoryTests
                 ("GetPathName", _ => FilePath),
                 ("GetTitle", _ => Name + ".SLDPRT"),
                 ("GetType", _ => 1),
-                ("get_Visible", _ => true),
+                ("get_Visible", _ => Visible),
                 ("GetSaveFlag", _ =>
                 {
                     FlagReads++;
@@ -332,6 +405,7 @@ public sealed class UnrestrictedSnippetInventoryTests
         internal ModelDoc2 Model { get; }
         internal SolidWorksEventsTests.FakeConnectionPoint Point { get; }
         internal bool Dirty { get; set; }
+        internal bool Visible { get; set; } = true;
         internal int StampReads { get; set; }
         internal int FlagReads { get; set; }
         internal Action? OnSave { get; set; }
