@@ -105,6 +105,16 @@ var found = (object[])ctx.Sw.GetDocumentDependencies2(ctx.Params.GetString("copy
 ctx.SetResult(found.OfType<string>().Where(item => item.Contains('\\')).ToArray());
 '''
 
+# Opens the drawing's live copy on its own and reads which part file its view shows, and that part's depth.
+READ_DRAWING_COPY = GUARD + r'''
+int errors = 0, warnings = 0;
+var drawing = ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 3, 3, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var model = ((View)((View)((DrawingDoc)drawing).GetFirstView()).GetNextView()).ReferencedDocument ?? throw new InvalidOperationException("The view's model is not loaded.");
+var result = new { model = model.GetPathName(), depth = ((Dimension)model.Parameter("D1@Boss-Extrude1")).SystemValue };
+ctx.Sw.CloseAllDocuments(true);
+ctx.SetResult(result);
+'''
+
 STATE = r'''
 var drawing = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("drawing"));
 var view = (View)((View)((DrawingDoc)drawing).GetFirstView()).GetNextView();
@@ -134,8 +144,9 @@ try
     else
         _ = drawing.InsertNote("control") ?? throw new InvalidOperationException("InsertNote added nothing.");
     var after = Read();
-    drawing.EditRebuild3();
-    ctx.SetResult(new { before, after, rebuilt = Read() });
+    if (ctx.Params.GetString("rebuild") == "yes")
+        drawing.EditRebuild3();
+    ctx.SetResult(new { before, after, atEnd = Read() });
 }
 finally { events.ModifyNotify -= modify; events.UndoPostNotify -= undo; events.RegenPostNotify -= regen; events.AddItemNotify -= added; }
 '''
@@ -214,9 +225,17 @@ def run_dirty(r, part, drawing):
     drawing_row = next((row for row in live if same(row.get("path"), drawing)), {})
     part_row = next((row for row in live if same(row.get("path"), part)), {})
     copy, part_copy = drawing_row.get("copy"), part_row.get("copy")
-    depends = r.ok("read what the drawing's copy references", DEPENDENCIES, params=dict(copy=copy))["result"] if copy else []
+    depends, opened, open_depends = [], {}, []
+    if copy:
+        # With the original part still loaded, SolidWorks answers with the loaded file of that name, so the copy is read
+        # again after the originals are closed.
+        open_depends = r.ok("the copy's references with the originals open", DEPENDENCIES, params=dict(copy=copy))["result"]
+        r.ok("close the originals", RESET, params=dict(pid=r.sw[0]))
+        depends = r.ok("the copy's references with nothing open", DEPENDENCIES, params=dict(copy=copy))["result"]
+        opened = r.ok("open the drawing's live copy", READ_DRAWING_COPY, params=dict(copy=copy, pid=r.sw[0]))["result"]
     r.results["dirty"] = case = dict(
         job=result.get("result"), drawingCopy=copy, partCopy=part_copy, references=drawing_row.get("references"), copyDependsOn=depends,
+        copyDependsOnWithOriginalsOpen=open_depends, openedCopy=opened, dirtyDepth=dirtied["after"],
         vetoed=result.get("vetoedSaves"), unobserved=(result.get("observation") or {}).get("unobservedDocuments"),
         recoveryLevel=(result.get("policy") or {}).get("recoveryLevel"), findings=result.get("findings"),
         healthChanges=result.get("healthChanges"), breaches=result.get("floorBreached"),
@@ -227,6 +246,8 @@ def run_dirty(r, part, drawing):
     require(any(item.get("repointed") and same(item.get("original"), part) and same(item.get("copy"), part_copy)
                 for item in case["references"] or []) and any(same(path, part_copy) for path in depends),
             "The drawing's copy does not point at the part's copy", case)
+    require(same(opened.get("model"), part_copy) and abs(opened.get("depth", 0) - case["dirtyDepth"]) < 1e-9,
+            "The drawing's copy does not open with the part's unsaved state", case)
     require(any(row.get("call") == "save" and same(row.get("path"), drawing) for row in case["vetoed"] or [])
             and job.get("drawingDirty") and job.get("partDirty") and all(case["diskUnchanged"]),
             "The save of the real drawing was not vetoed", case)
@@ -236,18 +257,19 @@ def run_dirty(r, part, drawing):
 
 def run_measure(r, part, drawing):
     measured = {}
-    for edit in ("move", "note"):
+    for name, edit, rebuild in (("move", "move", "no"), ("moveRebuilt", "move", "yes"), ("note", "note", "no")):
         r.arrange(part, drawing, "drawing")
-        result = r.ok(f"measure: {edit}", MEASURE, targets=[drawing], params=dict(edit=edit))
-        measured[edit] = dict(result["result"], receiptChanged=(result.get("documents") or {}).get("changed"),
+        result = r.ok(f"measure: {name}", MEASURE, targets=[drawing], params=dict(edit=edit, rebuild=rebuild))
+        measured[name] = dict(result["result"], receiptChanged=(result.get("documents") or {}).get("changed"),
                               receiptDirtied=(result.get("documents") or {}).get("dirtied"), changeId=result.get("changeId"))
-    # What the next job does with a drawing whose only unsaved change is the moved view.
-    r.arrange(part, drawing, "drawing")
-    r.ok("move the view", MEASURE, targets=[drawing], params=dict(edit="move"))
-    disk_before = r.sha(drawing)
-    after = r.ok("save the moved drawing without declaring it", SAVE_DRAWING, params=dict(drawing=drawing, part=part))
-    measured["nextJob"] = dict(liveCopies=[row.get("path") for row in (after.get("copies") or {}).get("live") or []],
-                               vetoed=after.get("vetoedSaves"), savedToDisk=disk_before != r.sha(drawing), job=after.get("result"))
+        if edit == "move":
+            # What the next job does with a drawing whose only change is the moved view.
+            disk_before = r.sha(drawing)
+            after = r.ok(f"after {name}: save the drawing without declaring it", SAVE_DRAWING, params=dict(drawing=drawing, part=part))
+            measured[name]["nextJob"] = dict(
+                liveCopies=[row.get("path") for row in (after.get("copies") or {}).get("live") or []],
+                vetoed=after.get("vetoedSaves"), savedToDisk=disk_before != r.sha(drawing), job=after.get("result"),
+                recoveryLevel=(after.get("policy") or {}).get("recoveryLevel"), changeId=after.get("changeId"))
     r.results["measure"] = measured
     r.record("measurement", name="api-view-move", **measured)
 
@@ -281,7 +303,10 @@ def main():
         r.start_solidworks()
         status = r.start_bridge("auto")
         r.results["revision"] = status["solidWorks"]["revision"]
-        built = r.ok("build the fixtures", BUILD, params=dict(folder=r.folder, pid=r.sw[0]), output=r.folder)["result"]
+        # Its own folder: the job lists its output folder, which must not hold the evidence file being written.
+        fixtures = r.folder + r"\fixtures"
+        ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
+        built = r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0]), output=fixtures)["result"]
         part, drawing = built
         for case in args.cases:
             try:
