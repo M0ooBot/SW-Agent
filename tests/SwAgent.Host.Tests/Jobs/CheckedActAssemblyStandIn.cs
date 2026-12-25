@@ -43,7 +43,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetType2", _ => (int)swCustomInfoType_e.swCustomInfoText));
             var extension = StandIn.Create<ModelDocExtension>(
                 ("get_CustomPropertyManager", _ => manager),
-                ("GetDependencies", _ => null),
+                ("GetDependencies", _ => null), ("GetModelViewCount", _ => 1), ("HasDesignTable", _ => false),
                 ("GetPersistReference3", args => new byte[] { 1, (byte)Components.FindIndex(item => ReferenceEquals(item.Model, args[0])) }),
                 ("GetObjectByPersistReference3", args =>
                 {

@@ -41,7 +41,9 @@ public sealed record AgentDocumentCheckpoint(string CheckpointId, AgentDocumentS
 /// <param name="CopyPath">The copy, under the change's backup folder.</param>
 /// <param name="Sha256">The copy's bytes.</param>
 /// <param name="Length">The copy's length.</param>
-public sealed record AgentUnverifiedCopy(string DocumentRef, string CopyPath, string Sha256, long Length)
+/// <param name="OriginalPath">Where the copied document is saved, for a copy of a loaded part a live assembly edit takes.</param>
+public sealed record AgentUnverifiedCopy(string DocumentRef, string CopyPath, string Sha256, long Length,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OriginalPath = null)
 {
     /// <summary>The folder of a change's backup that holds its unverified copies.</summary>
     public const string Folder = "live-copy";

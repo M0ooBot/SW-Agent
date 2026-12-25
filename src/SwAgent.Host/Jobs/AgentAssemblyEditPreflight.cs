@@ -6,6 +6,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -121,16 +122,20 @@ internal static class AgentAssemblyEditPreflight
         // The same scan withdraws the in-context excuse at act. The plan binds each copied part's live state, which the act's copy checks
         // before it saves.
         var reaching = ComponentDocumentAccess.Find(request.Code);
-        var dirtyPaths = reaching.Length == 0 ? [] :
-            snapshot.Components.Where(component => !component.Virtual && component.DocumentDirty == true && component.Path.Length != 0)
-                .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
-        AgentDocumentState[] copied = [.. AgentDocuments.Inventory(app).Where(document => dirtyPaths.Contains(document.Path))
-            .OrderBy(document => document.Path, PathIdentity.Comparer)];
-        if (copied.Length != dirtyPaths.Count)
-            throw AgentWritePreflight.Block(route, "A loaded part with unsaved changes the snippet can reach is not in the open document inventory, " +
-                "so its live copy could not be planned.", SafetyRules.BackupAssemblyComponentCopy);
+        var inventory = AgentDocuments.Inventory(app);
+        var windowless = Windowless(app, inventory);
+        // Only what this assembly's components are or load can be closed by the edit: another assembly's parts stay.
+        IReadOnlyCollection<string> closable = windowless.Count == 0 ? [] :
+            AgentWriteAct.Unloadable(snapshot.Components.Where(component => !component.Virtual).Select(component => component.Path),
+                LoadedPartEdit.ReadDependencies(app, cancel).Select(node => (node.State.Path, node.Dependencies)));
+        // An assembly's equations or design table can suppress a component from a value the snippet sets.
+        var unloads = !ComponentUnloadFreeCalls.Only(request.Code) || snapshot.Equations.Length != 0 || HasDesignTable(resolved.Model);
+        var (copied, unlisted) = ComponentCopies(snapshot.Components, inventory, windowless.Contains, closable, reaching.Length != 0, unloads);
+        var skipped = unloads ? 0 : ComponentCopies(snapshot.Components, inventory, windowless.Contains, closable, reaching.Length != 0, true)
+            .Listed.Length - copied.Length;
         // Twice the expected size free on the backup volume, like the other backup routes.
-        if (copied.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copied.Sum(document => UnrestrictedSnippetAct.SizeOf(document.Path)),
+        var copyBytes = copied.Select(document => document.Path).Concat(unlisted).Sum(UnrestrictedSnippetAct.SizeOf);
+        if (copied.Length + unlisted.Length != 0 && UnrestrictedSnippetAct.NoRoom(data.Root, copyBytes,
                 "live copies of the loaded parts with unsaved changes") is { } noRoom)
             throw AgentWritePreflight.Block(route, noRoom, SafetyRules.BackupAssemblyComponentCopy);
 
@@ -160,6 +165,12 @@ internal static class AgentAssemblyEditPreflight
             evidence[HeldComponentsEvidence] = JsonSerializer.SerializeToNode(held, wire);
         if (copied.Length != 0)
             evidence[ComponentCopiesEvidence] = JsonSerializer.SerializeToNode(copied, wire);
+        if (unlisted.Length != 0)
+            evidence[UnlistedCopiesEvidence] = JsonSerializer.SerializeToNode(unlisted, wire);
+        if (copied.Length + unlisted.Length != 0)
+            evidence[ComponentCopyBytesEvidence] = copyBytes;
+        if (skipped != 0)
+            evidence[SkippedCopiesEvidence] = skipped;
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (options.DiscardUnsaved)
@@ -167,6 +178,80 @@ internal static class AgentAssemblyEditPreflight
         return new(request, route, revision, options.DiscardUnsaved, "manual-assembly-copy",
             resolved.State.Path, null, (JsonObject)JsonSerializer.SerializeToNode(resolved.State, wire)!, evidence);
     }
+    /// <summary>The size of the saved files of the parts that get a live copy, shown in the review.</summary>
+    internal const string ComponentCopyBytesEvidence = "componentCopyBytes";
+
+    /// <summary>The paths of changed components missing from the document list, copied through the component's model.</summary>
+    internal const string UnlistedCopiesEvidence = "componentCopiesUnlisted";
+
+    /// <summary>How many copies of windowless documents were left out because the snippet can unload nothing.</summary>
+    internal const string SkippedCopiesEvidence = "componentCopiesSkipped";
+
+    private static bool HasDesignTable(ModelDoc2 model)
+    {
+        var extension = model.Extension;
+        try { return extension.HasDesignTable(); }
+        finally { ComObjects.Release(extension); }
+    }
+
+    /// <summary>
+    /// The changed open documents that are hidden or have no model view. A document can be reported visible and have none.
+    /// </summary>
+    private static HashSet<string> Windowless(ISldWorks app, AgentDocumentState[] inventory)
+    {
+        // A hidden one needs no call to be known.
+        var windowless = inventory.Where(document => document.Dirty && !document.Visible).Select(document => document.DocumentRef)
+            .ToHashSet(StringComparer.Ordinal);
+        var shown = inventory.Where(document => document.Dirty && document.Visible).Select(document => document.DocumentRef)
+            .ToHashSet(StringComparer.Ordinal);
+        if (shown.Count == 0)
+            return windowless;
+        foreach (var opened in AgentDocuments.OpenDocuments(app, (reference, _) => shown.Contains(reference)))
+            using (opened)
+            {
+                var extension = opened.Model.Extension;
+                try
+                {
+                    if (extension.GetModelViewCount() == 0)
+                        windowless.Add(opened.State.DocumentRef);
+                }
+                finally { ComObjects.Release(extension); }
+            }
+        return windowless;
+    }
+
+    /// <summary>
+    /// The documents with unsaved changes that get a live copy before the snippet runs. Unless the snippet can unload nothing:
+    /// every one without a window that the assembly's components are or load, since deleting, suppressing or replacing a
+    /// component closes its part and what only that part loads, and their changes with them (experiment 3b). With a snippet that names a way to reach a
+    /// component's document: every component's part as well. A virtual part is inside the assembly, whose own copy holds it.
+    /// </summary>
+    /// <param name="components">The assembly's occurrences, at every level.</param>
+    /// <param name="inventory">The open documents.</param>
+    /// <param name="windowless">Whether the document of this reference has no window.</param>
+    /// <param name="closable">The paths of the components and of what they load.</param>
+    /// <param name="reaches">Whether the snippet names a way to reach a component's document.</param>
+    /// <param name="unloads">Whether the edit may close or reload a document.</param>
+    /// <returns>The listed documents to copy, and the changed components' paths that are missing from the list.</returns>
+    internal static (AgentDocumentState[] Listed, string[] Unlisted) ComponentCopies(IEnumerable<AssemblyOccurrence> components,
+        IReadOnlyList<AgentDocumentState> inventory, Func<string, bool> windowless, IReadOnlyCollection<string> closable, bool reaches,
+        bool unloads)
+    {
+        var occurrences = components.Where(component => component.Path.Length != 0).ToArray();
+        var embedded = occurrences.Where(component => component.Virtual).Select(component => component.Path)
+            .ToHashSet(PathIdentity.Comparer);
+        var changed = occurrences.Where(component => !component.Virtual && component.DocumentDirty == true)
+            .Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
+        AgentDocumentState[] listed = [.. inventory.Where(document => document.Dirty && !embedded.Contains(document.Path) &&
+                (reaches && changed.Contains(document.Path) ||
+                    unloads && windowless(document.DocumentRef) && closable.Contains(document.Path, PathIdentity.Comparer)))
+            .OrderBy(document => document.Path, PathIdentity.Comparer)];
+        string[] unlisted = !reaches && !unloads ? [] :
+            [.. changed.Where(path => !inventory.Any(document => PathIdentity.Comparer.Equals(document.Path, path)))
+                .Order(PathIdentity.Comparer)];
+        return (listed, unlisted);
+    }
+
     internal const string ResolveLightweight = "Resolve lightweight occurrences before submitting a live assembly edit.";
 
     /// <summary>The plan evidence naming the loaded parts with unsaved changes the act copies before the snippet (SPEC/11 §6.4 item 6).</summary>

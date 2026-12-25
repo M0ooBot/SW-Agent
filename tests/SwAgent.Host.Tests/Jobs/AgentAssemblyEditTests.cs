@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
@@ -891,7 +892,7 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
-    public void Unsaved_changes_of_the_suppressed_part_are_said_to_be_at_risk()
+    public void A_copied_part_is_not_one_to_save_first()
     {
         const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
         const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
@@ -899,9 +900,114 @@ public sealed class AgentAssemblyEditTests
             new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", state, false, false, null, dirty);
 
         var said = AgentWriteAct.SuppressedFailure(new UnresolvedMateEndpointException("Coincident1", "Pin-1"),
-            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false);
+            [Item(resolved, dirty: true)], [Item(suppressed, dirty: null)], () => { }, () => true, () => true, "copy", false,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Pin-1"] = "pin-copy" });
 
-        Assert.Contains("'Pin-1' had unsaved changes before the edit. SolidWorks drops them", said!.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("save those first", said!.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, 0, false, false, 0, true)]
+    [InlineData(false, 0, true, true, 0, true)]
+    [InlineData(false, 0, true, false, 0, false)]
+    [InlineData(true, 0, false, false, 0, false)]
+    [InlineData(false, 1, false, false, 0, false)]
+    [InlineData(false, 0, false, false, 2, false)]
+    public void Only_a_windowless_part_with_no_loaded_occurrence_left_may_have_been_unloaded(bool visible, int picks, bool dirty,
+        bool copied, int suppression, bool expected)
+    {
+        const string part = @"C:\work\Pin.sldprt";
+
+        Assert.Equal(expected, AgentWriteAct.MayHaveUnloaded(!visible, picks, dirty, copied, part, [part], [(part, suppression)]));
+        // Deleted or replaced, the part has no occurrence at all; a document that was never a component is not the edit's to close.
+        Assert.Equal(expected || suppression != 0 && !visible && picks == 0 && (!dirty || copied),
+            AgentWriteAct.MayHaveUnloaded(!visible, picks, dirty, copied, part, [part], []));
+        Assert.False(AgentWriteAct.MayHaveUnloaded(!visible, picks, dirty, copied, part, [], []));
+    }
+
+    // Experiment 3b: suppressing the only occurrence of a part without a window closes it and drops its unsaved changes. The
+    // snippet names no way to reach a part's document, yet the part must be copied before it runs.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void A_changed_part_without_a_window_is_copied_whatever_the_snippet_names(bool visible, bool reaches, bool copied)
+    {
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence[] components =
+        [
+            new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", resolved, false, false, null, true),
+            new("Sub-1/Washer-1", "Washer-1", @"C:\work\Clean.sldprt", "Default", resolved, false, false, null, false),
+        ];
+        AgentDocumentState[] inventory =
+        [
+            new("document:pin", @"C:\work\Pin.sldprt", "Pin", "Default", true, 5, 1, visible),
+            new("document:clean", @"C:\work\Clean.sldprt", "Clean", "Default", false, 5, 1, false),
+        ];
+
+        var (copies, unlisted) = AgentAssemblyEditPreflight.ComponentCopies(components, inventory,
+            reference => reference == "document:clean" || !visible, [@"C:\work\Pin.sldprt"], reaches, unloads: true);
+
+        Assert.Empty(unlisted);
+        string[] expected = copied ? ["document:pin"] : [];
+        Assert.Equal(expected, copies.Select(document => document.DocumentRef));
+    }
+
+    [Fact]
+    public void A_changed_part_that_cannot_be_listed_is_named()
+    {
+        AssemblyOccurrence[] components =
+            [new("Pin-1", "Pin-1", @"C:\work\Pin.sldprt", "Default", 2, false, false, null, true)];
+
+        var (listed, unlisted) = AgentAssemblyEditPreflight.ComponentCopies(components, [], _ => true, [], reaches: false, unloads: true);
+
+        Assert.Empty(listed);
+        Assert.Equal([@"C:\work\Pin.sldprt"], unlisted);
+    }
+
+    // A base part loaded only through a reference is no component, and is closed with the component that loads it.
+    [Fact]
+    public void A_changed_windowless_document_the_components_load_is_copied_unless_nothing_can_unload()
+    {
+        AgentDocumentState[] inventory = [new("document:base", @"C:\work\Base.sldprt", "Base", "Default", true, 5, 1, true)];
+
+        string[] loaded = [@"C:\work\Base.sldprt"];
+
+        Assert.Single(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, loaded, reaches: false, unloads: true).Listed);
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, loaded, reaches: false, unloads: false).Listed);
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => false, loaded, reaches: false, unloads: true).Listed);
+        // Another assembly's part, which this edit cannot close.
+        Assert.Empty(AgentAssemblyEditPreflight.ComponentCopies([], inventory, _ => true, [], reaches: false, unloads: true).Listed);
+    }
+
+    [Fact]
+    public void What_the_components_load_can_be_unloaded_with_them()
+    {
+        var found = AgentWriteAct.Unloadable([@"C:\work\Derived.sldprt"],
+        [
+            (@"C:\work\Derived.sldprt", [@"C:\work\Base.sldprt"]),
+            (@"C:\work\Base.sldprt", [@"C:\work\Deeper.sldprt"]),
+            (@"C:\work\Other.sldprt", [@"C:\work\Unrelated.sldprt"]),
+        ]);
+
+        Assert.Equal([@"C:\work\Base.sldprt", @"C:\work\Deeper.sldprt", @"C:\work\Derived.sldprt"], found.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_failure_that_dropped_changes_says_so_under_the_code_it_had()
+    {
+        var plain = new IOException("The snippet failed.");
+        var carrying = new IOException("The snippet failed.");
+        carrying.Data[AgentWriteAct.DroppedChangesKey] = "Dropped.";
+
+        var before = JobRunner.ClassifyControlledWriteFailure(plain, cancelled: false, lost: false, ChangeBoundary.Acting,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: false);
+        var after = JobRunner.ClassifyControlledWriteFailure(carrying, cancelled: false, lost: false, ChangeBoundary.Acting,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: false);
+
+        Assert.Equal(before.Code, after.Code);
+        Assert.Equal(before.Message + " Dropped.", after.Message);
     }
 
     [Fact]

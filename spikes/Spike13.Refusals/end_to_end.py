@@ -6,15 +6,17 @@ bridge pinned to that process and drives it through the installed shim, with the
 Holds the measuring lock while it runs. Touches no other SolidWorks and no production install, and refuses to start while any
 SolidWorks is open unless --run-beside-existing-solidworks is given.
 
-Install the test instance once, from the Windows mirror of the branch:
+Install the test instance, from the Windows mirror of the build to check:
 
-  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\fix-checked-refusals\tools\dev-install.ps1 -Instance spike13 -SkipTask
+  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance spike13 -SkipTask
 
 Then, from WSL, in the repository:
 
   python3 spikes/Spike13.Refusals/end_to_end.py 2026
 
 Cases:
+  windowless  checked assembly edits on a freshly opened assembly that suppress a changed and a clean windowless part, fail
+              after suppressing, suppress and unsuppress at once, unload a base part held only by reference, and only mate.
   firstsave   the first save of a new part while a saved assembly with a suppressed component and a drawing are open, into a
               folder of its own; then, that file closed, a second new part onto it, which must refuse.
   suppressed  a real checkpoint of a part before, while and after a cut and a pattern are suppressed: the product's own reader
@@ -25,6 +27,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 from time import strftime
 from uuid import uuid4
@@ -315,7 +318,172 @@ def suppressed(r):
               None if None in hashes else hashes[0] != hashes[1] and hashes[0] == hashes[2], hashes)
 
 
-CASES = dict(firstsave=first_save, suppressed=suppressed)
+# A saved assembly of three saved parts, closed and opened afresh so the parts load without windows; then the second part gets
+# an unsaved property.
+BUILD_WINDOWLESS = GUARD + NEW_BOX + SAVE_AS + r'''
+ctx.Sw.CloseAllDocuments(true);
+var folder = ctx.Params.GetString("folder");
+var paths = new[] { "kept", "changed", "clean" }.Select(name => System.IO.Path.Combine(folder, name + ".SLDPRT")).ToArray();
+foreach (var path in paths) SaveAs(NewBox(), path);
+var holder = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var x = 0.0;
+foreach (var path in paths)
+{
+    _ = ((AssemblyDoc)holder).AddComponent5(path, 0, "", false, "", x, 0, 0) ?? throw new InvalidOperationException("A part was not inserted.");
+    x += 0.1;
+}
+var assemblyPath = System.IO.Path.Combine(folder, "windowless.SLDASM");
+SaveAs(holder, assemblyPath);
+ctx.Sw.CloseAllDocuments(true);
+int errors = 0, warnings = 0;
+holder = (ModelDoc2)ctx.Sw.OpenDoc6(assemblyPath, 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"Not reopened ({errors}).");
+var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(paths[1]) ?? throw new InvalidOperationException("The part was not loaded.");
+changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
+changed.SetSaveFlag();
+if (changed.Visible && changed.Extension.GetModelViewCount() != 0 || !changed.GetSaveFlag()) throw new InvalidOperationException("The part is not windowless and changed.");
+holder.ClearSelection2(true);
+ctx.SetResult(new { assembly = assemblyPath, changed = paths[1], clean = paths[2] });
+'''
+
+# An assembly holding only a part derived from a base part; the base is closed, so it stays loaded only through the reference.
+BUILD_BASE = GUARD + NEW_BOX + SAVE_AS + r'''
+ctx.Sw.CloseAllDocuments(true);
+var folder = ctx.Params.GetString("folder");
+string basePath = System.IO.Path.Combine(folder, "base.SLDPRT"), derivedPath = System.IO.Path.Combine(folder, "derived.SLDPRT");
+SaveAs(NewBox(), basePath);
+var derived = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+_ = ((PartDoc)derived).InsertPart3(basePath, 1, "") ?? throw new InvalidOperationException("The base part was not inserted.");
+SaveAs(derived, derivedPath);
+var holder = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+_ = ((AssemblyDoc)holder).AddComponent5(derivedPath, 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("The part was not inserted.");
+var assemblyPath = System.IO.Path.Combine(folder, "derived.SLDASM");
+SaveAs(holder, assemblyPath);
+ctx.Sw.CloseDoc(derived.GetTitle());
+ctx.Sw.CloseDoc(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath)).GetTitle());
+// SolidWorks 2024 and 2026 unload the base here, also when it was loaded through the derived part's reference and its window
+// closed: a derived part does not keep its base loaded. The case then answers unknown.
+var changed = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(basePath);
+if (changed != null)
+{
+    changed.Extension.get_CustomPropertyManager("").Add3("Spike13Mark", 30, "unsaved", 1);
+    changed.SetSaveFlag();
+}
+holder.ClearSelection2(true);
+ctx.SetResult(new { assembly = assemblyPath, changed = basePath, derived = derivedPath,
+    loaded = changed != null, visible = changed?.Visible, views = changed?.Extension.GetModelViewCount(), dirty = changed?.GetSaveFlag(),
+    ready = changed != null && (!changed.Visible || changed.Extension.GetModelViewCount() == 0) && changed.GetSaveFlag() });
+'''
+
+COMPONENT = r'''
+var wanted = ctx.Params.GetString("part");
+var component = ((object[])((AssemblyDoc)ctx.Document).GetComponents(true)).Cast<Component2>()
+    .Single(item => string.Equals(item.GetPathName(), wanted, StringComparison.OrdinalIgnoreCase));
+component.SetSuppression2(0);
+'''
+
+SUPPRESS_COMPONENT = COMPONENT + "ctx.SetResult(component.GetSuppression2());"
+SUPPRESS_AND_THROW = COMPONENT + 'throw new InvalidOperationException("Spike 13 fails after suppressing.");'
+SUPPRESS_AND_RETURN = COMPONENT + "component.SetSuppression2(2);\nctx.SetResult(component.GetSuppression2());"
+
+# Only calls on the list of those that cannot unload anything.
+MATE = r'''
+ctx.Document.ClearSelection2(true);
+var first = ctx.Document.Extension.SelectByID2(ctx.Params.GetString("first"), "PLANE", 0, 0, 0, false, 1, null, 0);
+var second = ctx.Document.Extension.SelectByID2(ctx.Params.GetString("second"), "PLANE", 0, 0, 0, true, 1, null, 0);
+var status = 0;
+var mate = ((AssemblyDoc)ctx.Document).AddMate5(0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out status);
+ctx.SetResult(new { first, second, made = mate != null, status });
+'''
+
+LOADED = r'''
+ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("part")) != null);
+'''
+
+LOADED_MARK = r'''
+var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("part"));
+ctx.SetResult(part.Extension.get_CustomPropertyManager("").Get("Spike13Mark"));
+'''
+
+READ_COPY = r'''
+int errors = 0, warnings = 0;
+var copy = (ModelDoc2)ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 1, 3, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var mark = copy.Extension.get_CustomPropertyManager("").Get("Spike13Mark");
+ctx.Sw.CloseDoc(copy.GetTitle());
+ctx.SetResult(mark);
+'''
+
+
+def windowless(r):
+    def build(name, code=BUILD_WINDOWLESS):
+        folder = r.folder + rf"\fixtures\{name}"
+        ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+        return r.ok("build " + name, code, params=dict(folder=folder), output=folder)
+
+    def edit(label, code, built, **params):
+        answer = r.call("sw_run_snippet", code=code, purpose="Spike 13: " + label, effects="edits-open-document",
+                        targets=[built["assembly"]], params=params, writeContract="agent-v1", recoveryPolicy="agent-managed",
+                        requestKey=uuid4().hex)
+        r.record("edit", label=label, result=answer)
+        return answer
+
+    def holds_mark(path):
+        return r.ok("read the copy", READ_COPY, params=dict(copy=path)) == "unsaved"
+
+    def named_copy(answer):
+        found = re.search(r"'([^']*\.before-[0-9a-f]+\.sldprt)'", find(answer, "message") or "", re.IGNORECASE)
+        return found.group(1) if found else None
+
+    def one_dropped(experiment, question, answer, verified=True):
+        rows = find(answer, "droppedUnsavedChanges") or []
+        r.verdict(experiment, question, bool(answer.get("ok")) and len(rows) == 1, answer)
+        if rows:
+            r.verdict(experiment, "Does the named copy hold the unsaved property?", holds_mark(rows[0]["copy"]), rows)
+            r.verdict(experiment, "Was the copy reopened and compared with the part as read before?" if verified
+                      else "Is the copy of a part that was not read before called unverified?", rows[0]["copyVerified"] == verified, rows)
+
+    built = build("suppress")
+    edited = edit("suppress the changed part", SUPPRESS_COMPONENT, built, part=built["changed"])
+    one_dropped("e2e-windowless", "Does suppressing a changed windowless part of a freshly opened assembly succeed and name its copy?",
+                edited)
+    loaded = r.ok("is the changed part loaded", LOADED, params=dict(part=built["changed"]))
+    r.verdict("e2e-windowless", "Did SolidWorks close the part?", loaded is False if edited.get("ok") else None, loaded)
+    # The loss itself, which a build without the fix shows as "no" whatever it answers to the edit.
+    rows = find(edited, "droppedUnsavedChanges") or []
+    kept = r.ok("the mark of the loaded part", LOADED_MARK, params=dict(part=built["changed"])) == "unsaved" if loaded else False
+    r.verdict("e2e-windowless", "Are the unsaved changes still there, in the loaded part or in a named copy?",
+              kept or bool(rows) and holds_mark(rows[0]["copy"]), dict(loaded=loaded, kept=kept, dropped=rows))
+    clean = edit("suppress the clean part", SUPPRESS_COMPONENT, built, part=built["clean"])
+    r.verdict("e2e-windowless", "Does suppressing a clean windowless part succeed and drop nothing?",
+              bool(clean.get("ok")) and not find(clean, "droppedUnsavedChanges"), clean)
+
+    for name, code, question in (
+            ("failure", SUPPRESS_AND_THROW, "Does a snippet that fails after suppressing say what was dropped, and where the copy is?"),
+            ("reload", SUPPRESS_AND_RETURN, "Is suppressing and unsuppressing in one snippet reported as a loss, with its copy?")):
+        built = build(name)
+        answer = edit(name, code, built, part=built["changed"])
+        path = named_copy(answer)
+        # The question is asked only if the edit failed where it should: by the snippet's own throw, or after Acting.
+        reached = ("Spike 13 fails after suppressing." in json.dumps(answer) if name == "failure"
+                   else find(answer, "code") == "verify_failed")
+        r.verdict("e2e-" + name, question, False if answer.get("ok") else
+                  path is not None and holds_mark(path) if reached else None, answer)
+
+    built = build("base", BUILD_BASE)
+    if built["ready"]:
+        one_dropped("e2e-base", "Does suppressing the derived part copy the base part held only by reference, and name it?",
+                    edit("suppress the derived part", SUPPRESS_COMPONENT, built, part=built["derived"]), verified=False)
+    else:
+        r.verdict("e2e-base", "Is the base part loaded without a window and marked changed through the reference?", None, built)
+
+    built = build("mate")
+    mated = edit("mate two planes", MATE, built, first="Front Plane@kept-1@windowless", second="Front Plane@changed-1@windowless")
+    report = find(mated, "componentCopyReport") or {}
+    r.verdict("e2e-mate", "Does a mate edit succeed and make no copies?",
+              bool(mated.get("ok")) and (find(mated, "result") or {}).get("made") is True and report.get("made") == 0 and report.get("skipped", 0) >= 1
+              and not find(mated, "componentCopies"), mated)
+
+
+CASES = dict(firstsave=first_save, suppressed=suppressed, windowless=windowless)
 
 
 def main():
@@ -342,6 +510,19 @@ def main():
                              "Close them or pass --run-beside-existing-solidworks.")
         r = Run(args)
         failed, ran = [], set()
+        # The worker's log is stamped in UTC by Windows' clock.
+        begun = ps("(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')")
+
+        def flag_reads():
+            """The write jobs must have run with CommandInProgress in "reads", which is the default with no setting file."""
+            setting = Path(wsl(r.data)) / "command-in-progress.txt"
+            logs = Path(wsl(r.data)) / "logs"
+            lines = [line.rstrip() for log in logs.rglob("*.log*") for line in
+                     log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                     if " job.commandInProgress " in line and line[:19] >= begun]
+            r.verdict("e2e-flag", "Did the write jobs run with CommandInProgress in its default, reads?",
+                      None if not lines else not setting.exists() and all(line.endswith(" Reads") for line in lines),
+                      dict(setting=setting.exists(), lines=lines[-5:], count=len(lines)))
 
         def stopped(case, error):
             failed.append(f"{case}: {error}")
@@ -362,6 +543,7 @@ def main():
                 if case not in ran:
                     stopped(case, error)
         finally:
+            flag_reads()
             Path(wsl(r.folder) + "/spike13-end-to-end.json").write_text(json.dumps(r.verdicts, indent=2), encoding="utf-8")
             r.close()
         print(f"Evidence: {r.folder}")

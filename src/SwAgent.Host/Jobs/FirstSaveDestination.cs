@@ -186,6 +186,10 @@ internal static class FirstSaveDestination
                     var model = component.GetModelDoc2();
                     try
                     {
+                        // An unsaved part has no file, so a component that is not loaded and has none may be it, whatever path
+                        // SolidWorks reports for it.
+                        if (model is null && !File.Exists(path))
+                            throw Held(holder, $"has the component '{component.Name2}', which is not loaded and has no file at '{path}'");
                         if (model is null)
                             NoteUnread(path, label);
                         else if (Same(model, save.Source))
@@ -232,7 +236,8 @@ internal static class FirstSaveDestination
                         try
                         {
                             // A view with no model and no model name shows nothing.
-                            if (model is null ? path.Length != 0 && !Path.IsPathFullyQualified(path) : Same(model, save.Source))
+                            if (model is null ? path.Length != 0 && !(Path.IsPathFullyQualified(path) && File.Exists(path))
+                                    : Same(model, save.Source))
                                 throw Held(holder, "shows it, or a model that cannot be identified, in a view");
                             if (model is null)
                                 NoteUnread(path, label);
