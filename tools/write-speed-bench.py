@@ -1354,7 +1354,7 @@ ARMS = dict(off="Off", reads="Reads", **{"reads+snippet": "ReadsAndSnippet"})
 def mode_proof(lines, jobs, arm):
     """What the worker log says about the mode a write's jobs ran in. jobs: (job id, stage) pairs of its change record. Proven
     only when every act job names the arm's mode, no job names another, and every act job logged the flag around its snippet as
-    that mode says ("True" only for reads+snippet, never "unread"). For reads this proves the setting the worker ran with, not
+    that mode says, at its start and its end ("True" only for reads+snippet, never "unread"). For reads this proves the setting the worker ran with, not
     that the flag was held during its reads."""
     expected, ids = ARMS[arm], {job for job, _ in jobs}
     modes, snippets = {}, {}
@@ -1368,7 +1368,7 @@ def mode_proof(lines, jobs, arm):
     acts = [job for job, stage in jobs if stage != "preflight"]
     held = str(expected == "ReadsAndSnippet")
     proven = (bool(acts) and all(job in modes and job in snippets for job in acts) and all(mode == expected for mode in modes.values())
-              and all(s["mode"] == expected and s["start"] == held for s in snippets.values()))
+              and all(s["mode"] == expected and s["start"] == held and s["end"] == held for s in snippets.values()))
     return dict(arm=arm, proven=proven, modes=sorted(set(modes.values())), snippets=list(snippets.values()))
 
 
@@ -1408,6 +1408,7 @@ SETS = dict(small=(WRITES, WEIGHTS), real=(REAL_WRITES, REAL_WEIGHTS))
 
 # Read from outside SW-Agent, through the running object table, on the disposable SolidWorks only; reads and changes nothing.
 PROBE = r"""
+$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
 public static class BenchRot {
@@ -1426,27 +1427,45 @@ public static class BenchRot {
 '@
 $sw = [BenchRot]::Find("SolidWorks_PID___SWPID__")
 if ($null -eq $sw) { '{"error":"not in the running object table"}'; exit 0 }
-$frozen = @()
-foreach ($d in @($sw.GetDocuments())) {
+# Everything goes through InvokeMember: PowerShell's own $sw.CommandInProgress on this COM object reads nothing, which casts to False.
+function Get-Com($o, $n) { [System.__ComObject].InvokeMember($n, [System.Reflection.BindingFlags]'InvokeMethod, GetProperty', $null, $o, $null) }
+function Set-Com($o, $n, $v) { [void][System.__ComObject].InvokeMember($n, [System.Reflection.BindingFlags]'SetProperty', $null, $o, @($v)) }
+function Get-Switch($o, $n) { $v = Get-Com $o $n; if ($v -isnot [bool]) { throw "$n did not read as true or false" }; $v }
+__ACTION__
+$frozen = @(); $docs = 0; $views = 0
+foreach ($d in @(Get-Com $sw 'GetDocuments')) {
   if ($null -eq $d) { continue }
-  $view = $d.ActiveView
-  if ($null -ne $view -and -not $view.EnableGraphicsUpdate) { $frozen += "graphics: $($d.GetTitle())" }
-  $manager = $d.FeatureManager
-  if ($null -ne $manager -and -not $manager.EnableFeatureTree) { $frozen += "tree: $($d.GetTitle())" }
+  $docs++
+  $view = Get-Com $d 'ActiveView'
+  if ($null -ne $view) { $views++; if (-not (Get-Switch $view 'EnableGraphicsUpdate')) { $frozen += "graphics: $(Get-Com $d 'GetTitle')" } }
+  $manager = Get-Com $d 'FeatureManager'
+  if ($null -ne $manager -and -not (Get-Switch $manager 'EnableFeatureTree')) { $frozen += "tree: $(Get-Com $d 'GetTitle')" }
 }
-ConvertTo-Json -Compress @{ flag = [bool]$sw.CommandInProgress; frozen = $frozen }
+ConvertTo-Json -Compress @{ flag = (Get-Switch $sw 'CommandInProgress'); frozen = $frozen; docs = $docs; views = $views }
 """
 
-# What the SolidWorks window shows on screen, without asking it to repaint; for a person to look at.
+# The SolidWorks window as it draws itself, for a person to look at. A minimised window is restored without taking the focus,
+# captured, and minimised again.
 SCREENSHOT = r"""
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type -Namespace BenchShot -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); public struct RECT { public int Left, Top, Right, Bottom; }'
+Add-Type -Namespace BenchShot -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int how); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr h, System.IntPtr dc, uint flags); public struct RECT { public int Left, Top, Right, Bottom; }'
 $window = (Get-Process -Id PID).MainWindowHandle
-$r = New-Object BenchShot.W+RECT
-[void][BenchShot.W]::GetWindowRect($window, [ref]$r)
-$image = New-Object System.Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
-[System.Drawing.Graphics]::FromImage($image).CopyFromScreen($r.Left, $r.Top, 0, 0, $image.Size)
-$image.Save('FILE')
+$minimised = [BenchShot.W]::IsIconic($window)
+if ($minimised) { [void][BenchShot.W]::ShowWindow($window, 4); Start-Sleep -Seconds 3 }
+try {
+  $r = New-Object BenchShot.W+RECT
+  [void][BenchShot.W]::GetWindowRect($window, [ref]$r)
+  $image = New-Object System.Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
+  $graphics = [System.Drawing.Graphics]::FromImage($image)
+  $dc = $graphics.GetHdc()
+  $drawn = [BenchShot.W]::PrintWindow($window, $dc, 2)
+  $graphics.ReleaseHdc($dc)
+  if (-not $drawn) { throw 'PrintWindow drew nothing' }
+  $image.Save('FILE')
+} finally {
+  if ($minimised) { [void][BenchShot.W]::ShowWindow($window, 7) }
+}
 """
 
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
@@ -1517,6 +1536,8 @@ def fast_report(bench, safety):
                      f"{len(read)} read | {len(after) - len(read)} | {sum(bool(a.get('frozen')) for a in read)} |")
     if unknown:
         lines += ["", f"**WARNING: the flag could not be read after {unknown} writes. Those are unknown, not 'not left set'.**"]
+    lines += ["", f"Flag found left set, and set back from outside: {len(bench.stuck)} times."]
+    lines += [f"- {json.dumps(row)}" for row in bench.stuck]
     lines += ["", "## Failed, cancelled and killed writes", ""]
     if not safety:
         lines.append("Not run yet.")
@@ -1552,7 +1573,7 @@ def fast_mode(args):
             process = spawn_spike(mirror, log)
             ready = wait_spike(process, before, log)
         bench = Bench(argparse.Namespace(
-            ready=ready, instance=[f"{args.instance}:{arm}" for arm in ARMS], levels=args.levels, rounds=0, warmup=0, only=None,
+            ready=ready, instance=[f"{args.instance}:{arm}" for arm in args.arms.split(",")], levels=args.levels, rounds=0, warmup=0, only=None,
             work=r"C:\SwAgentBench", keep_files=False, unlocked=False, release=True, rest=args.rest, plan=args.plan,
             plan_skip="/tmp/write-speed-skip", wait_for=None, set="small", scale="full", after_first=None))
 
@@ -1580,6 +1601,8 @@ def fast_mode(args):
         try:
             with bench.lock:
                 for instance in bench.instances:
+                    if instance.fast == "off":
+                        continue
                     try:
                         bench.safety(instance, safety.setdefault(instance.fast, {}))
                     except Exception as error:  # noqa: BLE001 - an arm that cannot be set up is reported, the others still run
@@ -1623,6 +1646,7 @@ class Bench:
         local = local_app_data()
         self.instances = [Instance(spec, local) for spec in args.instance]
         self.current = None
+        self.stuck = []
         self.run_id = strftime("%Y%m%d-%H%M%S")
         self.folder = rf"{args.work}\{self.run_id}"
         self.writes = sets()[args.set][0]
@@ -1631,7 +1655,7 @@ class Bench:
         self.scale = getattr(args, "scale", "full")
         self.root = real_root(self.scale)
         # With three arms one set of fixtures is restored from a pristine copy before each turn, rather than generated three times.
-        self.restoring = args.set == "small" and len(self.instances) == 3
+        self.restoring = args.set == "small" and (len(self.instances) == 3 or bool(self.instances[0].fast))
         self.level, self.docs = None, None
         self.only = set(args.only.split(",")) if args.only else None
         if self.only:
@@ -1755,6 +1779,9 @@ class Bench:
         clock = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
         began = clock()
         started = monotonic()
+        if instance.fast:
+            self.unstick(name, "before")
+            began, started = clock(), monotonic()
         try:
             result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}.", **arguments))
         except Failed as error:
@@ -1779,7 +1806,10 @@ class Bench:
         if instance.fast:
             jobs = [(job.get("jobId"), job.get("changeStage")) for job in record.get("queueJobs") or []]
             sample["mode"] = mode_proof(self.worker_lines(instance, jobs), jobs, instance.fast)
-            sample["flagAfter"] = self.probe()
+            sample["flagAfter"] = self.unstick(name, "after")
+            if sample["ok"] and sample["flagAfter"]["flag"]:
+                instance.unproven.append(sample)
+                return result
             if sample["ok"] and not sample["mode"]["proven"]:
                 # A sample without proof of its mode does not count. A failed write stays: it must not drop out of the report.
                 instance.unproven.append(sample)
@@ -1802,15 +1832,51 @@ class Bench:
             sleep(0.5)
         return found
 
-    def probe(self):
+    def probe(self, action=""):
         """Read from outside every job: whether SolidWorks has CommandInProgress set, and whether any open document's view or
-        feature tree has updating switched off (a window that would not repaint)."""
+        feature tree has updating switched off (a window that would not repaint). action is PowerShell run first, for setting
+        those. A probe that cannot read stops the run."""
         try:
-            found = json.loads(ps(PROBE.replace("__SWPID__", str(self.pid)), timeout=120))
-            require("error" in found or isinstance(found.get("flag"), bool), "The probe answered without the flag", found)
-            return found
-        except (Failed, ValueError, subprocess.TimeoutExpired) as error:
-            return dict(error=str(error)[:300])
+            found = json.loads(ps(PROBE.replace("__ACTION__", action).replace("__SWPID__", str(self.pid)), timeout=120))
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            raise Failed(f"The probe cannot read SolidWorks: {error}"[:600])
+        require(isinstance(found.get("flag"), bool), "The probe cannot read CommandInProgress", found)
+        return found
+
+    def unstick(self, write, when):
+        """Reads the flag; one left set is recorded and set back from outside, and checked, before anything else is timed."""
+        found = self.probe()
+        if found["flag"]:
+            self.stuck.append(dict(instance=self.current.spec, write=write, when=when, level=self.level))
+            self.stuck[-1]["falses"] = self.reset_flag()
+            self.record("flag.stuck", **self.stuck[-1])
+        return found
+
+    def reset_flag(self):
+        """SolidWorks counts CommandInProgress, each True needing its own False: one False at a time until it reads False."""
+        for given in range(1, 11):
+            if not self.probe("Set-Com $sw 'CommandInProgress' $false")["flag"]:
+                return given
+        raise Failed("CommandInProgress stayed set after ten times False from outside")
+
+    def prove_probe(self):
+        """The probe shows each switch both ways, set from outside, before anything it reads is believed. Needs an open view."""
+        each = "foreach ($d in @(Get-Com $sw 'GetDocuments')) {{ $o = Get-Com $d '{0}'; if ($null -ne $o) {{ Set-Com $o '{1}' {2} }} }}"
+        seen = {}
+        for label_, action, shows in (
+                ("flag set", "Set-Com $sw 'CommandInProgress' $true", lambda f: f["flag"] is True),
+                ("flag cleared", "Set-Com $sw 'CommandInProgress' $false", lambda f: f["flag"] is False),
+                ("graphics off", each.format("ActiveView", "EnableGraphicsUpdate", "$false"),
+                 lambda f: any(x.startswith("graphics: ") for x in f["frozen"])),
+                ("graphics on", each.format("ActiveView", "EnableGraphicsUpdate", "$true"),
+                 lambda f: not any(x.startswith("graphics: ") for x in f["frozen"])),
+                ("tree off", each.format("FeatureManager", "EnableFeatureTree", "$false"),
+                 lambda f: any(x.startswith("tree: ") for x in f["frozen"])),
+                ("tree on", each.format("FeatureManager", "EnableFeatureTree", "$true"),
+                 lambda f: not any(x.startswith("tree: ") for x in f["frozen"]))):
+            seen[label_] = self.probe(action)
+            require(shows(seen[label_]), f"The probe does not show '{label_}'", seen[label_])
+        self.record("probe.proven", **seen)
 
     def screenshot(self, name):
         try:
@@ -1861,7 +1927,27 @@ class Bench:
                 sleep(2)
             return dict(killed=killed, error=code_of(result), during=during, atDeath=at_death, afterNewWorker=self.probe())
 
-        checks = (("failed unrestricted", lambda: failed_write(effects="unrestricted")),
+        def killed_holder():
+            """A worker killed while its write holds the flag, unjournaled: whether and when SolidWorks clears it by itself."""
+            holding = "ctx.Sw.CommandInProgress = true; " + slow
+            running = Thread(target=lambda: send(effects="unrestricted", code=holding), daemon=True)
+            running.start()
+            sleep(8)
+            during = self.probe()
+            killed = self.kill_worker(instance)
+            began, reads = monotonic(), []
+            while True:
+                reads.append([round(monotonic() - began, 1), self.probe()["flag"]])
+                if monotonic() - began >= 60:
+                    break
+                sleep(4)
+            running.join(timeout=120)
+            deadline = monotonic() + 300
+            while instance.client.call("sw_status").get("state") != "ready" and monotonic() < deadline:
+                sleep(2)
+            return dict(killed=killed, during=during["flag"], secondsAndFlag=reads)
+
+        checks = (("killed flag holder", killed_holder), ("failed unrestricted", lambda: failed_write(effects="unrestricted")),
                   ("failed checked", lambda: failed_write(effects="edits-open-document", writeContract="agent-v1",
                                                           recoveryPolicy="agent-managed")),
                   ("cancelled", cancelled), ("killed worker", killed_worker))
@@ -1871,6 +1957,7 @@ class Bench:
             except Exception as error:  # noqa: BLE001 - one check's failure is its result; the others still run
                 found[label_] = dict(checkFailed=f"{type(error).__name__}: {error}"[:600])
             self.record("safety", instance=instance.spec, check=label_, **found[label_])
+            self.unstick(f"safety: {label_}", "after")
         return found
 
     def real_context(self, documents, *open_):
@@ -2061,7 +2148,7 @@ class Bench:
         if self.instances[0].fast:
             # One read before anything is timed: a probe that cannot read would report every flag as unknown.
             first = self.probe()
-            require(first.get("flag") is False, "The probe cannot read CommandInProgress, or it is already set", first)
+            require(first["flag"] is False, "CommandInProgress is set before anything has run", first)
         # Generating is not timed, but it loads the PC: under the lock too, unless this run waits for a go file and so was told that
         # preparing may overlap other work.
         with nullcontext() if self.args.wait_for else self.lock:
@@ -2083,6 +2170,13 @@ class Bench:
             self.record("ready.waiting", file=self.args.wait_for)
             while not Path(self.args.wait_for).exists():
                 sleep(5)
+        if self.instances[0].fast:
+            with self.lock:
+                self.switch(self.instances[0])
+                self.level = self.levels[0]
+                self.context("part")
+                self.prove_probe()
+                self.close_documents()
         done = dict.fromkeys(self.levels, 0)
         for number_, (levels, rounds, optional) in enumerate(plan(self.args.plan, self.levels, self.args.warmup + self.args.rounds)):
             if optional and not any(unsettled([i.samples for i in self.instances], level) for level in levels):
@@ -2242,7 +2336,8 @@ def main(argv=None):
     fast.add_argument("--commit", default="ad228056")
     fast.add_argument("--instance", default="wsfast")
     fast.add_argument("--levels", default="1,15,50")
-    fast.add_argument("--plan", default="15:2 50:3 15:1 1:3 15:2? 50:2? 1:2?")
+    fast.add_argument("--arms", default="off,reads", help="comma list of off, reads, reads+snippet; the first is the reference")
+    fast.add_argument("--plan", default="15:2 15:1 50:3 1:3 15:2? 50:2? 1:2?")
     fast.add_argument("--rest", type=int, default=0, help="seconds the lock is left free between holds")
     fast.add_argument("--no-install", action="store_true", help="the instance is already installed from --commit")
     fast.add_argument("--beside", action="store_true", help="run although another agent's SolidWorks is open")
