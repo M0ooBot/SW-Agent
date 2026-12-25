@@ -17,7 +17,7 @@ const string Usage = """
       --settle-ms 1500     wait before the second read                    --counts 1,15,50 --repeats 2   (cost)
       --run-beside-existing-solidworks   start although another SolidWorks is running
     The no-change controls of the chosen cases' victims are added to the run. Exit code: 0 a complete run (misses are a
-    result), 3 incomplete or no conclusion, 4 another agent holds the measuring lock, 1 a failure.
+    result), 3 incomplete or no conclusion, 1 a failure.
     Spike12.ChangeNotices selftest                      checks what needs no SolidWorks
     Spike12.ChangeNotices report <rows.jsonl> <folder>  rebuilds the table from a run's rows
     """;
@@ -84,14 +84,6 @@ if (command == "hand" && UserPrompt.NotInteractiveReason() is { } reason)
     return 2;
 }
 
-// Another agent is timing on this PC: a second SolidWorks would spoil its figures, and it ours.
-const string MeasuringLock = @"C:\SwAgentBuild\write-speed-measuring.lock";
-if (File.Exists(MeasuringLock))
-{
-    Console.Error.WriteLine("Not started: " + MeasuringLock + " exists. Run again when that measurement has finished.");
-    return 4;
-}
-
 var runId = SpikePaths.NewRunId($"spike12-{command}-{(int)version}");
 var folder = SpikePaths.FixturesFolder(runId);
 var runFolder = SpikePaths.RunFolder(runId);
@@ -106,6 +98,8 @@ Console.CancelKeyPress += (_, e) =>
     cancelled.Cancel();
 };
 log.Event("run.begin", new { runId, command, version = (int)version, states, modes, only, groups, folder, runFolder });
+// Another agent times writes on this PC: the two take turns through this file, so a second SolidWorks spoils no figures.
+using var turn = new MeasuringLock(@"C:\SwAgentBuild\write-speed-measuring.lock", log);
 using var watch = new DialogWatch(log);
 using var sta = new Sta("spike12-sta", log, TimeSpan.FromSeconds(30));
 SwSession? session = null;
@@ -140,6 +134,7 @@ string Save() => Report.Write(runFolder,
     rows, planned, delivery, cost, preset);
 try
 {
+    await turn.Take(cancelled.Token);
     session = await SwSession.Start(sta, log, beside ? ForeignInstancePolicy.RunBesideConfirmedByUser : ForeignInstancePolicy.Refuse,
         runId, version, timeout: TimeSpan.FromMinutes(5), registeredExecutable: RegisteredExecutable(version), ct: cancelled.Token);
     revision = session.Revision;
@@ -162,7 +157,7 @@ try
             ["tamper-child", session.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), folder], log, "tamper");
         if (command is "all" or "delivery")
         {
-            delivery = await Delivery.Run(probe, fixtures, child);
+            delivery = await Delivery.Run(probe, fixtures, child, () => turn.YieldIfDue(cancelled.Token));
             Save();
         }
         var matrix = new Matrix(probe, fixtures, child, rowsPath);
@@ -181,6 +176,7 @@ try
         }
         async Task One(Case test, string state, string mode, int attempt)
         {
+            await turn.YieldIfDue(cancelled.Token);
             Func<Task<Tamper.Changed>>? byHand = null;
             Func<Task>? first = null;
             if (mode == "hand")
@@ -277,6 +273,8 @@ finally
         try { await session.Stop(); }
         catch (Exception ex) { log.Event("run.stopFailed", new { error = ex.Message }); }
     }
+    // The lock goes only after SolidWorks has.
+    Try("lock", turn.Dispose);
     Try("dialogs", () => log.Event("run.dialogs", new { seen = watch.Seen }));
     Try("report", () => Console.Error.WriteLine(SessionReport.LeftRunning(runId, log)));
     Console.Error.WriteLine("Result: " + Path.Combine(runFolder, "result.md"));

@@ -143,7 +143,7 @@ internal static class Delivery
         return text.ToString();
     }
 
-    public static async Task<JsonObject> Run(Probe p, Fixtures12 fixtures, ChildProcess child)
+    public static async Task<JsonObject> Run(Probe p, Fixtures12 fixtures, ChildProcess child, Func<Task> between)
     {
         var result = new JsonObject();
         async Task<Added> Make(Kind kind, int count, bool inProgress = false) =>
@@ -166,6 +166,7 @@ internal static class Delivery
 
         foreach (var kind in Kinds)
         {
+            await between();
             // 1. Is delivery synchronous? A handler that sleeps must then hold up the call that made the change.
             {
                 var observer = await Fresh();

@@ -730,8 +730,9 @@ Spike 1:
 ## Running spike 12 (change notices against the full read)
 
 Starts one SolidWorks (minimised) and drives only that one, on documents it generates under `C:\SwAgentSpikes\fixtures\`. It
-refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given, and to build or start while
-`C:\SwAgentBuild\write-speed-measuring.lock` exists. The timings of `cost` are only good on an otherwise quiet PC. It compiles
+refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given. A run takes
+`C:\SwAgentBuild\write-speed-measuring.lock` (waiting while another agent holds it) and gives it up between cases after 22
+minutes; `run.ps1` does not build while the lock exists. The timings of `cost` are only good on an otherwise quiet PC. It compiles
 against the product worker, so run it from a full copy of the repository on a local drive (`C:\SwAgentBuild\<branch>\`, rsync
 without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
 
