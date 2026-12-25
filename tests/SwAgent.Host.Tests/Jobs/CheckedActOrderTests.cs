@@ -1,0 +1,229 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Journal;
+using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+using Environment = System.Environment;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>
+/// SPEC/12: where each route repeats the whole preflight. The act runs against a stand-in SolidWorks; the recheck itself and the
+/// Acting boundary are recorded, with the backups that exist at that moment.
+/// </summary>
+public sealed partial class CheckedActRecheckTests
+{
+    [Theory]
+    [InlineData("live-edit", "disk+checkpoint")]
+    [InlineData("live-edit-untitled", "checkpoint")]
+    [InlineData("live-save", "checkpoint")]
+    [InlineData("first-save", "checkpoint")]
+    [InlineData("first-save-unverified", "unverified")]
+    [InlineData("export-live", "checkpoint")]
+    [InlineData("export-closed", "")]
+    [InlineData("closed-edit", "")]
+    [InlineData("create-part", "")]
+    [InlineData("create-assembly", "")]
+    public Task The_full_recheck_follows_the_last_backup_and_precedes_acting(string route, string backups) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+
+        act.Run(stopAtRecheck: true);
+
+        Assert.Equal([$"recheck [{backups}]"], act.Events);
+    });
+
+    [Theory]
+    [InlineData("live-edit")]
+    [InlineData("create-part")]
+    public Task Acting_follows_a_passed_recheck(string route) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+
+        act.Run(stopAtRecheck: false);
+
+        Assert.Collection(act.Events,
+            item => Assert.StartsWith("recheck", item, StringComparison.Ordinal),
+            item => Assert.Equal("acting", item));
+    });
+
+    [Theory]
+    [InlineData("assembly-edit")]
+#if DEBUG
+    [InlineData("heavy-fixture")]
+#endif
+    public Task A_route_without_a_later_recheck_rechecks_before_anything_else(string route) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+
+        act.Run(stopAtRecheck: true);
+
+        Assert.Equal(["recheck [no backup folder]"], act.Events);
+    });
+
+    [Fact]
+    public Task A_target_that_drifted_is_refused_before_any_backup() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit");
+        act.Part.Drift("stamp");
+
+        var error = act.Run(stopAtRecheck: true);
+
+        Assert.Equal(SafetyRules.PlumbingScopeDrift, SafetyRules.RuleOf(error));
+        Assert.Empty(act.Events);
+        Assert.False(Directory.Exists(act.BackupDirectory));
+    });
+
+    [Fact]
+    public Task A_saved_file_replaced_after_preflight_is_scope_drift() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit");
+        var replacement = act.Source + ".new";
+        File.WriteAllText(replacement, "another file");
+        File.Move(replacement, act.Source, overwrite: true);
+
+        var error = act.Run(stopAtRecheck: true);
+
+        Assert.Equal(SafetyRules.PlumbingScopeDrift, SafetyRules.RuleOf(error));
+        Assert.Empty(act.Events);
+    });
+
+    private sealed class Reached : Exception;
+
+    private sealed class Holding : IWriteInputHold
+    {
+        public bool IsHolding => true;
+        public bool WasReleasedByUser => false;
+    }
+
+    /// <summary>One act of a route, planned over a stand-in part. Construct and run it on one STA thread.</summary>
+    private sealed class ActHarness : IDisposable
+    {
+        private const string ChangeId = "c_00000000000000000000000001";
+        private readonly string _root = Directory.CreateTempSubdirectory().FullName;
+        private readonly ISldWorks _app;
+        private readonly AgentWritePlan _plan;
+        private readonly DataRoot _data;
+
+        internal ActHarness(string name)
+        {
+            _data = new DataRoot(Path.Combine(_root, "data"));
+            Directory.CreateDirectory(_data.Root);
+            Source = Path.Combine(_root, "source.sldprt");
+            File.WriteAllText(Source, "saved part");
+
+            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified";
+            var open = name is not ("export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
+            Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
+            var commandInProgress = false;
+            _app = StandIn.Create<ISldWorks>(
+                ("GetDocuments", _ => open ? new object[] { Part.Model } : []),
+                ("get_ActiveDoc", _ => open ? Part.Model : null),
+                ("get_CommandInProgress", _ => commandInProgress),
+                ("set_CommandInProgress", args =>
+                {
+                    commandInProgress = (bool)args[0]!;
+                    return null;
+                }));
+
+            var route = name switch
+            {
+                "live-edit" or "live-edit-untitled" => AgentWritePlan.LiveEdit,
+                "live-save" => AgentWritePlan.LiveSave,
+                "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
+                "export-live" or "export-closed" => AgentWritePlan.Export,
+                "closed-edit" => AgentWritePlan.ClosedEdit,
+                "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
+                "create-assembly" => AgentWritePlan.CreateAssembly,
+                _ => AgentWritePlan.LiveAssemblyEdit,
+            };
+            var parameters = new JsonObject();
+            var purpose = "Test order";
+#if DEBUG
+            if (name == "heavy-fixture")
+            {
+                purpose = AgentAcceptanceFixture.R3HeavyPurpose;
+                parameters["r3HeavyLease"] = "lease";
+            }
+#endif
+            var document = open
+                ? (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(_app).Single(), AgentWritePreflight.Wire)!
+                : null;
+            var evidence = new JsonObject();
+            if (name == "live-edit")
+                evidence["disk"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(Source), AgentWritePreflight.Wire);
+            if (name == "create-assembly")
+                evidence["componentInputs"] = new JsonArray();
+            if (name == "create-part")
+            {
+                var template = Path.Combine(_root, "part.prtdot");
+                File.WriteAllText(template, "template");
+                evidence["template"] = template;
+                evidence["templateState"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(template), AgentWritePreflight.Wire);
+            }
+            var request = new AgentWriteRequest(new InstanceRef(Environment.ProcessId, DateTimeOffset.UnixEpoch), "ctx.SetResult(1);",
+                "edits-open-document", [], null, parameters, null, null, "agent-managed", purpose, "worker");
+            var weaker = name == "first-save-unverified" ? RecoveryLevels.UnverifiedCopy : null;
+            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, null, document,
+                evidence, RecoveryLevel: weaker);
+        }
+
+        internal Part Part { get; }
+        internal string Source { get; }
+        internal List<string> Events { get; } = [];
+        internal string BackupDirectory => Path.Combine(_data.BackupsDir, ChangeId);
+
+        /// <summary>Runs the act until the recheck or the Acting boundary stops it, and returns what ended it.</summary>
+        internal Exception Run(bool stopAtRecheck)
+        {
+            var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
+                DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
+            var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(new Part().Model, () => { }), new RecordingJournal([]),
+                new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
+            var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
+            var act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
+                _data, CallerContext.Windows, hidden, journal, new Holding(),
+                boundary =>
+                {
+                    Events.Add(boundary.ToString().ToLowerInvariant());
+                    throw new Reached();
+                },
+                (_, _, _) => null, _ => { }, TestContext.Current.CancellationToken)
+            {
+                BusyWith = () => null,
+                RecheckWith = () =>
+                {
+                    Events.Add($"recheck [{Backups()}]");
+                    if (stopAtRecheck)
+                        throw new Reached();
+                },
+            };
+            return Assert.IsAssignableFrom<Exception>(Record.Exception(() => act.Run()));
+        }
+
+        private string Backups()
+        {
+            if (!Directory.Exists(BackupDirectory))
+                return "no backup folder";
+            var files = Directory.EnumerateFiles(BackupDirectory, "*", SearchOption.AllDirectories).ToArray();
+            var kinds = new List<string>();
+            if (files.Any(file => Path.GetFileName(file) == "backup.SLDPRT"))
+                kinds.Add("disk");
+            if (files.Any(file => Path.GetFileName(file) == "checkpoint.json"))
+                kinds.Add("checkpoint");
+            if (files.Any(file => Path.GetFileName(Path.GetDirectoryName(file)) == AgentUnverifiedCopy.Folder))
+                kinds.Add("unverified");
+            return string.Join('+', kinds);
+        }
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+    }
+}

@@ -29,6 +29,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private readonly List<string> _warnings = [];
     private long? _noticeMark;
 
+    // Test seams for the order of the act's checks: the whole-preflight recheck and the busy precheck need a running SolidWorks.
+    internal Action? RecheckWith { get; init; }
+    internal Func<string?>? BusyWith { get; init; }
+
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
     /// of a live save, which the route saves itself.
@@ -106,7 +110,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         if (ReturnsBeforeSecondRecheck())
             Recheck();
         else
-            RequireApprovedTarget(_app, InteractivePrecheck.FindBusy(_app, instance.Pid), _plan.Document);
+            RequireApprovedTarget(_app, BusyWith is null ? InteractivePrecheck.FindBusy(_app, instance.Pid) : BusyWith(),
+                _plan.Document, _plan.Request);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
@@ -158,8 +163,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["observedByHashOnly"] = new JsonArray([.. disk.HashedPaths.Select(path => (JsonNode?)JsonValue.Create(path))]);
         using var liveDiskBackup = _plan.Route != AgentWritePlan.LiveEdit || _plan.Source is not { Length: > 0 } path
             ? null
-            : ClosedPartSnapshot.Capture(path, ClosedStepAct.Identity(
-                _plan.Evidence["disk"]!.Deserialize<WriteFileState>(Wire)!.Identity), work.Path, cancel);
+            : TakeDiskBackup(path, work.Path);
         if (liveDiskBackup is not null)
         {
             liveDiskBackup.VerifyCopies();
@@ -730,10 +734,23 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // preflight waivers; a new one is scope drift.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
+        if (RecheckWith is { } replaced)
+        {
+            replaced();
+            return;
+        }
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw ScopeDrift();
+    }
+
+    // A file replaced since preflight is scope drift, which the recheck used to find before this copy was taken.
+    private ClosedPartSnapshot TakeDiskBackup(string source, string work)
+    {
+        var approved = ClosedStepAct.Identity(_plan.Evidence["disk"]!.Deserialize<WriteFileState>(Wire)!.Identity);
+        try { return ClosedPartSnapshot.Capture(source, approved, work, cancel); }
+        catch (ClosedPartSnapshot.SourceReplacedException) { throw ScopeDrift(); }
     }
 
     private bool ReturnsBeforeSecondRecheck()
@@ -747,20 +764,39 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     /// <summary>
     /// The cheap check that stands in for the first recheck on a route that repeats the whole preflight before Acting: the user is
-    /// not busy, and the approved open document, when the plan has one, is in the state preflight observed.
+    /// not busy, and the approved open document, when the plan has one, is in the state preflight observed. A request with an
+    /// expected state is refused as stale, as the preflight refuses it.
     /// </summary>
     /// <param name="app">SolidWorks.</param>
     /// <param name="busy">What the busy precheck observed, or null.</param>
     /// <param name="approved">The plan's document state, or null when the plan targets no open document.</param>
-    internal static void RequireApprovedTarget(ISldWorks app, string? busy, JsonObject? approved)
+    /// <param name="request">The approved request.</param>
+    internal static void RequireApprovedTarget(ISldWorks app, string? busy, JsonObject? approved, AgentWriteRequest request)
     {
         if (busy is not null)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
         if (approved?.Deserialize<AgentDocumentState>(Wire) is not { } expected)
             return;
-        using var current = AgentDocuments.Resolve(app, expected.DocumentRef);
+        using var current = ResolveApprovedTarget(app, expected.DocumentRef, request);
+        if (request.ExpectedState is not null)
+            AgentDocuments.RequireMeasurement(app, current, request);
         if (current.State != expected)
             throw ScopeDrift();
+    }
+
+    // A target that closed keeps the refusal the preflight gives it: stale for a measured edit, scope drift for a file path that
+    // preflight would now read as a closed file, and the unavailable reference otherwise.
+    private static AgentDocument ResolveApprovedTarget(ISldWorks app, string documentRef, AgentWriteRequest request)
+    {
+        try { return AgentDocuments.Resolve(app, documentRef); }
+        catch (IOException gone) when (gone is AgentDocuments.UnavailableDocumentException or AgentDocuments.InconsistentMeasurementException)
+        {
+            if (request.ExpectedState is { } measured)
+                throw new StaleMeasurementException(measured, null, "The target could not be resolved to one stable live part.");
+            if (request.Targets is [var target] && Path.IsPathFullyQualified(target))
+                throw ScopeDrift();
+            throw;
+        }
     }
 
     private static IOException ScopeDrift() => SafetyRules.Attach(

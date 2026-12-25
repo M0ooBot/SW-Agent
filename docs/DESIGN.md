@@ -1688,7 +1688,10 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 **The checked agent-v1 act** (SPEC/11, SPEC/12). The act repeats the whole preflight after its
 backups and before `Acting`, so drift before or during the backup is refused with nothing changed.
 Before the backups, where it only reads the session and saves private copies, it checks only that
-the user is not busy and that the approved open document is still in the state preflight observed.
+the user is not busy and, when the plan targets an open document, that it is still in the state
+preflight observed (a request with `expectedState` is refused as stale). A document that no oplock
+can observe, opened after preflight, is waived at act time in Auto mode and backed up, and the later
+preflight then always refuses the change, because it finds a preflight waiver the plan lacks.
 The live assembly edit route has no later preflight, so it repeats the whole preflight at the start
 of the act. A checkpoint capture ends by reading the live content again and checking the document
 state, the saved file, the copy, the active document and the open inventory. That end of the capture

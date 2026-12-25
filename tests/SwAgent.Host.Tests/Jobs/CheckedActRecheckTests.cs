@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -12,7 +13,7 @@ using Xunit;
 namespace SwAgent.Host.Tests.Jobs;
 
 /// <summary>SPEC/12: the cheap target check of a checked act, and the checkpoint capture as its own validation.</summary>
-public sealed class CheckedActRecheckTests
+public sealed partial class CheckedActRecheckTests
 {
     private static readonly string[] Configurations = ["Default"];
 
@@ -31,7 +32,7 @@ public sealed class CheckedActRecheckTests
         var approved = (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(app).Single(), AgentWritePreflight.Wire)!;
         part.Drift(drift);
 
-        var error = Record.Exception(() => AgentWriteAct.RequireApprovedTarget(app, busy: null, approved));
+        var error = Record.Exception(() => AgentWriteAct.RequireApprovedTarget(app, busy: null, approved, Request()));
 
         if (drift == "none")
             Assert.Null(error);
@@ -43,9 +44,65 @@ public sealed class CheckedActRecheckTests
     public Task A_busy_user_is_refused_before_the_document_is_read() => OnSta(() =>
     {
         var app = StandIn.Create<ISldWorks>();
-        Assert.Throws<WritePreflight.BusyException>(() => AgentWriteAct.RequireApprovedTarget(app, "active sketch", approved: null));
-        AgentWriteAct.RequireApprovedTarget(app, busy: null, approved: null);
+        Assert.Throws<WritePreflight.BusyException>(() => AgentWriteAct.RequireApprovedTarget(app, "active sketch", approved: null, Request()));
+        AgentWriteAct.RequireApprovedTarget(app, busy: null, approved: null, Request());
     });
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("closed")]
+    public Task A_measured_edit_of_a_target_that_drifted_is_refused_as_stale(string drift) => OnSta(() =>
+    {
+        var part = new Part();
+        var open = new List<object> { part.Model };
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => open.ToArray()));
+        var approved = (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(app).Single(), AgentWritePreflight.Wire)!;
+        if (drift == "changed")
+            part.Drift("stamp");
+        else
+            open.Clear();
+
+        var stale = Assert.Throws<StaleMeasurementException>(() => AgentWriteAct.RequireApprovedTarget(app, busy: null, approved,
+            Request(expectedState: "state:measured")));
+
+        var finding = stale.Finding("target");
+        Assert.Equal("staleState", finding.Kind);
+        Assert.Equal(drift == "closed", finding.Detail!.Contains("\"observed\":null", StringComparison.Ordinal));
+    });
+
+    [Fact]
+    public Task A_closed_target_named_by_path_is_scope_drift() => OnSta(() =>
+    {
+        var part = new Part();
+        var open = new List<object> { part.Model };
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => open.ToArray()));
+        var approved = (JsonObject)JsonSerializer.SerializeToNode(AgentDocuments.Inventory(app).Single(), AgentWritePreflight.Wire)!;
+        open.Clear();
+
+        var error = Assert.Throws<IOException>(() => AgentWriteAct.RequireApprovedTarget(app, busy: null, approved,
+            Request(targets: [@"C:\Parts\Bracket.sldprt"])));
+
+        Assert.Equal(SafetyRules.PlumbingScopeDrift, SafetyRules.RuleOf(error));
+    });
+
+    [Fact]
+    public void Only_a_backup_folder_that_holds_a_file_is_reported_as_retained()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Assert.Null(JobRunner.RetainedBackupFinding(Path.Combine(root, "absent")));
+            Directory.CreateDirectory(Path.Combine(root, "snapshot"));
+            Assert.Null(JobRunner.RetainedBackupFinding(root));
+            File.WriteAllText(Path.Combine(root, "snapshot", "part.sldprt"), "copy");
+            Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static AgentWriteRequest Request(string? expectedState = null, string[]? targets = null) =>
+        new(new InstanceRef(42, DateTimeOffset.UnixEpoch), "ctx.SetResult(1);", "edits-open-document", targets ?? ["document:one"], null,
+            new JsonObject(), null, null, "agent-managed", "Test order", "worker") { ExpectedState = expectedState };
 
     [Theory]
     [InlineData("none")]
@@ -127,7 +184,7 @@ public sealed class CheckedActRecheckTests
         }));
 
     /// <summary>An empty visible part whose observed state and custom properties a test can change.</summary>
-    private sealed class Part
+    internal sealed class Part
     {
         private int _stamp = 20;
         private bool _dirty;
@@ -165,7 +222,8 @@ public sealed class CheckedActRecheckTests
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => _title), ("GetSaveFlag", _ => _dirty),
                 ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null));
+                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null),
+                ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))));
         }
 
         internal void Drift(string kind)
@@ -182,7 +240,7 @@ public sealed class CheckedActRecheckTests
     }
 
     /// <summary>A hidden-open host whose one open returns the reopened copy.</summary>
-    private sealed class ReopenedCopy(ModelDoc2 copy, Action opening) : IHiddenDocHost<ModelDoc2>
+    internal sealed class ReopenedCopy(ModelDoc2 copy, Action opening) : IHiddenDocHost<ModelDoc2>
     {
         private string? _open;
 

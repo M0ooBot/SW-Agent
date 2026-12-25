@@ -1002,8 +1002,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
-            if (reportBackupDirectory && Directory.Exists(backup))
-                findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
+            if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
+                findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
 #if DEBUG
             // Development builds keep where the failure came from; the message alone often names a Win32 status only.
@@ -1016,6 +1016,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }
+
+    // A change refused before its first backup leaves an empty folder, which retains nothing.
+    internal static JobFinding? RetainedBackupFinding(string backup) =>
+        Directory.Exists(backup) && Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories).Any()
+            ? new JobFinding("backupRetained", backup, "The work and manifest are retained for this change.")
+            : null;
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
