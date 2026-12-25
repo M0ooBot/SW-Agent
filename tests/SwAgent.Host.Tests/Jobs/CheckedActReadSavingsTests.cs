@@ -557,6 +557,69 @@ public sealed partial class CheckedActRecheckTests
     });
 
     [Fact]
+    public Task A_capture_is_not_repeated_without_compute_time_for_it() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.Zero };
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // With discardUnsaved the user confirmed this plan, and the same request sent again would ask them again.
+    [Fact]
+    public Task A_capture_of_a_confirmed_plan_is_not_repeated() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true,
+            parameters: new JsonObject { ["discardUnsaved"] = true });
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("update stamp changed during checkpoint capture", error.Message, StringComparison.Ordinal);
+    });
+
+    // Another open document's saved file is not part of the approval, and is unobserved while the preflight is repeated.
+    [Fact]
+    public Task Another_open_documents_file_written_during_the_repeat_is_refused() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var path = Path.Combine(Path.GetDirectoryName(act.Source)!, "bystander.sldprt");
+        File.WriteAllText(path, "saved bystander");
+        act.Bystanders[0].Path = path;
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (phase == "repeat")
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("changed while the capture was repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
     public Task A_moved_stamp_with_another_change_is_not_repeated() => OnSta(() =>
     {
         using var act = new ActHarness("empty-assembly", realPreflight: true);
@@ -587,7 +650,7 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Equal(SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.RuleOf(error));
         Assert.Equal(noRelaxedPath, SafetyRules.HasNoRelaxedPath(error));
-        Assert.Equal(noRelaxedPath, error.Message.Contains("Save and close the part", StringComparison.Ordinal));
+        Assert.Equal(noRelaxedPath, error.Message.Contains("Ask the user before saving", StringComparison.Ordinal));
         Assert.DoesNotContain("acting", act.Events);
     });
 

@@ -424,6 +424,8 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>The job's unused compute time, as the act is told it.</summary>
+        internal TimeSpan? ComputeLeft { get; set; }
         /// <summary>Each step the act names while it captures a checkpoint.</summary>
         internal Action<string>? Phase { get; set; }
         /// <summary>What the snippet does.</summary>
@@ -478,6 +480,7 @@ public sealed partial class CheckedActRecheckTests
                 }, Findings.Add, TestContext.Current.CancellationToken, checkpointPhase: phase => Phase?.Invoke(phase))
             {
                 BusyWith = () => null,
+                ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {

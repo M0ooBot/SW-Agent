@@ -35,6 +35,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // Stands in, inside the real repeated preflight, for the walk that asks every running SolidWorks who holds the target.
     internal Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? StandaloneWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
+    // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
+    internal Func<TimeSpan>? ComputeLeft { get; init; }
+    // How long the preflight a live assembly edit repeats at its start took.
+    private TimeSpan _preflightTook;
     // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
     internal AgentAssemblySnapshot? RecheckedAssembly { get; set; }
     // The same for the ownership walk before a publication, which asks every running SolidWorks.
@@ -136,7 +140,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // then it only reads the session and saves private copies, so here the busy check and the approved document's state are
         // enough to refuse a request that is already stale. A route that returns before that recheck takes the whole preflight here.
         if (ReturnsBeforeSecondRecheck())
+        {
+            var preflight = System.Diagnostics.Stopwatch.StartNew();
             Recheck();
+            _preflightTook = preflight.Elapsed;
+        }
         else
         {
             using var phase = JobMeasurements.Phase("recheck");
@@ -215,8 +223,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         catch (IOException unverifiable) when (_plan.Route == AgentWritePlan.Export &&
             SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry)
         {
-            throw AgentDocuments.WithoutWeakerCopy(unverifiable, "An export of an open part has no weaker copy to export from, in any " +
-                "mode. Save and close the part, then export its closed file, which takes no live checkpoint; ask the user before closing it.");
+            // Only a single export of a standalone open part takes a checkpoint; a loaded export, and a batch, take none.
+            throw AgentDocuments.WithoutWeakerCopy(unverifiable, "A single export of a standalone open part has no weaker copy to " +
+                "export from, in any mode. Its saved file, closed, is exported without a live checkpoint. Ask the user before saving " +
+                "or closing the part: saving overwrites their file with its unsaved edits. No open assembly or drawing may keep the " +
+                "part loaded.");
         }
         var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)

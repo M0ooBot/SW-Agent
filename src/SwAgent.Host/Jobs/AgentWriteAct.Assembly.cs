@@ -120,10 +120,16 @@ internal sealed partial class AgentWriteAct
                     UnverifiedLiveCopy.Save(_app, planned, work.Path, RequireHolding, named: true));
             });
         }
+        // Unlisted parts are not in the session read, so their state is kept here for a repeated capture to compare.
+        var unlisted = new List<(string Path, (int Stamp, bool Dirty) State)>();
         foreach (var path in _plan.Evidence[AgentAssemblyEditPreflight.UnlistedCopiesEvidence]?.Deserialize<string[]>(Wire) ?? [])
-            CopyBeforeSnippet(path, () => WithComponentModel(path, model => new ComponentCopy(path, model.GetTitle() ?? "", null,
-                    UnverifiedLiveCopy.SaveUnlisted(model, path, work.Path, RequireHolding)))
-                ?? throw new IOException("No component holds its model."));
+            CopyBeforeSnippet(path, () => WithComponentModel(path, model =>
+                {
+                    var copy = new ComponentCopy(path, model.GetTitle() ?? "", null,
+                        UnverifiedLiveCopy.SaveUnlisted(model, path, work.Path, RequireHolding));
+                    unlisted.Add((path, (model.GetUpdateStamp(), model.GetSaveFlag())));
+                    return copy;
+                }) ?? throw new IOException("No component holds its model."));
         var skipped = _plan.Evidence[AgentAssemblyEditPreflight.SkippedCopiesEvidence]?.GetValue<int>() ?? 0;
         if (componentCopies.Count != 0 || skipped != 0)
             _result["componentCopyReport"] = new JsonObject
@@ -135,11 +141,16 @@ internal sealed partial class AgentWriteAct
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
         AgentDocumentCheckpoint checkpoint;
+        var capturing = Stopwatch.StartNew();
         try
         {
             try { checkpoint = CaptureFrom(live); }
-            // A second movement is not caught here: it refuses like any other failed capture.
-            catch (AgentAssemblyCheckpoint.StampMovedException moved) { checkpoint = CaptureAgain(moved); }
+            // A second movement is not caught here: it refuses like any other failed capture. A plan the user confirmed is not
+            // repeated: the same request sent again would ask them again.
+            catch (AgentAssemblyCheckpoint.StampMovedException moved) when (!_plan.RequiresApproval)
+            {
+                checkpoint = CaptureAgain(moved, _preflightTook + capturing.Elapsed);
+            }
         }
         catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
         {
@@ -403,9 +414,16 @@ internal sealed partial class AgentWriteAct
         // same approval, and one more capture runs from its read. Only the target's stamp may differ from what was approved and from
         // the session read before the first capture, by exactly the movement already seen: at least as strict as the same request
         // sent again, which would approve whatever it found.
-        AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved)
+        // took: the first preflight and capture, which is what the repeat costs again.
+        AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
         {
             RequireHolding();
+            // A job over its compute limit loses its worker. The repeat is run only with room for itself and for the verification
+            // that follows the snippet, which reads about twice what a capture does.
+            if (ComputeLeft?.Invoke() is { } left && left < took * 3)
+                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{moved.Message} The capture was not repeated: the preflight and capture took {took.TotalSeconds:F1} s and " +
+                    $"{left.TotalSeconds:F1} s of the job's compute time were left. Send the request again, with a larger timeoutMinutes."));
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
             var entry = models[target.Identity];
@@ -434,7 +452,10 @@ internal sealed partial class AgentWriteAct
                 report(new("backupRetained", moved.Directory, $"The discarded checkpoint copy could not be removed: {error.Message}"));
             }
             // The preflight probes and hashes the saved files, which would break these observations. What it reads is compared with
-            // the approved files, and they are observed again from there.
+            // the approved files, and they are observed again from there. The other open documents' files are not among those, so
+            // all that are watched are compared across the gap here.
+            VerifyFiles();
+            var onDisk = watched.Select(OnDisk).ToArray();
             observer?.Dispose();
             observer = null;
             checkpointPhase?.Invoke("repeat");
@@ -443,13 +464,23 @@ internal sealed partial class AgentWriteAct
                 observer = FileWriteObservation.Arm(watched, cancel);
             observer?.CaptureBaseline(cancel);
             VerifyFiles();
+            for (var index = 0; index < watched.Length; index++)
+                if (OnDisk(watched[index]) != onDisk[index])
+                    throw new IOException($"The saved file '{watched[index]}' changed while the capture was repeated.");
             baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
             using var again = AgentDocuments.Resolve(_app, source.DocumentRef);
             if (again.State.Stamp != moved.To)
                 throw ScopeDrift();
             source = again.State;
-            return CaptureFrom(again);
+            var captured = CaptureFrom(again);
+            foreach (var (path, state) in unlisted)
+                if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
+                    throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");
+            return captured;
         }
+
+        static (FileObjectIdentity Identity, long Length, DateTime Modified) OnDisk(string path) =>
+            (FileObjectIdentity.Read(path), new FileInfo(path).Length, File.GetLastWriteTimeUtc(path));
 
         bool ChangedSinceApproval()
         {
