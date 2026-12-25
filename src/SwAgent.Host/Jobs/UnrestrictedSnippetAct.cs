@@ -10,6 +10,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -36,13 +37,24 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     internal JsonObject Run()
     {
         RequireHolding();
-        RequireTargets();
-        UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
+        using (JobMeasurements.Phase("recheck"))
+            RequireTargets();
+        using (JobMeasurements.Phase("backup"))
+            UnrestrictedCopyRetention.Prune(data, request.ChangeId, report);
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
-        var before = Session.Capture(_app, report, cancel);
-        var outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
-        var copies = TakeCopies(work.Path, before, outputBefore);
-        AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
+        Session before;
+        OutputListing.Snapshot? outputBefore;
+        using (JobMeasurements.Phase("snapshot"))
+        {
+            before = Session.Capture(_app, report, cancel);
+            outputBefore = OutputListing.Read(Plan.Request.OutputFolder, cancel);
+        }
+        UnrestrictedCopies copies;
+        using (JobMeasurements.Phase("backup"))
+        {
+            copies = TakeCopies(work.Path, before, outputBefore);
+            AtomicFile.Write(Path.Combine(work.Path, UnrestrictedCopies.FileName), copies.ToUtf8(), flushToDisk: true);
+        }
         foreach (var failed in copies.Live.Where(copy => copy.Copy is null))
             report(new("liveCopyFailed", failed.Path.Length != 0 ? failed.Path : "doc:" + failed.Title, failed.Error ?? "The live copy failed."));
         foreach (var failed in copies.DiskFailures)
@@ -89,7 +101,8 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                     }
                 }
                 boundary(ChangeBoundary.Verifying);
-                after = CaptureAfter();
+                using (JobMeasurements.Phase("snapshotDiff"))
+                    after = CaptureAfter();
             }
             finally
             {
@@ -103,13 +116,15 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         }
         finally
         {
-            restored = RestoreSession(before);
+            using (JobMeasurements.Phase("restoreSession"))
+                restored = RestoreSession(before);
         }
         string[] gaps;
         lock (unobserved)
             gaps = [.. unobserved];
         foreach (var gap in gaps)
             report(new("notificationsUnavailable", "(document)", gap));
+        using var reporting = JobMeasurements.Phase("report");
         var outputAfter = OutputListing.Read(Plan.Request.OutputFolder, CancellationToken.None);
         return Receipt(request, work.Path, before, after, copies, notices, overflowed, veto, declared, result, scriptError, cancelled,
             restored, gaps, OutputListing.Compare(copies, outputAfter), report);

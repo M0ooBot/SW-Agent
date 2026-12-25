@@ -70,6 +70,20 @@ internal sealed class QueryCache : IDisposable
     /// <summary>Called after a compilation, before the result is cached; lets tests act in that window.</summary>
     internal Action<QueryCompileResult>? AfterCompileForTesting { get; init; }
 
+    /// <summary>Whether scripts compiled from now on time their SolidWorks and Kit calls.</summary>
+    internal Func<bool> TimeScriptCalls { get; init; } = () => true;
+
+    /// <summary>Told, for each script, whether its calls are timed; a line for the worker log.</summary>
+    internal Action<string>? ScriptCallsLog { get; init; }
+
+    private void LogCalls(CompiledQuery query, string how)
+    {
+        // Only a script's calls are ever timed; a query's mode is left at its default and says nothing.
+        if (query.Contract == CompileContract.Script)
+            ScriptCallsLog?.Invoke(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{query.Key[..16]} {query.Calls}, {how}, prepared in {query.PrepareTime.TotalMilliseconds:0} ms"));
+    }
+
     /// <summary>How many compiled queries are cached now.</summary>
     internal int Count
     {
@@ -97,14 +111,20 @@ internal sealed class QueryCache : IDisposable
     private QueryCompileResult GetOrCompile(string code, CompileContract contract, CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
-        var key = _compiler.KeyFor(code, contract);
+        // Read at every compile: switching takes effect on the next script, without a restart.
+        var timeCalls = contract == CompileContract.Script && TimeScriptCalls();
+        var key = _compiler.KeyFor(code, contract, timeCalls);
         if (TryHold(key) is { } cached)
+        {
+            LogCalls(cached, "cached");
             return QueryCompileResult.Compiled(cached, fromCache: true, Stopwatch.GetElapsedTime(started));
+        }
 
-        var result = _compiler.Compile(code, key, contract, cancellationToken);
+        var result = _compiler.Compile(code, key, contract, cancellationToken, timeCalls);
         if (!result.Succeeded)
             return result;
 
+        LogCalls(result.Query, "compiled");
         AfterCompileForTesting?.Invoke(result);
         List<CompiledQuery> evicted = [];
         CompiledQuery? racedIn = null;

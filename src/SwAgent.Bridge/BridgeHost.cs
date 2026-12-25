@@ -44,6 +44,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly StatusFile _status;
     private readonly MonitorFlagWatch _flagWatch;
     private readonly MonitorFlags _monitorFlags;
+    private readonly List<IDisposable> _jobEnds = [];
     private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
     private readonly DialogAcknowledger _dialogAcknowledger; // one MTA thread answering known informational dialogs on the user's desktop (SPEC/11 §14)
     private readonly int _pid = Environment.ProcessId;
@@ -109,7 +110,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                     slot.Scheduler.UpdateAdmission = _updateAdmission;
                     slot.Supervisor.Changed += ObserveChanged;
                     slot.Scheduler.Changed += ObserveChanged;
-                    slot.Scheduler.WorkerCompleted += ObserveStudyCompletion;
+                    JobEnds.Watch(slot.Scheduler, ObserveStudyCompletion); // as long as the slot lives
                     return slot;
                 }, _log, config.Time, config.StudyIdleClose);
         }
@@ -232,11 +233,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             externalStudy.Supervisor.Changed += ObserveChanged;
             externalStudy.Scheduler.Changed += ObserveChanged;
-            externalStudy.Scheduler.WorkerCompleted += ObserveStudyCompletion;
+            _jobEnds.Add(JobEnds.Watch(externalStudy.Scheduler, ObserveStudyCompletion));
         }
         Supervisor.Changed += ObserveChanged;
         UserSlot.Scheduler.Changed += ObserveChanged;
-        UserSlot.Scheduler.WorkerCompleted += ObserveUserCompletion;
+        _jobEnds.Add(JobEnds.Watch(UserSlot.Scheduler, ObserveUserCompletion));
         Sessions.Changed += ObserveChanged;
         Sessions.Expired += Observations.RetireSession;
         Supervisor.Changed += _status.Changed;
@@ -652,11 +653,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             externalStudy.Supervisor.Changed -= ObserveChanged;
             externalStudy.Scheduler.Changed -= ObserveChanged;
-            externalStudy.Scheduler.WorkerCompleted -= ObserveStudyCompletion;
         }
         Supervisor.Changed -= ObserveChanged;
         UserSlot.Scheduler.Changed -= ObserveChanged;
-        UserSlot.Scheduler.WorkerCompleted -= ObserveUserCompletion;
+        foreach (var watching in _jobEnds)
+            watching.Dispose();
         SafetyMode.Changed -= OnSafetyModeChanged;
         SafetyMode.Tightened -= OnSafetyModeTightened;
         Sessions.Changed -= ObserveChanged;

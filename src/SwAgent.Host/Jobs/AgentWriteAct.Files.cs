@@ -13,6 +13,7 @@ using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -666,6 +667,7 @@ internal sealed partial class AgentWriteAct
 
     private static void SaveAs(ModelDoc2 model, string destination, bool copy, Action? beforeSave = null)
     {
+        using var phase = JobMeasurements.Phase("save");
         var options = swSaveAsOptions_e.swSaveAsOptions_Silent;
         if (copy)
             options |= swSaveAsOptions_e.swSaveAsOptions_Copy;

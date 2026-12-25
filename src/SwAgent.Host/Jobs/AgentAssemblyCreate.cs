@@ -9,6 +9,7 @@ using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -282,6 +283,7 @@ internal static class AgentAssemblyCreate
     {
         internal static Bystanders Capture(ISldWorks app, UiDocumentScope ui, CancellationToken cancel)
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("snapshot");
             var notices = new ReadSessionNotices(app, trackSession: false);
             var models = ComObjects.AsArray(app.GetDocuments());
             try

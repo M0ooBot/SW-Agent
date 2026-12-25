@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -56,6 +57,8 @@ internal static class AgentAssemblyEditCleanup
         Action<string> trace, string? workerGeneration,
         CancellationToken cancel)
     {
+        JobMeasurements.SetRoute("cleanup");
+        using var phase = JobMeasurements.Phase("close");
         var request = act.Plan.Request;
         var (receipt, hash) = Read(data, request);
         if (receipt.Owner != act.OwnerSessionId)

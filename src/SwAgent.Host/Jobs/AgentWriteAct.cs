@@ -13,6 +13,7 @@ using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -146,8 +147,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
         if (unobservable.Count != 0 && !hashUnobservable)
             throw SafetyRules.Attach(new IOException(unobservable[0].Reason), SafetyRules.ProofWriteDiskObservation);
-        using var disk = protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
-        disk?.CaptureBaseline(cancel);
+        using var disk = ArmProtected();
+        using (JobMeasurements.Phase("fileCheck"))
+            disk?.CaptureBaseline(cancel);
         if (disk is { HashedPaths.Count: > 0 })
             _result["observedByHashOnly"] = new JsonArray([.. disk.HashedPaths.Select(path => (JsonNode?)JsonValue.Create(path))]);
         using var liveDiskBackup = _plan.Route != AgentWritePlan.LiveEdit || _plan.Source is not { Length: > 0 } path
@@ -474,7 +476,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             if (loadedPart is not null)
             {
                 // SPEC/11 §6.4 item 3: each referencing assembly, and each part derived from the edited one, is rebuilt once, with EditRebuild3.
-                var failed = loadedPart.RebuildParents(_app, RequireHolding);
+                string[] failed;
+                using (JobMeasurements.Phase("rebuild"))
+                    failed = [.. loadedPart.RebuildParents(_app, RequireHolding)];
+                using var verifying = JobMeasurements.Phase("verify");
                 foreach (var parent in failed)
                     report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing document."));
                 LoadedPartEdit.Health[] healthAfter = [partHealthAfter!, .. ReadParentHealth(loadedPart)];
@@ -525,8 +530,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             };
         }
 
+        ProtectedFileObservation? ArmProtected()
+        {
+            using var phase = JobMeasurements.Phase("fileCheck");
+            return protectedPaths.Length == 0 ? null : ProtectedFileObservation.Arm(protectedPaths, hashUnobservable, cancel);
+        }
+
         void RequireDiskUnchanged()
         {
+            using var phase = JobMeasurements.Phase("fileCheck");
             if (disk is not null)
                 LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
             foreach (var input in assemblyInputs)
@@ -542,6 +554,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         void RequireBystanders()
         {
+            using var phase = JobMeasurements.Phase("snapshotDiff");
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
             var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
@@ -579,6 +592,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     private JsonObject Complete(OutputDirectory work, JsonObject reportBody)
     {
+        using var phase = JobMeasurements.Phase("report");
         // SPEC/11 §6.6 item 2: a verified edit of an owned artifact is SW-Agent's own change, which a later cleanup can tell from the
         // user's hand edits.
         if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit &&
@@ -692,6 +706,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         RequireHolding();
         if (_plan.Request.ExpectedState is { } expected)
         {
+            using var phase = JobMeasurements.Phase("recheck");
             using var document = ResolveMeasuredTarget(expected);
             AgentDocuments.RequireMeasurement(_app, document, _plan.Request);
             RequireHolding();
@@ -725,6 +740,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // preflight waivers; a new one is scope drift.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
+        using var phase = JobMeasurements.Phase("recheck");
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
@@ -781,16 +797,36 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         public CancellationToken Cancel => cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw Reject("The negotiated write runtime cannot open arbitrary files through Kit.");
-        public void Save(ModelDoc2 document) =>
-            (SaveNative ?? throw Reject("The route does not grant a staged native save."))(document);
-        public void Export(SwPath source, SwPath destination) =>
-            (ExportPart ?? throw Reject("The route does not grant STEP export."))(source, destination);
-        public void FirstSaveOwned(string documentRef, SwPath destination) =>
-            (SaveOwned ?? throw Reject("The route does not grant first save of an owned document set."))(documentRef, destination);
-        public void FirstSaveOpenPart(string title, SwPath destination) =>
-            (FirstSavePart ?? throw Reject("The route does not grant first native save."))(title, destination);
-        public void SaveOpenPart(SwPath source) =>
-            (SaveLive ?? throw Reject("The route does not grant a native save of a live model."))(source);
+        public void Save(ModelDoc2 document)
+        {
+            var save = SaveNative ?? throw Reject("The route does not grant a staged native save.");
+            using var phase = JobMeasurements.Phase("save");
+            save(document);
+        }
+        public void Export(SwPath source, SwPath destination)
+        {
+            var export = ExportPart ?? throw Reject("The route does not grant STEP export.");
+            using var phase = JobMeasurements.Phase("save");
+            export(source, destination);
+        }
+        public void FirstSaveOwned(string documentRef, SwPath destination)
+        {
+            var save = SaveOwned ?? throw Reject("The route does not grant first save of an owned document set.");
+            using var phase = JobMeasurements.Phase("save");
+            save(documentRef, destination);
+        }
+        public void FirstSaveOpenPart(string title, SwPath destination)
+        {
+            var save = FirstSavePart ?? throw Reject("The route does not grant first native save.");
+            using var phase = JobMeasurements.Phase("save");
+            save(title, destination);
+        }
+        public void SaveOpenPart(SwPath source)
+        {
+            var save = SaveLive ?? throw Reject("The route does not grant a native save of a live model.");
+            using var phase = JobMeasurements.Phase("save");
+            save(source);
+        }
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>
             (Preference ?? throw Reject("The route does not grant changes to application preferences."))(type, id, value, action);
         public IDisposable BeginBatch(ModelDoc2 document) =>
