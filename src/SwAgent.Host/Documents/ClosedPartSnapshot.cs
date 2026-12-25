@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Documents;
 
@@ -51,6 +52,7 @@ internal sealed class ClosedPartSnapshot : IDisposable
     internal static ClosedPartSnapshot Capture(string source, FileObjectIdentity expected, string privateDirectory,
         CancellationToken cancel, bool neutral = false)
     {
+        using var phase = JobMeasurements.Phase("backup");
         if (neutral ? !SwAgent.Core.Ipc.ClosedStepPlan.IsStepLeaf(Path.GetFileName(source)) :
             !string.Equals(Path.GetExtension(source), ".SLDPRT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The snapshot source has the wrong file type for this write.", nameof(source));

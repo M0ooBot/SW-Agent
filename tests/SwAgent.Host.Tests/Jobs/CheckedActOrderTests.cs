@@ -5,6 +5,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Safety;
+using SwAgent.Core.Timing;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -86,6 +87,20 @@ public sealed partial class CheckedActRecheckTests
         Assert.Equal(SafetyRules.PlumbingScopeDrift, SafetyRules.RuleOf(error));
         Assert.Empty(act.Events);
         Assert.False(Directory.Exists(act.BackupDirectory));
+    });
+
+    [Fact]
+    public Task The_early_target_check_is_timed_as_a_recheck() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit");
+        act.Part.Drift("stamp");
+        using var measured = JobMeasurements.Start();
+
+        // The drift ends the act at the early check, before any full recheck.
+        act.Run(stopAtRecheck: true);
+
+        Assert.Empty(act.Events);
+        Assert.Contains(measured.Phases(), phase => phase.Name == "recheck");
     });
 
     [Fact]

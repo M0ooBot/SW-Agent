@@ -233,6 +233,8 @@ internal sealed class WorkerHost
             }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
+            // After ready, which it must not delay: a plain read, or a worker restarted after a kill, gains nothing from it.
+            var scripts = WarmScriptsAsync(warm);
             scanner?.Start();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
@@ -245,6 +247,7 @@ internal sealed class WorkerHost
             Task later, selecting;
             lock (_gate)
                 (later, selecting) = (_laterRecovery, _selectionApply);
+            await ObserveAsync(scripts, "the script warm-up").ConfigureAwait(false);
             await ObserveAsync(selecting, "a selection change").ConfigureAwait(false);
             await ObserveAsync(later, "a later replay").ConfigureAwait(false);
             await DetachAsync().ConfigureAwait(false);
@@ -309,6 +312,28 @@ internal sealed class WorkerHost
                 _services.Log.Event("query.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
             }
         });
+    }
+
+    // The script and call-timing path (DESIGN.md §13.1), after the query warm-up, off the STA thread like it.
+    private async Task WarmScriptsAsync(Task queryWarm)
+    {
+        if (_services.Queries is not { } queries)
+            return;
+        await queryWarm.ConfigureAwait(false);
+        await Task.Run(() =>
+        {
+            try
+            {
+                queries.Compiler.WarmScripts();
+                _services.Log.Event("script.warm", "the script compiler is warm");
+            }
+#pragma warning disable CA1031 // As for queries: each script then reports its own compile failure.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _services.Log.Event("script.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
+            }
+        }).ConfigureAwait(false);
     }
 
     private async Task WaitForWarmAsync(Task warm)

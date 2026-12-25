@@ -2088,6 +2088,52 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
   cheap stamp, not a snapshot (§8.2).
 - **Timing log from Phase A:** every call records queue wait, SolidWorks time, serialisation time
   and result size to `logs\timing-<date>.jsonl`. `SwAgent.Smoke --timing-report` summarises it.
+- **Where a write's time goes (SPEC/12).** A write job's line also has `route`, `phases` and `calls`.
+  They are optional, so older lines, an older worker or an older bridge still work. Names and
+  numbers only: never arguments, code, paths or results.
+  - `route`: `agent-v1/<plan route>` (a save set is `agent-v1/FirstSaveSet`), `unrestricted`,
+    `cleanup`, each with `/preflight` for its preflight job (`agent-v1/preflight`); other write
+    tools by their worker tool name.
+  - `phases`: exclusive times that add up to the job's worker time (`workerMs`). A phase inside
+    another takes its time out of it. `compile`, `staQueue` (waiting for the STA thread),
+    `preflight`, `recheck` (scope checked again), `snapshot`, `backup`,
+    `reopenedCopy` (hidden opens of copies, including their comparison), `fileCheck` (saved files
+    unchanged), `inputHold`, `boundary` (the bridge commits the change stage), `ownership`,
+    `snippet`, `rebuild`, `save`, `verify`, `snapshotDiff` (the session compared after the
+    script), `restoreSession`, `close`, `report`, `serialise`, and `unattributed`, the rest. A
+    write route that calls none of these reports mostly `unattributed`.
+  - Regions of an act (not cleanup, which runs no script): from the Acting boundary to the
+    script's first line `beforeSnippet`, the script `snippet`, from its last line to the Verifying
+    boundary `afterSnippet`. A region's own entry is its time outside any phase; a phase inside it
+    is `region/phase`, so a region's entries add up to the time spent in it. `snippet` is the
+    agent's code with its raw SolidWorks calls; `snippet/kit` is time in Kit calls, and
+    `snippet/save`, `snippet/rebuild` and `snippet/reopenedCopy` are SW-Agent's work they start.
+    A callback the script passes to Kit counts as `snippet/kit`.
+  - `openDocuments`: how many documents were open when the job first listed them.
+  - `calls`: the ten SolidWorks and Kit members the script spent the most time in, with call
+    count and self time, and `(other)` for the rest. Time inside a nested timed call counts for
+    that call only. The worker's compile server rewrites each such call instruction of a compiled
+    script to a generated method with the same stack signature that calls the member in a
+    `try`/`finally`, so arguments, `ref`/`out`, COM identity, exceptions and line numbers are
+    unchanged. Chosen over wrapping COM objects, which would change identity, casts and what
+    SolidWorks receives back, and over rewriting source, which would have to reproduce C#'s COM
+    rules (omitted `ref`, indexed properties, evaluation order). Not timed: `dynamic` and
+    reflection calls, delegates made from a member, calls inside generic code (and calls that pass
+    a type parameter on), and calls the worker makes itself (those are in phases). Packaged extensions are compiled elsewhere and are not rewritten. Measured overhead: 43 ns a
+    call in a Release build (1 ns for the same call uninstrumented), against tens of microseconds or more for a cross-process COM call.
+  - Rewritten methods are prepared (JIT-compiled, which runs nothing) before the job reaches the
+    STA thread. If the runtime rejects one, the script is compiled again without timing, so a bad
+    rewrite cannot fail in the middle of a write. A failed or oversized rewrite also leaves the
+    script as compiled.
+  - Switch, for development: while `script-call-timing.off` exists in the data root, scripts run as
+    compiled. It is read at each compile, and the two modes are cached apart. The worker log's
+    `script.calls` line says which mode each script ran in.
+  - A write the worker never answered (killed, or died) still gets a line with its `route` and no
+    `phases`; the report counts those per route, outside the medians.
+  - The script path is warmed by the worker in the background once it has sent `ready`, so that
+    ready is not delayed; a script arriving meanwhile waits for that one compilation at most.
+  - `--timing-report` prints, per route, the median and p90 of each phase, and the members with
+    the most total time.
 - **Targets** (to confirm once measured): a read tool adds < 50 ms over the SolidWorks work
   itself; a cached query adds < 20 ms; first query after start < 1 s.
 - **Later, only if the log shows it** (Phase I): running chatty walks in-process. SolidWorks loads

@@ -95,6 +95,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Basic.Reference.Assemblies.Net100" />
+    <PackageReference Include="Mono.Cecil" />
     <EmbeddedResource Include="Query\allowlist.txt" LogicalName="SwAgent.Host.Query.allowlist.txt" />
   </ItemGroup>
   <ItemGroup>

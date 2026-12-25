@@ -422,7 +422,7 @@ public sealed class ScriptContractTests
 
     private sealed record Measurement(SwPath Path, double MassKg);
 
-    internal static ScriptContext Context(CancellationToken cancel, ModelDoc2? document = null)
+    internal static ScriptContext Context(CancellationToken cancel, ModelDoc2? document = null, ISldWorks? sw = null)
     {
         // Kit keeps its construction ABI internal to the worker.
         var ctor = typeof(ScriptContext).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single();
@@ -431,7 +431,7 @@ public sealed class ScriptContractTests
             args: [new Dictionary<string, object?>()], culture: null);
         var reporter = DispatchProxy.Create(ctor.GetParameters()[4].ParameterType, typeof(StandIn));
         Func<object?, JsonNode?> capture = value => QueryResultWalker.CaptureScriptResult(value, CallerContext.Wsl("Ubuntu"), cancel);
-        return (ScriptContext)ctor.Invoke([StandIn.Create<ISldWorks>(), scriptParams, false, document, reporter, capture, cancel]);
+        return (ScriptContext)ctor.Invoke([sw ?? StandIn.Create<ISldWorks>(), scriptParams, false, document, reporter, capture, cancel]);
     }
 
     private delegate bool TryGetResult(out JsonNode? value);

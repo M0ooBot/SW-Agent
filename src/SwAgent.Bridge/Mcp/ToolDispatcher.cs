@@ -1060,7 +1060,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
             EstimatedTokens: (characters + 3) / 4, Service: service, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
             JobSessionId: job?.Request.SessionId ?? (answer.ChangeId is not null ? answer.OriginSessionId :
-                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId);
+                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId,
+            Route: timing?.Route, Phases: timing?.Phases, Calls: timing?.Calls,
+            OpenDocuments: timing?.OpenDocuments);
         if (started is not null)
             services.Observations!.FinishCall(started, call, answer.Effect ??
                 (job?.Request.Kind is JobKind.Query or JobKind.Snippet ||

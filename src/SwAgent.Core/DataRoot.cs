@@ -157,6 +157,12 @@ public sealed class DataRoot
     /// </summary>
     public string SafetyModeRecordPath => Path.Combine(Root, "safety-mode.json");
 
+    /// <summary>
+    /// <c>script-call-timing.off</c>, a development switch: while this file exists, scripts run as compiled, without the timing of
+    /// their SolidWorks and Kit calls (DESIGN.md §13.1). Read at each compile.
+    /// </summary>
+    public string ScriptCallTimingOffPath => Path.Combine(Root, "script-call-timing.off");
+
     /// <summary><c>monitor.json</c>: monitor flag thresholds.</summary>
     public string MonitorJsonPath => Path.Combine(Root, "monitor.json");
 
