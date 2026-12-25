@@ -214,6 +214,21 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_cancel_between_the_queue_and_the_worker_still_reaches_the_job()
+    {
+        Start("--fake-attached", "4242");
+        await Ready();
+        // The job has left the queue and the port does not hold it yet: there is nothing in flight to cancel.
+        _scheduler!.BeforeDispatch = job =>
+        {
+            Assert.True(_scheduler.Cancel(job.Id, "s1").Ok);
+            return null;
+        };
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+    }
+
+    [Fact]
     public async Task A_legacy_worker_receives_no_clock_opt_in_or_control_frame()
     {
         var supervisor = Start("--fake-attached", "4242");
