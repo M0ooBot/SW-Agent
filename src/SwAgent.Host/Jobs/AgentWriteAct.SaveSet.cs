@@ -13,6 +13,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -705,6 +706,7 @@ internal sealed partial class AgentWriteAct
 
         void RequireIntegrity(StageTiming timing)
         {
+            using var phase = JobMeasurements.Phase("verify");
             using var elapsed = timing.Measure("total");
             using (timing.Measure("protectedFiles"))
             {

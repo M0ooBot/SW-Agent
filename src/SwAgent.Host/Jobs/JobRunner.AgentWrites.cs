@@ -9,6 +9,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Query;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -89,6 +90,8 @@ internal sealed partial class JobRunner
         CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
+        JobMeasurements.SetRoute("agent-v1/preflight");
+        using var phase = JobMeasurements.Phase("preflight");
         using var timingJournal = AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params)
             ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
                 maxGuardStages: run.OwnedStagePlan?.StageStarts)
@@ -151,6 +154,7 @@ internal sealed partial class JobRunner
         using var stages = CreateOwnedStages(run, captureJournal, cancel);
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        JobMeasurements.SetRoute("agent-v1/" + request.Plan.Route);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
         {
             StartOwnedSetup(run, stages, total);

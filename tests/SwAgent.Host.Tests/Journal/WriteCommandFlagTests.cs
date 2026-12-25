@@ -8,6 +8,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Timing;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -434,6 +435,22 @@ public sealed class WriteCommandFlagTests : IDisposable
         scope.Dispose();
         Assert.True(settings.CommandInProgress);
         Assert.Single(journal.Entries);
+    }
+
+    [Fact]
+    public void Switching_the_flag_is_timed_as_its_own_phase()
+    {
+        var journal = OpenJournal();
+        var settings = new FakeSettings([]) { OnCall = () => Thread.Sleep(5) };
+        using var timing = JobMeasurements.Start();
+        using (JobMeasurements.Phase("save"))
+        using (CommandInProgressScope.Enter(settings, journal))
+        {
+        }
+
+        var phases = timing.Phases().ToDictionary(phase => phase.Name, phase => phase.Ms);
+        Assert.True(phases[CommandInProgressScope.PhaseName] >= 20, string.Join(", ", phases));
+        Assert.True(phases["save"] < phases[CommandInProgressScope.PhaseName], string.Join(", ", phases));
     }
 
     [Fact]

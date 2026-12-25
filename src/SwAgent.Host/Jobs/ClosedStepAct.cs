@@ -15,6 +15,7 @@ using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -244,6 +245,7 @@ internal static class ClosedStepAct
 
     internal static void InspectFailedWrite(string path, Action inspect, Action<JobFinding> report)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("snapshotDiff");
 #pragma warning disable CA1031 // Diagnostics during unwinding must not replace the original act failure.
         try { inspect(); }
         catch (Exception error)
@@ -384,6 +386,7 @@ internal static class ClosedStepAct
         SessionState? expected = null, StageTiming? timing = null, WorkerJournal? journal = null,
         [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("snapshot");
         var started = Stopwatch.GetTimestamp();
         double modelMs = 0, selectionMs = 0;
         var outcome = "failed";
@@ -391,6 +394,7 @@ internal static class ClosedStepAct
         using var reads = CommandInProgressScope.Enter(new SldWorksSettings(app), journal);
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
+        JobMeasurements.SetOpenDocuments(documents.Length);
         try
         {
             var models = new Dictionary<Guid, SessionModel>();
@@ -437,8 +441,11 @@ internal static class ClosedStepAct
     }
 
     internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel,
-        WorkerJournal? journal = null, [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
+        WorkerJournal? journal = null, [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
+    {
+        using var phase = JobMeasurements.Phase("snapshotDiff");
         _ = CaptureSession(app, ui, cancel, expected, journal: journal, callerFile: callerFile, callerLine: callerLine);
+    }
 
     private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
         ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, OutputDirectory work, WorkerJournal journal,

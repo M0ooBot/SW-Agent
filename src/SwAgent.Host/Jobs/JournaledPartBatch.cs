@@ -3,6 +3,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -128,6 +129,7 @@ internal sealed class JournaledPartBatch : IDisposable
 
     public void Dispose()
     {
+        using var phase = JobMeasurements.Phase("rebuild");
         if (!TryFinish())
             return;
         Exception? failed = null;
@@ -155,6 +157,7 @@ internal sealed class JournaledPartBatch : IDisposable
 
     internal void Abort(Exception primary)
     {
+        using var phase = JobMeasurements.Phase("rebuild");
         if (TryFinish())
             CompleteOrThrow(primary, Restore());
     }

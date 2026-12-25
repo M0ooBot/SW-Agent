@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SwAgent.Core;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Journal;
 
@@ -151,6 +152,7 @@ internal sealed class JobCommandScope : IDisposable
     {
         if (rejected)
             return null;
+        using var phase = JobMeasurements.Phase(CommandInProgressScope.PhaseName);
         try
         {
             return _settings.CommandInProgress;
@@ -165,6 +167,7 @@ internal sealed class JobCommandScope : IDisposable
     // The snippet, or an add-in while it ran, left the flag on. It cannot be told apart, so the clear is logged.
     private void ClearLeftOn()
     {
+        using var phase = JobMeasurements.Phase(CommandInProgressScope.PhaseName);
         try
         {
             if (!_settings.CommandInProgress)

@@ -86,7 +86,8 @@ Built; not yet measured or proven against SolidWorks. **Off by default** until t
   before this change (the open-session capture's own scope of #60 stays).
 - **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
   `job.commandInProgressSnippet <job> <mode> start=<flag> end=<flag>` around each snippet. An A/B run discards a write whose flags do
-  not match its mode.
+  not match its mode. The time spent switching the flag (its calls and journal writes) is the `commandFlag` phase of a write's
+  timing.
 
 A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
 the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.

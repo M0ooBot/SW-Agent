@@ -7,6 +7,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -113,6 +114,8 @@ internal sealed partial class JobRunner
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
             if (run.Tool == AgentDocumentTools.CleanupPreflight)
             {
+                JobMeasurements.SetRoute("cleanup/preflight");
+                using var phase = JobMeasurements.Phase("preflight");
                 var request = AgentCleanupRequest.Parse(run.Payload);
                 if (request.Instance != attached)
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),

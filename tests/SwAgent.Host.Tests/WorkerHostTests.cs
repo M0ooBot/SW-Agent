@@ -246,6 +246,10 @@ public sealed class WorkerHostTests : IAsyncDisposable
         await StartAsync(queries: queries);
         Assert.IsType<ReadyMessage>(await ReceiveAsync());
         Assert.True(_log.Has("query.warm"), string.Join("\n", _log.Lines)); // warmed (the compile server started) before ready
+        var waited = System.Diagnostics.Stopwatch.StartNew(); // the script path is warmed after ready, in the background
+        while (!_log.Has("script.warm") && waited.Elapsed < Generous)
+            await Task.Delay(20, Ct);
+        Assert.True(_log.Has("script.warm"), string.Join("\n", _log.Lines));
 
         var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "Enumerable.Range(1, 3).Select(i => new { I = i })" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
         await SendAsync(run);

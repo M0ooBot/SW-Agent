@@ -26,7 +26,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.FaceQuery", "SwAgent.FaceSurfaceTypes", "SwAgent.FaceAxis", "SwAgent.Direction3",
         "SwAgent.FaceGeometryInfo", "SwAgent.BodyFaceInfo", "SwAgent.CylindricalFaceInfo", "SwAgent.PlanarFaceInfo",
-        "SwAgent.FaceSurfaceCount", "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
+        "SwAgent.FaceSurfaceCount", "SwAgent.ModelParts", "SwAgent.ModelInfo", "SwAgent.DimensionInfo", "SwAgent.BodyInfo",
+        "SwAgent.ComponentInfo", "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
         "SwAgent.Kit", "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select", "SwAgent.Kit.Prefs",
         "SwAgent.ClosedPartEditor", "SwAgent.ScriptContext", "SwAgent.ScriptParams",
     ];

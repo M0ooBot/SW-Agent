@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Timing;
 using SwAgent.Host.Connection;
 
 namespace SwAgent.Host.Journal;
@@ -30,6 +31,8 @@ internal sealed class CommandInProgressScope : IDisposable
     // Scopes run on the worker STA, one at a time.
     private static readonly ConditionalWeakTable<WorkerJournal, Tracking> Journals = [];
 
+    internal const string PhaseName = "commandFlag";
+
     private static readonly TimeSpan RetryWithin = TimeSpan.FromSeconds(2);
 
     private readonly ISolidWorksSettings _settings;
@@ -51,7 +54,10 @@ internal sealed class CommandInProgressScope : IDisposable
     internal static CommandInProgressScope? Enter(ISolidWorksSettings settings, WorkerJournal? journal)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (journal is null || Journals.GetOrCreateValue(journal).Live is not null || !RecoverAbandoned(settings, journal))
+        if (journal is null || Journals.GetOrCreateValue(journal).Live is not null)
+            return null;
+        using var phase = JobMeasurements.Phase(PhaseName); // what switching the flag costs, in the timing log (SPEC/12)
+        if (!RecoverAbandoned(settings, journal))
             return null;
         CommandInProgressEntry entry;
         try
@@ -107,8 +113,10 @@ internal sealed class CommandInProgressScope : IDisposable
         if (instance.App is not ISldWorks)
             return;
         var journal = states(instance).Journal;
-        if (HasAbandoned(journal))
-            _ = RecoverAbandoned(settings(instance), journal);
+        if (!HasAbandoned(journal))
+            return;
+        using var phase = JobMeasurements.Phase(PhaseName);
+        _ = RecoverAbandoned(settings(instance), journal);
     }
 
     /// <summary>
@@ -162,6 +170,7 @@ internal sealed class CommandInProgressScope : IDisposable
         if (_finished)
             return;
         _finished = true;
+        using var phase = JobMeasurements.Phase(PhaseName);
         var tracking = Journals.GetOrCreateValue(_journal);
         if (ReferenceEquals(tracking.Live, this))
             tracking.Live = null;

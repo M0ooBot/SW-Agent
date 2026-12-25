@@ -10,6 +10,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -388,6 +389,7 @@ internal sealed partial class AgentWriteAct
                 try
                 {
                     RequireHolding();
+                    using var phase = JobMeasurements.Phase("rebuild");
                     rebuild = model.EditRebuild3() ? null : "SolidWorks reported the rebuild as failed";
                 }
                 catch (Exception failed) { rebuild = "the rebuild failed: " + failed.Message; }

@@ -23,6 +23,8 @@
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <!-- Worker: query compiler (step 4). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <!-- Worker: rewrites a compiled script's SolidWorks calls to time them (DESIGN.md §13.1). -->
+    <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
     <!-- Worker: .NET 10 reference assemblies for query compilations (step 4). The package has a
          .NET 10 build (Basic.Reference.Assemblies.Net100), which settles SPEC/01 §3's open point. -->
     <PackageVersion Include="Basic.Reference.Assemblies.Net100" Version="1.8.15" />
