@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
@@ -37,7 +36,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// <see cref="SplineRecord.Exact"/> to test for full-support rebasing.</remarks>
     /// <remarks>Unless <paramref name="recordSuppressed"/> opts in, a suppressed feature is refused. With it, as the checkpoint
     /// reader asks, the feature's row carries <see cref="SuppressedMarker"/> and its sketches are read like any other, so a changed
-    /// suppression differs; the state must be readable and the feature above the rollback bar. Routes that replay an edit do not
+    /// suppression differs; the state must be readable and the whole part above the rollback bar. Routes that replay an edit do not
     /// opt in.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
@@ -50,15 +49,11 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         var sketches = new List<string>();
         var rawSketches = evidence is not null ? new List<string>() : null;
         var tiltedCopySketches = evidence is { ReopenedCopy: true } ? new List<string>() : null;
-        IOException? unverifiable = null;
-        Walk(model.FirstFeature(), nesting: 0);
-        if (unverifiable is not null)
-        {
-            // A part with a suppressed feature has no weaker backup to fall back on, so its failure carries no waivable rule.
-            if (features.Any(row => row.EndsWith(SuppressedMarker, StringComparison.Ordinal)))
-                throw new IOException(unverifiable.Message + " The part has suppressed features, so it needs a complete comparison.");
-            ExceptionDispatchInfo.Capture(unverifiable).Throw();
-        }
+        var suppressedSeen = false;
+        var first = model.FirstFeature();
+        if (recordSuppressed && first is not null)
+            RequireNotRolledBack(model);
+        Walk(first, nesting: 0);
         if (rawSketches is not null)
             evidence!.RawStructure = new([.. features], [.. rawSketches]);
         if (tiltedCopySketches is not null && evidence!.HasTiltedCopyRebase)
@@ -82,13 +77,9 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                         Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swSpecifyConfiguration,
                             new[] { alsoUnsuppressedIn })) != false)))
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
-                    if (suppressed)
-                    {
-                        if (state is null)
-                            throw new IOException($"The suppression state of feature '{feature.Name}' cannot be read.");
-                        if (feature.IsRolledBack())
-                            throw new IOException($"The live write cannot verify feature '{feature.Name}' below the rollback bar.");
-                    }
+                    if (suppressed && state is null)
+                        throw new IOException($"The suppression state of feature '{feature.Name}' cannot be read.");
+                    suppressedSeen |= suppressed;
                     features.Add($"{nesting}|{feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
                     if (type is "ProfileFeature" or "3DProfileFeature")
                     {
@@ -97,9 +88,11 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                             ReadSketch(feature, type == "3DProfileFeature", sketches, cancel, requireUnconstrained, compareRelations,
                                 splines, evidence, rawSketches, tiltedCopySketches);
                         }
-                        catch (IOException error) when (recordSuppressed && IsUnverifiableGeometry(error))
+                        // An unverifiable sketch met before any suppressed feature keeps its waivable rule. Met after one, it
+                        // carries none: there is no weaker backup for a part with a suppressed feature.
+                        catch (IOException error) when (suppressedSeen && IsUnverifiableGeometry(error))
                         {
-                            unverifiable ??= error;
+                            throw new IOException(error.Message + " The part has suppressed features, so it needs a complete comparison.");
                         }
                     }
                     Walk(feature.GetFirstSubFeature(), nesting + 1);
@@ -117,6 +110,20 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             _ => null,
         };
 
+    }
+
+    // The last feature is rolled back exactly when the rollback bar is above it (the pair the Kit health read uses).
+    private static void RequireNotRolledBack(ModelDoc2 model)
+    {
+        var last = model.FeatureByPositionReverse(0);
+        try
+        {
+            if (last is not Feature feature)
+                throw new IOException("The rollback state of the part cannot be read.");
+            if (feature.IsRolledBack())
+                throw new IOException("The live write cannot verify a part with features below the rollback bar.");
+        }
+        finally { ComObjects.Release(last); }
     }
 
     internal static void ReadSketch(Feature feature, bool is3D, List<string> sketches, CancellationToken cancel,

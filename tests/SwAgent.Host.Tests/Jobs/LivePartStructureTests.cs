@@ -333,7 +333,7 @@ public sealed class LivePartStructureTests
         var feature = StandIn.Create<Feature>(("get_Name", _ => "Cut1"), ("GetTypeName2", _ => "ICE"), ("IsSuppressed2", _ => state),
             ("IsSuppressed", _ => suppressed), ("IsRolledBack", _ => rolledBack), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("FeatureByPositionReverse", _ => feature));
     }
 
     [Fact]
@@ -357,11 +357,16 @@ public sealed class LivePartStructureTests
     {
         var unreadable = Assert.Throws<IOException>(() => LivePartStructure.Capture(PartWithFeature(state: null, suppressed: true),
             CancellationToken.None, recordSuppressed: true));
+        // Rolled back is refused whatever the feature says about suppression.
         var rolledBack = Assert.Throws<IOException>(() => LivePartStructure.Capture(
-            PartWithFeature(new[] { true }, suppressed: true, rolledBack: true), CancellationToken.None, recordSuppressed: true));
+            PartWithFeature(new[] { false }, suppressed: false, rolledBack: true), CancellationToken.None, recordSuppressed: true));
+        var unknown = Assert.Throws<IOException>(() => LivePartStructure.Capture(StandIn.Create<ModelDoc2>(
+            ("FirstFeature", _ => StandIn.Create<Feature>()), ("FeatureByPositionReverse", _ => null)), CancellationToken.None,
+            recordSuppressed: true));
 
         Assert.Contains("cannot be read", unreadable.Message, StringComparison.Ordinal);
         Assert.Contains("rollback bar", rolledBack.Message, StringComparison.Ordinal);
+        Assert.Contains("rollback state", unknown.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -377,6 +382,31 @@ public sealed class LivePartStructureTests
 
         Assert.True(LivePartStructure.IsUnverifiableGeometry(plain));
         Assert.False(LivePartStructure.IsUnverifiableGeometry(suppressed));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void A_sketch_met_before_a_suppressed_feature_keeps_its_waivable_rule(bool sketchFirst, bool waivable)
+    {
+        var block = StandIn.Create<Sketch>(("get_RelationManager", _ => null),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
+            ("GetSketchBlockInstances", _ => new object[] { new object() }), ("GetSketchTextSegments", _ => null));
+        Feature Row(string name, bool isSketch, bool suppressed, Feature? next) => StandIn.Create<Feature>(("get_Name", _ => name),
+            ("GetTypeName2", _ => isSketch ? "ProfileFeature" : "ICE"), ("IsSuppressed2", _ => new[] { suppressed }),
+            ("IsRolledBack", _ => false), ("GetSpecificFeature2", _ => block), ("GetFirstSubFeature", _ => null),
+            ("GetNextFeature", _ => next));
+        var first = sketchFirst
+            ? Row("Sketch1", true, false, Row("Cut1", false, true, null))
+            : Row("Cut1", false, true, Row("Sketch1", true, false, null));
+        var model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => first), ("FeatureByPositionReverse", _ => first));
+
+        var refused = Assert.Throws<IOException>(() => LivePartStructure.Capture(model, CancellationToken.None,
+            recordSuppressed: true));
+
+        Assert.Equal(waivable, LivePartStructure.IsUnverifiableGeometry(refused));
     }
 
     [Fact]
@@ -408,6 +438,7 @@ public sealed class LivePartStructureTests
             ("IsSuppressed2", _ => suppressed ? new[] { true } : Unsuppressed.ToArray()), ("IsRolledBack", _ => false),
             ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension),
+            ("FeatureByPositionReverse", _ => feature));
     }
 }

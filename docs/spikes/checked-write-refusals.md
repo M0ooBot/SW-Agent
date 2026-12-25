@@ -107,8 +107,8 @@ Add an opt-in for suppressed features to `Capture` and pass it only from `ReadCh
    on SolidWorks 2026 [inferred from the code order].
 3. Its sketches are read and compared by the same code. An unreadable sketch is **not skipped**: it refuses.
 4. A feature below the rollback bar is refused by a check this change adds. The checkpoint's structure reader had none: `IsRolledBack` is read only by the
-   loaded-part health check and the Kit health read, so a rolled-back feature was stopped only if SolidWorks reported it as suppressed [read]. The opt-in refuses a
-   feature that is both suppressed and rolled back; one not reported as suppressed passes, as before [unknown whether that happens; experiment 2b].
+   loaded-part health check and the Kit health read, so a rolled-back feature was stopped only if SolidWorks reported it as suppressed [read]. The opt-in refuses the
+   whole part when its last feature is rolled back, or when that cannot be read, whatever the features report about suppression.
 5. The receipt adds the number of suppressed features, and one observation gap: "definitions of suppressed features beyond name, type, order, dimensions and sketches were
    not compared". The receipt already says this about arbitrary features, but for a suppressed one the solid gives no indirect evidence.
 

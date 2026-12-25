@@ -194,6 +194,46 @@ public sealed partial class CheckedActRecheckTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Fact]
+    public async Task A_checkpoint_of_a_part_with_a_suppressed_cut_and_pattern_states_what_it_did_not_compare()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            await OnSta(() =>
+            {
+                Part live = new() { Tree = SuppressedTree() }, copy = new() { Tree = SuppressedTree() };
+                live.Saving = path => File.WriteAllText(path, "native checkpoint");
+                var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(copy.Model, () => { }), new RecordingJournal([]),
+                    new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
+                var app = App(live);
+
+                var checkpoint = AgentDocuments.CaptureCheckpoint(app, AgentDocuments.Inventory(app).Single(), root, hidden,
+                    TestContext.Current.CancellationToken);
+
+                Assert.Contains(checkpoint.ObservationGaps,
+                    gap => gap.StartsWith("suppressed features: 3.", StringComparison.Ordinal));
+            });
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    // A suppressed cut with its sketch, then a suppressed pattern.
+    private static Feature SuppressedTree()
+    {
+        var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
+        var sketch = StandIn.Create<Sketch>(("get_RelationManager", _ => relations),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
+            ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
+        Feature Row(string name, string type, Feature? child, Feature? next) => StandIn.Create<Feature>(("get_Name", _ => name),
+            ("GetTypeName2", _ => type), ("IsSuppressed2", _ => new[] { true }), ("IsSuppressed", _ => true),
+            ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => child), ("GetNextFeature", _ => next),
+            ("GetNextSubFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
+        return Row("Cut1", "Cut", Row("Sketch2", "ProfileFeature", null, null), Row("LPattern1", "LPattern", null, null));
+    }
+
     private static async Task OnSta(Action body)
     {
         using var sta = new StaRunner("checked act STA", new ComMessageFilter());
@@ -216,6 +256,7 @@ public sealed partial class CheckedActRecheckTests
         private string _title = "Bracket";
 
         internal string Path { get; set; } = "";
+        internal Feature? Tree { get; set; }
         internal string[] Properties { get; set; } = [];
         internal Action<string>? Saving { get; set; }
         internal IPartModel Model { get; }
@@ -247,7 +288,8 @@ public sealed partial class CheckedActRecheckTests
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => _title), ("GetSaveFlag", _ => _dirty),
                 ("get_Visible", _ => true), ("GetConfigurationNames", _ => Configurations),
-                ("get_Extension", _ => extension), ("FirstFeature", _ => null), ("GetBodies2", _ => null),
+                ("get_Extension", _ => extension), ("FirstFeature", _ => Tree), ("GetBodies2", _ => null),
+                ("FeatureByPositionReverse", _ => StandIn.Create<Feature>(("IsRolledBack", _ => false))),
                 ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))));
         }
 
