@@ -2295,6 +2295,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         lock (_gate)
             durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        if (stage == ChangeStage.Backup && !result.Ok && running.Job.EndedWorker is { Quitting: true })
+        {
+            // No act boundary was crossed and none can be now, so this outcome is known.
+            const string Unwritten = "SW-Agent quit before this change started to write, so nothing was written. Submit it again once SW-Agent runs.";
+            result = result.Edit(body =>
+            {
+                body["error"]!["message"] = Unwritten;
+                body["summary"] = $"{result.Error!.Value.ToWire()}: {Unwritten}";
+            });
+        }
         if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet)
             result = WithOwnedWorkerExit(running, result);
         result = ClassifyOwnedStop(running.Job, result);

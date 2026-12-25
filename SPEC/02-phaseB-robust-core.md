@@ -358,6 +358,15 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   ended, is killed (the kill, too, waits for a dialog that holds the call). `shutdown` goes out only
   once no job is in flight; then the 30 s wait for the worker's own exit, and a kill if it does not. The
   dev install's quit wait (§15) times out with a message naming the dialog case.
+- **A job the quit gets no result for** (its worker killed, exited, left running with the kill switched off, or
+  the Stop never taken by the supervisor's loop) is ended by the bridge, so that the quit itself ends. Its
+  outcome is unknown and it answers `bridge_unavailable` (a deadline or tray kill the quit overtook keeps
+  `timeout` or `cancelled`). A change records what its stage allows, as after a worker crash: nothing was
+  written if the act boundary was not crossed; otherwise its backups are kept and it keeps whatever recovery
+  its route offers. A killed owned-document act also lists the documents that may still be open. The quit
+  report (A§6) is written for any such job, not only after the quit's own kill.
+- **A recovery running at quit** is recorded only if it finished (`restored`, `conflict` or `verified`).
+  Cancelled, still queued, refused or lost, the change keeps its stage and the next start recovers it.
 - Steps 1, 5 and 6 (marking and restoring a change) arrive with changes in Phase E1; Phase B leaves no
   stub for them.
 
