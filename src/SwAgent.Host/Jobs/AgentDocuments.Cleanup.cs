@@ -11,6 +11,7 @@ using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -25,6 +26,7 @@ internal static partial class AgentDocuments
         bool comparePartGeometry, CleanupStageBudget? budget, Func<bool>? isHolding, Func<bool>? wasInputReleased,
         CleanupInterruptionEvidence? interruption, OwnedStageGuard? stages, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         using var elapsed = timing?.Measure("inspectCleanup");
         var recheck = interruption is not null;
         // SPEC/11 §6.6 item 1: with proof.cleanup-unproven waivable, an unproven artifact gets a disposition instead of being retained.

@@ -754,7 +754,7 @@ and the next worker read it. Entries:
 | Entry | Replay |
 |---|---|
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
-| `CommandInProgress` set (`Kit.Batch`, the open-session capture's reads, #60) | reset |
+| `CommandInProgress` set (`Kit.Batch`; the open-session capture's reads, #60; with the development setting, a write's other reads and the snippet, SPEC/12) | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
@@ -1108,6 +1108,9 @@ writable (P5-5 above; P5-4's hint when that fails).
     (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
     read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
+  - *(SPEC/12, off by default until a live test passes)* the same scope (`CommandInProgressScope`) can be held in named read
+    sections around a write's other reads, never over SW-Agent's own document writes, and, as a further development setting,
+    over the snippet. `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the

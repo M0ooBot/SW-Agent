@@ -52,3 +52,42 @@ All writes, heavy jobs included. Seconds, median / p90.
    log. Build a fixed set of test writes modelled on real ones, and take the baseline.
 2. **Cut the largest cost,** measure again, repeat.
 3. **Report** against the target, with the evidence for anything that misses it.
+
+## CommandInProgress
+
+Built; not yet measured or proven against SolidWorks. **Off by default** until the live test passes.
+
+- **Reads** (`reads`): `CommandInProgress` is held, journaled, only inside named read sections (`JobCommandScope.Reads()`), placed
+  in the functions that only read: document inventories, ownership and dependency reads, content, structure, geometry and
+  snapshot reads, checkpoint comparison and validation, cleanup inspection, the unrestricted session captures and the rest of the
+  unrestricted preflight after its user-busy check. They apply to preflight, act, cleanup and `sw_checkpoint_document` jobs.
+  SW-Agent's own writes (new documents, opens and hidden reopens, saves, activations, closes, visibility, rebuilds) are outside
+  them, and a call added later is outside unless it is put inside one. Restores, splits and package dry runs are not covered.
+- **Snippet** (`reads+snippet`): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes, and lifted
+  over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads).
+  `Kit.Batch`'s own rebuild stays under it. A `Kit` write called inside a `Kit.Batch` leaves the flag off for the rest of the snippet.
+- **Cost:** each read section that is not nested makes five flag calls and two journal writes. Against a stand-in with one
+  document, one new part costs 72 extra calls with `reads` and 77 with `reads+snippet`; an unrestricted act 42 and 57, plus 5 in its
+  preflight; a checkpoint with its validation 50. (Counted before the holder, assembly feature, protected-setting and assembly
+  comparison sections were added.) One section was measured at 4.2 to 4.4 ms.
+- **Later, after the A/B:** one journal entry per job, the flag toggled under it, would drop the two journal writes per section.
+  Not built: the A/B comes first.
+- A flag that was already on is left alone. A flag off before the snippet is set off after it, also when the snippet left it on
+  (`journal.commandInProgressCleared`). The flag cannot be told apart by who set it, so this also clears one an add-in set during
+  the snippet. A killed worker's journal entry sets it back.
+- A restore that did not take is retried at the start of the next job and on the idle status tick. A restore whose call took
+  more than 2 s (the message filter's own retries of a rejected call) is not retried at once.
+- Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the snippet ends.
+  Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
+  (spike 6).
+- **Development setting** for the live A/B: the file `command-in-progress.txt` in a **test instance's** data root, holding `off`,
+  `reads` or `reads+snippet` (any case). A normal install never reads it. A missing, empty, malformed or unreadable file is
+  `off`. The worker reads it once, so preflight and act cannot differ; restart the worker to change it. `off` is the behaviour
+  before this change (the open-session capture's own scope of #60 stays).
+- **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
+  `job.commandInProgressSnippet <job> <mode> start=<flag> end=<flag>` around each snippet. An A/B run discards a write whose flags do
+  not match its mode. The time spent switching the flag (its calls and journal writes) is the `commandFlag` phase of a write's
+  timing.
+
+A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
+the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.

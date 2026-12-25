@@ -20,8 +20,11 @@ internal class StandIn : DispatchProxy
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         ArgumentNullException.ThrowIfNull(targetMethod);
-        return _answers.TryGetValue(targetMethod.Name, out var answer)
-            ? answer(args ?? [])
+        if (_answers.TryGetValue(targetMethod.Name, out var answer))
+            return answer(args ?? []);
+        // Subscribing to a document's or the application's events is accepted; a stand-in raises none.
+        return targetMethod.Name.StartsWith("add_", StringComparison.Ordinal) || targetMethod.Name.StartsWith("remove_", StringComparison.Ordinal)
+            ? null
             : throw new NotSupportedException($"The stand-in does not answer {targetMethod.DeclaringType?.Name}.{targetMethod.Name}.");
     }
 }
