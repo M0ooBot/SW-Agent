@@ -96,6 +96,9 @@ WEIGHTS = {
     (50, "u-part-edit-save"): 5.0,
 }
 BATCH_FILES = 12
+# Not run at 50 documents: a first save is refused with an assembly open and 50 part windows is no real session; a suppression takes
+# minutes there.
+SKIPPED = {(50, "c-create-part"), (50, "c-first-save"), (50, "c-assembly-suppress")}
 LOCK = r"C:\SwAgentBuild\write-speed-measuring.lock"
 PHASES = ("before", "snippet", "after", "outside", "added")
 
@@ -669,6 +672,13 @@ def compare(old, new):
     return "\n".join(lines)
 
 
+def plan(text, levels, rounds):
+    """The segments of a run, "50:2 15,1:5 50:3": levels and how many rounds each. Without one, every level for every round."""
+    if not text:
+        return [(levels, rounds)]
+    return [([int(level) for level in part.split(":")[0].split(",")], int(part.split(":")[1])) for part in text.split()]
+
+
 def interval(text, day):
     """"HH:MM-HH:MM" (seconds optional) on the given local date, as two aware times."""
     first, last = (datetime.fromisoformat(f"{day}T{part.strip()}").astimezone() for part in text.split("-"))
@@ -903,7 +913,7 @@ class Bench:
         ps(f"New-Item -ItemType Directory -Force '{self.folder}\\out' | Out-Null")
         self.log = open(wsl(self.folder) + "/log.jsonl", "a", encoding="utf-8")
         self.monitor = Monitor()
-        self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), self.monitor.busy_now)
+        self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), self.monitor.busy_now, rest=args.rest)
         self.watching = True
         Thread(target=self.watch_memory_box, daemon=True).start()
 
@@ -993,7 +1003,7 @@ class Bench:
         return result.get("result")
 
     def timed(self, name, round_number, **arguments):
-        if self.only and name not in self.only:
+        if (self.only and name not in self.only) or (self.level, name) in SKIPPED:
             return dict(ok=False, skipped=True)
         if WRITES[name]["route"] == "checked":
             arguments.setdefault("writeContract", "agent-v1")
@@ -1066,7 +1076,7 @@ class Bench:
                    params=dict(metres=0.012 + 0.001 * (n % 2)))
         # A first save is refused while an assembly is open (its ownership is not inspected), so these run with that many parts open.
         saved = None
-        if not self.only or "c-create-part" in self.only:
+        if (not self.only or "c-create-part" in self.only) and (self.level, "c-create-part") not in SKIPPED:
             self.context("parts")
         made = self.timed("c-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
         if made.get("ok"):
@@ -1109,36 +1119,53 @@ class Bench:
                     pair=self.run_id if len(self.instances) == 2 else None)
         self.switch(self.instances[0])
         meta["revision"] = self.revision
-        # Generating is not timed, but it loads the PC: held under the lock too, so it stays out of another measurer's timings.
-        with self.lock:
+        # Generating is not timed, but it loads the PC: under the lock too, unless this run waits for a go file and so was told that
+        # preparing may overlap other work.
+        with nullcontext() if self.args.wait_for else self.lock:
             for instance in self.instances:
                 self.switch(instance)
                 meta["fixtures"] = self.fixtures()
                 self.record("fixtures", instance=instance.spec, **meta["fixtures"])
-        for n in range(-self.args.warmup, self.args.rounds):
-            for level in self.levels:
-                self.level = level
-                order = self.instances if (n + self.args.warmup) % 2 == 0 else self.instances[::-1]
-                for attempt in range(1, 4):
-                    # One lock per level and round, over both instances: each hold stays short, and builds can run between them.
-                    with self.lock:
-                        for instance in order:
-                            self.switch(instance)
-                            self.part_round(n + self.args.warmup)
-                            if level > 1:
-                                self.assembly_round(n + self.args.warmup)
-                        overlapped = not (self.args.unlocked or self.lock.ours())
-                    if not overlapped:
-                        break
-                    self.record("round.discarded", level=level, round=n + self.args.warmup, attempt=attempt)
-                    for instance in self.instances:
-                        instance.measured = []
-                require(not overlapped, "The lock was lost in every attempt at a round")
-                for instance in self.instances:
-                    (instance.warmup if n < 0 else instance.samples).extend(instance.measured)
-                    instance.measured = []
-                self.write_results(meta)
+        if self.args.wait_for:
+            self.record("ready.waiting", file=self.args.wait_for)
+            while not Path(self.args.wait_for).exists():
+                sleep(5)
+        done = dict.fromkeys(self.levels, 0)
+        for number_, (levels, rounds) in enumerate(plan(self.args.plan, self.levels, self.args.warmup + self.args.rounds)):
+            for _ in range(rounds):
+                # "Settled enough": a file named for the segment ends it after the round in hand.
+                if self.args.plan and Path(f"{self.args.plan_skip}-{number_}").exists():
+                    break
+                for level in levels:
+                    self.pair_round(level, done[level])
+                    done[level] += 1
+                    self.write_results(meta)
+            self.record("segment.done", segment=number_, levels=levels)
         return self.write_results(meta)
+
+    def pair_round(self, level, n):
+        """One round at one level on every instance, the order alternating, all under one hold of the lock."""
+        self.level = level
+        order = self.instances if n % 2 == 0 else self.instances[::-1]
+        warm = not self.args.plan and n < self.args.warmup
+        for attempt in range(1, 4):
+            with self.lock:
+                for instance in order:
+                    self.switch(instance)
+                    self.part_round(n)
+                    if level > 1:
+                        self.assembly_round(n)
+                overlapped = not (self.args.unlocked or self.lock.ours())
+            if not overlapped:
+                break
+            self.record("round.discarded", level=level, round=n, attempt=attempt)
+            for instance in self.instances:
+                instance.measured = []
+        require(not overlapped, "The lock was lost in every attempt at a round")
+        for instance in self.instances:
+            (instance.warmup if warm else instance.samples).extend(instance.measured)
+            instance.measured = []
+        self.record("round.done", level=level, round=n)
 
     def write_results(self, meta):
         finished = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1224,6 +1251,10 @@ def main(argv=None):
     one.add_argument("--work", default=r"C:\SwAgentBench", help="Windows folder for this tool's run folders")
     one.add_argument("--only", help="comma-separated write names, for a subset; c-first-save also needs c-create-part")
     one.add_argument("--keep-files", action="store_true")
+    one.add_argument("--plan", help='segments instead of --rounds, e.g. "50:2 15,1:5 50:3" (no warm-up); levels must be in --levels')
+    one.add_argument("--plan-skip", help="a path prefix: the file <prefix>-<segment> ends that segment early")
+    one.add_argument("--wait-for", help="generate the fixtures, then start timing only once this file exists")
+    one.add_argument("--rest", type=int, default=120, help="seconds the lock is left free between holds")
     one.add_argument("--unlocked", action="store_true", help="for checking the tool: neither lock nor wait for builds; not a measurement")
     one.add_argument("--release", action="store_true", help="release the spike afterwards, which closes its SolidWorks")
     two = commands.add_parser("compare")

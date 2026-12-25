@@ -95,6 +95,12 @@ class Overlap(unittest.TestCase):
         self.assertEqual(([s["round"] for s in old["samples"]], [s["round"] for s in new["samples"]]), ([0], [0]))
 
 
+class Plans(unittest.TestCase):
+    def test_a_plan_orders_levels_and_rounds(self):
+        self.assertEqual(bench.plan("50:2 15,1:5 50:3", [1, 15, 50], 6), [([50], 2), ([15, 1], 5), ([50], 3)])
+        self.assertEqual(bench.plan(None, [1, 15], 6), [([1, 15], 6)])
+
+
 class Lock(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
