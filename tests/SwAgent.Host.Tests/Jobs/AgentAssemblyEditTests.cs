@@ -853,4 +853,31 @@ public sealed class AgentAssemblyEditTests
         Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch("original", "replacement"));
         Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch(null, null));
     }
+
+    [Fact]
+    public void Suppressing_a_mated_component_says_what_happened_to_the_assembly()
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        const int resolved = (int)swComponentSuppressionState_e.swComponentFullyResolved;
+        AssemblyOccurrence Item(string name, int state) =>
+            new(name, name, @"C:\work\" + name + ".sldprt", "Default", state, false, false, null, null);
+
+        var names = AgentWriteAct.NewlySuppressed(
+            [Item("Pin-1", resolved), Item("Pin-2", suppressed), Item("Base-1", resolved)],
+            [Item("Pin-1", suppressed), Item("Pin-2", suppressed), Item("Base-1", resolved), Item("New-1", suppressed)]);
+        Assert.Equal(["Pin-1"], names);
+
+        var message = AgentWriteAct.SuppressedUnreadableMessage(names, "Mate 'Coincident1' returned an unresolved endpoint.",
+            disk: null, @"C:\backup\copy.sldasm", dirtyBefore: false);
+        Assert.StartsWith("The edit ran and was not undone: 'Pin-1' is now suppressed", message, StringComparison.Ordinal);
+        Assert.Contains("checked again and are unchanged", message, StringComparison.Ordinal);
+        Assert.Contains("unsuppress 'Pin-1' in SolidWorks by hand", message, StringComparison.Ordinal);
+        Assert.Contains(@"C:\backup\copy.sldasm", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("discards the unsaved changes", message, StringComparison.Ordinal);
+
+        var changed = AgentWriteAct.SuppressedUnreadableMessage(names, "x.", "The saved file changed.", "copy", dirtyBefore: true);
+        Assert.Contains("The check of the saved files failed as well: The saved file changed.", changed, StringComparison.Ordinal);
+        Assert.DoesNotContain("are unchanged", changed, StringComparison.Ordinal);
+        Assert.Contains("discards the unsaved changes", changed, StringComparison.Ordinal);
+    }
 }

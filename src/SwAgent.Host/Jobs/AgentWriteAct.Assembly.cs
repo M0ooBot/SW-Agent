@@ -164,11 +164,21 @@ internal sealed partial class AgentWriteAct
                     after = AgentAssemblySnapshot.Read(model, CancellationToken.None, observations);
                     difference = baseline.Compare(model, after, options.TransformTolerance);
                 }
-                catch
+                catch (Exception unread)
                 {
                     RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
                         error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
-                    throw;
+                    // Suppressing a mated component ends here: the edit took effect, so say that rather than name a mate alone.
+                    if (unread is not UnresolvedMateEndpointException ||
+                        NewlySuppressed(baseline.Components, observations.Components) is not { Length: > 0 } suppressed)
+                        throw;
+                    string? disk = null;
+#pragma warning disable CA1031 // The check's outcome is part of the message; the unreadable assembly stays the failure.
+                    try { VerifyDisk(); }
+                    catch (Exception changed) { disk = changed.Message; }
+#pragma warning restore CA1031
+                    throw new AssemblyVerificationException(
+                        SuppressedUnreadableMessage(suppressed, unread.Message, disk, checkpoint.CopyPath, live.State.Dirty), unread);
                 }
                 var artifact = RetainCreated(difference.Created);
                 var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
@@ -679,6 +689,41 @@ internal sealed partial class AgentWriteAct
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
             }
         }
+    }
+
+    /// <summary>The components the edit suppressed: suppressed now and not before.</summary>
+    /// <param name="before">The components before the edit.</param>
+    /// <param name="after">The components read after it, which may be incomplete.</param>
+    /// <returns>Their names.</returns>
+    internal static string[] NewlySuppressed(IEnumerable<AssemblyOccurrence> before, IEnumerable<AssemblyOccurrence> after)
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        var loaded = before.Where(item => item.Suppression != suppressed).Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        return [.. after.Where(item => item.Suppression == suppressed && loaded.Contains(item.Name)).Select(item => item.Name)];
+    }
+
+    /// <summary>What to say when an edit suppressed components and a mate could then not be read.</summary>
+    /// <param name="suppressed">The components the edit suppressed.</param>
+    /// <param name="unread">Why the assembly could not be read.</param>
+    /// <param name="disk">Why the check of the saved files failed, or null when they are unchanged.</param>
+    /// <param name="checkpoint">The copy taken before the edit.</param>
+    /// <param name="dirtyBefore">Whether the assembly had unsaved changes before the edit.</param>
+    /// <returns>The message.</returns>
+    internal static string SuppressedUnreadableMessage(string[] suppressed, string unread, string? disk, string checkpoint,
+        bool dirtyBefore)
+    {
+        var names = string.Join(", ", suppressed.Select(name => $"'{name}'"));
+        var one = suppressed.Length == 1;
+        return $"The edit ran and was not undone: {names} {(one ? "is" : "are")} now suppressed in the open assembly and " +
+            $"{(one ? "stays" : "stay")} suppressed, with anything else the edit changed. SW-Agent could not verify the result: {unread} " +
+            "A mate end on a suppressed component has no geometry to read, so this alone does not mean the mate is damaged. " +
+            (disk is null ? "The saved files the edit watches were checked again and are unchanged. "
+                : $"The check of the saved files failed as well: {disk} ") +
+            "While a mate cannot be read, checked edits of this assembly are refused, including one that would unsuppress " +
+            $"{(one ? "the component" : "the components")}. You can unsuppress {names} in SolidWorks by hand, or close the assembly " +
+            "without saving to return to its saved file" +
+            (dirtyBefore ? " (this also discards the unsaved changes it had before the edit)" : "") +
+            $". The checked copy from before the edit is '{checkpoint}'.";
     }
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.
