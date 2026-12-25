@@ -507,6 +507,19 @@ def main():
                              "Close them or pass --run-beside-existing-solidworks.")
         r = Run(args)
         failed, ran = [], set()
+        # The worker's log is stamped in UTC by Windows' clock.
+        begun = ps("(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')")
+
+        def flag_reads():
+            """The write jobs must have run with CommandInProgress in "reads", which is the default with no setting file."""
+            setting = Path(wsl(r.data)) / "command-in-progress.txt"
+            logs = Path(wsl(r.data)) / "logs"
+            lines = [line.rstrip() for log in logs.rglob("*.log*") for line in
+                     log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                     if " job.commandInProgress " in line and line[:19] >= begun]
+            r.verdict("e2e-flag", "Did the write jobs run with CommandInProgress in its default, reads?",
+                      None if not lines else not setting.exists() and all(line.endswith(" Reads") for line in lines),
+                      dict(setting=setting.exists(), lines=lines[-5:], count=len(lines)))
 
         def stopped(case, error):
             failed.append(f"{case}: {error}")
@@ -527,6 +540,7 @@ def main():
                 if case not in ran:
                     stopped(case, error)
         finally:
+            flag_reads()
             Path(wsl(r.folder) + "/spike13-end-to-end.json").write_text(json.dumps(r.verdicts, indent=2), encoding="utf-8")
             r.close()
         print(f"Evidence: {r.folder}")
