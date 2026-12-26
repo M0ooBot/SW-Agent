@@ -251,3 +251,42 @@ outside the declared component inputs. A user can hit this. Seen 2026-12-25 on S
 
 **Fixed** 2026-12-25 (merged as `fff1c8fb`): a part the edit unloads is accepted as such, and one with unsaved changes is copied first
 (SPEC/11 §6.4 item 6).
+
+**Fixed** 2026-12-26: a negative zero no longer reads as a change. A value a hair below zero rounds to "-0", which is other text
+than "0", so two readings of an unchanged sketch could differ ("sketch plane transform differs by 0"). Sketch rows, the sketch
+array reader, dimension values, the assembly snapshot's numbers and the assembly reference content are now read with "-0" as "0".
+- `LivePartState.NativeContentSha256`, which backup manifests keep, is computed as before, so changes made by the installed
+  version can still be undone. Checkpoint content hashes do change for a part that has a "-0"; they are compared only within the
+  worker that made them.
+- Still open: the paired standalone evidence and the loaded parent's content hash keep the sign, so they can still refuse falsely.
+
+Seen on SolidWorks 2024 with four of its own sample files (copies of `tutorial\weldments\weldment_box.sldprt` and
+`weldment_box2.sldprt`, `tutorial\api\weldment_box3.sldprt`, `tutorial\multibody\multi_local.sldprt`): without the fix, the
+first forced rebuild changes 1, 22, 2 and 1 sketch rows of the content, and a second rebuild changes nothing more. The rows were
+captured live without the fix and read through the fixed normaliser offline (the live run with the fix did not happen: SolidWorks
+2024 did not finish starting). With it none differ, except one in `weldment_box2`. **Still open:** there the plane of
+`Sketch11` really changes at the first rebuild, its X and Y axes turning half a turn (`plane|1|0|0|0|0|1|0|-1|...` becomes
+`plane|-1|0|0|0|0|1|0|1|...`, signs of zero aside), so that part still reads as changed once. These files read the same before
+and after a rebuild on 2026.
+
+**Open: a part with an equation curve reads differently after every forced rebuild.** Seen 2026-12-26 on SolidWorks 2024 and
+2026 (`tools/s12-assembly-reads-live-check.py` and `tools/signed-zero-live-check.py`, a part with a 2D Equation Driven Curve).
+The content the reader in use records (`ReadCheckpointContent`: features, dimensions, properties, sketch geometry and relations)
+changes after each `ForceRebuild3`, with nothing edited. It can cause a false refusal: a snippet that force-rebuilds an assembly
+holding such a part can be reported as having changed that protected part. It cannot hide a change, since a difference only ever
+refuses. This is not the negative zero:
+- The control points of the curve's native B-spline move by up to 6.9e-18 m per rebuild, in the same direction on the second
+  rebuild as on the first, so the shift may add up. The reader hashes them bit for bit (`controls|hash`). The knots do not move.
+  The sketch points move by the same amounts, but their rows are rounded to 12 decimals and stay.
+- The first rebuild also changes the reported range, from `[0, kN - k0]` to `[k0, kN]`, on a Front Plane and on a Top Plane.
+  SPEC/10 R1 reads the two as one only in an identity sketch plane. A tolerance on the control points alone would therefore not
+  end the refusal on a Top Plane.
+- A sheet metal part and a two-body part with no equation curve read the same after both rebuilds.
+
+**Proposal for the owner, not built** (it changes the stated promise of exact control points):
+- Compare control points to 1e-12 m per coordinate. The counts, the order and the knots stay exact.
+- Compare always against the reading taken before the edit, never against the previous reading, so that small shifts cannot add
+  up unseen.
+- For a sketch whose plane is not the identity, also read the two forms of a full-support range as one. That needs
+  `FullSupportOrigin`'s test to hold there: its sketch end points are compared directly with model-space control points, so they
+  must first be carried into model space by the sketch transform, and a live check on tilted planes must show the two forms.

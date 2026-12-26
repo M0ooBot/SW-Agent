@@ -29,6 +29,23 @@ public sealed class SketchArrayReadTests
         Assert.NotEqual(0, sketch.Also(() => sketch.Read(arrays: false)));
     }
 
+    // -1e-17 is another value to the stand-in's own point count, so only the exact negative zero can share a point here.
+    [Fact]
+    public void A_shared_end_point_or_a_circle_seam_that_flips_the_sign_of_zero_stays_in_the_arrays()
+    {
+        var plain = new Fixture { LinesOnly = true };
+        plain.Lines.Add((0.01, 0, 0.02, 0.02, false));
+        var signed = new Fixture { LinesOnly = true };
+        signed.Lines.Add((0.01, -0.0, 0.02, 0.02, false));
+
+        Assert.Equal(plain.Read(arrays: true), signed.Read(arrays: true));
+        Assert.Equal(0, signed.ObjectReads);
+
+        var seam = new Fixture { CircleEndY = -0.0 };
+        Assert.Equal(new Fixture().Read(arrays: true), seam.Read(arrays: true));
+        Assert.Equal(0, seam.ObjectReads);
+    }
+
     [Theory]
     [InlineData("coordinate")]
     [InlineData("radius")]
@@ -213,6 +230,8 @@ public sealed class SketchArrayReadTests
         internal bool Is3D { get; init; }
         internal bool LinesOnly { get; set; }
         internal double ArrayNudge { get; init; }
+        /// <summary>The Y the arrays report where the full circle ends; it starts at zero.</summary>
+        internal double CircleEndY { get; init; }
 
         /// <summary>Coordinates read one object at a time.</summary>
         internal int ObjectReads { get; private set; }
@@ -291,7 +310,8 @@ public sealed class SketchArrayReadTests
                     ("GetRadius", _ => radius), ("GetRotationDir", _ => Direction), ("GetStartPoint2", _ => Point(start.X, start.Y)),
                     ("GetEndPoint2", _ => Point(end.X, end.Y)), ("GetType", _ => (int)swSketchSegments_e.swSketchARC),
                     ("get_ConstructionGeometry", _ => construction)));
-                arcData.AddRange([0, 0, 0, 0, 0, 0, start.X, start.Y, 0, end.X, end.Y, 0, center.X, center.Y, 0, Direction]);
+                arcData.AddRange([0, 0, 0, 0, 0, 0, start.X, start.Y, 0, end.X, circle ? CircleEndY : end.Y, 0, center.X, center.Y, 0,
+                    Direction]);
             }
         }
 
