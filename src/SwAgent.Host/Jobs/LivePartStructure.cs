@@ -171,7 +171,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             var arrays = sketchArrays && !is3D;
 #if DEBUG
             if (sketchArrays && is3D)
-                ArrayReport?.FellBack("a 3D sketch");
+                ArrayReport?.FellBack(feature.Name, "a 3D sketch");
 #endif
             var points = arrays ? null : sketch.GetSketchPoints2();
             var segments = sketch.GetSketchSegments();
@@ -669,6 +669,24 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 
         internal LivePartStructure? RawStructure { get; set; }
         internal LivePartStructure? TiltedCopyStructure { get; set; }
+
+        /// <summary>Restores what has been recorded as of now, for a walk whose readings are thrown away.</summary>
+        internal Action Mark()
+        {
+            var (traces, rebased) = (new Dictionary<string, NativeTrace>(_traces, StringComparer.Ordinal), _rebased.ToArray());
+            var (unstable, curves, tilted) = (_unstable, HasCurves, HasTiltedCopyRebase);
+            var (raw, copy) = (RawStructure, TiltedCopyStructure);
+            return () =>
+            {
+                _traces.Clear();
+                foreach (var (key, trace) in traces)
+                    _traces.Add(key, trace);
+                _rebased.Clear();
+                _rebased.UnionWith(rebased);
+                (_unstable, HasCurves, HasTiltedCopyRebase) = (unstable, curves, tilted);
+                (RawStructure, TiltedCopyStructure) = (raw, copy);
+            };
+        }
 
         /// <summary>The number of distinct curves whose copy reading was rebased.</summary>
         internal int Rebased => _rebased.Count;

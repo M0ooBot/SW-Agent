@@ -52,17 +52,33 @@ internal static class CheapReadsJob
             () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: true))));
         if (type == DocType.Part && configuration is not null)
         {
-            row["oneWalk"] = Attempt(() => Both(
-                () => Checkpoint(CheaperRead.None),
-                () => Checkpoint(CheaperRead.OneWalk)));
+            row["oneWalk"] = Attempt(OneWalk);
             row["sketchArrays"] = Attempt(SketchArrays);
         }
 
         if (type == DocType.Assembly)
-            row["mateTable"] = Attempt(() => Both(
-                () => Snapshot(CheaperRead.None),
-                () => Snapshot(CheaperRead.MateTable)));
+            row["mateTable"] = Attempt(MateTable);
         return row;
+
+        // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
+        JsonObject OneWalk()
+        {
+            var before = AgentDocuments.OneWalkFallbacks;
+            var result = Both(() => Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
+            var fellBack = AgentDocuments.OneWalkFallbacks - before;
+            result["fellBack"] = fellBack;
+            if (fellBack != 0 && result["refused"] is null)
+                result["same"] = false;
+            return result;
+        }
+
+        JsonObject MateTable()
+        {
+            var before = AgentAssemblySnapshot.FaceListSearches;
+            var result = Both(() => Snapshot(CheaperRead.None), () => Snapshot(CheaperRead.MateTable));
+            result["faceListSearches"] = AgentAssemblySnapshot.FaceListSearches - before;
+            return result;
+        }
 
         string Checkpoint(CheaperRead reader)
         {
@@ -96,9 +112,9 @@ internal static class CheapReadsJob
             string checkedRead;
             try { checkedRead = Timed(() => Protected(true)).Read; }
             finally { LivePartStructure.ArrayReport = null; }
-            var fallbacks = new JsonObject();
-            foreach (var (reason, count) in report.Fallbacks)
-                fallbacks[reason] = count;
+            var byObject = new JsonObject();
+            foreach (var (sketch, reason) in report.ByObject)
+                byObject[sketch] = reason;
             var unstable = Refused(read) || Refused(again) ? (Count: 0, Paths: new JsonArray()) : Differences(read, again);
             return new JsonObject
             {
@@ -110,8 +126,8 @@ internal static class CheapReadsJob
                 ["newMs"] = Math.Min(newMs, againMs),
                 ["oldHash"] = Hash(old),
                 ["newHash"] = Hash(read),
-                ["sketchesByArray"] = report.ByArray,
-                ["sketchesByObject"] = fallbacks,
+                ["sketchesByArray"] = new JsonArray([.. report.ByArray.Select(name => (JsonNode)name)]),
+                ["sketchesByObject"] = byObject,
                 ["differenceCount"] = report.DifferenceCount,
                 ["differences"] = new JsonArray([.. report.Differences.Select(text => (JsonNode)text)]),
                 ["unstableRows"] = unstable.Paths,

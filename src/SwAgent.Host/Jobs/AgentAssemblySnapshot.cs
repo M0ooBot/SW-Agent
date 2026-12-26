@@ -82,6 +82,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 {
     internal const double DefaultTolerance = 1e-9;
 
+#if DEBUG
+    /// <summary>Debug only, for the comparison job: how often a mate end on this thread had to be found among its part's faces.</summary>
+    [ThreadStatic] internal static int FaceListSearches;
+#endif
+
     internal bool HasLightweightOccurrences() => Components.Any(component =>
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
@@ -269,6 +274,9 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 // Some IMateEntity2 faces do not translate in the assembly-to-part direction.
                 // Enumerate source topology and accept only a unique exact native roundtrip.
                 string? sourceToken = null;
+#if DEBUG
+                FaceListSearches++;
+#endif
                 // Every face is tried against this occurrence for every mate end; the table only spares listing them again.
                 foreach (var face in known is null ? SourceFaces(part, () => GuardWalk(0)) : known.Faces(part, item => SourceFaces(item, static () => { })))
                 {

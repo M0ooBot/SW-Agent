@@ -20,7 +20,13 @@ public sealed class MateSourceTableTests
     {
         var fixture = new Fixture();
 
+#if DEBUG
+        var searches = AgentAssemblySnapshot.FaceListSearches;
+#endif
         var (old, oldWalks) = fixture.Read(CheaperRead.None);
+#if DEBUG
+        Assert.Equal(1, AgentAssemblySnapshot.FaceListSearches - searches);
+#endif
         var (table, tableWalks) = fixture.Read(CheaperRead.MateTable);
 
         Assert.Equal(JsonSerializer.Serialize(old, AgentWritePreflight.Wire), JsonSerializer.Serialize(table, AgentWritePreflight.Wire));

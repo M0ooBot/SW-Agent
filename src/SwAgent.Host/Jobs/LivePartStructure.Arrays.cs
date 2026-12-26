@@ -12,12 +12,18 @@ internal sealed partial record LivePartStructure
     private const int LineValues = 12, ArcValues = 16, UserPointValues = 8;
 
     /// <summary>
-    /// The geometry rows of a 2D sketch from SolidWorks' arrays: the positions of its points; then, in SolidWorks' own order and
-    /// never sorted, each segment's kind and construction flag, each line's ends, and each arc's or circle's centre, start, end and
-    /// direction. A circle's radius is the distance from its centre to its start. Null when the arrays do not cover the whole
-    /// sketch, which is then read object by object: a segment that is neither line nor arc, a count that does not match its
-    /// array, or a sketch point that is not the end, the centre or a user point of the rows.
+    /// The geometry rows of a 2D sketch from SolidWorks' arrays: the positions of its points; then each line's construction flag
+    /// and ends, and each arc's or circle's construction flag, centre, start, end and direction, each kind sorted. A circle's
+    /// radius is the distance from its centre to its start. Null when the arrays do not cover the whole sketch, which is then
+    /// read object by object: a segment that is neither line nor arc, lines (or arcs and circles) that do not all have the same
+    /// construction flag, a count that does not match its array, or a sketch point that is not the end, the centre or a user
+    /// point of the rows.
     /// </summary>
+    /// <remarks>
+    /// The arrays carry no construction flag, and nothing says their order is that of the segments, which carry it. So the arrays
+    /// are used only where every entity of one array has the same flag: then each row's flag is right whatever either order is,
+    /// and the sorted rows hold what the object reading's sorted rows hold, and no order has to stay put.
+    /// </remarks>
     /// <remarks>
     /// The sketch's point count must equal the number of distinct positions of those points. Each such position holds at least
     /// one point, so an equal count means every point is at one of them and no point is left out; two unmerged points in one
@@ -30,22 +36,28 @@ internal sealed partial record LivePartStructure
         for (var index = 0; index < segments.Length; index++)
         {
             if (segments[index] is not SketchSegment segment)
-                return FellBack("an unidentified segment");
+                return FellBack(feature, "an unidentified segment");
             var type = segment.GetType();
             if (type is not ((int)swSketchSegments_e.swSketchLINE or (int)swSketchSegments_e.swSketchARC))
-                return FellBack("a segment that is neither a line nor an arc");
+                return FellBack(feature, "a segment that is neither a line nor an arc");
             flags[index] = (type, segment.ConstructionGeometry);
         }
 
         var lineCount = flags.Count(item => item.Type == (int)swSketchSegments_e.swSketchLINE);
         var arcCount = flags.Length - lineCount;
+        var lineFlags = flags.Where(item => item.Type == (int)swSketchSegments_e.swSketchLINE).Select(item => item.Construction)
+            .Distinct().ToArray();
+        var arcFlags = flags.Where(item => item.Type == (int)swSketchSegments_e.swSketchARC).Select(item => item.Construction)
+            .Distinct().ToArray();
+        if (lineFlags.Length > 1 || arcFlags.Length > 1)
+            return FellBack(feature, "segments of one kind with mixed construction flags");
         if (sketch.GetLineCount2(noHatch) != lineCount || sketch.GetArcCount() != arcCount)
-            return FellBack("line and arc counts that differ from the segments");
+            return FellBack(feature, "line and arc counts that differ from the segments");
         var userCount = sketch.GetUserPointsCount();
         if (Values(sketch.GetLines2(noHatch), lineCount * LineValues) is not { } lines ||
             Values(sketch.GetArcs2(), arcCount * ArcValues) is not { } arcs ||
             userCount < 0 || Values(sketch.GetUserPoints2(), userCount * UserPointValues) is not { } userPoints)
-            return FellBack("an array that does not match its count");
+            return FellBack(feature, "an array that does not match its count");
 
         var positions = new SortedSet<string>(StringComparer.Ordinal);
         var lineRows = new string[lineCount];
@@ -55,7 +67,7 @@ internal sealed partial record LivePartStructure
             var (start, end) = (Triple(lines, at + 6), Triple(lines, at + 9));
             positions.Add(start);
             positions.Add(end);
-            lineRows[index] = $"ends|{start}|{end}";
+            lineRows[index] = $"ends|{lineFlags[0]}|{start}|{end}";
         }
 
         var arcRows = new string[arcCount];
@@ -71,18 +83,18 @@ internal sealed partial record LivePartStructure
                 positions.Add(end);
             }
 
-            arcRows[index] = $"curve|{center}|{start}|{end}|{Number(arcs[at + 15])}";
+            arcRows[index] = $"curve|{arcFlags[0]}|{center}|{start}|{end}|{Number(arcs[at + 15])}";
         }
 
         for (var index = 0; index < userCount; index++)
             positions.Add(Triple(userPoints, index * UserPointValues + 5));
         if (sketch.GetSketchPointsCount2() != positions.Count)
-            return FellBack("sketch points that are not all ends, centres or user points");
+            return FellBack(feature, "sketch points that are not all ends, centres or user points");
 
 #if DEBUG
         ArrayReport?.Compare(feature, sketch, segments, positions, lines, arcs);
 #endif
-        return [.. positions, .. flags.Select(item => $"entity|{item.Type}|{item.Construction}"), .. lineRows, .. arcRows];
+        return [.. positions, .. lineRows.Order(StringComparer.Ordinal), .. arcRows.Order(StringComparer.Ordinal)];
 
         static string Triple(double[] values, int at) => $"{Number(values[at])}|{Number(values[at + 1])}|{Number(values[at + 2])}";
 
@@ -93,10 +105,10 @@ internal sealed partial record LivePartStructure
             _ => null,
         };
 
-        static string[]? FellBack(string reason)
+        static string[]? FellBack(Feature feature, string reason)
         {
 #if DEBUG
-            ArrayReport?.FellBack(reason);
+            ArrayReport?.FellBack(feature.Name, reason);
 #endif
             return null;
         }
@@ -107,26 +119,26 @@ internal sealed partial record LivePartStructure
     [ThreadStatic] internal static ArraySketchReport? ArrayReport;
 
     /// <summary>
-    /// Debug only. Reads each sketch that the arrays covered a second time, object by object, and records every difference.
-    /// The k-th line of the arrays must be the k-th line among the segments, and the arcs likewise: then equal flags and equal
-    /// arrays mean equal flag and geometry pairs, which is at least what the sorted rows of the object reading compare.
+    /// Debug only. Reads each sketch that the arrays covered a second time, object by object, and records every difference:
+    /// every line, arc and circle the object reading holds must be in the arrays once, whatever the order, and nothing else.
+    /// An array that lags behind an unrebuilt change shows here.
     /// </summary>
     internal sealed class ArraySketchReport
     {
         private const int Shown = 50;
 
-        internal int ByArray { get; private set; }
-        internal SortedDictionary<string, int> Fallbacks { get; } = new(StringComparer.Ordinal);
+        internal List<string> ByArray { get; } = [];
+        internal SortedDictionary<string, string> ByObject { get; } = new(StringComparer.Ordinal);
         internal List<string> Differences { get; } = [];
         internal int DifferenceCount { get; private set; }
 
-        internal void FellBack(string reason) => Fallbacks[reason] = Fallbacks.GetValueOrDefault(reason) + 1;
+        internal void FellBack(string sketch, string reason) => ByObject[sketch] = reason;
 
         internal void Compare(Feature feature, Sketch sketch, object?[] segments, SortedSet<string> positions, double[] lines,
             double[] arcs)
         {
-            ByArray++;
             var name = feature.Name;
+            ByArray.Add(name);
             var points = sketch.GetSketchPoints2();
             try
             {
@@ -137,30 +149,28 @@ internal sealed partial record LivePartStructure
             }
             finally { ReleaseItems(points); }
 
-            int line = 0, arc = 0;
+            var lineRows = Enumerable.Range(0, lines.Length / LineValues).Select(index => index * LineValues).ToList();
+            var arcRows = Enumerable.Range(0, arcs.Length / ArcValues).Select(index => index * ArcValues).ToList();
             foreach (var segment in segments)
             {
                 if (segment is SketchLine straight)
                 {
-                    var at = line++ * LineValues;
-                    Same($"line {line} start", ReadPoint(straight.GetStartPoint2()), lines, at + 6);
-                    Same($"line {line} end", ReadPoint(straight.GetEndPoint2()), lines, at + 9);
+                    var (start, end) = (ReadPoint(straight.GetStartPoint2()), ReadPoint(straight.GetEndPoint2()));
+                    Take(lineRows, at => At(lines, at + 6) == start && At(lines, at + 9) == end, $"line {start} to {end}");
                 }
                 else if (segment is SketchArc curved)
                 {
-                    var at = arc++ * ArcValues;
-                    Same($"arc {arc} centre", ReadPoint(curved.GetCenterPoint2()), arcs, at + 12);
+                    var center = ReadPoint(curved.GetCenterPoint2());
                     var radius = curved.GetRadius();
-                    var derived = Math.Sqrt(Math.Pow(arcs[at + 6] - arcs[at + 12], 2) + Math.Pow(arcs[at + 7] - arcs[at + 13], 2) +
-                        Math.Pow(arcs[at + 8] - arcs[at + 14], 2));
-                    if (!(Math.Abs(radius - derived) <= 1e-9))
-                        Differ(FormattableString.Invariant($"sketch '{name}': arc {arc} radius {radius:R}, from the array {derived:R}"));
-                    if (curved.IsCircle() != 0)
-                        continue;
-                    Same($"arc {arc} start", ReadPoint(curved.GetStartPoint2()), arcs, at + 6);
-                    Same($"arc {arc} end", ReadPoint(curved.GetEndPoint2()), arcs, at + 9);
-                    if (curved.GetRotationDir() != (int)arcs[at + 15])
-                        Differ($"sketch '{name}': arc {arc} direction");
+                    var circle = curved.IsCircle() != 0;
+                    var (start, end, direction) = circle ? ("", "", 0)
+                        : (ReadPoint(curved.GetStartPoint2()), ReadPoint(curved.GetEndPoint2()), curved.GetRotationDir());
+                    Take(arcRows, at => At(arcs, at + 12) == center &&
+                        Math.Abs(radius - Math.Sqrt(Math.Pow(arcs[at + 6] - arcs[at + 12], 2) +
+                            Math.Pow(arcs[at + 7] - arcs[at + 13], 2) + Math.Pow(arcs[at + 8] - arcs[at + 14], 2))) <= 1e-9 &&
+                        (circle ? At(arcs, at + 6) == At(arcs, at + 9)
+                            : At(arcs, at + 6) == start && At(arcs, at + 9) == end && (int)arcs[at + 15] == direction),
+                        circle ? FormattableString.Invariant($"circle at {center} of radius {radius:R}") : $"arc {start} to {end}");
                 }
                 else
                 {
@@ -168,11 +178,20 @@ internal sealed partial record LivePartStructure
                 }
             }
 
-            void Same(string what, string read, double[] values, int at)
+            foreach (var at in lineRows)
+                Differ($"sketch '{name}': only the arrays hold a line {At(lines, at + 6)} to {At(lines, at + 9)}");
+            foreach (var at in arcRows)
+                Differ($"sketch '{name}': only the arrays hold an arc at {At(arcs, at + 12)}");
+
+            static string At(double[] values, int at) => $"{Number(values[at])}|{Number(values[at + 1])}|{Number(values[at + 2])}";
+
+            void Take(List<int> rows, Predicate<int> matches, string what)
             {
-                var listed = $"{Number(values[at])}|{Number(values[at + 1])}|{Number(values[at + 2])}";
-                if (read != listed)
-                    Differ($"sketch '{name}': {what} is {read} by object and {listed} by array");
+                var found = rows.FindIndex(matches);
+                if (found < 0)
+                    Differ($"sketch '{name}': the arrays do not hold the {what}");
+                else
+                    rows.RemoveAt(found);
             }
         }
 

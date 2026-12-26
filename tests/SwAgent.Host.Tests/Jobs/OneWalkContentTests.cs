@@ -35,9 +35,33 @@ public sealed class OneWalkContentTests
         // The sketch holds a block, met first by one walk; the dimension that cannot be read is met first by the two.
         var fixture = new Fixture { Blocks = true, Depth = double.NaN };
 
+#if DEBUG
+        var fellBack = AgentDocuments.OneWalkFallbacks;
+#endif
+
         var refused = Assert.ThrowsAny<Exception>(() => fixture.Read((CheaperRead)reader));
 
+#if DEBUG
+        Assert.Equal(reader == (int)CheaperRead.OneWalk ? 1 : 0, AgentDocuments.OneWalkFallbacks - fellBack);
+#endif
+
         Assert.Equal("A dimension of 'Boss-Extrude1' could not be read.", refused.Message);
+    }
+
+    [Fact]
+    public void What_a_given_up_walk_recorded_of_the_curves_is_forgotten()
+    {
+        var evidence = new LivePartStructure.NativeCurveEvidence(copy: true);
+        var rebased = new LivePartStructure.GeometryRow("raw", "canonical");
+        evidence.Record("Sketch1", rebased, trace: null, zeroOrigin: true);
+
+        var forget = evidence.Mark();
+        evidence.Record("Sketch2", rebased, trace: null, zeroOrigin: true);
+        Assert.Equal(2, evidence.Rebased);
+        forget();
+
+        Assert.Equal(1, evidence.Rebased);
+        Assert.True(evidence.HasCurves);
     }
 
     // A sketch, and the extrusion that absorbed it and carries the depth dimension.

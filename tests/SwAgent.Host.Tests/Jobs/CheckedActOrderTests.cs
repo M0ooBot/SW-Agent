@@ -145,8 +145,9 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="component">The "empty-assembly" route with one loaded component.</param>
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
+        /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null)
+            bool withInput = false, JsonObject? parameters = null, bool unsavedComponent = false)
         {
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
@@ -182,6 +183,8 @@ public sealed partial class CheckedActRecheckTests
                     var path = Path.Combine(_root, "component.sldprt");
                     File.WriteAllText(path, "saved component");
                     Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
+                    if (unsavedComponent)
+                        Component.Part.Drift("dirty");
                     Assembly.Components.Add(Component);
                     Open.Add(Component.Part);
                 }

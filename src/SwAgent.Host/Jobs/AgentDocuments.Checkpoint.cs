@@ -334,6 +334,11 @@ internal static partial class AgentDocuments
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
         CancellationToken cancel) => ReadCheckpointContent(model, configuration, splines, null, out _, cancel);
 
+#if DEBUG
+    /// <summary>Debug only, for the comparison job and tests: how often the one walk on this thread gave way to the two.</summary>
+    [ThreadStatic] internal static int OneWalkFallbacks;
+#endif
+
     internal readonly record struct CheckpointContentVariants(string? Raw, string? TiltedCopy);
 
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
@@ -356,6 +361,7 @@ internal static partial class AgentDocuments
         // Both walks visit the same features in the same order, so one walk fills both.
         (ReadModelContent, LivePartStructure)? InOneWalk()
         {
+            var forget = evidence?.Mark();
             try
             {
                 using var collected = new ReadModelContent.Collector(cancel);
@@ -366,6 +372,11 @@ internal static partial class AgentDocuments
             catch (Exception refused) when (refused is IOException or InvalidOperationException)
             {
                 // A refusal names what the two walks would have met first, and keeps their rules and limits: let them say it.
+                // What this walk recorded of the curves is not used again.
+                forget?.Invoke();
+#if DEBUG
+                OneWalkFallbacks++;
+#endif
                 return null;
             }
         }
@@ -729,7 +740,6 @@ internal static partial class AgentDocuments
         {
             "sketch" or "plane" or "line" or "arc" or "circle" or "spline" => fields[0],
             // The rows of a sketch read from SolidWorks' arrays.
-            "entity" => "segment",
             "ends" => "line",
             "curve" => "arc",
             "relation" when fields.Length > 1 && int.TryParse(fields[1], CultureInfo.InvariantCulture, out var type) =>
@@ -748,9 +758,8 @@ internal static partial class AgentDocuments
         ["arc"] = ["construction flag", .. Repeat("centre", 3), "radius", "direction", .. Repeat("start point", 3), "end point"],
         ["circle"] = ["construction flag", .. Repeat("centre", 3), "radius"],
         ["spline"] = ["construction flag"],
-        ["entity"] = ["segment type", "construction flag"],
-        ["ends"] = [.. Repeat("start point", 3), "end point"],
-        ["curve"] = [.. Repeat("centre", 3), .. Repeat("start point", 3), .. Repeat("end point", 3), "direction"],
+        ["ends"] = ["construction flag", .. Repeat("start point", 3), "end point"],
+        ["curve"] = ["construction flag", .. Repeat("centre", 3), .. Repeat("start point", 3), .. Repeat("end point", 3), "direction"],
         ["equation"] = ["equation text", "equation range start", "equation range end", "angle range flag", "equation rotation",
             "equation x offset", "equation y offset", "start lock", "end lock"],
         ["points"] = ["spline point coordinate"],

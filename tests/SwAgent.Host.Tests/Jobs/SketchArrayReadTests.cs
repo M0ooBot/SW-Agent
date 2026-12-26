@@ -3,6 +3,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
+using SwAgent.Host.Verification;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -21,8 +22,8 @@ public sealed class SketchArrayReadTests
         Assert.Equal(rows, sketch.Read(arrays: true));
         Assert.Equal(["sketch|Sketch1"], rows[..1]);
         Assert.Equal(["0.01|0.01|0", "0.01|0|0", "0.03|0|0", "0.05|0.05|0", "0|0|0"], rows[2..7]);
-        Assert.Equal(["entity|0|False", "entity|1|False", "entity|1|True", "ends|0|0|0|0.01|0|0",
-            "curve|0.01|0|0|0.01|0.01|0|0|0|0|1", "curve|0.03|0|0|0.035|0|0|0.035|0|0|1"], rows[7..]);
+        Assert.Equal(["ends|False|0|0|0|0.01|0|0", "curve|False|0.01|0|0|0.01|0.01|0|0|0|0|1",
+            "curve|False|0.03|0|0|0.035|0|0|0.035|0|0|1"], rows[7..]);
 
         // The reader it can replace still reads each object.
         Assert.NotEqual(0, sketch.Also(() => sketch.Read(arrays: false)));
@@ -33,7 +34,7 @@ public sealed class SketchArrayReadTests
     [InlineData("radius")]
     [InlineData("direction")]
     [InlineData("construction")]
-    [InlineData("flag swapped")]
+    [InlineData("arc construction")]
     [InlineData("user point")]
     [InlineData("added")]
     [InlineData("relation")]
@@ -56,9 +57,8 @@ public sealed class SketchArrayReadTests
             case "construction":
                 sketch.Lines[0] = sketch.Lines[0] with { Construction = true };
                 break;
-            case "flag swapped":
+            case "arc construction":
                 sketch.ArcConstruction = true;
-                sketch.CircleConstruction = false;
                 break;
             case "user point":
                 sketch.UserPoint = (0.05, 0.0501);
@@ -72,6 +72,62 @@ public sealed class SketchArrayReadTests
         }
 
         Assert.NotEqual(before, sketch.Read(arrays: true));
+    }
+
+    // The flags come in the order of the segments and the geometry in the arrays' own, and nothing says those agree. Here the
+    // flag moves from the first entity to the second while SolidWorks lists the construction one last both times: the flags
+    // listed, [false, true], and the geometry are the same before and after.
+    [Theory]
+    [InlineData("lines")]
+    [InlineData("circles")]
+    public void A_flag_moved_between_two_entities_of_one_kind_is_seen_whatever_order_the_segments_come_in(string kind)
+    {
+        Fixture Sketch(bool onFirst)
+        {
+            var sketch = new Fixture { ConstructionLast = true };
+            if (kind == "lines")
+            {
+                sketch.Lines[0] = sketch.Lines[0] with { Construction = onFirst };
+                sketch.Lines.Add((0.02, 0.02, 0.04, 0.02, !onFirst));
+            }
+            else
+            {
+                sketch.CircleConstruction = onFirst;
+                sketch.SecondCircle = !onFirst;
+            }
+
+            return sketch;
+        }
+
+        var before = Sketch(onFirst: true).Read(arrays: true);
+        var after = Sketch(onFirst: false).Read(arrays: true);
+
+        Assert.NotEqual(before, after);
+        // Such a sketch is read object by object.
+        Assert.Equal(Sketch(onFirst: true).Read(arrays: false), before);
+    }
+
+    [Fact]
+    public void The_order_of_the_arrays_does_not_matter()
+    {
+        var one = new Fixture();
+        var other = new Fixture();
+        one.Lines.Add((0.02, 0.02, 0.04, 0.02, false));
+        other.Lines.Insert(0, (0.02, 0.02, 0.04, 0.02, false));
+
+        Assert.Equal(one.Read(arrays: true), other.Read(arrays: true));
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void Only_a_saved_part_without_in_context_references_is_read_from_the_arrays(bool dirty, bool inContext, bool arrays)
+    {
+        Assert.False(AgentWriteAct.ReadsSketchArrays(dirty, inContext));
+        using var use = CheaperReads.Use(CheaperRead.SketchArrays);
+
+        Assert.Equal(arrays, AgentWriteAct.ReadsSketchArrays(dirty, inContext));
     }
 
     [Theory]
@@ -100,7 +156,7 @@ public sealed class SketchArrayReadTests
 
         var difference = AgentDocuments.FirstContentDifference(Content(before), Content(sketch.Read(arrays: true)));
 
-        Assert.Contains("(segment): construction flag differs", difference, StringComparison.Ordinal);
+        Assert.Contains("(line): construction flag differs", difference, StringComparison.Ordinal);
     }
 
 #if DEBUG
@@ -115,8 +171,9 @@ public sealed class SketchArrayReadTests
         Assert.Empty(Report(same).Differences);
         var differing = Report(other);
 
-        Assert.Equal(1, differing.ByArray);
-        Assert.Contains(differing.Differences, difference => difference.Contains("line 1 start", StringComparison.Ordinal));
+        Assert.Equal(["Sketch1"], differing.ByArray);
+        Assert.Contains(differing.Differences, difference => difference.Contains("the arrays do not hold the line", StringComparison.Ordinal));
+        Assert.Contains(differing.Differences, difference => difference.Contains("only the arrays hold a line", StringComparison.Ordinal));
 
         static LivePartStructure.ArraySketchReport Report(Fixture sketch)
         {
@@ -131,7 +188,7 @@ public sealed class SketchArrayReadTests
     }
 #endif
 
-    // A line, an arc, a construction circle and a user point, in sketch coordinates.
+    // A line, an arc, a circle and a user point, in sketch coordinates.
     private sealed class Fixture
     {
         private static readonly bool[] NotSuppressed = [false];
@@ -142,7 +199,11 @@ public sealed class SketchArrayReadTests
         internal double CircleRadius { get; set; } = 0.005;
         internal int Direction { get; set; } = 1;
         internal bool ArcConstruction { get; set; }
-        internal bool CircleConstruction { get; set; } = true;
+        internal bool CircleConstruction { get; set; }
+        /// <summary>A second circle, with this construction flag.</summary>
+        internal bool? SecondCircle { get; set; }
+        /// <summary>SolidWorks lists the construction segments after the others; the arrays keep their order.</summary>
+        internal bool ConstructionLast { get; init; }
         internal (double X, double Y) UserPoint { get; set; } = (0.05, 0.05);
         internal bool Related { get; set; }
         internal bool ExtraPoint { get; init; }
@@ -191,7 +252,12 @@ public sealed class SketchArrayReadTests
             {
                 Arc((0.01, 0), (0.01, 0.01), (0, 0), ArcConstruction, circle: false);
                 Arc((0.03, 0), (0.03 + CircleRadius, 0), (0.03 + CircleRadius, 0), CircleConstruction, circle: true);
+                if (SecondCircle is { } second)
+                    Arc((0.06, 0), (0.065, 0), (0.065, 0), second, circle: true);
             }
+
+            if (ConstructionLast)
+                segments = [.. segments.OrderBy(segment => ((SketchSegment)segment).ConstructionGeometry)];
 
             points.Add(UserPoint);
             var user = new double[] { 0, 0, 0, 0, 0, UserPoint.X, UserPoint.Y, 0 };

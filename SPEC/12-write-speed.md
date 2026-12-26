@@ -206,14 +206,19 @@ Until then the reader in use is unchanged.
 | Name | What it replaces | With it |
 |---|---|---|
 | `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
-| `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag, all in SolidWorks' order, never sorted. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, a count does not match, or a sketch point is not an end, a centre or a user point |
+| `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
 | `feature-list` | One `GetNextFeature` per top-level feature in a capture | `GetFeatures(true)`; sub-features walked as before. A sketch the list leaves out of the top level is counted there all the same |
 | `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
 
-`sketch-arrays` rows are in another form, so they compare only with rows read the same way: both protected passes, the read
-after a reload and the copy check use one setting. Across a reload or a copy this holds only if SolidWorks keeps its order
-across an open, which the live comparison must show before the reader goes on. The radius of an arc or circle is not a row of
-its own: it is the distance from its centre to its start, both recorded.
+The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only
+where one flag holds for every entity of an array, so each row carries the right flag whatever either order is, and the rows of
+each kind are sorted. `sketch-arrays` rows are in another form than the object reading's, so every later read of a protected
+part reads as its first one did. The radius of an arc or circle is not a row of its own: it is the distance from its centre to
+its start, both recorded.
+
+Before a reader goes on, the live comparison must also show equal rows between an unsaved part and its saved copy, across a
+real `ReloadOrReplace`, after suppress and unsuppress, and one checked write with a checkpoint of a part with an equation
+curve.
 
 The read sections of a protected pass, of the session comparison after the active window is restored, and of a part binding
 each cover the whole step. None spans an open, close, save, rebuild, activation, visibility change or snippet.
