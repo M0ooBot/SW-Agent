@@ -166,6 +166,8 @@ public sealed class SwSession
 
         var before = ReadPreflight(policy, log, allowedExisting).Select(p => p.Pid).ToHashSet();
         var foregroundBefore = Win32Windows.Foreground();
+        DisposableSolidWorks.RefuseWrongVersion(exe, SwInstalls.Major(version));
+        DisposableSolidWorks.RefuseWhenTempIsFull();
         var (process, startTicks) = Launch(exe);
         int pid = process.Id;
         DisposableSolidWorks.MarkStarted(pid, startTicks);
@@ -607,7 +609,9 @@ public sealed class SwSession
                 // Looked at again right before the kill: closing may have raised a question.
                 if (!await IsIdle().ConfigureAwait(false)) continue;
                 // Idle, with only its own documents closed: ended at once, before it could start saving its layout.
-                _log.Event("stop.killedIdle", new { pid = Pid, reason = "a disposable SolidWorks is ended without ExitApp" });
+                _log.Event("stop.killedIdle", new { pid = Pid, reason = "a disposable SolidWorks is ended without ExitApp",
+                    processorSeconds = _idle.Measured.Processor.TotalSeconds, overSeconds = _idle.Measured.Over.TotalSeconds });
+                _endedByStop = true;
                 _process.Kill(entireProcessTree: false);
                 await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                 break;
@@ -618,6 +622,8 @@ public sealed class SwSession
                 try { await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
+            // A graceful-only session asked it to exit: it ended because of the run.
+            _endedByStop |= _gracefulOnly && _process.HasExited && outcome.StartsWith("ExitApp sent", StringComparison.Ordinal);
             if (_process.HasExited || _gracefulOnly) break;
 
             var windows = Win32Windows.TopLevelOf(Pid, visibleOnly: true);
@@ -625,6 +631,7 @@ public sealed class SwSession
             if (foreign is { Count: 0 } && await IsIdle().ConfigureAwait(false))
             {
                 _log.Event("stop.forcedKill", new { pid = Pid, reason = "did not exit after ExitApp; no foreign document open", windows });
+                _endedByStop = true;
                 _process.Kill(entireProcessTree: false);
                 await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                 break;
@@ -637,18 +644,13 @@ public sealed class SwSession
 
     private const string NotIdle = "not idle";
     private TimeSpan _idleWait = TimeSpan.FromMinutes(10);
-    private DateTime? _idleSince;
+    private readonly DisposableSolidWorks.IdleClock _idle = new();
+    private bool _endedByStop;
 
     /// <summary>On the STA: finished loading, its windows idle, and both without a break for the settling time.</summary>
     private bool IdleOnSta()
     {
-        if (!App.StartupProcessCompleted || !DisposableSolidWorks.WindowsIdle(_process!))
-        {
-            _idleSince = null;
-            return false;
-        }
-        _idleSince ??= DateTime.UtcNow;
-        return DateTime.UtcNow - _idleSince >= DisposableSolidWorks.Settle;
+        return _idle.Look(_process!, App.StartupProcessCompleted && DisposableSolidWorks.WindowsIdle(_process!));
     }
 
     private async Task<bool> IsIdle()
@@ -707,6 +709,8 @@ public sealed class SwSession
         await ReleaseApp().ConfigureAwait(false);
         var process = _process!;
         bool exited = process.HasExited;
+        if (exited)
+            _log.Event("stop.temporaryFiles", new { pid = Pid, what = DisposableSolidWorks.Ended(Pid, _endedByStop) });
         if (exited || !_gracefulOnly)
         {
             OwnedInstances.Remove(Pid);
