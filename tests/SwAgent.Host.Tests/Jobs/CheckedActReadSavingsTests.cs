@@ -640,7 +640,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = act.RunThrough();
 
-        Assert.Equal(2, copies);
+        Assert.True(copies == 2, $"{copies} captures: {error}");
         if (changed)
         {
             Assert.Contains("changed while the capture was repeated", Assert.IsAssignableFrom<IOException>(error).Message,
