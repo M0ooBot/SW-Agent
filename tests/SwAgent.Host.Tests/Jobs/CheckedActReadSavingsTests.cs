@@ -696,7 +696,7 @@ public sealed partial class CheckedActRecheckTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
             ("GetSketchBlockInstances", _ => new object[] { new() }), ("GetSketchTextSegments", _ => null));
         return StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetTypeName2", _ => "ProfileFeature"),
-            ("IsSuppressed2", _ => new[] { false }), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
+            ("IsSuppressed2", _ => new bool[1]), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
             ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null), ("GetNextSubFeature", _ => null),
             ("GetFirstDisplayDimension", _ => null));
     }
