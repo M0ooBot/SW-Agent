@@ -454,7 +454,12 @@ public sealed partial class CheckedActRecheckTests
         {
             set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.SessionFile), value);
         }
-        /// <summary>The lines the clean-documents shadow wrote.</summary>
+        /// <summary>The setting of the same rule for the protected parts of an assembly edit.</summary>
+        internal string CleanProtectedParts
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.ProtectedPartsFile), value);
+        }
+        /// <summary>The lines the clean-documents rule wrote.</summary>
         internal List<string> ShadowLines { get; } = [];
         /// <summary>The lines the compute-time checks wrote.</summary>
         internal List<string> TimeChecks { get; } = [];

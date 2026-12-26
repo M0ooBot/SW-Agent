@@ -25,17 +25,26 @@ internal enum CleanDocumentMode
 }
 
 /// <summary>
-/// The setting of <see cref="CleanDocumentMode"/>: the file <see cref="SessionFile"/> in the data root holding <c>off</c>,
-/// <c>shadow</c> or <c>on</c> (any case). No file, a file that cannot be read and any other value are <c>off</c>. The worker
-/// reads it once.
+/// The settings of <see cref="CleanDocumentMode"/>, each a file in the data root holding <c>off</c>, <c>shadow</c> or <c>on</c>
+/// (any case). No file, a file that cannot be read and any other value are <c>off</c>. <see cref="SessionFile"/> is for the
+/// session reads; <see cref="ProtectedPartsFile"/>, for the second read of the parts an assembly edit protects, is read only by a
+/// Debug build, which is what test instances run. The worker reads each once.
 /// </summary>
 internal static class CleanDocumentSetting
 {
     internal const string SessionFile = "clean-documents.txt";
+    internal const string ProtectedPartsFile = "clean-protected-parts.txt";
 
     private static readonly ConditionalWeakTable<DataRoot, ConcurrentDictionary<string, CleanDocumentMode>> Modes = [];
 
     internal static CleanDocumentMode Session(DataRoot data, Action<string> log) => For(data, SessionFile, log);
+
+    internal static CleanDocumentMode ProtectedParts(DataRoot data, Action<string> log) =>
+#if DEBUG
+        For(data, ProtectedPartsFile, log);
+#else
+        CleanDocumentMode.Off;
+#endif
 
     private static CleanDocumentMode For(DataRoot data, string file, Action<string> log) =>
         Modes.GetValue(data, static _ => new()).GetOrAdd(file, name => Read(data, name, CleanDocuments.Safely(log)));
@@ -74,7 +83,10 @@ internal static class CleanDocumentSetting
 /// and decides as before, and one log line per write says what the rule would have done. On, a later read the rule answers for is
 /// not made: the first read's answer stands, the window and the open documents are looked at again after the last document, and
 /// whatever no longer holds is read in full after all. Both ask <see cref="Refusal"/>, so what shadow runs show holds for on.
-/// Nothing here names a document in the log, and nothing that fails here can fail a write: it only means the full read.</para>
+/// </para>
+/// <para>A second instance, kept by a live assembly edit, asks the same of each part it protects before the second read of its
+/// content (<see cref="AskPart"/>), with <c>SketchSolveNotify</c> subscribed as well. Nothing here names a document in the log,
+/// and nothing that fails here can fail a write: it only means the full read.</para>
 /// </summary>
 internal sealed class CleanDocuments : IDisposable
 {
@@ -85,6 +97,7 @@ internal sealed class CleanDocuments : IDisposable
 
     internal CleanDocumentMode Mode { get; }
 
+    private readonly bool _parts;
     private readonly SortedSet<string> _unchanged = new(StringComparer.OrdinalIgnoreCase);
     private readonly ISldWorks _app;
     private readonly IWriteInputHold _hold;
@@ -107,9 +120,10 @@ internal sealed class CleanDocuments : IDisposable
     private string? _unsubscribeFailed;
 
     private CleanDocuments(ISldWorks app, IWriteInputHold hold, Action<string> log, Func<object, IDisposable> retain,
-        CleanDocumentMode mode)
+        CleanDocumentMode mode, bool parts)
     {
         Mode = mode;
+        _parts = parts;
         _app = app;
         _hold = hold;
         _log = Safely(log);
@@ -156,7 +170,11 @@ internal sealed class CleanDocuments : IDisposable
     // retain: tests stand in for the COM reference taken for each subscribed document.
     internal static CleanDocuments Enter(ISldWorks app, IWriteInputHold hold, Action<string> log,
         Func<object, IDisposable>? retain = null, CleanDocumentMode mode = CleanDocumentMode.Shadow) =>
-        _current = new(app, hold, log, retain ?? Retain, mode);
+        _current = new(app, hold, log, retain ?? Retain, mode, parts: false);
+
+    /// <summary>The rule for the protected parts of one assembly edit. It is not <see cref="Current"/>: the edit holds it.</summary>
+    internal static CleanDocuments ForParts(ISldWorks app, IWriteInputHold hold, Action<string> log, CleanDocumentMode mode,
+        Func<object, IDisposable>? retain = null) => new(app, hold, log, retain ?? Retain, mode, parts: true);
 
     /// <summary>The documents left unread because the rule judged them unchanged, by path, or title while they have none.</summary>
     internal IReadOnlyCollection<string> Unchanged => _unchanged;
@@ -206,6 +224,62 @@ internal sealed class CleanDocuments : IDisposable
         _cheapMs += clock.Elapsed.TotalMilliseconds;
         return (everyone, open);
     }
+
+    // ---- the protected parts of an assembly edit ---------------------------------------------
+
+    /// <summary>Before the first read of a protected part's content: subscribes it and notes what it is now.</summary>
+    internal void WatchPart(UiDocumentScope ui, ModelDoc2 model) => Guard(() =>
+    {
+        var identity = ui.Identify(model);
+        if (_firstOpen is null)
+        {
+            (_firstOpen, _firstActive) = (ui.Inventory(_app).Select(document => document.Identity).ToHashSet(), ui.Active(_app)?.Identity);
+            Subscribing(() => Notices = new ReadSessionNotices(_app));
+        }
+        if (_documents.ContainsKey(identity.Identity))
+            return;
+        var watched = new Watched { Path = identity.Path, Key = Key(identity.Path, identity.Title) };
+        _documents.Add(identity.Identity, watched);
+        Watch(model, identity, watched);
+        if (watched.Ineligible is null)
+            watched.Baseline = new(model.GetUpdateStamp(),
+                KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType())), model.Visible,
+                UiSelection.Capture(ui, model));
+    });
+
+    /// <summary>Before the second read of a protected part's content. Null once the rule has failed.</summary>
+    internal PartQuestion? AskPart(UiDocumentScope ui, ModelDoc2 model)
+    {
+        PartQuestion? question = null;
+        Guard(() =>
+        {
+            var identity = ui.Identify(model);
+            var (everyone, open) = Now(ui);
+            var (key, own) = _documents.TryGetValue(identity.Identity, out var watched)
+                ? (watched.Key, Ask(ui, model, identity, watched)) : (Key(identity.Path, identity.Title), "no-first-read");
+            var capture = new Capture(this, ui, first: false, open ?? [], CancellationToken.None) { Everyone = everyone };
+            _captures.Add(capture);
+            question = new(identity.Identity, key,
+                Refusal(identity.Identity, key, own, everyone, open is null || Unexplained(open)), capture);
+        });
+        return question;
+    }
+
+    /// <summary>Whether that read is left out: only when on, and only when nothing refused.</summary>
+    internal bool Skip(PartQuestion? question)
+    {
+        if (Mode != CleanDocumentMode.On || question is not { Reason: null } || _broken is not null)
+            return false;
+        question.At.Verdicts.Add(new(question.Identity, question.Key, null, null, 0, Skipped: true));
+        _unchanged.Add(Name(question.Key));
+        return true;
+    }
+
+    /// <summary>After a read that was made: whether it found the content changed.</summary>
+    internal void Read(PartQuestion? question, bool differs, double readMs) => Guard(() => question?.At.Verdicts.Add(
+        new(question.Identity, question.Key, question.Reason, question.Reason is null && differs ? "content" : null, readMs)));
+
+    internal sealed record PartQuestion(Guid Identity, string Key, string? Reason, Capture At);
 
     private static string Name(string key) => key.StartsWith("doc:", StringComparison.Ordinal) ? key["doc:".Length..] : key;
 
@@ -534,7 +608,7 @@ internal sealed class CleanDocuments : IDisposable
             try
             {
                 _held.Add(_retain(model));
-                Subscribing(() => notices.Track(_app, model, identity, allModelItems: true, reloads: true));
+                Subscribing(() => notices.Track(_app, model, identity, allModelItems: true, reloads: true, sketchSolves: _parts));
                 watched.Notices = notices.ModelEpoch(identity.Identity);
                 watched.PartSelections = notices.PartSample(identity.Identity)?.UserSelectionNotices ?? 0;
             }

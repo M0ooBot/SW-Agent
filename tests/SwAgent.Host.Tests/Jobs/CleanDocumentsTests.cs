@@ -389,6 +389,42 @@ public sealed class CleanDocumentsTests : IDisposable
         Assert.Empty(rule.Unchanged);
     });
 
+    // The protected parts' instance of the rule: the same conditions, with the sketch solve subscribed as well.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("UnitsChangeNotify", "notice")]
+    [InlineData("SketchSolveNotify", "notice")]
+    [InlineData("ModifyNotify", "notice")]
+    [InlineData("FileReloadNotify", "notice")]
+    [InlineData("save-flag", "save-flag")]
+    [InlineData("stamp", "stamp")]
+    [InlineData("unsaved-at-start", "unsaved-at-start")]
+    [InlineData("not-watched", "no-first-read")]
+    [InlineData("input-released", "input-released")]
+    public Task A_protected_part_is_left_unread_only_without_any_sign_of_a_change(string? change, string? reason) => OnSta(() =>
+    {
+        var session = new Session();
+        var part = session.Parts[0];
+        using var rule = CleanDocuments.ForParts(session.App, session.Hold, session.Lines.Add, CleanDocumentMode.On);
+        if (change == "unsaved-at-start")
+            part.Dirty = true;
+        rule.WatchPart(session.Ui, change == "not-watched" ? session.Parts[1].Model : part.Model);
+        switch (change)
+        {
+            case "save-flag": part.Dirty = true; break;
+            case "stamp": part.Stamp++; break;
+            case "input-released": session.Hold.Released = true; break;
+            case "SketchSolveNotify": part.Raise(change, "Sketch1"); break;
+            case "UnitsChangeNotify" or "ModifyNotify" or "FileReloadNotify": part.Raise(change); break;
+        }
+
+        var question = rule.AskPart(session.Ui, part.Model);
+
+        Assert.Equal(reason, question!.Reason);
+        Assert.Equal(reason is null, rule.Skip(question));
+        Assert.Null(CleanDocuments.Current);
+    });
+
     [Theory]
     [InlineData(null, "Off", false)]
     [InlineData("off", "Off", false)]

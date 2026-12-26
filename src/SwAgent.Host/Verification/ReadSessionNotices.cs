@@ -81,7 +81,7 @@ internal sealed class ReadSessionNotices : IDisposable
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
         Func<int, string, bool>? preparedSave = null,
         Func<string, string, string, string, int, bool>? preparedDrawingProperty = null, bool trackPartUi = true,
-        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false)
+        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false, bool sketchSolves = false)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         var events = SolidWorksEvents.DocumentInterface(model)
@@ -114,6 +114,9 @@ internal sealed class ReadSessionNotices : IDisposable
             handlers.Add(("FileReloadNotify", (Func<int>)ContentChanged));
             handlers.Add(("UnitsChangeNotify", (Func<int>)ContentChanged));
         }
+        // Deleting a sketch relation with no sketch open changes what the part-content read reads and raises nothing else.
+        if (sketchSolves)
+            handlers.Add(("SketchSolveNotify", (Func<string, int>)SketchSolved));
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
         _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
@@ -130,6 +133,7 @@ internal sealed class ReadSessionNotices : IDisposable
         int ContentChanged() => Attributed(ReadNoticeKind.Content);
         int ConfigurationChanged() => Attributed(ReadNoticeKind.Configuration);
         int DimensionChanged(object _) => ContentChanged();
+        int SketchSolved(string _) => ContentChanged();
         int PropertyChanged(string name, string configuration, string _oldValue, string _newValue, int _type) =>
             preparedNativeProperty?.Invoke(name, configuration) == true ? 0 : ContentChanged();
         int PropertyAddedOrDeleted(string name, string configuration, string _value, int _type) =>

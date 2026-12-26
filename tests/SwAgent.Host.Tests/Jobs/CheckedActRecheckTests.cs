@@ -305,9 +305,21 @@ public sealed partial class CheckedActRecheckTests
         [ThreadStatic]
         internal static bool RaiseEvents;
 
-        private static IPartModel StandInModel(params (string, Func<object?[], object?>)[] answers) => RaiseEvents
-            ? StandIn.Create<IEventPart>([.. answers, .. CleanDocumentsTests.Events<DPartDocEvents_Event>([], static () => false)])
+        private readonly Dictionary<string, List<Delegate>> _handlers = new(StringComparer.Ordinal);
+
+        private IPartModel StandInModel(params (string, Func<object?[], object?>)[] answers) => RaiseEvents
+            ? StandIn.Create<IEventPart>([.. answers, .. CleanDocumentsTests.Events<DPartDocEvents_Event>(_handlers, static () => false)])
             : StandIn.Create<IPartModel>(answers);
+
+        /// <summary>Raises an event on a part made while <see cref="RaiseEvents"/> was set.</summary>
+        internal void Raise(string name, params object[] args)
+        {
+            foreach (var handler in _handlers.GetValueOrDefault(name, []).ToArray())
+                handler.DynamicInvoke(args);
+        }
+
+        /// <summary>What its unit preferences read.</summary>
+        internal int Units { get; set; }
 
         internal Part()
         {
@@ -331,7 +343,7 @@ public sealed partial class CheckedActRecheckTests
                 ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ =>
                 {
                     Reading?.Invoke("settings");
-                    return 0;
+                    return Units;
                 }), ("GetModelViewCount", _ => Visible ? 1 : 0),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),

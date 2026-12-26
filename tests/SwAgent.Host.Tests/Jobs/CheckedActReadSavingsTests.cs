@@ -1030,6 +1030,81 @@ public sealed partial class CheckedActRecheckTests
         Assert.Contains("disagreements=0 ", line, StringComparison.Ordinal);
     });
 
+    private static readonly string[] AllSettings = ["off", "shadow", "on"];
+    private static readonly string[] OffAndOn = ["off", "on"];
+
+    // The protected parts' own setting, through a whole assembly edit over a part that raises events. On, the second read of its
+    // content is left out and the result says so; in shadow it is made and the line says it would not have been.
+    [Fact]
+    public Task An_untouched_protected_part_has_its_content_read_once_less_when_on() => OnSta(() =>
+    {
+        var reads = new Dictionary<string, int>();
+        foreach (var setting in AllSettings)
+        {
+            using var act = new ActHarness("empty-assembly", component: true, events: true) { CleanProtectedParts = setting };
+
+            Assert.Null(act.RunThrough());
+
+            reads[setting] = act.Component!.Part.ContentReads;
+            Assert.Equal(setting == "on", act.Result!.ContainsKey("protectedPartsUnchangedByNotices"));
+            if (setting == "off")
+                Assert.Empty(act.ShadowLines);
+            else
+                Assert.Contains("protected-parts documents=1 clean=1 later_reads=1 would_skip=1 fell_back=0 disagreements=0 ",
+                    Assert.Single(act.ShadowLines), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(reads["off"], reads["shadow"]);
+        Assert.Equal(reads["off"] - 1, reads["on"]);
+    });
+
+    // A change the snippet makes to a protected part is refused in the same words with the rule off and on. A change of units
+    // raises only UnitsChangeNotify, and the settings are read whatever the rule says, so it is refused without that notice too.
+    [Theory]
+    [InlineData("units", false)]
+    [InlineData("units", true)]
+    [InlineData("property", true)]
+    [InlineData("sketch-relation", true)]
+    [InlineData("stamp", false)]
+    public Task A_protected_part_the_snippet_changed_is_refused_with_the_rule_on_as_with_it_off(string change, bool notice) => OnSta(() =>
+    {
+        var said = new List<string>();
+        foreach (var setting in OffAndOn)
+        {
+            using var act = new ActHarness("empty-assembly", component: true, events: true) { CleanProtectedParts = setting };
+            act.Snippet = () =>
+            {
+                var part = act.Component!.Part;
+                switch (change)
+                {
+                    case "units":
+                        part.Units = 3;
+                        if (notice)
+                            part.Raise("UnitsChangeNotify");
+                        break;
+                    case "property":
+                        part.Properties = ["Tampered"];
+                        part.Raise("AddCustomPropertyNotify", "Tampered", "", "value", 30);
+                        break;
+                    case "sketch-relation":
+                        // Flag and stamp stay: only the sketch solve tells.
+                        part.Properties = ["Tampered"];
+                        part.Raise("SketchSolveNotify", "Sketch1");
+                        break;
+                    default:
+                        part.Properties = ["Tampered"];
+                        part.Drift("stamp");
+                        break;
+                }
+            };
+
+            said.Add(Assert.IsAssignableFrom<Exception>(act.RunThrough()).Message);
+        }
+
+        Assert.Equal(said[0], said[1]);
+        Assert.Contains("component.sldprt", said[0], StringComparison.Ordinal);
+    });
+
     // SPEC/11 §6.5 gives a weaker copy to live edits and saves, not to an export, so no mode gets an export past this.
     [Theory]
     [InlineData("export-run", true)]

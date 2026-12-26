@@ -295,8 +295,18 @@ Not covered by any of these: a property whose resolved value follows **another**
 nothing and stays clean. The documents that reference the write's target are not judged by the rule (they are expected to
 change), but no run has shown that nothing else can be in that position.
 
-The rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
+This rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
 separate and stay.
+
+### Protected parts of an assembly edit (Debug builds only, off by default)
+
+A live assembly edit reads each part it protects twice. `clean-protected-parts.txt` in the data root (`off`, `shadow`, `on`),
+read by Debug builds alone, applies the same rule to the second read, with `SketchSolveNotify` subscribed as well (deleting a
+sketch relation with no sketch open changes what the read reads and raises nothing else). Only the content read is ever left
+out. The settings read (unit preferences, every configuration's material, the appearance) is made as before: a unit-system change
+leaves flag and stamp as they were and raises only `UnitsChangeNotify`, and no spike tried materials or appearance. The restore
+pass after a failure reads in full. After a `ForceRebuild3` every part raises notices and is read. The result names the parts
+left unread in `protectedPartsUnchangedByNotices`; the log line says `protected-parts`.
 
 One worker log line per write (`job.cleanShadow`, or `job.cleanShadow.DISAGREEMENT`) gives the documents and how many were
 clean, the later reads, how many were or would have been left out, why the others fell back, every disagreement (the rule said
