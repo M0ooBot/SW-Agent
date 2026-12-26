@@ -165,8 +165,13 @@ internal static class AgentAssemblyCheckpoint
             : null;
         // A moved stamp is refused below, after everything else is compared, so that it is known whether anything else differs.
         if (observedSource with { Stamp = source.Stamp } != source)
-            throw new IOException(stampMoved ??
-                "The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
+            // With a moved stamp the refusal names what else differs and where the stamp was first seen moved.
+            throw new IOException(stampMoved is null
+                ? "The live assembly identity, configuration, visibility or save state changed during checkpoint capture."
+                : $"{stampMoved} The new stamp was first read after {movedAt ?? "the verification of the source"}. " +
+                    (observedSource.Dirty != source.Dirty
+                        ? $"The save flag went from {(source.Dirty ? "on" : "off")} to {(observedSource.Dirty ? "on" : "off")} as well."
+                        : "The identity, configuration or visibility changed as well."));
         phase?.Invoke("source.verify.begin");
         var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
