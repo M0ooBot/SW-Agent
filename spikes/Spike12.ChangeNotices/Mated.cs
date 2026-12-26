@@ -40,7 +40,7 @@ internal sealed partial class Fixtures12
         asm.EditRebuild3();
 
         Mate(asm, swMateType_e.swMateCONCENTRIC, "SpikeConcentric", 0, 0,
-            () => Cylindrical(components["mbase"]), () => Cylindrical(components["mpin"]));
+            Cylindrical(components["mbase"]), Cylindrical(components["mpin"]));
         Mate(asm, swMateType_e.swMateCOINCIDENT, "SpikeCoincident", 0, 0, Plane(components["mbase"], "Front Plane"), Plane(components["mpin"], "Front Plane"));
         Mate(asm, swMateType_e.swMateDISTANCE, "SpikeDistance", 0.12, 0, Plane(components["mbase"], "Right Plane"), Plane(components["mblock"], "Right Plane"));
         Mate(asm, swMateType_e.swMateANGLE, "SpikeAngle", 0, 0.5, Plane(components["mbase"], "Right Plane"), Plane(components["mtilt"], "Right Plane"));
