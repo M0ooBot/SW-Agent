@@ -9,6 +9,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
@@ -630,8 +631,8 @@ internal sealed partial class AgentWriteAct
                 return hidden.With(entry.Copy.CopyPath, copy =>
                 {
                     var configuration = KitReader.ActiveConfigurationOf(copy, DocTypes.FromSolidWorks(copy.GetType())) ?? "";
-                    var read = new PartRead(AgentDocuments.ReadAssemblyPartContent(copy, configuration, entry.Title, splines, CancellationToken.None),
-                        ProtectedPartSettings.Read(copy));
+                    var read = new PartRead(AgentDocuments.ReadAssemblyPartContent(copy, configuration, entry.Title, splines, CancellationToken.None,
+                        CheaperReads.Uses(CheaperRead.SketchArrays)), ProtectedPartSettings.Read(copy));
                     return ProtectedPartDifference(before.Read, read, dirtyBefore: false, dirtyNow: false, excused: false) is null;
                 }, CancellationToken.None, retainLoadedDependencies: true);
             }
@@ -744,8 +745,9 @@ internal sealed partial class AgentWriteAct
             using var phase = JobMeasurements.Phase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
-            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
-                ProtectedPartSettings.Read(document.Model));
+            // Both passes, the check after a reload and the copy check read in the same way, so their rows compare.
+            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None,
+                CheaperReads.Uses(CheaperRead.SketchArrays)), ProtectedPartSettings.Read(document.Model));
         }
 
         void VerifyExactCreatedBindings(AssemblyOccurrence[] created)
