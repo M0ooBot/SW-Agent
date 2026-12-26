@@ -251,3 +251,26 @@ outside the declared component inputs. A user can hit this. Seen 2026-12-25 on S
 
 **Fixed** 2026-12-25 (merged as `fff1c8fb`): a part the edit unloads is accepted as such, and one with unsaved changes is copied first
 (SPEC/11 §6.4 item 6).
+
+**Fixed** 2026-12-26: a negative zero no longer reads as a change. A value a hair below zero rounds to "-0", which is other text
+than "0", so two readings of an unchanged sketch could differ ("sketch plane transform differs by 0"). Sketch rows, dimension
+values and the assembly snapshot's numbers are now compared with "-0" read as "0". The hashes that backup manifests keep
+(`LivePartState.NativeContentSha256`) are written as before, so changes made by the installed version can still be undone.
+SolidWorks does report exact negative zeros in ordinary sketch plane transforms (a sheet metal part's bend lines and bounding
+box, a sketch on the Right Plane); in the live check below they kept their sign across rebuilds, so the flip itself was not
+reproduced live.
+
+**Open: a part with an equation curve reads differently after every forced rebuild.** Seen 2026-12-26 on SolidWorks 2024 and
+2026. This is not the negative zero. `tools/signed-zero-live-check.py` reads every sketch value around two forced rebuilds:
+
+- The control points of the curve's native B-spline move in their last digits (about 1e-19 to 1e-20 m) at every rebuild, on a
+  Front Plane and on a Top Plane. The reader hashes them bit for bit (`controls|hash`), so the part's content changes. The
+  sketch points move by the same amounts, but their rows are rounded to 12 decimals and stay.
+- The first rebuild also changes the reported range, from `[0, kN - k0]` to `[k0, kN]`. SPEC/10 R1 reads the two as one only
+  in an identity sketch plane.
+- A sheet metal part and a two-body part with no equation curve read the same after both rebuilds.
+
+It can cause a false refusal: a snippet that force-rebuilds an assembly holding such a part can be reported as having changed
+that protected part. It cannot hide a change, since a difference only ever refuses. Comparing the control points to a
+tolerance instead of bit for bit would end it; that changes a stated promise (exact control points and knots), so it has not
+been done.

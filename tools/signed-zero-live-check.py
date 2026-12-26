@@ -116,7 +116,7 @@ def moved(before, after):
             continue
         for index, (left, right) in enumerate(zip(old, new)):
             if left != right:
-                sign = "  (zero's sign or less)" if abs(float(left) - float(right)) < 5e-13 else ""
+                sign = "  (under the rows' 12 decimals)" if abs(float(left) - float(right)) < 5e-13 else ""
                 yield f"{key} [{index}]: {left} -> {right}{sign}"
 
 
