@@ -168,7 +168,25 @@ BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLD
 CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path"]
 
 
+# SolidWorks 2024 can ask at start whether to load its CAM add-in, and the start waits for the answer. The SolidWorks here is
+# one this run started, so it answers as an untouched start would: load it.
+s2.ACKNOWLEDGE = s2.ACKNOWLEDGE.replace("  [void]$out.Add(@{", r'''  $cam = @($buttons | Where-Object { (Text $_) -like '&Yes, continue to load SOLIDWORKS CAM*' })
+  if ($cam.Count -eq 1) { [void][WA.D]::SendMessage($cam[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
+  [void]$out.Add(@{''')
+
+
 class Run(flag_check.Run):
+    def call(self, name, timeout=300, **arguments):
+        # Before the bridge is up, on a loaded PC, the shim answers sw_status in plain text.
+        if name != "sw_status":
+            return super().call(name, timeout=timeout, **arguments)
+        for _ in range(60):
+            try:
+                return super().call(name, timeout=timeout, **arguments)
+            except json.JSONDecodeError:
+                sleep(2)
+        return super().call(name, timeout=timeout, **arguments)
+
     def __init__(self, args):
         super().__init__(args)
         self.folder = self.folder.replace("command-flag", "clean-documents")
