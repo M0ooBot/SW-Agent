@@ -197,7 +197,7 @@ def main():
             marker = f"{s2.STARTED}\\{pid}-{ticks}"
             s2.require(s2.ps(f"Test-Path -LiteralPath '{marker}'") == "True",
                        f"No run started a SolidWorks with PID {pid} and these ticks, so it is not closed")
-            temp = s2.ps(f"Get-Content -LiteralPath '{marker}' -Encoding UTF8")
+            temp = s2.temp_of(pid, ticks)
         else:
             temp = s2.new_temp_folder()
             began = monotonic()

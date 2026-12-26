@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 import os
 from queue import Empty, Queue
+import re
 from secrets import token_hex
 import signal
 from subprocess import PIPE, Popen, run
@@ -313,8 +314,15 @@ function Remove-Own([string]$folder) {
   }
   [IO.Directory]::Delete($folder)
 }
-if (Test-Path -LiteralPath '__FOLDER__') { Remove-Own '__FOLDER__' }
+if (Test-Path -LiteralPath '__FOLDER__') {
+  if ([IO.File]::GetAttributes('__FOLDER__') -band [IO.FileAttributes]::ReparsePoint) { throw '__FOLDER__ is a link: it is left' }
+  Remove-Own '__FOLDER__'
+}
 """
+
+
+# The last part of a run's folder name, as new_temp_folder makes it. Only such a name is ever removed.
+TEMP_FOLDER_NAME = re.compile(r"\d{8}-\d{6}-\d+-[0-9a-f]{6}", re.ASCII)
 
 
 def new_temp_folder(root=TEMP_ROOT):
@@ -327,12 +335,19 @@ def count_icons(folder):
 
 
 def remove_temp(folder, root=TEMP_ROOT):
-    """Removes a run's own temporary folder, only ever one directly under the root, and says how many icons it held. Only
-    call it once the SolidWorks that used it has ended. A link inside it is removed, not followed."""
-    require(folder.rsplit("\\", 1)[0].lower() == root.lower(), f"{folder} is not a run's folder under {root}: it is left")
+    """Removes a run's own temporary folder, only ever one directly under the root and named as a run names it, and says how
+    many icons it held. Only call it once the SolidWorks that used it has ended. A link inside it is removed, not followed;
+    a folder that is itself a link is left."""
+    parent, _, name = folder.rpartition("\\")
+    require(parent.lower() == root.lower() and TEMP_FOLDER_NAME.fullmatch(name), f"{folder} is not a run's folder under {root}: it is left")
     icons = count_icons(folder)
     ps(REMOVE_TEMP.replace("__FOLDER__", folder.replace("'", "''")))
     return icons
+
+
+def temp_of(pid, ticks, folder=STARTED):
+    """The temporary folder of a SolidWorks a run started, from its record; None for any other."""
+    return ps(f"Get-Content -LiteralPath '{folder}\\{pid}-{ticks}' -Encoding UTF8 -ErrorAction SilentlyContinue; exit 0") or None
 
 
 def temp_environment(folder):
@@ -721,6 +736,8 @@ class Run:
                            "finished loading; never end it while it starts."
                     self.record("solidworks.leftRunning", pid=pid, why=how, measured=measured)
                 self.remove_temp(how)
+            elif self.sw:
+                self.record("temporary.left", folder=getattr(self, "temp", None), why="its SolidWorks is kept running")
             self.stopping = True
             try:
                 if self.awake:

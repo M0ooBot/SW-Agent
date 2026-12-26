@@ -286,10 +286,30 @@ class TemporaryFolders(unittest.TestCase):
         self.assertFalse(self.there(self.temp))
         self.assertTrue(self.there(outside + r"\swt1.tmp"))
 
-    def test_only_a_folder_directly_under_the_root_is_removed(self):
-        for folder in (self.root, self.root + r"\a\b", r"C:\Users\someone\AppData\Local\Temp"):
+    def test_only_a_folder_named_as_a_run_names_it_directly_under_the_root_is_removed(self):
+        name = self.temp.rsplit("\\", 1)[1]
+        self.make(self.temp, "kept")
+        for folder in (self.root, self.root + "\\", self.root + r"\..", self.root + r"\.", self.root + r"\one",
+                       self.temp + "\\", self.temp + r"\..", self.temp + "x", self.root + "\\x" + name,
+                       self.root + r"\a" + "\\" + name, r"C:\Users\someone\AppData\Local\Temp" + "\\" + name):
             with self.subTest(folder), self.assertRaisesRegex(s2.Failed, "is left"):
                 s2.remove_temp(folder, self.root)
+        self.assertTrue(self.there(self.temp + r"\kept"))
+
+    def test_a_folder_that_is_itself_a_link_is_left_with_what_it_points_at(self):
+        outside = self.root + r"\outside"
+        self.make(outside, "swt1.tmp")
+        s2.ps(f"New-Item -ItemType Junction -Path '{self.temp}' -Target '{outside}' | Out-Null")
+        with self.assertRaisesRegex(s2.Failed, "is a link"):
+            s2.remove_temp(self.temp, self.root)
+        self.assertTrue(self.there(outside + r"\swt1.tmp"))
+        self.assertTrue(self.there(self.temp))
+        s2.ps(f"[IO.Directory]::Delete('{self.temp}')")
+
+    def test_the_record_of_a_started_one_says_its_folder(self):
+        s2.ps(f"Set-Content -LiteralPath '{self.root}\\4242-1' -Value '{self.temp}' -Encoding UTF8")
+        self.assertEqual(self.temp, s2.temp_of(4242, 1, self.root))
+        self.assertIsNone(s2.temp_of(4242, 2, self.root))
 
     def test_a_windows_process_started_from_here_sees_the_folder(self):
         from subprocess import run
@@ -357,7 +377,7 @@ class CleanUp(unittest.TestCase):
     def test_the_runs_temporary_folder_goes_only_once_its_solidworks_has_ended(self):
         for how, removed in (("ended", True), ("gone", True), ("left: still starting", False)):
             run = self.run_with(how)
-            run.temp = r"C:\SwAgentBuild\temp\one"
+            run.temp = s2.new_temp_folder()
             asked = []
             self.patch("remove_temp", lambda folder: asked.append(folder) or 3)
             try:
@@ -370,7 +390,7 @@ class CleanUp(unittest.TestCase):
     def test_the_bridge_and_the_shim_get_the_temporary_folder_of_the_solidworks(self):
         run = self.run_with("ended")
         self.assertIsNone(run.environment())
-        run.temp = r"C:\SwAgentBuild\temp\one"
+        run.temp = s2.new_temp_folder()
         environment = run.environment()
         self.assertEqual((run.temp, run.temp), (environment["TEMP"], environment["TMP"]))
         self.assertEqual(["TEMP", "TMP"], environment["WSLENV"].split(":")[-2:])

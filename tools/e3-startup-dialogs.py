@@ -213,7 +213,11 @@ def main():
             step("FAILED", reason=message)
             raise SystemExit(1)
 
-    environment = None  # "attach" takes a SolidWorks that has whatever temporary folder it was started with
+    environment = None
+    if args.case != "start" and args.pid and args.start_ticks:
+        # The bridge must have the temporary folder of its SolidWorks: a run's record says which.
+        temp = s2.temp_of(args.pid, args.start_ticks)
+        environment = s2.temp_environment(temp) if temp else None
     if args.case == "start":
         exe = s2.SOLIDWORKS[args.sw_year]
         # Refused beside any running SolidWorks, and recorded as one a run started (s11-s2-acceptance.py).

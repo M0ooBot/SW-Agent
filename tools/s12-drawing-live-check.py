@@ -170,16 +170,6 @@ class Run(s2.Run):
         require(attached == self.sw[0], "The bridge is not attached to the disposable SolidWorks", attached)
         return super().snippet(label, code, **arguments)
 
-    def close(self):
-        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
-        if self.sw and not self.args.keep_solidworks:
-            pid, ticks = self.sw
-            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
-            if started != str(ticks):
-                self.record("solidworks.alreadyGone", pid=pid, found=started)
-                self.stopping, self.sw = True, None
-        super().close()
-
     def ok(self, label, code, **arguments):
         result = self.snippet(label, code, **arguments)
         require(result.get("ok"), f"'{label}' failed", result)
