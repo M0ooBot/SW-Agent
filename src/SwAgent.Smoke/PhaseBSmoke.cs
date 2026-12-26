@@ -62,7 +62,7 @@ internal sealed class SmokeRig : IAsyncDisposable
     /// <summary>Whether a path is Smoke's own (in its fixture folder, or unsaved).</summary>
     /// <param name="path">The document's path.</param>
     /// <returns>True for Smoke's own.</returns>
-    public bool IsOwn(string path) => path.Length == 0 || path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase);
+    public bool IsOwn(string path) => path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Starts another SolidWorks of Smoke's own.</summary>
     /// <returns>It.</returns>

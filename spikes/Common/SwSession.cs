@@ -61,7 +61,7 @@ public sealed class SolidWorksStartException(string message, IReadOnlyList<Windo
 /// </summary>
 public sealed class SwSession
 {
-    private static readonly TimeSpan DefaultStartTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan DefaultStartTimeout = DisposableSolidWorks.LoadWait;
 
     private readonly JsonLog _log;
     private readonly Process? _process; // only for an instance this session started: pins the identity for Stop
@@ -126,6 +126,9 @@ public sealed class SwSession
         if (allowedExisting is { } exact && (running.Count != 1 || running[0].Pid != exact.Pid || running[0].StartTimeUtcTicks != exact.StartTicks))
             throw new InvalidOperationException("The immediate startup inventory does not match the exact authorized SolidWorks generation.");
         if (running.Count == 0) return running;
+        // Beside one an earlier run left, nothing starts whatever the user confirmed: it may still be loading.
+        if (running.FirstOrDefault(p => DisposableSolidWorks.IsMarked(p.Pid)) is { } left)
+            throw new SolidWorksLeftRunningException(left.Pid, "an earlier run started it and it is still running");
         if (policy != ForeignInstancePolicy.RunBesideConfirmedByUser) throw new SolidWorksAlreadyRunningException(running);
         log.Event("preflight.runningBeside", new
         {
@@ -165,6 +168,7 @@ public sealed class SwSession
         var foregroundBefore = Win32Windows.Foreground();
         var (process, startTicks) = Launch(exe);
         int pid = process.Id;
+        DisposableSolidWorks.MarkStarted(pid, startTicks);
         OwnedInstances.Record(new OwnedInstance(pid, startTicks, ProcessInfo.ImagePath(pid) ?? exe, (int)version,
             System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
         log.Event("start.launched", new { pid, exe, version = (int)version, startTimeUtcTicks = startTicks, gracefulOnly,
@@ -274,7 +278,8 @@ public sealed class SwSession
             }
         }
         // Without a pointer the documents cannot be read, so Stop asks the user rather than ending the process.
-        await new SwSession(sta, log, pid, version, app, "", process, 0, gracefulOnly).Stop().ConfigureAwait(false);
+        var abandoned = new SwSession(sta, log, pid, version, app, "", process, 0, gracefulOnly) { _idleWait = DisposableSolidWorks.LoadWait };
+        await abandoned.Stop().ConfigureAwait(false);
     }
 
     private static async Task<SwSession> WaitUntilUsable(
@@ -593,12 +598,14 @@ public sealed class SwSession
             if (outcome is "foreign" or "unreadable" or "documents still open" or NotIdle)
             {
                 if (_gracefulOnly && outcome != NotIdle) break;
-                if (waited.Elapsed > IdleWait) await LeaveRunning(outcome).ConfigureAwait(false);
+                if (waited.Elapsed > _idleWait) await LeaveRunning(outcome).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
                 continue; // ask again; nothing was closed
             }
             if (!_gracefulOnly && outcome.StartsWith("closed ", StringComparison.Ordinal))
             {
+                // Looked at again right before the kill: closing may have raised a question.
+                if (!await IsIdle().ConfigureAwait(false)) continue;
                 // Idle, with only its own documents closed: ended at once, before it could start saving its layout.
                 _log.Event("stop.killedIdle", new { pid = Pid, reason = "a disposable SolidWorks is ended without ExitApp" });
                 _process.Kill(entireProcessTree: false);
@@ -623,21 +630,25 @@ public sealed class SwSession
                 break;
             }
             _log.Event("stop.notKilled", new { pid = Pid, reason = foreign is null ? "SolidWorks does not answer" : "foreign documents open, or not idle", windows });
-            if (waited.Elapsed > IdleWait) await LeaveRunning("it does not answer, or is not idle").ConfigureAwait(false);
+            if (waited.Elapsed > _idleWait) await LeaveRunning("it does not answer, or is not idle").ConfigureAwait(false);
         }
         await Finish().ConfigureAwait(false);
     }
 
     private const string NotIdle = "not idle";
-    private static readonly TimeSpan IdleWait = TimeSpan.FromMinutes(10);
+    private TimeSpan _idleWait = TimeSpan.FromMinutes(10);
+    private DateTime? _idleSince;
 
-    /// <summary>On the STA: finished loading, and its main window, if it has one, takes input (a modal dialog disables it).</summary>
+    /// <summary>On the STA: finished loading, its windows idle, and both without a break for the settling time.</summary>
     private bool IdleOnSta()
     {
-        if (!App.StartupProcessCompleted) return false;
-        _process!.Refresh();
-        var window = _process.MainWindowHandle;
-        return window != 0 && IsWindowEnabled(window);
+        if (!App.StartupProcessCompleted || !DisposableSolidWorks.WindowsIdle(_process!))
+        {
+            _idleSince = null;
+            return false;
+        }
+        _idleSince ??= DateTime.UtcNow;
+        return DateTime.UtcNow - _idleSince >= DisposableSolidWorks.Settle;
     }
 
     private async Task<bool> IsIdle()
@@ -655,10 +666,6 @@ public sealed class SwSession
         _process!.Dispose();
         throw new SolidWorksLeftRunningException(Pid, why);
     }
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowEnabled(nint window);
 
     /// <summary>Whether the spike's own box is up in this instance (Win32 only, so it works while COM is blocked).</summary>
     private bool SpikeBoxUp()

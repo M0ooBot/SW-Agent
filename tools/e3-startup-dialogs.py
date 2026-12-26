@@ -19,6 +19,7 @@ yourself when idle (do not ExitApp a SolidWorks whose toolbar layout was reset; 
 """
 
 import argparse
+import importlib.util
 import json
 import subprocess
 import sys
@@ -28,6 +29,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from queue import Empty, Queue
 from threading import Thread
+
+# Loaded by path: the start of a disposable SolidWorks is the live scripts' own.
+_spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
+s2 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(s2)
 
 TEST_TEXT = "SW-Agent S1c test: an OK/Cancel box over a starting SolidWorks. SW-Agent must not answer it."
 
@@ -210,11 +216,8 @@ def main():
     if args.case == "start":
         exe = {"2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
                "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe"}[args.sw_year]
-        created = json.loads(powershell(
-            f"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = '\"{exe}\"'; "
-            f"CurrentDirectory = '{str(PureWindowsPath(exe).parent)}' }}; $p = Get-Process -Id $r.ProcessId; "
-            "ConvertTo-Json -Compress @{ pid = $r.ProcessId; ticks = $p.StartTime.ToUniversalTime().Ticks }"))
-        args.pid, args.start_ticks = created["pid"], created["ticks"]
+        # Refused beside any running SolidWorks, and recorded as one a run started (s11-s2-acceptance.py).
+        args.pid, args.start_ticks = s2.start_disposable(exe)
         step("started SolidWorks", pid=args.pid, startTicks=args.start_ticks, exe=exe)
     require(args.pid and args.start_ticks, "--pid and --start-ticks name the disposable SolidWorks")
     evidence["solidWorks"] = {"pid": args.pid, "startTicks": args.start_ticks}
