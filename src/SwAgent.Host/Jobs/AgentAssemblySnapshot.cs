@@ -394,7 +394,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             {
                 var sketch = new List<string>();
                 LivePartStructure.ReadSketch(feature, type == "3DProfileFeature", sketch, cancel);
-                definition = JsonSerializer.Serialize(sketch);
+                definition = JsonSerializer.Serialize(LivePartStructure.Unsigned([.. sketch]));
             }
             else if (type == "RefPlane")
             {
@@ -402,7 +402,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     reads.Keep(plane.Transform)?.ArrayData is not double[] { Length: 16 } geometry ||
                     geometry.Any(value => !double.IsFinite(value)))
                     throw new IOException($"Plane '{name}' has an unreadable transform.");
-                definition = JsonSerializer.Serialize(geometry);
+                definition = JsonSerializer.Serialize(geometry.Select(LivePartStructure.Unsigned));
             }
             else if (type == "NotesAreaFtrFolder" && parentType == "DetailCabinet")
             {
@@ -423,7 +423,8 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     throw new IOException($"The native light '{name}' has incomplete properties.");
                 definition = JsonSerializer.Serialize(new
                 {
-                    nativeName = model.GetLightSourceName(id), userName = model.LightSourceUserName[id], properties,
+                    nativeName = model.GetLightSourceName(id), userName = model.LightSourceUserName[id],
+                    properties = properties.Select(LivePartStructure.Unsigned),
                     locked = model.IsLightLockedToModel(id), enabledInRender = extension.GetLightEnabledInRender(id),
                     keepInRenderScene = extension.GetKeepLightInRenderScene(id),
                 });
@@ -463,7 +464,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 var dimension = reads.Keep(display.GetDimension2(0));
                 if (dimension is null || !double.IsFinite(dimension.SystemValue))
                     throw new IOException($"A dimension on '{feature.Name}' is unreadable.");
-                dimensions.Add(dimension.SystemValue);
+                dimensions.Add(LivePartStructure.Unsigned(dimension.SystemValue));
             }
             return dimensions.ToArray();
         }
@@ -980,14 +981,18 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         AssemblyMateEndpoint[] endpoints) => definition switch
     {
         AngleMateFeatureData angle when !angle.IsAdvancedMate && angle.ReferenceEntity is null =>
-            JsonSerializer.Serialize(new { angle.Angle, angle.FlipDimension, angle.MateAlignment }),
+            JsonSerializer.Serialize(new { Angle = LivePartStructure.Unsigned(angle.Angle), angle.FlipDimension, angle.MateAlignment }),
         DistanceMateFeatureData distance when type == (int)swMateType_e.swMateDISTANCE =>
             DistanceDefinition(featureType, distance, alignment, endpoints),
         GearMateFeatureData gear => JsonSerializer.Serialize(new { gear.GearRatioNumerator, gear.GearRatioDenominator, gear.Reverse }),
         ConcentricMateFeatureData concentric => JsonSerializer.Serialize(new { concentric.LockRotation, concentric.MateAlignment }),
         CoincidentMateFeatureData when type == (int)swMateType_e.swMateCOINCIDENT => "coincident",
         ParallelMateFeatureData when type == (int)swMateType_e.swMatePARALLEL =>
-            JsonSerializer.Serialize(new { mate.MaximumVariation, mate.MinimumVariation }),
+            JsonSerializer.Serialize(new
+            {
+                MaximumVariation = LivePartStructure.Unsigned(mate.MaximumVariation),
+                MinimumVariation = LivePartStructure.Unsigned(mate.MinimumVariation),
+            }),
         PerpendicularMateFeatureData when type == (int)swMateType_e.swMatePERPENDICULAR => "perpendicular",
         _ => null,
     };
@@ -998,14 +1003,20 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         if (distance.IsAdvancedMate)
             return null;
         if (featureType != "MateDistanceDim" || !IsExternalPointPlane(endpoints))
-            return JsonSerializer.Serialize(new { distance.Distance, distance.FlipDimension, distance.MateAlignment });
+            return JsonSerializer.Serialize(new
+            {
+                Distance = LivePartStructure.Unsigned(distance.Distance), distance.FlipDimension, distance.MateAlignment,
+            });
 
         // SolidWorks 2024 SP5 returns out-of-enum and unstable MateAlignment on this
         // feature-data object. The same alignment comes from IMate2.Alignment, which
         // is validated here and compared by SameMate for every snapshot.
         if (!IsVerifiedAlignment(alignment))
             return null;
-        return JsonSerializer.Serialize(new { distance.Distance, distance.FlipDimension, MateAlignment = alignment });
+        return JsonSerializer.Serialize(new
+        {
+            Distance = LivePartStructure.Unsigned(distance.Distance), distance.FlipDimension, MateAlignment = alignment,
+        });
     }
 
     private static bool IsVerifiedAlignment(int? alignment) => alignment is

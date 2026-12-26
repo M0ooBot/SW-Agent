@@ -71,7 +71,7 @@ internal static class StudyVariantAct
                     {
                         using var baseline = LivePartState.Capture(target, Dimension, cancel, compareStrict: true);
                         Require(LivePartDimension.SameValue(baseline.Metres, capture.DepthMetres) &&
-                            baseline.NativeContentSha256() == capture.NativeSha256,
+                            baseline.MatchesNativeContent(capture.NativeSha256),
                             "The loaded study part does not reproduce its captured live content.");
                         var baselineSample = PlanarFaceProbe.Read(app, target, capture.Part, cancel, compareStrict: true, requireRectangularSolid: true);
                         var fixedAnchor = StudyVariantGeometry.Measure(baselineSample, request.Input.Datum, capture.DepthMetres);
