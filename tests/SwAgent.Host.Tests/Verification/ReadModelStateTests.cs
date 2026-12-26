@@ -52,6 +52,27 @@ public sealed class ReadModelStateTests
         Assert.Equal((2, 2), (distinct.Lookups, distinct.Names));
     }
 
+    // SPEC/12: the listed top level, with the sub-features still walked, records what the walk records, whether or not the list
+    // holds the sketch its feature absorbed.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_listed_top_level_records_the_walks_content_without_walking_it(bool listsAbsorbedSketch)
+    {
+        var walked = new ConsumedSketch(sameObject: true);
+        var listed = new ConsumedSketch(sameObject: true) { ListsAbsorbedSketch = listsAbsorbedSketch };
+
+        var before = ReadModelContent.Capture(walked.Model, null, CancellationToken.None);
+        var after = ReadModelContent.Capture(listed.Model, null, CancellationToken.None, topLevelList: true);
+
+        Assert.True(before.SameAs(after));
+        Assert.Equal(0, listed.Steps);
+        Assert.NotEqual(0, walked.Steps);
+
+        listed.Depth = 0.011;
+        Assert.False(before.SameAs(ReadModelContent.Capture(listed.Model, null, CancellationToken.None, topLevelList: true)));
+    }
+
 #if DEBUG
     // SPEC/12: the feature-list reading is off unless a test or the comparison job turns it on.
     [Fact]
@@ -77,32 +98,40 @@ public sealed class ReadModelStateTests
     /// <summary>A sketch met at the top level before its feature, and again as that feature's sub-feature.</summary>
     private sealed class ConsumedSketch
     {
-        private static readonly double[] SketchDepth = [0.01];
-
         internal ConsumedSketch(bool sameObject)
         {
             var dimension = StandIn.Create<Dimension>(("get_FullName", _ =>
             {
                 Names++;
                 return "D1@Sketch1";
-            }), ("GetSystemValue3", _ => SketchDepth));
+            }), ("GetSystemValue3", _ => new[] { Depth }));
             var display = StandIn.Create<DisplayDimension>(("GetDimension", _ => dimension));
             Feature boss = null!;
-            Feature Sketch() => StandIn.Create<Feature>(("get_Name", _ => "Sketch1"),
+            Feature Sketch() => StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetTypeName2", _ => "ProfileFeature"),
                 ("GetFirstDisplayDimension", _ =>
                 {
                     Lookups++;
                     return display;
                 }),
                 ("GetNextDisplayDimension", _ => null), ("GetFirstSubFeature", _ => null), ("GetNextSubFeature", _ => null),
-                ("GetNextFeature", _ => boss));
+                ("GetNextFeature", _ =>
+                {
+                    Steps++;
+                    return boss;
+                }));
             var consumed = Sketch();
             boss = StandIn.Create<Feature>(("get_Name", _ => "Boss-Extrude1"), ("GetFirstDisplayDimension", _ => null),
-                ("GetFirstSubFeature", _ => sameObject ? consumed : Sketch()), ("GetNextFeature", _ => null));
+                ("GetFirstSubFeature", _ => sameObject ? consumed : Sketch()), ("GetTypeName2", _ => "Extrusion"),
+                ("GetNextFeature", _ =>
+                {
+                    Steps++;
+                    return null;
+                }));
             var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
             var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
-            var manager = StandIn.Create<FeatureManager>(("GetFeatures", _ =>
-                new object[] { consumed, boss, sameObject ? consumed : Sketch() }));
+            var manager = StandIn.Create<FeatureManager>(("GetFeatures", args =>
+                !(bool)args[0]! ? [consumed, boss, sameObject ? consumed : Sketch()]
+                : ListsAbsorbedSketch ? new object[] { boss, consumed } : new object[] { boss }));
             Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed), ("get_Extension", _ => extension),
                 ("get_FeatureManager", _ => manager));
         }
@@ -110,6 +139,9 @@ public sealed class ReadModelStateTests
         internal ModelDoc2 Model { get; }
         internal int Lookups { get; private set; }
         internal int Names { get; private set; }
+        internal int Steps { get; private set; }
+        internal bool ListsAbsorbedSketch { get; init; } = true;
+        internal double Depth { get; set; } = 0.01;
     }
 
     private static ReadModelContent Content(string feature, double dimension) =>
