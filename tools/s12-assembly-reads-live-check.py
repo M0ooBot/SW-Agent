@@ -1210,9 +1210,18 @@ def timing(r, folder, broken, rounds):
         r.judge("timing", "setup", "unknown", repr(error)[:2000])
         return
     part = folder + r"\bench-3.SLDPRT"
+    try:
+        small = r.ok("small assembly", COMMON + HOLDER, params=dict(folder=folder, pid=r.sw[0], parts="|".join(others[:2]),
+                     name="small.SLDASM", virtual=-1), output=folder)["result"]
+    except Exception as error:  # noqa: BLE001
+        r.judge("timing", "setup", "unknown", repr(error)[:2000])
+        return
 
     def suppress(label):
         return suppress_write(r, bench["path"], bench["free"], label)
+
+    def suppress_small(label):
+        return suppress_write(r, small["path"], small["names"][-1], label)
 
     def dimension(label):
         # The assembly with its nine parts and 23 others: 33 documents, the assembly active and the part it loads the target.
@@ -1226,31 +1235,42 @@ def timing(r, folder, broken, rounds):
         r.open(others[:7])
         title = r.ok("a new part", savings.NEW_PART, params=dict(pid=r.sw[0]))["result"]
         target = r.describe("doc:" + title)
-        output = r.folder + "\\out-" + label.replace(" ", "-")
+        output = r.folder + "\\out-" + label.replace(" ", "-").replace("+", "-")
         ps(f"New-Item -ItemType Directory '{output}' | Out-Null")
         started = monotonic()
         result = r.checked(label, savings.FIRST_SAVE, effects="writes-new-files", targets=[target],
                            params=dict(title=title, fileName="first.SLDPRT"), output=output)
         return result, round(monotonic() - started, 1)
 
-    writes = (("suppress", suppress), ("loaded-part dimension", dimension), ("first save", first_save))
-    times = {name: dict(off=[], on=[]) for name, _ in writes}
+    writes = (("suppress, 18 occurrences of 300-circle parts", suppress), ("suppress, 2 small parts", suppress_small),
+              ("loaded-part dimension, 33 documents", dimension), ("first save, 8 windows", first_save))
+    arms = (("off", []), ("default", None), ("default+list", ["one-walk", "sketch-arrays", "feature-list"]))
+    times = {name: {arm: [] for arm, _ in arms} for name, _ in writes}
     for round_number in range(rounds):
         for name, write in writes:
-            for arm, names in (("off", []), ("on", None)):
-                label = f"{name} {arm} {round_number}"
+            # Turned by one each round, so that no arm is always first.
+            for arm, names in arms[round_number % 3:] + arms[:round_number % 3]:
+                label = f"{name.split(',')[0]} {len(name)} {arm} {round_number}"
                 try:
                     setting(r, names)
+                    seen = len(phase_lines(r))
                     result, seconds = write(label)
                     require(result.get("ok"), "The write was not a success", result)
-                    times[name][arm].append(seconds)
-                    r.judge("timing", f"{label}: {seconds} s", "ok")
+                    lines = phase_lines(r)[seen:]
+                    # The script's own work is the snippet's phases; the rest of the call is SW-Agent's.
+                    script = sum(phase["ms"] for line in lines for phase in line.get("phases", [])
+                                 if phase["name"].split("/")[0] == "snippet") / 1000
+                    repeated = "checkpointRepeated" in json.dumps(result)
+                    times[name][arm].append(dict(total=seconds, own=round(seconds - script, 1), repeated=repeated))
+                    r.judge("timing", f"{name}, {arm}, round {round_number}: total {seconds} s, SW-Agent {seconds - script:.1f} s"
+                            + (", checkpoint repeated" if repeated else ""), "ok")
                 except Exception as error:  # noqa: BLE001
-                    r.judge("timing", label, "unknown", repr(error)[:2000])
+                    r.judge("timing", f"{name}, {arm}, round {round_number}", "unknown", repr(error)[:2000])
     setting(r, [])
     r.record("timing", seconds=times)
-    for name, arms in times.items():
-        print(f"{name}, seconds beside other load: readers off {arms['off']}, default {arms['on']}")
+    for name, by_arm in times.items():
+        print(f"{name}, total/SW-Agent seconds beside other load: " + "; ".join(
+            f"{arm} {[(t['total'], t['own']) for t in values]}" for arm, values in by_arm.items()))
 
 
 OTHER_PARTS = COMMON + r'''
