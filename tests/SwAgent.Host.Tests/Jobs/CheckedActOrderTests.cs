@@ -440,6 +440,13 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>The clean-documents setting of this act's data root.</summary>
+        internal string CleanDocuments
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.FileName), value);
+        }
+        /// <summary>The lines the clean-documents shadow wrote.</summary>
+        internal List<string> ShadowLines { get; } = [];
         /// <summary>The job's unused compute time, as the act is told it.</summary>
         internal TimeSpan? ComputeLeft { get; set; }
         /// <summary>Each step the act names while it captures a checkpoint.</summary>
@@ -499,6 +506,7 @@ public sealed partial class CheckedActRecheckTests
             {
                 BusyWith = () => null,
                 ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
+                ShadowLog = ShadowLines.Add,
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {

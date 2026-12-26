@@ -1,0 +1,354 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Verification;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Jobs;
+
+internal enum CleanDocumentMode
+{
+    /// <summary>Nothing is subscribed, computed or logged. The default.</summary>
+    Off,
+
+    /// <summary>The rule computes its answer beside today's full reads, which run and decide as before.</summary>
+    Shadow,
+}
+
+/// <summary>
+/// The setting of <see cref="CleanDocumentMode"/>: the file <see cref="FileName"/> in the data root holding <c>off</c> or
+/// <c>shadow</c> (any case). No file, a file that cannot be read and any other value are <c>off</c>. Skipping a read is not a value:
+/// the owner has not approved it. The worker reads it once.
+/// </summary>
+internal static class CleanDocumentSetting
+{
+    internal const string FileName = "clean-documents.txt";
+
+    private static readonly ConditionalWeakTable<DataRoot, StrongBox<CleanDocumentMode>> Modes = [];
+
+    internal static CleanDocumentMode For(DataRoot data, Action<string> log) => Modes.GetValue(data, root => new(Read(root, log))).Value;
+
+    private static CleanDocumentMode Read(DataRoot data, Action<string> log)
+    {
+        var path = Path.Combine(data.Root, FileName);
+        try
+        {
+            if (!File.Exists(path))
+                return CleanDocumentMode.Off;
+            var text = File.ReadAllText(path).Trim();
+            if (text.Equals("shadow", StringComparison.OrdinalIgnoreCase))
+                return CleanDocumentMode.Shadow;
+            if (!text.Equals("off", StringComparison.OrdinalIgnoreCase))
+                log(FileName + " must hold off or shadow, so it is off.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log($"{FileName} could not be read, so it is off ({error.GetType().Name}).");
+        }
+        return CleanDocumentMode.Off;
+    }
+}
+
+/// <summary>
+/// SPEC/12 "clean documents", in shadow only: would the later session reads of a checked write have been unnecessary for a
+/// document that was clean at the start? <see cref="ClosedStepAct.CaptureSession"/> tells it of each document before and after
+/// its full read, which still runs and still decides. The rule (docs/spikes/12-change-notices.md) takes a document as untouched
+/// only when its save flag was false at the write's first read, under the input hold and already subscribed; no notice has
+/// arrived on it and delivery has not failed anywhere; its save flag is still false and its update stamp, configuration,
+/// visibility, selection and path are unchanged; the active document is unchanged; input is still held; and the set of open
+/// documents changed only by what the write opened or closed. A document the write is expected to change is never taken so. One
+/// log line per write says what the rule would have done. It names no document. Nothing here can change or fail a write.
+/// </summary>
+internal sealed class CleanDocumentShadow : IDisposable
+{
+    [ThreadStatic] private static CleanDocumentShadow? _current;
+
+    /// <summary>The shadow of the write on this thread, if it has one.</summary>
+    internal static CleanDocumentShadow? Current => _current;
+
+    private readonly ISldWorks _app;
+    private readonly IWriteInputHold _hold;
+    private readonly Action<string> _log;
+    private readonly Dictionary<Guid, Watched> _documents = [];
+    private readonly List<Capture> _captures = [];
+    private readonly HashSet<Guid> _excluded = [];
+    private readonly HashSet<string> _excludedPaths = new(PathIdentity.Comparer);
+    private readonly HashSet<Guid> _opened = [];
+    private readonly HashSet<Guid> _closed = [];
+    private HashSet<Guid>? _firstOpen;
+    private Guid? _firstActive;
+    private double _cheapMs, _subscribeMs;
+    private string? _broken;
+    private bool _disposed;
+
+    private CleanDocumentShadow(ISldWorks app, IWriteInputHold hold, Action<string> log)
+    {
+        _app = app;
+        _hold = hold;
+        _log = log;
+    }
+
+    /// <summary>The subscriptions, from the first session read on.</summary>
+    internal ReadSessionNotices? Notices { get; private set; }
+
+    internal static CleanDocumentShadow Enter(ISldWorks app, IWriteInputHold hold, Action<string> log) =>
+        _current = new(app, hold, log);
+
+    /// <summary>A document the write is expected to change: it keeps today's comparison.</summary>
+    internal void Exclude(Guid identity) => _excluded.Add(identity);
+    internal void Exclude(string path)
+    {
+        if (path.Length != 0)
+            _excludedPaths.Add(path);
+    }
+
+    /// <summary>A document the write itself opened or created.</summary>
+    internal void Opened(Guid identity) => _opened.Add(identity);
+    /// <summary>A document the write itself closed, or unloaded by what it did.</summary>
+    internal void Closed(Guid identity) => _closed.Add(identity);
+
+    /// <summary>Starts one session read over the open documents. Null once the shadow has failed.</summary>
+    internal Capture? Begin(UiDocumentScope ui, UiDocument? active, IEnumerable<object?> documents)
+    {
+        Capture? capture = null;
+        Guard(() =>
+        {
+            var open = documents.OfType<ModelDoc2>().Select(model => ui.Identify(model).Identity).ToHashSet();
+            var first = _firstOpen is null;
+            if (first)
+            {
+                (_firstOpen, _firstActive) = (open, active?.Identity);
+                Subscribing(() => Notices = new ReadSessionNotices(_app));
+            }
+            capture = new(this, ui, first, open);
+            if (!first)
+            {
+                capture.Everyone = Lapsed() ?? (active?.Identity != _firstActive ? "active-document" : null);
+                _captures.Add(capture);
+            }
+        });
+        return capture;
+    }
+
+    // What voids every document at once. A failed delivery that belongs to no document moves no document's notice count, so it is
+    // asked for by itself.
+    private string? Lapsed()
+    {
+        if (!_hold.IsHolding || _hold.WasReleasedByUser)
+            return "input-released";
+        if (Notices is not { } notices)
+            return "subscribe-failed";
+        var observed = notices.Observation;
+        return observed.Lost is not null ? "delivery-failed" : observed.Overflowed ? "overflow" : null;
+    }
+
+    private void Subscribing(Action subscribe)
+    {
+        var clock = Stopwatch.StartNew();
+        try { subscribe(); }
+        finally { _subscribeMs += clock.Elapsed.TotalMilliseconds; }
+    }
+
+    private void Guard(Action work)
+    {
+        if (_broken is not null || _disposed)
+            return;
+#pragma warning disable CA1031 // The shadow observes: whatever it cannot do, the write goes on as without it.
+        try { work(); }
+        catch (Exception error) { _broken = error.GetType().Name; }
+#pragma warning restore CA1031
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        if (ReferenceEquals(_current, this))
+            _current = null;
+#pragma warning disable CA1031 // As above: neither the report nor the unsubscribing may fail a write.
+        try
+        {
+            if (Line() is { } line)
+                _log(line);
+        }
+        catch (Exception error) { _log("shadow failed while reporting: " + error.GetType().Name); }
+        _disposed = true;
+        try { Notices?.Dispose(); }
+        catch (Exception error) { _log("shadow failed while unsubscribing: " + error.GetType().Name); }
+#pragma warning restore CA1031
+    }
+
+    /// <summary>The write's line, or null when it read no session.</summary>
+    internal string? Line()
+    {
+        if (_broken is not null)
+            return "shadow failed: " + _broken;
+        if (_firstOpen is not { } firstOpen)
+            return null;
+        var reads = 0;
+        var skip = 0;
+        var fell = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var disagreed = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        double rereadMs = 0, skippableMs = 0;
+        foreach (var capture in _captures)
+        {
+            var unexplained = firstOpen.Except(capture.Open).Except(_closed).Except(_opened).Any() ||
+                capture.Open.Except(firstOpen).Except(_opened).Any();
+            foreach (var verdict in capture.Verdicts)
+            {
+                reads++;
+                rereadMs += verdict.ReadMs;
+                var reason = _excluded.Contains(verdict.Identity) || _excludedPaths.Contains(verdict.Path) ? "expected-to-change"
+                    : verdict.Reason ?? capture.Everyone ?? (unexplained ? "open-set" : null);
+                if (reason is not null)
+                {
+                    fell[reason] = fell.GetValueOrDefault(reason) + 1;
+                    continue;
+                }
+                skip++;
+                skippableMs += verdict.ReadMs;
+                if (verdict.Differs is { } what)
+                    disagreed[what] = disagreed.GetValueOrDefault(what) + 1;
+            }
+        }
+        var clean = _documents.Count(item => item.Value.Ineligible is null && !_excluded.Contains(item.Key) &&
+            !_excludedPaths.Contains(item.Value.Path));
+        static string Counts(SortedDictionary<string, int> counts) =>
+            counts.Count == 0 ? "" : "(" + string.Join(",", counts.Select(item => $"{item.Key}={item.Value}")) + ")";
+        var line = string.Create(CultureInfo.InvariantCulture,
+            $"documents={_documents.Count} clean={clean} later_reads={reads} would_skip={skip} fell_back={reads - skip}{Counts(fell)} " +
+            $"disagreements={disagreed.Values.Sum()}{Counts(disagreed)} reread_ms={rereadMs:F0} skippable_ms={skippableMs:F0} " +
+            $"cheap_ms={_cheapMs:F0} subscribe_ms={_subscribeMs:F0}");
+        return disagreed.Count == 0 ? line : "DISAGREEMENT " + line;
+    }
+
+    // What a document was at the first read, and its notice counts taken before that read.
+    private sealed class Watched
+    {
+        internal string Path = "";
+        internal string? Ineligible;
+        internal long Notices;
+        internal long PartSelections;
+        internal ClosedStepAct.SessionModel? First;
+    }
+
+    internal readonly record struct Verdict(Guid Identity, string Path, string? Reason, string? Differs, double ReadMs);
+
+    internal sealed record Probe(Guid Identity, ModelDoc2 Model, bool First, string? Reason);
+
+    /// <summary>One session read.</summary>
+    internal sealed class Capture(CleanDocumentShadow shadow, UiDocumentScope ui, bool first, HashSet<Guid> open)
+    {
+        internal HashSet<Guid> Open => open;
+        internal string? Everyone { get; set; }
+        internal List<Verdict> Verdicts { get; } = [];
+
+        /// <summary>Before the document's full read: subscribes a document seen for the first time, and otherwise asks the rule.</summary>
+        internal Probe? Before(ModelDoc2 model)
+        {
+            Probe? probe = null;
+            shadow.Guard(() =>
+            {
+                var identity = ui.Identify(model);
+                if (!shadow._documents.TryGetValue(identity.Identity, out var watched))
+                {
+                    shadow._documents.Add(identity.Identity, watched = new() { Path = identity.Path });
+                    shadow.Watch(model, identity, watched);
+                    probe = new(identity.Identity, model, First: true, null);
+                    return;
+                }
+                probe = new(identity.Identity, model, First: false, shadow.Ask(ui, model, identity, watched));
+            });
+            return probe;
+        }
+
+        /// <summary>After the document's full read, which took <paramref name="readMs"/>.</summary>
+        internal void After(Probe? probe, ClosedStepAct.SessionModel read, double readMs)
+        {
+            if (probe is null)
+                return;
+            shadow.Guard(() =>
+            {
+                if (!shadow._documents.TryGetValue(probe.Identity, out var watched))
+                    return;
+                if (probe.First)
+                {
+                    watched.First = read;
+                    if (read.State.Dirty)
+                        watched.Ineligible ??= "unsaved-at-start";
+                    return;
+                }
+                string? differs = null;
+                if (probe.Reason is null && watched.First is { } earlier)
+                    differs = !earlier.State.SameAs(read.State) ? "content"
+                        : earlier.Visible != read.Visible ? "visibility"
+                        : !earlier.Selection.SameAs(read.Selection) && !earlier.Selection.Matches(ui, read.Selection, probe.Model)
+                            ? "selection" : null;
+                if (!first)
+                    Verdicts.Add(new(probe.Identity, watched.Path, probe.Reason, differs, readMs));
+            });
+        }
+
+        /// <summary>After the last document: input or delivery may have gone while the documents were read.</summary>
+        internal void End() => shadow.Guard(() => Everyone ??= first ? null : shadow.Lapsed());
+    }
+
+    // The order the rule needs: subscribe, take the notice count, then the first full read.
+    private void Watch(ModelDoc2 model, UiDocument identity, Watched watched)
+    {
+        if (!_hold.IsHolding || _hold.WasReleasedByUser)
+            watched.Ineligible = "input-not-held-at-start";
+        else if (model.GetSaveFlag())
+            watched.Ineligible = "unsaved-at-start";
+        else if (Notices is not { } notices)
+            watched.Ineligible = "subscribe-failed";
+        else
+        {
+#pragma warning disable CA1031 // A document that cannot be subscribed is read in full; the others are still asked about.
+            try
+            {
+                Subscribing(() => notices.Track(_app, model, identity, allModelItems: true, reloads: true));
+                watched.Notices = notices.ModelEpoch(identity.Identity);
+                watched.PartSelections = notices.PartSample(identity.Identity)?.UserSelectionNotices ?? 0;
+            }
+            catch (Exception) { watched.Ineligible = "subscribe-failed"; }
+#pragma warning restore CA1031
+        }
+    }
+
+    // The cheap reads first and the notice count last, so that a notice for a change they just saw has had every chance to arrive.
+    private string? Ask(UiDocumentScope ui, ModelDoc2 model, UiDocument identity, Watched watched)
+    {
+        if (watched.Ineligible is { } never)
+            return never;
+        if (watched.First is not { } first || Notices is not { } notices)
+            return "no-first-read";
+        var clock = Stopwatch.StartNew();
+#pragma warning disable CA1031 // A cheap read that fails means the full read.
+        try
+        {
+            if (model.GetSaveFlag())
+                return "save-flag";
+            if (model.GetUpdateStamp() != first.State.Stamp)
+                return "stamp";
+            if (KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType())) != first.State.Configuration)
+                return "configuration";
+            if (model.Visible != first.Visible)
+                return "visibility";
+            if (!PathIdentity.Comparer.Equals(model.GetPathName() ?? "", watched.Path) || identity.Title != first.Selection.Document.Title)
+                return "path";
+            var selection = UiSelection.Capture(ui, model);
+            if (!first.Selection.SameAs(selection) && !first.Selection.Matches(ui, selection, model))
+                return "selection";
+            return notices.ModelEpoch(identity.Identity) != watched.Notices ||
+                (notices.PartSample(identity.Identity)?.UserSelectionNotices ?? 0) != watched.PartSelections ? "notice" : null;
+        }
+        catch (Exception) { return "cheap-read-failed"; }
+#pragma warning restore CA1031
+        finally { _cheapMs += clock.Elapsed.TotalMilliseconds; }
+    }
+}

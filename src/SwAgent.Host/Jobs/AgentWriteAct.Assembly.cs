@@ -30,6 +30,7 @@ internal sealed partial class AgentWriteAct
         using var ui = new UiDocumentScope();
         var model = live.Model;
         var target = ui.Identify(model);
+        CleanDocumentShadow.Current?.Exclude(target.Identity);
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
@@ -65,6 +66,8 @@ internal sealed partial class AgentWriteAct
         var inContextPaths = live.State.Path.Length == 0 ? new HashSet<string>(PathIdentity.Comparer) :
             dependencies.Where(node => node.Dependencies.Contains(live.State.Path, PathIdentity.Comparer))
                 .Select(node => node.State.Path).Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
+        foreach (var path in inContextPaths)
+            CleanDocumentShadow.Current?.Exclude(path);
         // The components' parts and everything they load, a base part held only through a reference among them: what an edit that
         // removes a component can close.
         var unloadable = Unloadable(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path),
@@ -188,6 +191,8 @@ internal sealed partial class AgentWriteAct
                 RequireHolding();
                 AgentAssemblyCreate.OpenInput(_app, input, ui, opened, report);
             }
+            foreach (var document in opened)
+                CleanDocumentShadow.Current?.Opened(document.Identity);
             Activate(target);
             foreach (var input in opened)
             {
@@ -991,6 +996,11 @@ internal sealed partial class AgentWriteAct
             }
             if (!expected.SetEquals(current.Models.Keys))
                 throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
+            // What the edit loaded and unloaded, and was just accepted, is its own doing for the shadow as well.
+            foreach (var identity in admitted)
+                CleanDocumentShadow.Current?.Opened(identity);
+            foreach (var identity in beforeSession.Models.Keys.Where(identity => !current.Models.ContainsKey(identity)))
+                CleanDocumentShadow.Current?.Closed(identity);
             using (var reads = new AssemblyReads())
             {
                 var extension = reads.Keep(model.Extension);

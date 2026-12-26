@@ -37,6 +37,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     internal Func<string?>? BusyWith { get; init; }
     // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
     internal Func<TimeSpan>? ComputeLeft { get; init; }
+    // Where the clean-documents shadow writes its line (SPEC/12); without it, or with the setting off, there is no shadow.
+    internal Action<string>? ShadowLog { get; init; }
     // How long the preflight a live assembly edit repeats at its start took.
     private TimeSpan _preflightTook;
     // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
@@ -109,6 +111,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
+        using var shadow = ShadowLog is { } say && CleanDocumentSetting.For(data, say) == CleanDocumentMode.Shadow
+            ? CleanDocumentShadow.Enter(_app, hold, line => say($"{request.ChangeId} route={_plan.Route} {line}"))
+            : null;
         try
         {
             return SessionTrace.Time("act." + _plan.Route, RunRoute);
@@ -180,6 +185,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
+        // The documents this write is expected to change keep today's comparison in the shadow's answer too.
+        if (targetIdentity is { } edits)
+            CleanDocumentShadow.Current?.Exclude(edits);
+        foreach (var parent in parents.Keys)
+            CleanDocumentShadow.Current?.Exclude(parent);
+        foreach (var dependent in loadedPart?.Dependents ?? [])
+            CleanDocumentShadow.Current?.Exclude(dependent.Path);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
@@ -317,6 +329,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     AgentAssemblyCreate.RequireInputDisk(input);
                 }
+                foreach (var document in openedInputs)
+                    CleanDocumentShadow.Current?.Opened(document.Identity);
                 if (openedInputs.Count != 0)
                 {
                     inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
@@ -343,6 +357,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
                         throw new IOException($"SolidWorks did not establish a new visible, untitled {kind}. Inspect the open documents.");
                     targetIdentity = created.Identity;
+                    CleanDocumentShadow.Current?.Opened(created.Identity);
+                    CleanDocumentShadow.Current?.Exclude(created.Identity);
                     if (createAssembly)
                         retainedAssembly = created;
 #if DEBUG

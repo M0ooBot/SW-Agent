@@ -752,6 +752,25 @@ public sealed partial class CheckedActRecheckTests
         Assert.DoesNotContain("acting", act.Events);
     });
 
+    // The shadow only observes: with it on, the act passes and takes its steps in the same order. These stand-ins raise no events,
+    // so here it also cannot work, which the write must not notice either.
+    [Theory]
+    [InlineData("live-edit")]
+    [InlineData("empty-assembly")]
+    public Task The_clean_documents_shadow_changes_nothing_about_an_act(string route) => OnSta(() =>
+    {
+        using var plain = new ActHarness(route, bystanders: 1);
+        Assert.Null(plain.RunThrough());
+        Assert.Empty(plain.ShadowLines);
+
+        using var shadowed = new ActHarness(route, bystanders: 1) { CleanDocuments = "shadow" };
+        Assert.Null(shadowed.RunThrough());
+
+        Assert.Equal(plain.Events, shadowed.Events);
+        Assert.Contains(" route=", Assert.Single(shadowed.ShadowLines), StringComparison.Ordinal);
+        Assert.Null(CleanDocumentShadow.Current);
+    });
+
     // SPEC/11 §6.5 gives a weaker copy to live edits and saves, not to an export, so no mode gets an export past this.
     [Theory]
     [InlineData("export-run", true)]

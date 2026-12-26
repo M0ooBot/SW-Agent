@@ -176,6 +176,8 @@ internal sealed partial class JobRunner
                         captureJournal, stages)
                     {
                         ComputeLeft = () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed,
+                        ShadowLog = line => services.Log.Event(
+                            line.Contains("DISAGREEMENT", StringComparison.Ordinal) ? "job.cleanShadow.DISAGREEMENT" : "job.cleanShadow", line),
                     };
                     return act.Run();
                 },
