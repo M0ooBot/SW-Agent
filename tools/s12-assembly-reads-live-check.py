@@ -16,12 +16,20 @@ Then, from WSL, once per revision:
 
 Steps (each row is ok, FAIL, or unknown when its setup did not happen; unknown is not a pass):
   compare   every generated document, both readers: same result, and each stable over two reads.
+  coverage  each cheaper reader ran where it was meant to: a fixture that did not reach its path fails that reader.
   reopen    the same documents closed and opened again: what the cheaper reader reads does not move.
   rebuild   the same after a forced rebuild.
   elsewhere the same after an edit of an unrelated part.
-  change    one coordinate, one construction flag, one relation and one mate value changed: the cheaper readers see each.
-  timing    the suppression of a component (18 occurrences of 9 parts of 300 circles, 16 mates), with the readers off and with
-            those that passed switched on, twice each, alternating.
+  change    one change at a time (coordinate, radius, arc direction, entity deleted and added again, relation, construction flags,
+            a change without a rebuild on an unsaved part, a mate value): the cheaper readers see each, both readers still agree on
+            the changed state, and the changed sketch was read the expected way before and after.
+  suppress  a component suppressed and unsuppressed.
+  copy      an unsaved part and a saved copy of it.
+  reload    a part an assembly loads, changed and then reloaded from its file (ReloadOrReplace).
+  equation  a checked assembly edit with its checkpoint over a part with an equation curve, readers off and then all on.
+  timing    (left out with --no-timing) the suppression of a component (18 occurrences of 9 parts of 300 circles, 16 mates), with
+            the readers off and with those that passed switched on, twice each, alternating. Beside other load the figures are rough.
+A reader with a FAIL in any step stays off.
 """
 
 import argparse
@@ -110,6 +118,50 @@ Plate(d);
 Hole(d, 0.02);
 d.Extension.get_CustomPropertyManager("").Add3("Description", 30, "geometry", 1);
 ctx.SetResult(Done(d, "geometry.SLDPRT"));
+''',
+    # Every array of each sketch has one construction flag, so the arrays cover both unconsumed sketches. No two entities share an
+    # end: drawn straight into the database, shared ends would stay two points and the sketch would be read object by object.
+    "covered": r'''
+var d = Part();
+Sketch(d, () =>
+{
+    _ = d.SketchManager.CreateLine(0, 0, 0, 0.05, 0.001, 0);
+    _ = d.SketchManager.CreateLine(0.06, 0, 0, 0.06, 0.012, 0);
+    _ = d.SketchManager.CreateCircleByRadius(0.02, 0.02, 0, 0.005);
+    _ = d.SketchManager.CreateArc(0.07, 0.02, 0, 0.08, 0.02, 0, 0.07, 0.03, 0, 1);
+    _ = d.SketchManager.CreatePoint(0.09, 0.045, 0);
+});
+Sketch(d, () =>
+{
+    d.SketchManager.CreateLine(0, 0.06, 0, 0.03, 0.06, 0).ConstructionGeometry = true;
+    d.SketchManager.CreateLine(0, 0.07, 0, 0.04, 0.07, 0).ConstructionGeometry = true;
+    d.SketchManager.CreateCircleByRadius(0.06, 0.065, 0, 0.004).ConstructionGeometry = true;
+});
+Plate(d);
+d.Extension.get_CustomPropertyManager("").Add3("Description", 30, "covered", 1);
+ctx.SetResult(Done(d, "covered.SLDPRT"));
+''',
+    # Two lines and two circles whose flags differ, the construction one first.
+    "flags": r'''
+var d = Part();
+Sketch(d, () =>
+{
+    d.SketchManager.CreateLine(0, 0, 0, 0.05, 0, 0).ConstructionGeometry = true;
+    _ = d.SketchManager.CreateLine(0, 0.01, 0, 0.04, 0.01, 0);
+});
+Sketch(d, () =>
+{
+    d.SketchManager.CreateCircleByRadius(0.01, 0.03, 0, 0.004).ConstructionGeometry = true;
+    _ = d.SketchManager.CreateCircleByRadius(0.03, 0.03, 0, 0.005);
+});
+ctx.SetResult(Done(d, "flags.SLDPRT"));
+''',
+    "equation": r'''
+var d = Part();
+Plate(d);
+Sketch(d, () => _ = d.SketchManager.CreateEquationSpline2("0.05*t", "0.01*sin(3*t)", "", "0", "1", false, 0, 0, 0, true, true)
+    ?? throw new InvalidOperationException("No equation curve."), "Top Plane");
+ctx.SetResult(Done(d, "equation.SLDPRT"));
 ''',
     "slot": r'''
 var d = Part();
@@ -233,7 +285,11 @@ _ = d.FeatureManager.InsertFeatureTreeFolder2((int)swFeatureTreeFolderType_e.swF
 ctx.SetResult(Done(d, "folders.SLDPRT"));
 ''',
 }
-NOT_BY_ARRAYS = {"spline", "text", "block", "sketch3d"}
+# The unconsumed sketches, by fixture, that the arrays must cover, and that must be read object by object.
+BY_ARRAYS = {"covered": ("Sketch1", "Sketch2")}
+BY_OBJECT = {"flags": ("Sketch1", "Sketch2"), "geometry": ("Sketch1",), "spline": ("Sketch1",), "sketch3d": ("3DSketch1",)}
+# Documents the tree walk's replacement must have read, a rolled-back part, a sub-assembly and a drawing among them.
+TREES = ("geometry", "states", "folders", "mirror", "pattern", "derived", "mates", "nested", "drawing")
 
 # A flat assembly with plane, coincident origin, concentric, distance and angle mates, several occurrences of one part and a virtual
 # component; and an assembly holding it as a sub-assembly. Mates are made one by one, and each that fails is named.
@@ -255,6 +311,10 @@ var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
 Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
     ?? throw new InvalidOperationException("No component."));
 var blocks = new[] { Add(blockPath, 0), Add(blockPath, 0.12), Add(blockPath, 0.24) };
+_ = Add(blockPath, 0.48);
+var hidden = ((object[])assembly.GetComponents(true)).Cast<Component2>().Last();
+if (!hidden.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
+var virtualPart = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
 var pins = new[] { Add(pinPath, 0.36), Add(pinPath, 0.42) };
 var failed = new List<string>();
 void Mate(string label, int type, double distance, double angle, Func<bool> first, Func<bool> second)
@@ -285,7 +345,7 @@ Mate("angle", 6, 0, 0.5, () => Face(blocks[2], "Right Plane", false), () => Name
 Mate("concentric", 1, 0, 0, () => Cylinder(pins[0], false), () => Cylinder(pins[1], true));
 Mate("origin point", 0, 0, 0, () => Named("Point1@Origin@" + pins[0].Name2 + "@" + name, "EXTSKETCHPOINT", false),
     () => Named("Right Plane", "PLANE", true));
-if (!blocks[0].MakeVirtual2(false)) failed.Add("virtual component");
+Mate("virtual component", 0, 0, 0, () => Face(virtualPart, "Front Plane", false), () => Named("Front Plane", "PLANE", true));
 var saved = 0; var warned = 0;
 asm.ForceRebuild3(false);
 if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
@@ -296,6 +356,107 @@ _ = ((AssemblyDoc)sub).AddComponent5(path, 0, "", false, "", 0, 0, 0) ?? throw n
 if (!sub.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The top assembly was not saved " + saved);
 sw.CloseAllDocuments(true);
 ctx.SetResult(new { mates = path, nested = subPath, failed });
+'''
+
+# Face mates over mirrored, patterned and derived holes and faces: some of them SolidWorks does not translate from the assembly
+# to the part, which is what sends the reader to the part's face list. The job counts that.
+FACES = r'''
+int errors = 0, warnings = 0;
+var asm = New(9);
+var path = Save(asm, "faces.SLDASM");
+var parts = ctx.Params.GetString("parts").Split('|');
+foreach (var part in parts) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
+sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+var assembly = (AssemblyDoc)asm;
+Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
+    ?? throw new InvalidOperationException("No component."));
+bool Pick(Face2 face, bool append)
+{
+    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
+    data.Mark = 1;
+    return ((Entity)face).Select4(append, data);
+}
+Face2[] Faces(Component2 c) => ((object[])((Body2)((object[])c.GetBodies3((int)swBodyType_e.swSolidBody, out _))[0]).GetFaces())
+    .Cast<Face2>().ToArray();
+var mates = 0;
+var x = 0.1;
+foreach (var part in parts.Where(part => !part.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase)))
+{
+    var component = Add(part, x += 0.12);
+    var cylinders = Faces(component).Where(f => ((Surface)f.GetSurface()).IsCylinder()).Take(4).ToArray();
+    foreach (var cylinder in cylinders)
+    {
+        var pin = Add(parts.Single(p => p.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase)), x += 0.02);
+        var side = Faces(pin).First(f => ((Surface)f.GetSurface()).IsCylinder());
+        asm.ClearSelection2(true);
+        if (Pick(cylinder, false) && Pick(side, true) &&
+            assembly.AddMate5(1, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
+        asm.EditRebuild3();
+    }
+}
+asm.ClearSelection2(true);
+var saved = 0; var warned = 0;
+asm.ForceRebuild3(false);
+if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
+sw.CloseAllDocuments(true);
+ctx.SetResult(new { path, mates });
+'''
+# Two occurrences of one part in two configurations, both mated: only one configuration can be the part's active one.
+TWO_CONFIGURATIONS = r'''
+int errors = 0, warnings = 0;
+var part = ctx.Params.GetString("part");
+var asm = New(9);
+var path = Save(asm, "twoconfig.SLDASM");
+_ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
+sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+var assembly = (AssemblyDoc)asm;
+var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
+var x = 0.0;
+foreach (var configuration in new[] { "Default", "Default", "Second" })
+{
+    var component = (Component2)(assembly.AddComponent5(part, 0, "", true, configuration, x += 0.12, 0.02, 0.02)
+        ?? throw new InvalidOperationException("No component."));
+    if (component.ReferencedConfiguration != configuration) throw new InvalidOperationException("Wrong configuration.");
+    if (component.IsFixed()) continue;
+    asm.ClearSelection2(true);
+    if (!asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + name, "PLANE", 0, 0, 0, false, 1, null, 0) ||
+        !asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) ||
+        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is null)
+        throw new InvalidOperationException("No mate.");
+}
+asm.ClearSelection2(true);
+var saved = 0; var warned = 0;
+if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
+sw.CloseAllDocuments(true);
+ctx.SetResult(path);
+'''
+DRAWING = r'''
+var drawing = New(10);
+_ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(ctx.Params.GetString("part"), "*Front", 0.12, 0.12, 0)
+    ?? throw new InvalidOperationException("No view.");
+_ = drawing.InsertNote("read");
+var made = Save(drawing, "drawing.SLDDRW");
+sw.CloseAllDocuments(true);
+ctx.SetResult(made);
+'''
+# An assembly of the given parts, the first fixed and none mated.
+HOLDER = r'''
+int errors = 0, warnings = 0;
+var parts = ctx.Params.GetString("parts").Split('|');
+var asm = New(9);
+var path = Save(asm, ctx.Params.GetString("name"));
+foreach (var part in parts) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
+sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+var names = new List<string>();
+var x = 0.0;
+foreach (var part in parts)
+    names.Add(((Component2)(((AssemblyDoc)asm).AddComponent5(part, 0, "", false, "", x += 0.12, 0, 0)
+        ?? throw new InvalidOperationException("No component."))).Name2);
+asm.ForceRebuild3(false);
+var saved = 0; var warned = 0;
+if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
+sw.CloseAllDocuments(true);
+ctx.SetResult(new { path, names });
 '''
 
 # The assembly the writes were measured on: 9 parts of 300 circles, 18 occurrences, 16 plane mates; the last occurrence is free.
@@ -376,35 +537,111 @@ _ = d.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false,
 d.Extension.get_CustomPropertyManager("").Add3("elsewhere", 30, "yes", 1);
 ctx.SetResult(d.GetTitle());
 '''
-# One change inside the first sketch of geometry.SLDPRT, which no feature consumes.
+# One change inside an unconsumed sketch of a part opened on its own; never of a part an assembly holds. The sketch is left
+# without a rebuild when `rebuild` is "no".
 SKETCH_CHANGE = r'''
 var d = ctx.Document!;
-if (!d.Extension.SelectByID2("Sketch1", "SKETCH", 0, 0, 0, false, 0, null, 0)) throw new InvalidOperationException("No Sketch1.");
+var errors = 0;
+ctx.Sw.ActivateDoc3(d.GetTitle(), false, 0, ref errors);
+var what = ctx.Params.GetString("what");
+var rebuild = ctx.Params.GetString("rebuild") != "no";
+if (!rebuild)
+{
+    d.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);
+    d.SetSaveFlag();
+    if (!d.GetSaveFlag()) throw new InvalidOperationException("The part is not marked unsaved.");
+}
+if (!d.Extension.SelectByID2(ctx.Params.GetString("sketch"), "SKETCH", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("No such sketch.");
 d.EditSketch();
 var sketch = (Sketch)d.SketchManager.ActiveSketch ?? throw new InvalidOperationException("The sketch did not open.");
 d.ClearSelection2(true);
 var segments = ((object[])sketch.GetSketchSegments()).Cast<SketchSegment>().ToArray();
-var what = ctx.Params.GetString("what");
-if (what == "coordinate")
+var lines = segments.Where(s => s is SketchLine).ToArray();
+var circles = segments.Where(s => s is SketchArc a && a.IsCircle() != 0).ToArray();
+void Flag(SketchSegment segment, bool value)
 {
-    var point = ((object[])sketch.GetSketchPoints2()).Cast<SketchPoint>().First(p => Math.Abs(p.X - 0.09) < 1e-6 && Math.Abs(p.Y - 0.045) < 1e-6);
-    if (!point.SetCoords(0.0901, 0.045, 0)) throw new InvalidOperationException("The point did not move.");
+    segment.ConstructionGeometry = value;
+    if (segment.ConstructionGeometry != value) throw new InvalidOperationException("The flag did not change.");
 }
-else if (what == "construction")
+void Delete(SketchSegment segment)
 {
-    var line = segments.First(s => s is SketchLine && !s.ConstructionGeometry);
-    line.ConstructionGeometry = true;
-    if (!line.ConstructionGeometry) throw new InvalidOperationException("The flag did not change.");
+    d.ClearSelection2(true);
+    if (!segment.Select4(false, null)) throw new InvalidOperationException("Nothing to delete.");
+    d.EditDelete();
 }
-else
+d.SketchManager.AddToDB = true;
+try
 {
-    var circle = segments.First(s => s is SketchArc && !s.ConstructionGeometry);
-    if (!circle.Select4(false, null)) throw new InvalidOperationException("Nothing to relate.");
-    d.SketchAddConstraints("sgFIXED");
+    if (what == "coordinate" || what == "unrebuilt")
+    {
+        var point = ((object[])sketch.GetSketchPoints2()).Cast<SketchPoint>()
+            .First(p => Math.Abs(p.X - 0.09) < 1e-6 && Math.Abs(p.Y - 0.045) < 1e-6);
+        if (!point.SetCoords(0.0901, 0.045, 0)) throw new InvalidOperationException("The point did not move.");
+    }
+    else if (what == "radius")
+    {
+        if (!((SketchArc)circles[0]).SetRadius(0.0055)) throw new InvalidOperationException("The radius did not change.");
+    }
+    else if (what == "direction")
+    {
+        Delete(segments.First(s => s is SketchArc a && a.IsCircle() == 0));
+        _ = d.SketchManager.CreateArc(0.07, 0.02, 0, 0.08, 0.02, 0, 0.07, 0.03, 0, -1) ?? throw new InvalidOperationException("No arc.");
+    }
+    else if (what == "added again")
+    {
+        Delete(lines.Single(s => Math.Abs(((SketchPoint)((SketchLine)s).GetStartPoint2()).X) < 1e-6));
+        _ = d.SketchManager.CreateLine(0, 0, 0, 0.05, 0.001, 0) ?? throw new InvalidOperationException("No line.");
+    }
+    else if (what == "relation")
+    {
+        if (!circles[0].Select4(false, null)) throw new InvalidOperationException("Nothing to relate.");
+        d.SketchAddConstraints("sgFIXED");
+    }
+    else if (what == "one flag")
+        Flag(lines[0], true);
+    else if (what == "all flags")
+        foreach (var line in lines) Flag(line, false);
+    else
+    {
+        var pair = what == "swapped lines" ? lines : circles;
+        var first = pair.Single(s => s.ConstructionGeometry);
+        var second = pair.Single(s => !s.ConstructionGeometry);
+        Flag(first, false);
+        Flag(second, true);
+    }
 }
+finally { d.SketchManager.AddToDB = false; }
 d.ClearSelection2(true);
-d.SketchManager.InsertSketch(true);
+d.SketchManager.InsertSketch(rebuild);
 ctx.SetResult(true);
+'''
+SUPPRESS_AND_BACK = r'''
+var d = ctx.Document!;
+var component = ((object[])((AssemblyDoc)d).GetComponents(true)).Cast<Component2>().First(c => c.Name2 == ctx.Params.GetString("component"));
+component.SetSuppression2(0);
+if (component.GetSuppression2() != 0) throw new InvalidOperationException("Not suppressed.");
+d.EditRebuild3();
+component.SetSuppression2(2);
+if (component.GetSuppression2() != 2) throw new InvalidOperationException("Not resolved again.");
+d.EditRebuild3();
+ctx.SetResult(true);
+'''
+SAVE_COPY = r'''
+var copy = ctx.Params.GetString("copy");
+if (ctx.Document!.SaveAs3(copy, 0, 3) != 0 || !System.IO.File.Exists(copy)) throw new InvalidOperationException("No copy.");
+ctx.SetResult(copy);
+'''
+# A part the open assembly loads: marked unsaved by a property, then reloaded from its file.
+RELOAD = r'''
+var path = ctx.Params.GetString("part");
+var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(path) ?? throw new InvalidOperationException("The part is not loaded.");
+part.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1);
+part.SetSaveFlag();
+var code = part.Extension.ReloadOrReplace(false, path, true, true);
+if (code != (int)swComponentReloadError_e.swReloadOkay) throw new InvalidOperationException("Not reloaded " + code);
+var again = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(path) ?? throw new InvalidOperationException("The part is gone.");
+ctx.SetResult(again.GetSaveFlag());
 '''
 MATE_CHANGE = r'''
 var d = ctx.Document!;
@@ -473,55 +710,105 @@ def leaf(path):
     return path.replace("\\", "/").rsplit("/", 1)[-1]
 
 
-def judge_both(r, rows, broken):
+def judge_both(r, rows, broken, step="compare"):
     """Same result from both readers, each stable."""
     for path, row in sorted(rows.items()):
         for key, result in readers(row):
             name = f"{key} {leaf(path)}"
             if "error" in result or not result.get("oldStable"):
-                r.judge("compare", name, "unknown", result)
+                r.judge(step, name, "unknown", result)
             elif result.get("same") and result.get("newStable"):
-                r.judge("compare", name, "ok")
+                r.judge(step, name, "ok")
                 print(f"        {result.get('oldMs')} ms -> {result.get('newMs')} ms"
-                      + (f", {result.get('sketchesByArray')} by array, by object {result.get('sketchesByObject')}"
+                      + (f", by array {result.get('sketchesByArray')}, by object {result.get('sketchesByObject')}"
                          if key == "sketchArrays" else "")
                       + (f" (both refuse: {result['refused'][:160]})" if result.get("refused") else ""))
             else:
-                r.judge("compare", name, "FAIL", result)
+                r.judge(step, name, "FAIL", result)
                 broken.add(key)
-            stem = leaf(path).rsplit(".", 1)[0].lower()
-            if key == "sketchArrays" and stem == "geometry" and not result.get("sketchesByArray"):
-                r.judge("coverage", name, "FAIL", result.get("sketchesByObject"))
-            if key == "sketchArrays" and stem in NOT_BY_ARRAYS and result.get("sketchesByArray"):
-                r.judge("coverage", name, "FAIL", "covered by arrays, which it should not be")
 
 
 def judge_same(r, step, before, after, broken):
     """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not."""
     for path, row in sorted(before.items()):
-        for key, result in readers(row):
-            name = f"{key} {leaf(path)}"
-            later = (after.get(path) or {}).get(key)
-            if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
-                r.judge(step, name, "unknown", dict(before=result.get("oldHash"), after=later))
-            elif later.get("newHash") == result.get("newHash"):
-                r.judge(step, name, "ok")
-            else:
-                r.judge(step, name, "FAIL", "the cheaper reader read something else, the reader in use did not")
-                broken.add(key)
+        judge_row(r, step, path, row, after.get(path) or {}, broken)
 
 
-def judge_changed(r, what, before, after, path, keys, broken):
+def judge_row(r, step, path, row, later_row, broken):
+    for key, result in readers(row):
+        name = f"{key} {leaf(path)}"
+        later = later_row.get(key)
+        if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
+            r.judge(step, name, "unknown", dict(before=result.get("oldHash"), after=later))
+        elif later.get("newHash") == result.get("newHash"):
+            r.judge(step, name, "ok")
+        else:
+            r.judge(step, name, "FAIL", "the cheaper reader read something else, the reader in use did not")
+            broken.add(key)
+
+
+def covered(r, name, holds, reader, broken, detail=None):
+    """A fixture that did not reach the cheaper reader's path says nothing for it, so it fails that reader."""
+    r.judge("coverage", f"{reader} {name}", "ok" if holds else "FAIL", None if holds else detail)
+    if not holds:
+        broken.add(reader)
+
+
+def judge_coverage(r, rows, broken):
+    by_stem = {leaf(path).rsplit(".", 1)[0].lower(): row for path, row in rows.items()}
+
+    def result(stem, reader):
+        return (by_stem.get(stem) or {}).get(reader) or {}
+
+    def ran(stem, reader):
+        found = result(stem, reader)
+        return bool(found) and "error" not in found and not found.get("refused")
+
+    for stem in TREES:
+        covered(r, stem, ran(stem, "featureList"), "featureList", broken, result(stem, "featureList"))
+    covered(r, "covered", ran("covered", "oneWalk") and not result("covered", "oneWalk").get("fellBack"), "oneWalk", broken,
+            result("covered", "oneWalk"))
+    for stem, sketches in BY_ARRAYS.items():
+        taken = result(stem, "sketchArrays").get("sketchesByArray") or []
+        covered(r, f"{stem} by array", all(name in taken for name in sketches), "sketchArrays", broken, result(stem, "sketchArrays"))
+    for stem, sketches in BY_OBJECT.items():
+        taken = result(stem, "sketchArrays").get("sketchesByArray") or []
+        covered(r, f"{stem} by object", bool(result(stem, "sketchArrays")) and not any(name in taken for name in sketches),
+                "sketchArrays", broken, result(stem, "sketchArrays"))
+    covered(r, "mates", ran("mates", "mateTable"), "mateTable", broken, result("mates", "mateTable"))
+    refusal = result("twoconfig", "mateTable")
+    covered(r, "two configurations", bool(refusal.get("refused")) and bool(refusal.get("same")), "mateTable", broken, refusal)
+    searches = {stem: (row.get("mateTable") or {}).get("faceListSearches") for stem, row in by_stem.items() if "mateTable" in row}
+    covered(r, "face list", any(searches.values()), "mateTable", broken, searches)
+
+
+def read_as(row, sketch, way):
+    taken = row.get("sketchesByArray") or []
+    return sketch in taken if way == "array" else sketch not in taken and sketch in (row.get("sketchesByObject") or {})
+
+
+def judge_changed(r, what, before, after, path, keys, broken, sketch=None, ways=None, may_stay=False):
     for key in keys:
         name = f"{key} {what}"
         first, second = (before.get(path) or {}).get(key), (after.get(path) or {}).get(key)
-        if not first or not second or "error" in first or "error" in second or first.get("oldHash") == second.get("oldHash"):
-            r.judge("change", name, "unknown", "the change did not reach the reader in use")
-        elif first.get("newHash") != second.get("newHash"):
+        if not first or not second or "error" in first or "error" in second:
+            r.judge("change", name, "unknown", dict(before=first, after=second))
+            continue
+        if key == "sketchArrays":
+            covered(r, f"{what}, {sketch} {ways[0]} then {ways[1]}", read_as(first, sketch, ways[0]) and
+                    read_as(second, sketch, ways[1]), key, broken, dict(before=first, after=second))
+        old_moved = first.get("oldHash") != second.get("oldHash")
+        new_moved = first.get("newHash") != second.get("newHash")
+        if old_moved == new_moved and (old_moved or may_stay):
             r.judge("change", name, "ok")
-        else:
+        elif old_moved:
             r.judge("change", name, "FAIL", "the cheaper reader did not see it")
             broken.add(key)
+        elif new_moved:
+            r.judge("change", name, "FAIL", "only the cheaper reader reports a difference")
+            broken.add(key)
+        else:
+            r.judge("change", name, "unknown", "the change did not reach the reader in use")
 
 
 def setting(r, names):
@@ -530,6 +817,21 @@ def setting(r, names):
         path.write_text(" ".join(sorted(names)), encoding="ascii")
     else:
         path.unlink(missing_ok=True)
+
+
+# What each change does: the fixture, the sketch, how the arrays must take it before and after, and what else must see it.
+CHANGES = (
+    ("coordinate", "covered", "Sketch1", ("array", "array")),
+    ("radius", "covered", "Sketch1", ("array", "array")),
+    ("direction", "covered", "Sketch1", ("array", "array")),
+    ("added again", "covered", "Sketch1", ("array", "array")),
+    ("relation", "covered", "Sketch1", ("array", "array")),
+    ("one flag", "covered", "Sketch1", ("array", "object")),
+    ("all flags", "covered", "Sketch2", ("array", "array")),
+    ("swapped lines", "flags", "Sketch1", ("object", "object")),
+    ("swapped circles", "flags", "Sketch2", ("object", "object")),
+    ("unrebuilt", "covered", "Sketch1", ("array", "array")),
+)
 
 
 def fixtures_and_comparisons(r, folder, broken):
@@ -544,18 +846,32 @@ def fixtures_and_comparisons(r, folder, broken):
                 r.record("close.failed", error=repr(closing))
             return None
 
-    paths = [path for name, code in PARTS.items() if (path := build(name, COMMON + code))]
+    built = {name: path for name, code in PARTS.items() if (path := build(name, COMMON + code))}
+    paths = list(built.values())
     mates = build("mates", COMMON + MATES)
     if mates:
         if mates["failed"]:
             r.judge("build", "mates", "unknown", mates["failed"])
+            broken.add("mateTable")
         paths += [mates["mates"], mates["nested"]]
+    face_parts = [built[name] for name in ("mirror", "pattern", "derived") if name in built]
+    if mates and face_parts:
+        faces = build("faces", COMMON + FACES, params=dict(parts="|".join(face_parts + [folder + r"\pin.SLDPRT"])))
+        if faces:
+            r.record("faces", mates=faces["mates"])
+            paths.append(faces["path"])
+    if "configurations" in built and (two := build("twoconfig", COMMON + TWO_CONFIGURATIONS,
+                                                   params=dict(part=built["configurations"]))):
+        paths.append(two)
+    if "geometry" in built and (drawing := build("drawing", COMMON + DRAWING, params=dict(part=built["geometry"]))):
+        paths.append(drawing)
     if not paths:
         return
 
     r.open(paths)
     first = r.compare()
     judge_both(r, first, broken)
+    judge_coverage(r, first, broken)
     r.open(paths)
     reopened = r.compare()
     judge_same(r, "reopen", first, reopened, broken)
@@ -566,20 +882,119 @@ def fixtures_and_comparisons(r, folder, broken):
         except Exception as error:  # noqa: BLE001
             r.judge(step, "setup", "unknown", repr(error)[:2000])
 
-    geometry = next((path for path in paths if leaf(path) == "geometry.SLDPRT"), None)
-    changes = [(what, geometry, SKETCH_CHANGE, ("sketchArrays", "oneWalk")) for what in ("coordinate", "construction", "relation")]
-    changes.append(("mate value", mates and mates["mates"], MATE_CHANGE, ("mateTable", "featureList")))
-    for what, path, code, keys in changes:
+    for what, fixture, sketch, ways in CHANGES:
+        path = built.get(fixture)
         if not path:
             r.judge("change", what, "unknown", "its fixture was not built")
             continue
         try:
             r.open([path])
+            if what == "unrebuilt":
+                # Unsaved before the first read, so only the unrebuilt change lies between the two.
+                r.ok("mark unsaved", 'ctx.Document!.Extension.get_CustomPropertyManager("").Add3("unsaved", 30, "yes", 1); '
+                     'ctx.Document!.SetSaveFlag();', targets=[path])
             before = r.compare()
-            r.ok(f"change the {what}", code, targets=[path], params=dict(what=what))
-            judge_changed(r, what, before, r.compare(), path.lower(), keys, broken)
+            r.ok(f"change: {what}", SKETCH_CHANGE, targets=[path],
+                 params=dict(what=what, sketch=sketch, rebuild="no" if what == "unrebuilt" else "yes"))
+            after = r.compare()
+            judge_both(r, after, broken, step=f"changed: {what}")
+            judge_changed(r, what, before, after, path.lower(), ("sketchArrays", "oneWalk"), broken, sketch, ways,
+                          may_stay=what == "added again")
         except Exception as error:  # noqa: BLE001
             r.judge("change", what, "unknown", repr(error)[:2000])
+
+    if mates:
+        try:
+            path = mates["mates"]
+            r.open([path])
+            before = r.compare()
+            r.ok("change: mate value", MATE_CHANGE, targets=[path])
+            after = r.compare()
+            judge_both(r, after, broken, step="changed: mate value")
+            judge_changed(r, "mate value", before, after, path.lower(), ("mateTable", "featureList"), broken)
+        except Exception as error:  # noqa: BLE001
+            r.judge("change", "mate value", "unknown", repr(error)[:2000])
+    else:
+        r.judge("change", "mate value", "unknown", "its fixture was not built")
+
+    persistence(r, folder, built, build, broken)
+    equation(r, folder, built, build, broken)
+
+
+def persistence(r, folder, built, build, broken):
+    """The rows stay across a suppression, a saved copy of an unsaved part and a real reload."""
+    part = built.get("covered")
+    holder = part and build("holder", COMMON + HOLDER, params=dict(parts=part, name="holder.SLDASM"))
+    if not holder:
+        for step in ("suppress", "copy", "reload"):
+            r.judge(step, "setup", "unknown", "its fixtures were not built")
+        return
+    try:
+        r.open([holder["path"]])
+        before = r.compare()
+        r.ok("suppress and unsuppress", SUPPRESS_AND_BACK, targets=[holder["path"]], params=dict(component=holder["names"][0]))
+        judge_same(r, "suppress", before, r.compare(), broken)
+    except Exception as error:  # noqa: BLE001
+        r.judge("suppress", "setup", "unknown", repr(error)[:2000])
+    try:
+        r.open([part])
+        r.ok("change without a rebuild", SKETCH_CHANGE, targets=[part], params=dict(what="unrebuilt", sketch="Sketch1", rebuild="no"))
+        live = r.compare()
+        judge_both(r, live, broken, step="unsaved")
+        copy = folder + r"\covered-copy.SLDPRT"
+        r.ok("save a copy", SAVE_COPY, targets=[part], params=dict(copy=copy), output=folder)
+        r.open([copy])
+        judge_row(r, "copy", part, live.get(part.lower()) or {}, r.compare().get(copy.lower()) or {}, broken)
+    except Exception as error:  # noqa: BLE001
+        r.judge("copy", "setup", "unknown", repr(error)[:2000])
+    try:
+        r.open([holder["path"]])
+        before = r.compare()
+        r.ok("reload the part", RELOAD, targets=[part], params=dict(part=part, pid=r.sw[0]))
+        judge_same(r, "reload", before, r.compare(), broken)
+    except Exception as error:  # noqa: BLE001
+        r.judge("reload", "setup", "unknown", repr(error)[:2000])
+
+
+def equation(r, folder, built, build, broken):
+    """One real checkpoint over a part with an equation curve: with the readers off, then all on."""
+    parts = [built.get(name) for name in ("covered", "equation", "slot")]
+    curved = all(parts) and build("curved", COMMON + HOLDER, params=dict(parts="|".join(parts), name="curved.SLDASM"))
+    if not curved:
+        r.judge("equation", "setup", "unknown", "its fixtures were not built")
+        return
+    for arm, names in (("off", []), ("on", sorted(READERS.values()))):
+        try:
+            setting(r, names)
+            result, seconds = suppress_write(r, curved["path"], curved["names"][-1], f"equation {arm}")
+            ok = bool(result.get("ok") and result.get("checkpointId"))
+            # A failure with the readers off says nothing about them.
+            r.judge("equation", f"checkpoint, readers {arm}", "ok" if ok else "unknown" if arm == "off" else "FAIL",
+                    None if ok else result)
+            if not ok and arm == "off":
+                break
+            if not ok:
+                broken.update(READERS)
+        except Exception as error:  # noqa: BLE001
+            r.judge("equation", f"checkpoint, readers {arm}", "unknown", repr(error)[:2000])
+    setting(r, [])
+
+
+def suppress_write(r, path, component, label):
+    """A checked suppression of one component of the saved assembly, opened afresh; the answer and its seconds."""
+    r.open([path])
+    # Without fix-checkpoint-retry a freshly opened assembly's first try is often refused for a moved update stamp.
+    for attempt in range(3):
+        target = r.describe(path)
+        seen = len(phase_lines(r))
+        started = monotonic()
+        result = r.checked(label, suppress_code(), targets=[target], params=dict(component=component))
+        seconds = round(monotonic() - started, 1)
+        r.record("suppress", label=label, attempt=attempt, seconds=seconds, phases=phase_lines(r)[seen:])
+        if result.get("ok") or "update stamp changed during checkpoint capture" not in json.dumps(result):
+            break
+        print(f"        {label}: refused after {seconds} s for a moved update stamp; again")
+    return result, seconds
 
 
 def phase_lines(r):
@@ -606,24 +1021,12 @@ def timing(r, folder, broken, rounds):
               and any(name.split(" ")[1] == key and verdict == "ok" for name, verdict in r.verdicts.items() if name.startswith("compare "))}
     on = [READERS[key] for key in passed]
     print(f"timing with these readers on: {sorted(on)}", flush=True)
-    suppress = suppress_code()
     times = dict(off=[], on=[])
     for round_number in range(rounds):
         for arm, names in (("off", []), ("on", on)):
             try:
                 setting(r, names)
-                r.open([bench["path"]])
-                # Without fix-checkpoint-retry a freshly opened assembly's first try is often refused for a moved update stamp.
-                for attempt in range(3):
-                    target = r.describe(bench["path"])
-                    seen = len(phase_lines(r))
-                    started = monotonic()
-                    result = r.checked(f"suppress {arm} {round_number}", suppress, targets=[target], params=dict(component=bench["free"]))
-                    seconds = round(monotonic() - started, 1)
-                    r.record("suppress", arm=arm, round=round_number, attempt=attempt, seconds=seconds, phases=phase_lines(r)[seen:])
-                    if result.get("ok") or "update stamp changed during checkpoint capture" not in json.dumps(result):
-                        break
-                    print(f"        {arm} {round_number}: refused after {seconds} s for a moved update stamp; again")
+                result, seconds = suppress_write(r, bench["path"], bench["free"], f"suppress {arm} {round_number}")
                 require(result.get("ok") and result.get("checkpointId"), "The suppression was not a checked success", result)
                 times[arm].append(seconds)
                 r.judge("timing", f"suppress-{arm} round {round_number}: {seconds} s", "ok")
@@ -669,6 +1072,8 @@ def main():
             fixtures_and_comparisons(r, folder, broken)
             if not args.no_timing:
                 timing(r, folder, broken, args.rounds)
+            r.record("readers", failed=sorted(broken))
+            print(f"readers that failed a step and stay off: {sorted(READERS[key] for key in broken) or 'none'}")
         finally:
             r.close()
         counts = {verdict: sum(1 for item in r.verdicts.values() if item == verdict) for verdict in ("ok", "FAIL", "unknown")}
