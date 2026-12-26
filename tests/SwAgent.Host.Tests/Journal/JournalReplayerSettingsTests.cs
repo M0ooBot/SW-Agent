@@ -98,7 +98,7 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     }
 
     [Fact]
-    public void A_preference_that_does_not_take_stays_in_the_journal_until_a_later_pass_sets_it()
+    public void A_preference_that_does_not_take_is_owed_and_never_ends_the_replay_left_open()
     {
         _settings.Preferences[(PreferenceType.DoubleValue, 5)] = PreferenceEntry.ToJson(0.75);
         _settings.Sticky.Add(5);
@@ -107,9 +107,8 @@ public sealed class JournalReplayerSettingsTests : IDisposable
 
         var pass = replayer.Replay(Instance);
 
-        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
-        Assert.Contains("user preference 5 reads 0.75, not 0.25", pass.Summary, StringComparison.Ordinal);
-        Assert.Single(Store.Load()!.EntriesFor(42, Start));
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.True(Assert.IsType<PreferenceEntry>(Assert.Single(Store.Load()!.EntriesFor(42, Start))).Owed);
         Assert.True(_log.Has("replay.preferenceNotTaken"));
 
         _settings.Sticky.Clear();

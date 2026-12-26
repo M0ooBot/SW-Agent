@@ -422,14 +422,24 @@ def main():
                   mode="baseline" if args.baseline else "live-part" if args.live_part else "deadline" if args.deadline else "acceptance",
                   phase="attach and inspect pinned fixture", passed=False)
     with args.evidence.open("x", encoding="utf-8") as output:
+        options = run_path(str(TOOLS / "sw_user_options.py"))
+
+        def read_options():
+            return options["read"](lambda script: command([*POWERSHELL, "-Command", script]))
+
+        before = read_options()
         try:
             qualify(args, root, helper, report)
+            # Per-user options outlive this SolidWorks, and the run toggles one of them.
+            left = options["changed"](before, read_options())
+            require(not left, left)
             report["phase"] = "complete"
             report["passed"] = True
         except Exception as error:
             report["failure"] = str(error)
             raise
         finally:
+            report["userOptionsChanged"] = options["changed"](before, read_options())
             json.dump(report, output, indent=2)
             output.write("\n")
 

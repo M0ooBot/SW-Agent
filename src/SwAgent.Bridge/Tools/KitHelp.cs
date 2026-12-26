@@ -222,7 +222,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
                 ? $"Available only to the approved {scriptId} package script."
                 : TypeName switch
             {
-                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant. For agent-v1 in-memory edits, declare swInputDimValOnCreate in params.preferences when advertised by sw_status.",
+                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant. For agent-v1 in-memory edits, declare swInputDimValOnCreate in params.preferences when advertised by sw_status. Use it for every temporary change of a user option, never a raw SetUserPreference call: that option is the user's, and a throw or a crash leaves it changed.",
                 "SwAgent.ScriptContext" or "SwAgent.ScriptParams" => "Available in sw_run_snippet and packaged scripts.",
                 "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
                 _ => "Available in sw_query and full-API calls.",

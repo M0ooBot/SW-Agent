@@ -1,4 +1,5 @@
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Query;
 
@@ -120,9 +121,12 @@ internal sealed class CompiledQuery
         lock (_gate)
             run = GetRun<Action<ScriptContext>>();
         runtime.Cancel.ThrowIfCancellationRequested();
-        using (KitRuntime.Install(runtime))
-        using (JobMeasurements.Snippet())
-            run(scriptContext);
+        SnippetOptionWatch.Around(() =>
+        {
+            using (KitRuntime.Install(runtime))
+            using (JobMeasurements.Snippet())
+                run(scriptContext);
+        }, runtime.Cancel);
         scriptContext.ValidateResult();
     }
 
