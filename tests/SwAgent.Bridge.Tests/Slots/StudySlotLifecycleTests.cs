@@ -260,12 +260,14 @@ public sealed class StudySlotLifecycleTests : IDisposable
         var unreadable = false;
         await using var bridge = await StartAsync(Quick,
             desktopWindows: desktop => Volatile.Read(ref unreadable) ? throw new Win32Exception(5) : desktop.Windows());
-        using var cancel = new CancellationTokenSource();
-        var request = Run(bridge, cancel.Token);
+        var request = Run(bridge, Ct);
         using var solidWorks = await StandIn(bridge);
         Volatile.Write(ref unreadable, true);
-        await cancel.CancelAsync();
-        Assert.Equal(ErrorCode.Cancelled, (await request.WaitAsync(Wait, Ct)).Error);
+
+        // The request's next look finds it and fails the start by itself. (A cancel here raced that look.)
+        var result = await request.WaitAsync(Wait, Ct);
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error);
+        Assert.Contains("it is left to finish", result.ToJsonString(), StringComparison.Ordinal);
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         Assert.False(solidWorks.HasExited);
 
@@ -281,12 +283,15 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [Fact]
     public async Task A_quit_whose_wait_fails_still_says_so_at_the_next_start()
     {
-        var broken = false;
-        await using var bridge = await StartAsync(Quick,
-            inputDesktop: () => Volatile.Read(ref broken) ? throw new InvalidOperationException("broken") : "Default");
+        // Broken only once the quit waits: broken sooner, the request's next look would fail the start first, and the
+        // SolidWorks could be ended before the quit came.
+        BridgeUnderTest? started = null;
+        await using var bridge = await StartAsync(Quick, inputDesktop: () =>
+            Volatile.Read(ref started)?.Log.Has("study.quitWaitsForLoading") == true
+                ? throw new InvalidOperationException("broken") : "Default");
+        Volatile.Write(ref started, bridge);
         var request = Run(bridge, Ct);
         using var solidWorks = await StandIn(bridge);
-        Volatile.Write(ref broken, true);
 
         await bridge.Host.StopAsync().WaitAsync(Wait, Ct);
 
