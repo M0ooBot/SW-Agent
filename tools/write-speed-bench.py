@@ -788,6 +788,17 @@ while ($true) {
 """
 
 
+def wsl_cores(seconds=1.0):
+    """How many cores' worth of processor the WSL side is using now; a solver running beside the benchmark shows here."""
+    def read():
+        values = [int(v) for v in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+        return sum(values), values[3] + values[4]
+    total, idle = read()
+    sleep(seconds)
+    later, later_idle = read()
+    return round((1 - (later_idle - idle) / max(1, later - total)) * os.cpu_count(), 1)
+
+
 class Monitor:
     def __init__(self):
         self.samples = []
@@ -1852,6 +1863,15 @@ class Bench:
             arguments.setdefault("effects", "unrestricted")
         instance = self.current
         self.show_window()
+        load, waited = None, 0.0
+        if self.args.set == "real":
+            load = wsl_cores()
+            since = monotonic()
+            # With --quiet-gate a write starts only once the WSL side is idle; after the limit it runs and is marked as loaded.
+            while getattr(self.args, "quiet_gate", 0) and load > 1 and monotonic() - since < self.args.quiet_gate * 60:
+                sleep(10)
+                load = wsl_cores()
+            waited = monotonic() - since
         clock = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
         began = clock()
         started = monotonic()
@@ -1895,7 +1915,8 @@ class Bench:
         if refused:
             split["refused"] = refused
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
-                      changeId=change, minimised=minimised, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
+                      changeId=change, minimised=minimised, wslCoresBefore=load, wslCoresAfter=None if load is None else wsl_cores(),
+                      waitedForQuiet=round(waited, 1), started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
                       otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
                       wslLoad=os.getloadavg()[0], receipt=receipt(record.get("report") or {}, result), **split)
         if not sample["ok"]:
@@ -2445,6 +2466,7 @@ def main(argv=None):
     one.add_argument("--plan", help='segments instead of --rounds, e.g. "15:2 50:3 1,15:2?" (no warm-up); "?" runs a segment only if a '
                      'write at its level is still open; levels must be in --levels')
     one.add_argument("--scale", default="full", choices=list(SCALES), help="the real set's fixtures; smoke backs nothing")
+    one.add_argument("--quiet-gate", type=int, default=0, help="real set: wait up to this many minutes before each write for the WSL side to be idle")
     one.add_argument("--without-big", action="store_true", help="real set: skip the writes that need the big parts")
     one.add_argument("--plan-skip", help="a path prefix: the file <prefix>-<segment> ends that segment early")
     one.add_argument("--wait-for", help="generate the fixtures, then start timing only once this file exists")
