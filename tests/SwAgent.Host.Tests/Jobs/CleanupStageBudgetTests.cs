@@ -171,14 +171,11 @@ public sealed class CleanupStageBudgetTests
     [Fact]
     public void A_running_clock_near_expiry_refuses_without_waiting_past_its_unwind_reserve()
     {
-        var waits = 0;
         var time = new FakeTimeProvider();
-        var clock = new BridgeJobClock(JobId.New(), 100, time) { WaitTime = time, Sleep = (_, _) => waits++ };
+        var clock = new BridgeJobClock(JobId.New(), 100, time) { WaitTime = time, Sleep = (_, _) => Assert.Fail("The guard slept.") };
         var guard = new CleanupStageBudget(clock, CancellationToken.None).For(Artifact, 1000);
 
         Assert.Throws<CleanupBudgetStop>(() => guard("saveCopy", CleanupNativeOperation.Save));
-
-        Assert.Equal(0, waits);
     }
 
     [Fact]
@@ -236,5 +233,48 @@ public sealed class CleanupStageBudgetTests
         guard("readReopenedContent", CleanupNativeOperation.Content);
 
         Assert.Equal(1, waits);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sleeping_guard_is_woken_by_a_new_sample_or_by_cancellation(bool cancelled)
+    {
+        var time = new FakeTimeProvider();
+        var id = JobId.New();
+        var now = time.GetUtcNow();
+        using var cancel = new CancellationTokenSource();
+        var waits = 0;
+        var woken = false;
+        Task? sender = null;
+        BridgeJobClock clock = null!;
+        clock = new BridgeJobClock(id, 4000, time)
+        {
+            WaitTime = time,
+            Sleep = (gate, _) =>
+            {
+                Assert.Equal(1, ++waits);
+                // The sender needs the gate to pulse, so it cannot do so before Monitor.Wait has released it.
+                sender = Task.Run(() =>
+                {
+                    if (cancelled)
+                        cancel.Cancel();
+                    else
+                        clock.Apply(new(id, 2, now, now.AddSeconds(30), Paused: false));
+                }, TestContext.Current.CancellationToken);
+                // The timeout only bounds a failing run; a pulse ends the wait at once.
+                woken = Monitor.Wait(gate, TimeSpan.FromSeconds(30));
+            },
+        };
+        clock.Apply(new(id, 1, now, now.AddSeconds(4), Paused: true));
+        var guard = new CleanupStageBudget(clock, cancel.Token).For(Artifact, 1000);
+
+        if (cancelled)
+            Assert.ThrowsAny<OperationCanceledException>(() => guard("readReopenedContent", CleanupNativeOperation.Content));
+        else
+            guard("readReopenedContent", CleanupNativeOperation.Content);
+
+        Assert.True(woken, "The sleeping guard was not woken.");
+        await sender!;
     }
 }
