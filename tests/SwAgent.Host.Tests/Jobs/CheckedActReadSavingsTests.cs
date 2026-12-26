@@ -482,18 +482,28 @@ public sealed partial class CheckedActRecheckTests
     });
 
     // SPEC/12: a freshly opened assembly's update stamp can move once during the capture with nothing else different.
-    [Fact]
-    public Task A_capture_stopped_only_by_a_moved_update_stamp_is_repeated_once() => OnSta(() =>
+    // SolidWorks' own first save-copy moves the stamp and turns the save flag on; the stamp alone is the second case.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task A_capture_stopped_only_by_its_own_save_copy_is_repeated_once(bool marksUnsaved) => OnSta(() =>
     {
         using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
         var copies = 0;
-        act.Assembly!.Saving = () =>
+        act.Assembly!.FreshlyOpened = marksUnsaved;
+        act.Assembly.Saving = () =>
         {
-            if (copies++ == 0)
+            if (copies++ == 0 && !marksUnsaved)
                 act.Assembly.Stamp++;
         };
 
         Assert.Null(act.RunThrough());
+
+        Assert.Equal(marksUnsaved, act.Findings.Any(finding => finding.Kind == "assemblyMarkedUnsaved"));
+        Assert.False((bool)act.Result!["checkpointRepeated"]!["saveFlagBefore"]!);
+        Assert.Equal(marksUnsaved, (bool)act.Result["checkpointRepeated"]!["saveFlagAfter"]!);
+        // The user had no unsaved change before, so the receipt says the write left one.
+        Assert.Equal(marksUnsaved, (bool)act.Result["saveFlagSet"]!);
 
         Assert.Equal(2, copies);
         var finding = Assert.Single(act.Findings, finding => finding.Kind == "checkpointRepeated");
@@ -649,6 +659,51 @@ public sealed partial class CheckedActRecheckTests
         }
         else
             Assert.Null(error);
+    });
+
+    // The save flag passes only as off before our save-copy and on after it, together with the stamp moved by one.
+    [Theory]
+    [InlineData("on-before-the-copy")]
+    [InlineData("on-after-the-copy")]
+    [InlineData("on-without-the-stamp")]
+    [InlineData("stamp-moved-by-two")]
+    [InlineData("on-to-off")]
+    [InlineData("another-document")]
+    [InlineData("off-again-before-the-second-capture")]
+    public Task Any_other_change_of_a_save_flag_is_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: change != "on-to-off");
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = change is "on-before-the-copy" or "another-document" or "off-again-before-the-second-capture";
+        if (change == "on-to-off")
+            act.Assembly.Dirty = true;
+        act.Assembly.Saving = () =>
+        {
+            if (copies++ != 0)
+                return;
+            if (change == "on-after-the-copy")
+                act.Assembly.Stamp++;
+            else if (change == "on-without-the-stamp")
+                act.Assembly.Dirty = true;
+            else if (change == "stamp-moved-by-two")
+                (act.Assembly.Stamp, act.Assembly.Dirty) = (act.Assembly.Stamp + 2, true);
+            else if (change == "on-to-off")
+                (act.Assembly.Stamp, act.Assembly.Dirty) = (act.Assembly.Stamp + 1, false);
+            else if (change == "another-document")
+                act.Bystanders[0].Drift("dirty");
+        };
+        act.Phase = phase =>
+        {
+            if (change == "on-before-the-copy" && phase == "saveAs.begin" ||
+                change == "on-after-the-copy" && phase == "reopen.begin")
+                act.Assembly.Dirty = true;
+            else if (change == "off-again-before-the-second-capture" && phase == "repeat")
+                act.Assembly.Dirty = false;
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.DoesNotContain("acting", act.Events);
     });
 
     [Fact]

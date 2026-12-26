@@ -955,7 +955,8 @@ internal static class Program
                     _agentWriteMode.StartsWith("assembly-restamped", StringComparison.Ordinal);
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
-                    "", "Fixture", "Default", true, 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
+                    "", "Fixture", "Default", !_agentWriteMode.StartsWith("assembly-restamped-flag", StringComparison.Ordinal) ||
+                        _agentWriteMode == "assembly-restamped-flagoff", 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
                 var agentPlan = new AgentWritePlan(agent, isAssembly ? AgentWritePlan.LiveAssemblyEdit : AgentWritePlan.LiveEdit, _revision,
                     RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift",
                     isAssembly ? "manual-assembly-copy" : "manual-checked-copy",
@@ -1700,6 +1701,8 @@ internal static class Program
         if (_agentWriteMode?.StartsWith("assembly-restamped", StringComparison.Ordinal) == true)
         {
             captured = prior with { Stamp = prior.Stamp + 1 };
+            if (_agentWriteMode.StartsWith("assembly-restamped-flag", StringComparison.Ordinal))
+                captured = captured with { Dirty = _agentWriteMode != "assembly-restamped-flagoff" };
             if (_agentWriteMode == "assembly-restamped-other")
                 captured = captured with { Title = "Another" };
             if (_agentWriteMode != "assembly-restamped-unreported")
@@ -1708,6 +1711,9 @@ internal static class Program
                     ["stampBefore"] = prior.Stamp + (_agentWriteMode == "assembly-restamped-wrong-before" ? 1 : 0),
                     ["stampAfter"] = captured.Stamp + (_agentWriteMode == "assembly-restamped-wrong-after" ? 1 : 0),
                 };
+            // "-flag-silent" holds the flag on without reporting it.
+            if (fields["checkpointRepeated"] is JsonObject account && _agentWriteMode != "assembly-restamped-flag-silent")
+                (account["saveFlagBefore"], account["saveFlagAfter"]) = (prior.Dirty, captured.Dirty);
         }
         var current = captured with { Path = act.Plan.Destination ?? prior.Path, Dirty = liveEdit };
         var id = "checkpoint-" + Guid.NewGuid().ToString("N");

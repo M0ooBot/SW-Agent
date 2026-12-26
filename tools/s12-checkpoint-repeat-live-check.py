@@ -21,7 +21,7 @@ Cases (each runs even when an earlier one fails):
           component, once.
   dirty   the same with an unsaved component open in no window of its own, which is copied first and stays unsaved.
   large   the same on an assembly of --parts parts; prints the write's time against the job's 600 s limit.
-  input   a freshly opened assembly and a declared closed part: the write reports checkpointRepeated and inserts it once.
+  input   the same as repeat with the declared part closed: the worker opens it itself.
   spline  the STEP export of an open part with a spline is refused as not overridable; the same part, closed, exports.
 
 A write that succeeds without a repeat shows nothing about it: the case ends unknown. Only all ok is PASSED.
@@ -99,14 +99,7 @@ ctx.Sw.CloseAllDocuments(true);
 ctx.SetResult(1);
 '''
 
-# A second instance of the first component's part: it is loaded already, so the edit needs no declared input.
-ADD = r'''
-var assembly = (AssemblyDoc)ctx.Document!;
-var first = ((object[])assembly.GetComponents(true)).Cast<Component2>().First();
-_ = assembly.AddComponent5(first.GetPathName(), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
-ctx.SetResult(((object[])assembly.GetComponents(true)).Length);
-'''
-# A declared part that is closed until the edit: the worker opens it itself.
+# A declared part is inserted: the assembly route refuses an occurrence of a part the request does not declare.
 INSERT = r'''
 var assembly = (AssemblyDoc)ctx.Document!;
 _ = assembly.AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
@@ -144,7 +137,8 @@ class Run(flag_check.Run):
         return result, seconds
 
     def checkpoint_folders(self, result):
-        return list((Path(wsl(self.data)) / "backups" / str(result.get("changeId"))).rglob("checkpoint-*.sldasm"))
+        folder = Path(wsl(self.data)) / "backups" / str(result.get("changeId"))
+        return [found for found in folder.rglob("checkpoint-*") if found.is_dir()]
 
 
 def main():
@@ -189,9 +183,13 @@ def check(args):
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             r.ok("open", flag_check.OPEN, params=dict(paths="|".join(fixtures + "\\" + leaf for leaf in leaves)))
 
-        def added(name, leaf, before, dirty=None, code=ADD, inputs=(), params=None):
-            assembly = r.describe(fixtures + "\\" + leaf)
-            result, seconds = r.write(name, code, targets=[assembly, *inputs], params=params)
+        extra = fixtures + "\\extra.SLDPRT"
+
+        def insert(name, leaf):
+            return r.write(name, INSERT, targets=[r.describe(fixtures + "\\" + leaf), extra], params=dict(input=extra))
+
+        def added(name, leaf, before, dirty=None):
+            result, seconds = insert(name, leaf)
             repeated = result.get("checkpointRepeated")
             count = r.ok("count the components", COUNT)["result"]
             good = bool(result.get("ok")) and count == before + 1
@@ -204,24 +202,28 @@ def check(args):
             verdict = good if not good or repeated else "unknown"
             expect(name, verdict, dict(result=result, components=count, seconds=seconds))
             print(f"        {seconds:.1f} s of the 600 s limit; repeated: {json.dumps(repeated)}")
+            if good and repeated:
+                # The same kind of write again on the same open assembly, which needs no repeat: what the repeat costs.
+                again, single = insert(name + "-single", leaf)
+                print(f"        {single:.1f} s for the next write (ok {again.get('ok')}, repeated "
+                      f"{bool(again.get('checkpointRepeated'))}); the repeated one took {seconds:.1f} s")
 
         def repeat():
-            open_only("a.SLDPRT", "one.SLDASM")
+            open_only("extra.SLDPRT", "a.SLDPRT", "one.SLDASM")
             added("repeat", "one.SLDASM", 1)
 
         def dirty():
-            open_only("one.SLDASM")
+            open_only("extra.SLDPRT", "one.SLDASM")
             r.ok("change the component's part", DIRTY)
             added("dirty", "one.SLDASM", 1, dirty=fixtures + "\\a.SLDPRT")
 
         def large():
-            open_only("large.SLDASM")
+            open_only("extra.SLDPRT", "large.SLDASM")
             added("large", "large.SLDASM", args.parts)
 
         def declared():
             open_only("a.SLDPRT", "one.SLDASM")
-            extra = fixtures + "\\extra.SLDPRT"
-            added("input", "one.SLDASM", 1, code=INSERT, inputs=[extra], params=dict(input=extra))
+            added("input", "one.SLDASM", 1)
 
         def spline():
             part = fixtures + "\\spline.SLDPRT"

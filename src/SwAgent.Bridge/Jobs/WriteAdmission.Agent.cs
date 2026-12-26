@@ -873,14 +873,17 @@ internal sealed partial class WriteAdmission
     }
 
     // The checkpoint holds the approved document. SPEC/12: a repeated capture holds it under the update stamp it moved to, which the
-    // receipt must report, from the approved number to the captured one, with everything else equal.
+    // receipt must report, from the approved number to the captured one. It may hold the save flag on where the approval had it off,
+    // reported as that. Everything else is equal.
     private static bool MatchesCapturedState(AgentDocumentState approved, AgentDocumentState captured, JsonNode? repeated) =>
         captured == approved ||
         repeated is JsonObject move && Is(move["stampBefore"], approved.Stamp) && Is(move["stampAfter"], captured.Stamp) &&
-        captured with { Stamp = approved.Stamp } == approved;
+        (captured with { Stamp = approved.Stamp } == approved ||
+            !approved.Dirty && captured.Dirty && Is(move["saveFlagBefore"], false) && Is(move["saveFlagAfter"], true) &&
+            captured with { Stamp = approved.Stamp, Dirty = false } == approved);
 
-    private static bool Is(JsonNode? node, int expected) =>
-        node is JsonValue value && value.TryGetValue<int>(out var number) && number == expected;
+    private static bool Is<T>(JsonNode? node, T expected) =>
+        node is JsonValue value && value.TryGetValue<T>(out var found) && EqualityComparer<T>.Default.Equals(found, expected);
 
     private bool MatchesLiveWriteReceipt(string id, AgentWritePlan plan, JsonObject receipt)
     {

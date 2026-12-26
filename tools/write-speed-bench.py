@@ -788,6 +788,17 @@ while ($true) {
 """
 
 
+def wsl_cores(seconds=1.0):
+    """How many cores' worth of processor the WSL side is using now; a solver running beside the benchmark shows here."""
+    def read():
+        values = [int(v) for v in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+        return sum(values), values[3] + values[4]
+    total, idle = read()
+    sleep(seconds)
+    later, later_idle = read()
+    return round((1 - (later_idle - idle) / max(1, later - total)) * os.cpu_count(), 1)
+
+
 class Monitor:
     def __init__(self):
         self.samples = []
@@ -979,7 +990,7 @@ REAL_ROOT = r"C:\SwAgentBench\real-fixtures"
 # instance's backups (10 GB of retained copies each).
 REAL_FREE_GB = 40
 # Part sizes and hole counts per scale; "smoke" only checks that the steps run and backs nothing.
-SCALES = dict(full=dict(big=350, mid=15, features=90, perCut=60), smoke=dict(big=20, mid=2, features=10, perCut=10))
+SCALES = dict(full=dict(big=350, mid=15, features=90, perCut=60), smoke=dict(big=5, mid=2, features=10, perCut=10))
 
 # A part of many features whose file grows with configurations, each keeping its own display data, until it reaches the size asked.
 REAL_FIXTURES = r"""
@@ -1031,19 +1042,31 @@ if (step == "part")
     var features = ctx.Params.GetInt("features"); var perCut = ctx.Params.GetInt("perCut"); var target = ctx.Params.GetInt("targetMb");
     var d = New((int)swUserPreferenceStringValue_e.swDefaultTemplatePart);
     d.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swImageQualityShadedDeviation, 0, 0.000002);
-    Box(d, 0.3, 0.3, 0.02);
-    for (var i = 0; i < features; i++) Holes(d, 0.3, 0.3, i, features, perCut);
-    d.ForceRebuild3(false);
-    Save(d, path);
+    var view = (ModelView)d.ActiveView;
+    view.EnableGraphicsUpdate = false; d.FeatureManager.EnableFeatureTree = false;
     var configurations = 1;
-    while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 80)
+    try
     {
-        _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
-            ?? throw new InvalidOperationException("No configuration.");
+        Box(d, 0.3, 0.3, 0.02);
+        for (var i = 0; i < features; i++) Holes(d, 0.3, 0.3, i, features, perCut);
         d.ForceRebuild3(false);
-        var errors = 0; var warnings = 0;
-        if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+        Save(d, path);
+        // Configurations are added in batches and saved once per batch: a rebuild and a save for each took a minute apiece.
+        var first = new System.IO.FileInfo(path).Length;
+        var batch = 5;
+        while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 400)
+        {
+            for (var i = 0; i < batch; i++)
+                _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
+                    ?? throw new InvalidOperationException("No configuration.");
+            var errors = 0; var warnings = 0;
+            if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+            var length = new System.IO.FileInfo(path).Length;
+            var each = Math.Max(1, (length - first) / (configurations - 1));
+            batch = (int)Math.Max(1, Math.Min(50, (target * 1000000L - length) / each + 1));
+        }
     }
+    finally { view.EnableGraphicsUpdate = true; d.FeatureManager.EnableFeatureTree = true; }
     if (configurations > 1) d.ShowConfiguration2("Default");
     var e = 0; var w = 0;
     d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w);
@@ -1253,37 +1276,58 @@ var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 ctx.SetResult(doc.Extension.get_CustomPropertyManager("").Get("Description"));
 """
 
-# A new part of 100 closed spline sketches and a block: untimed preparation of the first save and export.
-REAL_SPLINES = r"""
+# The part the checked first save and export work on, built from the mix the real parts' scripts used: 96 curves through XYZ points (30
+# profiles of two curves each, joined into composites, and 36 guides) and a loft. No sketch splines. Untimed preparation.
+REAL_CURVES = r"""
 var doc = ctx.Document!;
-for (var i = 0; i < 100; i++)
+const int Sections = 30, Half = 40;
+double[] At(int section, double t, double side)
+{
+    var chord = 0.2 - 0.002 * section;
+    var x = chord * (1 + Math.Cos(t)) / 2;
+    return new[] { x, side * 0.06 * chord * Math.Sin(t) * (1 + (1 - x / chord)), 0.008 * section };
+}
+Feature Curve(IEnumerable<double[]> points)
 {
     doc.ClearSelection2(true);
-    doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-    doc.SketchManager.InsertSketch(true);
-    var points = new double[3 * 13];
-    for (var p = 0; p < 13; p++)
-    {
-        var angle = 2 * Math.PI * (p % 12) / 12;
-        var radius = 0.01 + 0.0001 * i + (p % 2) * 0.001;
-        points[3 * p] = radius * Math.Cos(angle);
-        points[3 * p + 1] = radius * Math.Sin(angle);
-    }
-    _ = doc.SketchManager.CreateSpline2(points, false) ?? throw new InvalidOperationException("Spline failed.");
-    doc.SketchManager.InsertSketch(true);
+    doc.InsertCurveFileBegin();
+    foreach (var p in points)
+        if (!doc.InsertCurveFilePoint(p[0], p[1], p[2])) throw new InvalidOperationException("Curve point failed.");
+    if (!doc.InsertCurveFileEnd()) throw new InvalidOperationException("Curve failed.");
+    return (Feature)doc.Extension.GetLastFeatureAdded();
 }
-doc.ClearSelection2(true);
-doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-doc.SketchManager.InsertSketch(true);
-doc.SketchManager.CreateCornerRectangle(-0.03, -0.03, 0, 0.03, 0.03, 0);
-doc.SketchManager.InsertSketch(true);
-_ = doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false, false,
-    false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("Extrude failed.");
+var profiles = new List<Feature>();
+using (Kit.Batch(doc))
+{
+    for (var s = 0; s < Sections; s++)
+    {
+        var upper = Curve(Enumerable.Range(0, Half + 1).Select(i => At(s, Math.PI * i / Half, 1)));
+        var lower = Curve(Enumerable.Range(0, Half + 1).Select(i => At(s, Math.PI * (Half - i) / Half, -1)));
+        doc.ClearSelection2(true);
+        if (!upper.Select2(false, 1) || !lower.Select2(true, 1) || !doc.InsertCompositeCurve())
+            throw new InvalidOperationException("Composite curve failed.");
+        profiles.Add((Feature)doc.Extension.GetLastFeatureAdded());
+    }
+    // Guides through the same station of every section, as curve files of their own.
+    foreach (var side in new[] { 1.0, -1.0 })
+        for (var g = 1; g <= 18; g++)
+            _ = Curve(Enumerable.Range(0, Sections).Select(s => At(s, Math.PI * (2 * g) / Half, side)));
+    doc.ClearSelection2(true);
+    foreach (var profile in profiles)
+        if (!profile.Select2(true, 1)) throw new InvalidOperationException("Profile selection failed.");
+    _ = doc.FeatureManager.InsertProtrusionBlend2(false, true, false, 1, 0, 0, 1, 1, false, false, false, 0, 0, 0, true, true, true,
+        (int)swGuideCurveInfluence_e.swGuideCurveInfluenceNextGuide) ?? throw new InvalidOperationException("Loft failed.");
+}
 ctx.SetResult(doc.GetTitle());
 """
 
 
-def real_files(scale="full"):
+# The writes that open the big parts. The set can be built and run without them (--without-big) while those are not yet generated;
+# the figure over all writes is then not judged.
+BIG_WRITES = ("r-dump-suppress", "r-dump-suppress-guided", "r-open-errors", "r-open-errors-unsaved", "r-open-errors-guided")
+
+
+def real_files(scale="full", big=True):
     """Every file of the real set's fixtures in build order: the step, the name and its parameters. One big, one middle and one
     small part are generated; the others are copies of them under new names."""
     at = SCALES[scale]
@@ -1300,23 +1344,24 @@ def real_files(scale="full"):
               ("assembly", "asm-10.SLDASM", dict(parts="|".join(mids[:9]), occurrences=18)),
               ("assembly", "asm-33.SLDASM", dict(parts="|".join(mids), occurrences=40)),
               ("drawing", "drawn.SLDDRW", dict(parts="drawn.SLDASM"))]
-    return steps
+    return [step for step in steps if big or not step[1].startswith("big")]
 
 
 def real_root(scale):
     return REAL_ROOT if scale == "full" else REAL_ROOT + "-smoke"
 
 
-def check_manifest(folder, scale):
+def check_manifest(folder, scale, big=True):
     """Before a run: the pristine fixtures are all there, as built, and the large ones are as large as asked."""
     pristine = Path(folder, "pristine")
     require((pristine / "manifest.json").exists(), "Generate the fixtures first: real-fixtures")
     manifest = json.loads((pristine / "manifest.json").read_text(encoding="utf-8"))
     at = SCALES[scale]
-    for step, name, params in real_files(scale):
+    for step, name, params in real_files(scale, big):
         require((pristine / name).exists() and manifest["sizes"].get(name) == (pristine / name).stat().st_size,
                 "A fixture is missing or changed since it was built", name)
-    for name, megabytes in (("big.SLDPRT", at["big"]), ("big2.SLDPRT", at["big"]), ("mid-00.SLDPRT", at["mid"])):
+    large = [("big.SLDPRT", at["big"]), ("big2.SLDPRT", at["big"])] if big else []
+    for name, megabytes in large + [("mid-00.SLDPRT", at["mid"])]:
         require(manifest["sizes"][name] >= megabytes * 1_000_000, "A fixture is below its size", name)
     return manifest
 
@@ -1330,18 +1375,34 @@ def judge(result):
     """(passed, lines): the old build must give the real figure within a quarter over all, and each write within a factor of 1.5
     of what its real writes took. The set backs no claim until it has."""
     found = result["summary"]["overall"]
-    if not found or found["total"]["median"] is None:
+    if not result.get("meta", {}).get("only") and (not found or found["total"]["median"] is None):
         return False, ["Acceptance (FAIL): no weighted figures."]
-    ok = all(abs(found["total"][k] - REAL_TARGET[k]) <= 0.25 * REAL_TARGET[k] for k in ("median", "p90"))
-    lines = [f"over all {found['total']['median']:.1f} / {found['total']['p90']:.1f} against {REAL_TARGET['median']} / "
-             f"{REAL_TARGET['p90']} within a quarter: {'ok' if ok else 'outside'}"]
+    only = result.get("meta", {}).get("only")
+    partial = result.get("meta", {}).get("withoutBig") or bool(only)
+    if only:
+        ok = True
+        lines = [f"over all: NOT JUDGED in this run, which had only {only}; merge it with the run of the other writes"]
+    elif partial:
+        weights = sum(REAL_WEIGHTS.values())
+        have = sum(weight for (_, name), weight in REAL_WEIGHTS.items() if name not in BIG_WRITES)
+        ok = True
+        lines = [f"over all: NOT JUDGED YET, the big-part writes did not run; these writes carry {have:.1f} of {weights:.1f} "
+                 f"({100 * have / weights:.0f} %) of the weight"]
+    else:
+        ok = all(abs(found["total"][k] - REAL_TARGET[k]) <= 0.25 * REAL_TARGET[k] for k in ("median", "p90"))
+        lines = [f"over all {found['total']['median']:.1f} / {found['total']['p90']:.1f} against {REAL_TARGET['median']} / "
+                 f"{REAL_TARGET['p90']} within a quarter: {'ok' if ok else 'outside'}"]
     for name, should in REAL_SHOULD_TAKE.items():
+        if (only and name not in only.split(",")) or (not only and partial and name in BIG_WRITES):
+            lines.append(f"{name}: {'not in this run' if only else 'not judged yet'}")
+            continue
         values = [s["total"] for s in result.get("samples", []) if s["write"] == name and s["ok"]]
         median = quantile(values, 0.5)
         within = median is not None and should / 1.5 <= median <= should * 1.5
         ok &= within
         lines.append(f"{name}: {number(median)} against {should}: {'ok' if within else 'outside'}")
-    return ok, [f"Acceptance ({'PASS' if ok else 'FAIL'}), limits {limits_hash()}. Only the old build's result can accept the set."] + lines
+    verdict_ = ("PARTIAL, " if partial else "") + ("PASS" if ok else "FAIL")
+    return ok and not partial, [f"Acceptance ({verdict_}), limits {limits_hash()}. Only the old build's result can accept the set."] + lines
 
 
 def acceptance(result):
@@ -1466,6 +1527,30 @@ try {
 } finally {
   if ($minimised) { [void][BenchShot.W]::ShowWindow($window, 7) }
 }
+"""
+
+# The owner works with the SolidWorks window on screen, and writes are slower that way; the spike starts it minimised. Restores it
+# without taking the focus and answers whether it was minimised, whether it is now, and its size.
+SHOW_WINDOW = r"""
+Add-Type -Namespace BenchSee -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int how); public struct RECT { public int Left, Top, Right, Bottom; }'
+$window = (Get-Process -Id PID).MainWindowHandle
+$was = [BenchSee.W]::IsIconic($window)
+if ($was) { [void][BenchSee.W]::ShowWindow($window, 4); Start-Sleep -Seconds 3 }
+$r = New-Object BenchSee.W+RECT
+[void][BenchSee.W]::GetWindowRect($window, [ref]$r)
+"$was $([BenchSee.W]::IsIconic($window)) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
+"""
+
+STAMP_REFUSAL = "update stamp changed during checkpoint capture"
+
+UNVERIFIABLE_RULE = "backup.checkpoint-unverifiable-geometry"
+EXPORT_UNRESTRICTED = r"""
+var doc = (ModelDoc2)(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("source")) ?? throw new InvalidOperationException("Not open."));
+var destination = ctx.Params.GetString("destination");
+if (doc.SaveAs3(destination, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0
+    || !System.IO.File.Exists(destination))
+    throw new InvalidOperationException("Export failed.");
+ctx.SetResult(new System.IO.FileInfo(destination).Length > 0);
 """
 
 SPIKES_ROOT = r"C:\SwAgentSpikesBench"
@@ -1632,7 +1717,7 @@ def record_attempt(result):
     print(f"Acceptance attempts so far ({ATTEMPTS}):")
     for line in path.read_text(encoding="utf-8").splitlines():
         attempt = json.loads(line)
-        print(f"  {attempt['at']} {attempt['commit'][:8]} limits {attempt['limits']}: {'PASS' if attempt['passed'] else 'FAIL'}; "
+        print(f"  {attempt['at']} {attempt['commit'][:8]} limits {attempt['limits']}: {'PASS' if attempt['passed'] else 'not passed (see its lines)'}; "
               + attempt["lines"][1])
     return passed
 
@@ -1653,6 +1738,7 @@ class Bench:
         # The real set has no levels of its own: each write opens what it needs, and a sample's level is its documents.
         self.levels = [0] if args.set == "real" else [int(level) for level in args.levels.split(",")]
         self.scale = getattr(args, "scale", "full")
+        self.big = not getattr(args, "without_big", False)
         self.root = real_root(self.scale)
         # With three arms one set of fixtures is restored from a pristine copy before each turn, rather than generated three times.
         self.restoring = args.set == "small" and (len(self.instances) == 3 or bool(self.instances[0].fast))
@@ -1776,6 +1862,16 @@ class Bench:
         else:
             arguments.setdefault("effects", "unrestricted")
         instance = self.current
+        self.show_window()
+        load, waited = None, 0.0
+        if self.args.set == "real":
+            load = wsl_cores()
+            since = monotonic()
+            # With --quiet-gate a write starts only once the WSL side is idle; after the limit it runs and is marked as loaded.
+            while getattr(self.args, "quiet_gate", 0) and load > 1 and monotonic() - since < self.args.quiet_gate * 60:
+                sleep(10)
+                load = wsl_cores()
+            waited = monotonic() - since
         clock = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
         began = clock()
         started = monotonic()
@@ -1784,7 +1880,24 @@ class Bench:
             began, started = clock(), monotonic()
         try:
             result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}.", **arguments))
+            # What an agent does with this refusal, which every build gives now and then: tries once more. Both attempts are timed.
+            refused = []
+            if STAMP_REFUSAL in json.dumps(result.get("error"), default=str):
+                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                self.record("write.retried", instance=instance.spec, write=name, **refused[0])
+                result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, retry.", **arguments))
+            # A checked STEP export of an open part has no waiver for geometry it cannot verify, although the refusal says
+            # overridable: Auto has nothing to send, so the agent goes on with an unrestricted snippet.
+            if (arguments.get("effects") == "writes-new-files" and "Kit.Docs.Export" in arguments["code"]
+                    and (result.get("error") or {}).get("ruleId") == UNVERIFIABLE_RULE):
+                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                self.record("write.fallback", instance=instance.spec, write=name, **refused[-1])
+                result = self.finish(instance.client.call(
+                    "sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, unrestricted after a refusal.", effects="unrestricted",
+                    code=EXPORT_UNRESTRICTED, params=dict(source=arguments["targets"][0],
+                                                          destination=arguments["outputFolder"] + "\\" + arguments["params"]["fileName"])))
         except Failed as error:
+            refused = []
             result = dict(ok=False, error=str(error))
         ended = monotonic()
         finished = clock()
@@ -1795,10 +1908,15 @@ class Bench:
                 record = json.loads(Path(wsl(instance.data + rf"\changes\{change}.json")).read_text(encoding="utf-8-sig"))
             except (OSError, ValueError) as error:
                 self.record("record.unreadable", changeId=change, error=str(error))
+        # Minimised during the write: it ran the faster way, which is not how it is meant to be timed.
+        minimised = self.show_window()
         split = phases(record.get("stages"), ended - started)
         split["added"] = None if split["snippet"] is None else ended - started - split["snippet"]
+        if refused:
+            split["refused"] = refused
         sample = dict(write=name, level=self.level, docs=self.docs, round=round_number, ok=bool(result.get("ok")), total=ended - started,
-                      changeId=change, started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
+                      changeId=change, minimised=minimised, wslCoresBefore=load, wslCoresAfter=None if load is None else wsl_cores(),
+                      waitedForQuiet=round(waited, 1), started=began, ended=finished, cpu=self.monitor.load(started, ended), buildsDuring=bool(self.monitor.builds(started, ended)),
                       otherSolidWorks=sorted(self.monitor.solidworks(started, ended) - {self.pid}),
                       wslLoad=os.getloadavg()[0], receipt=receipt(record.get("report") or {}, result), **split)
         if not sample["ok"]:
@@ -1815,6 +1933,8 @@ class Bench:
                 instance.unproven.append(sample)
                 self.record("write.unproven", instance=instance.spec, write=name, mode=sample["mode"])
                 return result
+        if self.args.set == "real" and not instance.fast:
+            sample["flagLeft"] = self.unstick(name, "after")["flag"]
         instance.measured.append(sample)
         self.record("write", instance=instance.spec, **{k: v for k, v in sample.items() if k != "receipt"})
         return result
@@ -1877,6 +1997,14 @@ class Bench:
             seen[label_] = self.probe(action)
             require(shows(seen[label_]), f"The probe does not show '{label_}'", seen[label_])
         self.record("probe.proven", **seen)
+
+    def show_window(self):
+        """True when the window was found minimised. It is on screen when this returns, or the run stops."""
+        was, now, size = ps(SHOW_WINDOW.replace("PID", str(self.pid)), timeout=60).split()
+        require(now == "False", "The SolidWorks window stays minimised", size)
+        if was == "True":
+            self.record("window.restored", size=size)
+        return was == "True"
 
     def screenshot(self, name):
         try:
@@ -1969,7 +2097,7 @@ class Bench:
         self.close_documents()
         self.mirror(self.root + r"\pristine", self.root + r"\work")
         out = rf"{self.folder}\out\{self.current.spec}\r{n}"
-        ps(f"New-Item -ItemType Directory -Force '{out}' | Out-Null")
+        ps(f"New-Item -ItemType Directory -Force '{out}\\export' | Out-Null")
         path = lambda name: self.files + "\\" + name
         guided = self.current.guided
         unsaved = [f"unsaved-{i}.SLDPRT:unsaved" for i in range(8)]
@@ -1978,34 +2106,35 @@ class Bench:
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
         self.real_context(41, "drawn.SLDASM")
         self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
-        nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
-        self.real_context(9, *nine)
-        self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
-        if guided:
+        if self.big:
+            nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
             self.real_context(9, *nine)
-            self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
-        opened = dict(path=path("big.SLDPRT"), round=n)
-        self.real_context(1)
-        self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
-        if guided:
+            self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
+            if guided:
+                self.real_context(9, *nine)
+                self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
+            opened = dict(path=path("big.SLDPRT"), round=n)
             self.real_context(1)
-            self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
-        self.real_context(2, "big2.SLDPRT:unsaved")
-        self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
+            self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
+            if guided:
+                self.real_context(1)
+                self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
+            self.real_context(2, "big2.SLDPRT:unsaved")
+            self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
         self.real_context(6, *unsaved[:6])
         self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
-        for windows in (1, 8):
+        for windows in (1, 8) if not self.only or self.only & {"r-first-save", "r-export-step"} else ():
             self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
-            made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of spline sketches.",
-                                                        code=REAL_SPLINES, effects="edits-open-document", newDocument="part",
+            made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of curve features and a loft.",
+                                                        code=REAL_CURVES, effects="edits-open-document", newDocument="part",
                                                         writeContract="agent-v1", recoveryPolicy="agent-managed", timeoutMinutes=30), 1800)
-            require(made.get("ok"), "The spline part was not created", made)
+            require(made.get("ok"), "The curve part was not created", made)
             self.timed("r-first-save", n, code=s4b.FIRST_SAVE, effects="writes-new-files", targets=[f"doc:{made['result']}"],
-                       outputFolder=out, params=dict(fileName=f"splines-{windows}.SLDPRT", overwrite=False))
+                       outputFolder=out, params=dict(fileName=f"curves-{windows}.SLDPRT", overwrite=False))
             if windows == 1:
                 self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
-                           effects="writes-new-files", targets=[out + r"\splines-1.SLDPRT"], outputFolder=out,
-                           params=dict(fileName="splines.step"))
+                           effects="writes-new-files", targets=[out + r"\curves-1.SLDPRT"], outputFolder=out + r"\export",
+                           params=dict(fileName="curves.step"))
         for documents in (10, 33):
             self.real_context(documents, f"asm-{documents}.SLDASM")
             self.timed("r-loaded-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("mid-03.SLDPRT")], batch=True,
@@ -2023,10 +2152,13 @@ class Bench:
         require(free >= REAL_FREE_GB, f"The fixtures need {REAL_FREE_GB} GB free on C:", free)
         folder = Path(wsl(self.root))
         require(not folder.exists() or (folder / ".bench-fixtures").exists(), "The fixture folder is not this tool's", self.root)
-        if (folder / "pristine" / "manifest.json").exists():
+        manifest = folder / "pristine" / "manifest.json"
+        # A set built with --without-big gets its big parts later: only they are built, and join the pristine copy.
+        add_big = self.big and manifest.exists() and not (folder / "pristine" / "big.SLDPRT").exists()
+        if manifest.exists() and not add_big:
             # Built already. work holds what the last run edited, so nothing is taken from it again: rebuild only after --delete.
             try:
-                check_manifest(folder, self.scale)
+                check_manifest(folder, self.scale, self.big)
             except Failed as error:
                 raise Failed(f"The fixtures do not match their manifest; remove them with real-fixtures --delete. {error}") from error
             self.record("fixtures.kept", root=self.root)
@@ -2037,7 +2169,10 @@ class Bench:
         (folder / ".bench-fixtures").write_text("write-speed-bench", encoding="utf-8")
         self.switch(self.instances[0])
         built = {}
-        for step, name, params in real_files(self.scale):
+        steps = real_files(self.scale, self.big)
+        if add_big:
+            steps = [step for step in steps if step[1].startswith("big")]
+        for step, name, params in steps:
             if (work / name).exists():
                 continue
             temporary = "tmp-" + name
@@ -2046,7 +2181,8 @@ class Bench:
                 if step == "copy":
                     shutil.copyfile(work / params["source"], work / temporary)
                 else:
-                    minutes = 15 if name.startswith("big") else 3 if step == "part" else 10
+                    # Generator limits, not the fixtures: a part grows by one configuration at a time until it is large enough.
+                    minutes = 120 if name.startswith("big") else 30 if step == "part" else 20
                     result = self.finish(self.current.client.call(
                         "sw_run_snippet", effects="unrestricted", purpose=f"SPEC/12 real fixtures: {name}.", code=REAL_FIXTURES,
                         params=dict(params, step=step, name=temporary, pid=self.pid, folder=self.root + r"\work"),
@@ -2056,10 +2192,17 @@ class Bench:
                 os.replace(work / temporary, work / name)
             self.record("fixture", name=name, result=built.get(name))
         self.close_documents()
-        self.mirror(self.root + r"\work", self.root + r"\pristine")
+        if add_big:
+            # work holds what runs edited: only the new files are taken from it.
+            for _, name, _ in steps:
+                shutil.copyfile(work / name, folder / "pristine" / name)
+            kept = json.loads(manifest.read_text(encoding="utf-8"))["built"]
+            built = dict(kept, **built)
+        else:
+            self.mirror(self.root + r"\work", self.root + r"\pristine")
         sizes = {p.name: p.stat().st_size for p in (folder / "pristine").iterdir() if p.suffix.lower().startswith(".sld")}
         (folder / "pristine" / "manifest.json").write_text(json.dumps(dict(sizes=sizes, built=built), default=str), encoding="utf-8")
-        check_manifest(folder, self.scale)
+        check_manifest(folder, self.scale, self.big)
 
     def fixtures(self):
         count = max((level - 2 for level in self.levels if level > 1), default=0)
@@ -2155,7 +2298,8 @@ class Bench:
             if self.args.set == "real":
                 free = float(ps("(Get-PSDrive C).Free / 1e9"))
                 require(free >= REAL_FREE_GB, f"A real run needs {REAL_FREE_GB} GB free on C:", free)
-                meta["fixtures"] = check_manifest(wsl(self.root), self.scale)
+                meta["fixtures"] = check_manifest(wsl(self.root), self.scale, self.big)
+                meta["withoutBig"] = not self.big
             elif self.restoring:
                 meta["fixtures"] = self.fixtures()
                 self.record("fixtures", **meta["fixtures"])
@@ -2322,6 +2466,8 @@ def main(argv=None):
     one.add_argument("--plan", help='segments instead of --rounds, e.g. "15:2 50:3 1,15:2?" (no warm-up); "?" runs a segment only if a '
                      'write at its level is still open; levels must be in --levels')
     one.add_argument("--scale", default="full", choices=list(SCALES), help="the real set's fixtures; smoke backs nothing")
+    one.add_argument("--quiet-gate", type=int, default=0, help="real set: wait up to this many minutes before each write for the WSL side to be idle")
+    one.add_argument("--without-big", action="store_true", help="real set: skip the writes that need the big parts")
     one.add_argument("--plan-skip", help="a path prefix: the file <prefix>-<segment> ends that segment early")
     one.add_argument("--wait-for", help="generate the fixtures, then start timing only once this file exists")
     one.add_argument("--rest", type=int, default=120, help="seconds the lock is left free between holds")
@@ -2332,6 +2478,8 @@ def main(argv=None):
     build.add_argument("--instance")
     build.add_argument("--delete", action="store_true")
     build.add_argument("--scale", default="full", choices=list(SCALES))
+    build.add_argument("--without-big", action="store_true", help="leave the two big parts out")
+    build.add_argument("--no-release", action="store_true", help="leave the spike's SolidWorks open")
     fast = commands.add_parser("fast-mode", help="the whole off / reads / reads+snippet comparison in one command")
     fast.add_argument("--commit", default="ad228056")
     fast.add_argument("--instance", default="wsfast")
@@ -2366,7 +2514,7 @@ def main(argv=None):
             return 0
         require(args.ready and args.instance, "real-fixtures needs --ready and --instance, or --delete")
         bench = Bench(argparse.Namespace(ready=args.ready, instance=[args.instance], levels="1", rounds=0, warmup=0, only=None,
-                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=True, rest=0, plan=None,
+                                         work=r"C:\SwAgentBench", keep_files=True, unlocked=False, release=not args.no_release, rest=0, plan=None, without_big=args.without_big,
                                          plan_skip=None, wait_for=None, set="real", scale=args.scale))
         try:
             bench.real_fixtures()
