@@ -35,6 +35,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // Stands in, inside the real repeated preflight, for the walk that asks every running SolidWorks who holds the target.
     internal Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? StandaloneWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
+    // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
+    internal Func<TimeSpan>? ComputeLeft { get; init; }
+    // How long the preflight a live assembly edit repeats at its start took.
+    private TimeSpan _preflightTook;
     // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
     internal AgentAssemblySnapshot? RecheckedAssembly { get; set; }
     // The same for the ownership walk before a publication, which asks every running SolidWorks.
@@ -136,7 +140,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // then it only reads the session and saves private copies, so here the busy check and the approved document's state are
         // enough to refuse a request that is already stale. A route that returns before that recheck takes the whole preflight here.
         if (ReturnsBeforeSecondRecheck())
+        {
+            var preflight = System.Diagnostics.Stopwatch.StartNew();
             Recheck();
+            _preflightTook = preflight.Elapsed;
+        }
         else
         {
             using var phase = JobMeasurements.Phase("recheck");
@@ -205,8 +213,22 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself. SPEC/11 §6.5: a plan
         // with a weaker recovery level takes what its level says instead (TakeWeakerRecovery).
         using var held = _plan.Route == AgentWritePlan.FirstSave ? new CheckpointBaseline() : null;
-        var checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final, keep: held);
+        AgentDocumentCheckpoint? checkpoint;
+        try
+        {
+            checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null :
+                AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden, _ => RequireHolding(), saveCopy: null, cancel,
+                    diskPath: Reparse?.Final, keep: held);
+        }
+        catch (IOException unverifiable) when (_plan.Route == AgentWritePlan.Export &&
+            SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry)
+        {
+            // Only a single export of a standalone open part takes a checkpoint; a loaded export, and a batch, take none.
+            throw AgentDocuments.WithoutWeakerCopy(unverifiable, "A single export of a standalone open part has no weaker copy to " +
+                "export from, in any mode. Its saved file, closed, is exported without a live checkpoint. Ask the user before saving " +
+                "or closing the part: saving overwrites their file with its unsaved edits. No open assembly or drawing may keep the " +
+                "part loaded.");
+        }
         var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)
         {
@@ -799,8 +821,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
     // preflight waivers; a new one is scope drift.
     // checkpointed: the document this act holds a verified checkpoint of, in the state the checkpoint was taken.
+    // restamped: the capture is being repeated after the target's update stamp moved, and perhaps our save-copy turned its save flag
+    // on. The preflight must observe exactly this stamp and flag on the target, and everything else it observes must bind as
+    // approved. Only the target document's two values are set back; the evidence is compared as observed.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null,
-        AgentDocumentState? checkpointed = null)
+        AgentDocumentState? checkpointed = null, (int Stamp, bool Dirty)? restamped = null)
     {
         using var phase = JobMeasurements.Phase("recheck");
         if (RecheckWith is { } replaced)
@@ -811,6 +836,17 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed,
             observeAssembly: snapshot => RecheckedAssembly = snapshot, standalone: StandaloneWith));
+        if (restamped is { } moved)
+        {
+            var current = observed.Document?.Deserialize<AgentDocumentState>(Wire);
+            if (current?.Stamp != moved.Stamp || current.Dirty != moved.Dirty)
+                throw ScopeDrift();
+            var approved = _plan.Document!.Deserialize<AgentDocumentState>(Wire)!;
+            observed = observed with
+            {
+                Document = (JsonObject)JsonSerializer.SerializeToNode(current with { Stamp = approved.Stamp, Dirty = approved.Dirty }, Wire)!,
+            };
+        }
         if (!observed.BindsAs(_plan))
             throw ScopeDrift();
     }

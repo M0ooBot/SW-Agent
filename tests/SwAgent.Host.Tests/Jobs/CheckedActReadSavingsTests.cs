@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -507,6 +508,281 @@ public sealed partial class CheckedActRecheckTests
         Assert.Contains("changed during checkpoint capture", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acting", act.Events);
     });
+
+    // SPEC/12: a freshly opened assembly's update stamp can move once during the capture with nothing else different.
+    // SolidWorks' own first save-copy moves the stamp and turns the save flag on; the stamp alone is the second case.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task A_capture_stopped_only_by_its_own_save_copy_is_repeated_once(bool marksUnsaved) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = marksUnsaved;
+        act.Assembly.Saving = () =>
+        {
+            if (copies++ == 0 && !marksUnsaved)
+                act.Assembly.Stamp++;
+        };
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(marksUnsaved, act.Findings.Any(finding => finding.Kind == "assemblyMarkedUnsaved"));
+        Assert.False((bool)act.Result!["checkpointRepeated"]!["saveFlagBefore"]!);
+        Assert.Equal(marksUnsaved, (bool)act.Result["checkpointRepeated"]!["saveFlagAfter"]!);
+        // The user had no unsaved change before, so the receipt says the write left one.
+        Assert.Equal(marksUnsaved, (bool)act.Result["saveFlagSet"]!);
+
+        Assert.Equal(2, copies);
+        var finding = Assert.Single(act.Findings, finding => finding.Kind == "checkpointRepeated");
+        Assert.Contains("(30 to 31)", finding.Detail, StringComparison.Ordinal);
+        Assert.Contains("the save-copy", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal(31, (int?)act.Result!["checkpointRepeated"]!["stampAfter"]);
+        Assert.Single(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
+    });
+
+    [Fact]
+    public Task A_second_movement_of_the_update_stamp_is_refused() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        Assert.Contains("update stamp changed during checkpoint capture (31 to 32)", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // What someone else does after the first capture was compared and before the second one is done.
+    [Theory]
+    [InlineData("content")]
+    [InlineData("stamp")]
+    [InlineData("save flag")]
+    [InlineData("bystander")]
+    public Task A_change_between_the_two_captures_is_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (phase != "repeat")
+                return;
+            if (change == "content")
+                act.Assembly.Properties = ["Tampered"];
+            else if (change == "stamp")
+                act.Assembly.Stamp++;
+            else if (change == "save flag")
+                act.Assembly.Dirty = true;
+            else
+                act.Bystanders[0].Properties = ["Tampered"];
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.DoesNotContain("acting", act.Events);
+        Assert.Contains(act.Findings, finding => finding.Kind == "checkpointRepeated");
+    });
+
+    [Fact]
+    public Task A_capture_is_not_repeated_without_compute_time_for_it() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.Zero };
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // With discardUnsaved the user confirmed this plan, and the same request sent again would ask them again.
+    [Fact]
+    public Task A_capture_of_a_confirmed_plan_is_not_repeated() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true,
+            parameters: new JsonObject { ["discardUnsaved"] = true });
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("update stamp changed during checkpoint capture", error.Message, StringComparison.Ordinal);
+    });
+
+    // Another open document's saved file is not part of the approval, and is unobserved while the preflight is repeated.
+    [Fact]
+    public Task Another_open_documents_file_written_during_the_repeat_is_refused() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        var path = Path.Combine(Path.GetDirectoryName(act.Source)!, "bystander.sldprt");
+        File.WriteAllText(path, "saved bystander");
+        act.Bystanders[0].Path = path;
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (phase == "repeat")
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("changed while the capture was repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // A loaded part missing from the document list is in no session read, so the repeat compares its state itself.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task An_unlisted_part_is_compared_across_the_repeat(bool changed) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", component: true, unlisted: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            if (copies++ == 0)
+                act.Assembly.Stamp++;
+        };
+        act.Phase = phase =>
+        {
+            if (changed && phase == "repeat")
+                act.Component!.Part.Drift("stamp");
+        };
+
+        var error = act.RunThrough();
+
+        Assert.True(copies == 2, $"{copies} captures: {error}");
+        if (changed)
+        {
+            Assert.Contains("changed while the capture was repeated", Assert.IsAssignableFrom<IOException>(error).Message,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("acting", act.Events);
+        }
+        else
+            Assert.Null(error);
+    });
+
+    // The save flag passes only as off before our save-copy and on after it, together with the stamp moved by one.
+    [Theory]
+    [InlineData("on-before-the-copy")]
+    [InlineData("on-after-the-copy")]
+    [InlineData("on-without-the-stamp")]
+    [InlineData("stamp-moved-by-two")]
+    [InlineData("on-to-off")]
+    [InlineData("another-document")]
+    [InlineData("off-again-before-the-second-capture")]
+    public Task Any_other_change_of_a_save_flag_is_refused(string change) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: change != "on-to-off");
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = change is "on-before-the-copy" or "another-document" or "off-again-before-the-second-capture";
+        if (change == "on-to-off")
+            act.Assembly.Dirty = true;
+        act.Assembly.Saving = () =>
+        {
+            if (copies++ != 0)
+                return;
+            if (change == "on-after-the-copy")
+                act.Assembly.Stamp++;
+            else if (change == "on-without-the-stamp")
+                act.Assembly.Dirty = true;
+            else if (change == "stamp-moved-by-two")
+                (act.Assembly.Stamp, act.Assembly.Dirty) = (act.Assembly.Stamp + 2, true);
+            else if (change == "on-to-off")
+                (act.Assembly.Stamp, act.Assembly.Dirty) = (act.Assembly.Stamp + 1, false);
+            else if (change == "another-document")
+                act.Bystanders[0].Drift("dirty");
+        };
+        act.Phase = phase =>
+        {
+            if (change == "on-before-the-copy" && phase == "saveAs.begin" ||
+                change == "on-after-the-copy" && phase == "reopen.begin")
+                act.Assembly.Dirty = true;
+            else if (change == "off-again-before-the-second-capture" && phase == "repeat")
+                act.Assembly.Dirty = false;
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
+    public Task A_moved_stamp_with_another_change_is_not_repeated() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        var copies = 0;
+        act.Assembly!.Saving = () =>
+        {
+            copies++;
+            act.Assembly.Stamp++;
+            act.Assembly.Properties = ["Tampered"];
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // SPEC/11 §6.5 gives a weaker copy to live edits and saves, not to an export, so no mode gets an export past this.
+    [Theory]
+    [InlineData("export-run", true)]
+    [InlineData("live-edit", false)]
+    public Task Unverifiable_geometry_is_overridable_only_where_a_weaker_copy_exists(string route, bool noRelaxedPath) => OnSta(() =>
+    {
+        using var act = new ActHarness(route);
+        act.Part.Tree = BlockSketch();
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.RuleOf(error));
+        Assert.Equal(noRelaxedPath, SafetyRules.HasNoRelaxedPath(error));
+        Assert.Equal(noRelaxedPath, error.Message.Contains("Ask the user before saving", StringComparison.Ordinal));
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // A sketch holding a block, which the checkpoint's comparison cannot verify.
+    private static Feature BlockSketch()
+    {
+        var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
+        var sketch = StandIn.Create<Sketch>(("get_RelationManager", _ => relations),
+            ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
+                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+            ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
+            ("GetSketchBlockInstances", _ => new object[] { new() }), ("GetSketchTextSegments", _ => null));
+        return StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetTypeName2", _ => "ProfileFeature"),
+            ("IsSuppressed2", _ => new bool[1]), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
+            ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null), ("GetNextSubFeature", _ => null),
+            ("GetFirstDisplayDimension", _ => null));
+    }
 
     [Theory]
     [InlineData("none", null)]

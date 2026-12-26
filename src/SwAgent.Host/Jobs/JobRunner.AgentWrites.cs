@@ -173,7 +173,10 @@ internal sealed partial class JobRunner
                     act = new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal, stages);
+                        captureJournal, stages)
+                    {
+                        ComputeLeft = () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed,
+                    };
                     return act.Run();
                 },
                 services.ReleaseInput, cancel, services.BridgeClock);

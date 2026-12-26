@@ -46,8 +46,14 @@ internal sealed partial class AgentWriteAct
         var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app)
                 .Where(doc => !embeddedIds.Contains(doc.Identity)).Select(doc => doc.Path))
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
-        using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
+        var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
+        // Replaced when the checkpoint capture is repeated, so whichever is current is disposed.
+        using var observing = new Deferred(() => observer?.Dispose());
         observer?.CaptureBaseline(cancel);
+        // The target's state as the checkpoint holds it: its stamp and save flag change only if the capture is repeated.
+        var source = live.State;
+        // What the user had before any copy of ours, for what the receipt says the edit did.
+        var unsavedBefore = source.Dirty;
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
         // A declared input the worker opened is protected while the assembly holds it; closed again because the assembly does not
@@ -118,10 +124,16 @@ internal sealed partial class AgentWriteAct
                     UnverifiedLiveCopy.Save(_app, planned, work.Path, RequireHolding, named: true));
             });
         }
+        // Unlisted parts are not in the session read, so their state is kept here for a repeated capture to compare.
+        var unlisted = new List<(string Path, (int Stamp, bool Dirty) State)>();
         foreach (var path in _plan.Evidence[AgentAssemblyEditPreflight.UnlistedCopiesEvidence]?.Deserialize<string[]>(Wire) ?? [])
-            CopyBeforeSnippet(path, () => WithComponentModel(path, model => new ComponentCopy(path, model.GetTitle() ?? "", null,
-                    UnverifiedLiveCopy.SaveUnlisted(model, path, work.Path, RequireHolding)))
-                ?? throw new IOException("No component holds its model."));
+            CopyBeforeSnippet(path, () => WithComponentModel(path, model =>
+                {
+                    var copy = new ComponentCopy(path, model.GetTitle() ?? "", null,
+                        UnverifiedLiveCopy.SaveUnlisted(model, path, work.Path, RequireHolding));
+                    unlisted.Add((path, (model.GetUpdateStamp(), model.GetSaveFlag())));
+                    return copy;
+                }) ?? throw new IOException("No component holds its model."));
         var skipped = _plan.Evidence[AgentAssemblyEditPreflight.SkippedCopiesEvidence]?.GetValue<int>() ?? 0;
         if (componentCopies.Count != 0 || skipped != 0)
             _result["componentCopyReport"] = new JsonObject
@@ -133,11 +145,16 @@ internal sealed partial class AgentWriteAct
         if (componentCopies.Count != 0)
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
         AgentDocumentCheckpoint checkpoint;
+        var capturing = Stopwatch.StartNew();
         try
         {
-            checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-                RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase,
-                splines: splines, unchangedSince: true);
+            try { checkpoint = CaptureFrom(live); }
+            // A second movement is not caught here: it refuses like any other failed capture. A plan the user confirmed is not
+            // repeated: the same request sent again would ask them again.
+            catch (AgentAssemblyCheckpoint.StampMovedException moved) when (!_plan.RequiresApproval)
+            {
+                checkpoint = CaptureAgain(moved, _preflightTook + capturing.Elapsed);
+            }
         }
         catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
         {
@@ -157,7 +174,7 @@ internal sealed partial class AgentWriteAct
         var opened = new List<UiDocument>();
         ClosedStepAct.SessionState? openedState = null;
         var parameters = Parameters(_plan);
-        var scopes = new AssemblyRestoringScopes(model, target.Title, live.State.DocumentRef, options.TransformTolerance, report, cancel);
+        var scopes = new AssemblyRestoringScopes(model, target.Title, source.DocumentRef, options.TransformTolerance, report, cancel);
         var runtime = new Runtime(_app, caller, cancel);
         runtime.AssemblyRestoring = document => { RequireAssembly(document); return scopes.Begin(); };
         runtime.AssemblyMotion = document => { RequireAssembly(document); scopes.Observe(); };
@@ -225,24 +242,24 @@ internal sealed partial class AgentWriteAct
                 {
                     RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
                         error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
-                    var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, live.State.Path));
+                    var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, source.Path));
                     var copies = baseline.Components.Where(item => componentCopies.ContainsKey(item.Path))
                         .ToDictionary(item => item.Name, item => componentCopies[item.Path].Copy.CopyPath, StringComparer.Ordinal);
                     if (SuppressedFailure(unread, baseline.Components, observations.Components, VerifyDisk,
                             () => LivePartWritePreflight.ReadFile(checkpoint.CopyPath) == checkpointFile,
                             saved is null ? null : () => LivePartWritePreflight.ReadFile(saved.Path) == saved.State,
-                            checkpoint.CopyPath, live.State.Dirty, copies) is { } said)
+                            checkpoint.CopyPath, source.Dirty, copies) is { } said)
                         throw said;
                     throw;
                 }
                 var artifact = RetainCreated(difference.Created);
-                var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
+                var published = AssemblyObjectReference.Publish(source.DocumentRef, difference);
                 report(new("assemblyDifference", target.Path, JsonSerializer.Serialize(published, Wire)));
                 ValidateAssemblyDelta(difference, declared);
                 VerifyExactCreatedBindings(difference.Created.Components);
                 var current = AgentDocuments.Observe(_app, model);
-                if (current.Path != live.State.Path || current.Configuration != live.State.Configuration || !current.Visible ||
-                    current.DocumentRef != live.State.DocumentRef)
+                if (current.Path != source.Path || current.Configuration != source.Configuration || !current.Visible ||
+                    current.DocumentRef != source.DocumentRef)
                     throw new IOException("The approved assembly identity, path, configuration or visibility changed.");
                 var dirtyParts = after.Components.Where(component => component.DocumentDirty == true &&
                     baseline.Components.All(before => before.Name != component.Name || before.DocumentDirty != true))
@@ -295,7 +312,7 @@ internal sealed partial class AgentWriteAct
                     returned = scopes.Returned.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
                     unprotected = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name).ToArray(),
                     dirtyComponents = dirtyParts,
-                    saveFlagSet = !live.State.Dirty && current.Dirty,
+                    saveFlagSet = !unsavedBefore && current.Dirty,
                     artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
                 }, Wire)!.AsObject();
                 if (!options.ExpectNoNetChange && addedEquations.Length != 0)
@@ -357,7 +374,7 @@ internal sealed partial class AgentWriteAct
         AgentDocumentArtifact? RetainCreated(AssemblyObjectSet created)
         {
             var artifact = AgentAssemblyEditCleanup.Retain(work.Path, request.ChangeId, request.OwnerSessionId, _plan.Request.Instance,
-                _plan.Request.WorkerGeneration, live.State, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, live.State.Path))?.State,
+                _plan.Request.WorkerGeneration, source, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, source.Path))?.State,
                 created, options.TransformTolerance);
             if (artifact is not null)
                 report(new("artifactRetained", artifact.ArtifactRef, "Created assembly occurrences and mates can be inspected for cleanup."));
@@ -392,6 +409,93 @@ internal sealed partial class AgentWriteAct
         // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
         // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
         // are refused under that name by the checkpoint itself (SourceDrift).
+        AgentDocumentCheckpoint CaptureFrom(AgentDocument from) =>
+            AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
+                options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
+                unchangedSince: true, turnedOnByCopy: () => report(new("assemblyMarkedUnsaved",
+                    from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
+                    "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
+                    "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
+                    "this change is refused or undone.")));
+
+        // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting. The copy is
+        // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
+        // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
+        // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
+        // took: the first preflight and capture, which is what the repeat costs again.
+        AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
+        {
+            RequireHolding();
+            // A job over its compute limit loses its worker. The repeat is run only with room for itself and for the verification
+            // that follows the snippet, which reads about twice what a capture does.
+            if (ComputeLeft?.Invoke() is { } left && left < took * 3)
+                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{moved.Message} The capture was not repeated: the preflight and capture took {took.TotalSeconds:F1} s and " +
+                    $"{left.TotalSeconds:F1} s of the job's compute time were left. Send the request again, with a larger timeoutMinutes."));
+            VerifyFiles();
+            var models = beforeSession.Models.ToDictionary();
+            var entry = models[target.Identity];
+            var dirty = source.Dirty || moved.FlagTurnedOn;
+            models[target.Identity] = entry with { State = entry.State with { Stamp = moved.To, Dirty = dirty } };
+            var restamped = beforeSession with { Models = models };
+            try { ClosedStepAct.RequireSession(_app, ui, restamped, cancel, journal); }
+            catch (ClosedStepAct.SessionChangedException changed)
+            {
+                throw new IOException($"{moved.Message} The open document '{changed.Model}' changed as well, so the capture was not repeated.",
+                    changed);
+            }
+            beforeSession = restamped;
+            var why = $"{moved.Message} The new stamp was first read after {moved.Step}. " +
+                (moved.FlagTurnedOn ? "The save flag, off before SW-Agent's save-copy, was first seen on after it. " : "") +
+                "The comparisons found nothing else different, so the copy was discarded, the preflight repeated and the capture run " +
+                "once more.";
+            report(new("checkpointRepeated", source.Path.Length != 0 ? source.Path : source.Title, why));
+            _result["checkpointRepeated"] = new JsonObject
+            {
+                ["reason"] = why,
+                ["stampBefore"] = moved.From,
+                ["stampAfter"] = moved.To,
+                ["movedAt"] = moved.Step,
+                ["saveFlagBefore"] = source.Dirty,
+                ["saveFlagAfter"] = dirty,
+            };
+            try { Directory.Delete(moved.Directory, recursive: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                report(new("backupRetained", moved.Directory, $"The discarded checkpoint copy could not be removed: {error.Message}"));
+            }
+            // The preflight probes and hashes the saved files, which would break these observations. What it reads is compared with
+            // the approved files, and they are observed again from there. The other open documents' files are not among those, so
+            // all that are watched are compared across the gap here.
+            // Read before the verification, so that a write between the two shows in the comparison afterwards.
+            var onDisk = watched.Select(OnDisk).ToArray();
+            VerifyFiles();
+            observer?.Dispose();
+            observer = null;
+            checkpointPhase?.Invoke("repeat");
+            Recheck(restamped: (moved.To, dirty));
+            if (watched.Length != 0)
+                observer = FileWriteObservation.Arm(watched, cancel);
+            observer?.CaptureBaseline(cancel);
+            VerifyFiles();
+            for (var index = 0; index < watched.Length; index++)
+                if (OnDisk(watched[index]) != onDisk[index])
+                    throw new IOException($"The saved file '{watched[index]}' changed while the capture was repeated.");
+            baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
+            using var again = AgentDocuments.Resolve(_app, source.DocumentRef);
+            if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
+                throw ScopeDrift();
+            source = again.State;
+            var captured = CaptureFrom(again);
+            foreach (var (path, state) in unlisted)
+                if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
+                    throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");
+            return captured;
+        }
+
+        static (FileObjectIdentity Identity, long Length, DateTime Modified) OnDisk(string path) =>
+            (FileObjectIdentity.Read(path), new FileInfo(path).Length, File.GetLastWriteTimeUtc(path));
+
         bool ChangedSinceApproval()
         {
             try { return !baseline.Compare(model, AgentAssemblySnapshot.Read(model, cancel), options.TransformTolerance).IsEmpty; }
@@ -402,13 +506,18 @@ internal sealed partial class AgentWriteAct
             }
         }
 
-        void VerifyDisk()
+        void VerifyFiles()
         {
             if (observer is not null)
                 LiveEditDiskVerification.RequireUnchanged([], observer.Verify(CancellationToken.None), report);
             foreach (var file in files)
                 if (LivePartWritePreflight.ReadFile(file.Path) != file.State)
                     throw new IOException($"The saved file '{file.Path}' changed during the live assembly edit.");
+        }
+
+        void VerifyDisk()
+        {
+            VerifyFiles();
             if (checkpointFile.Sha256 != checkpoint.Sha256 || LivePartWritePreflight.ReadFile(checkpoint.CopyPath) != checkpointFile)
                 throw new IOException("The saved assembly checkpoint changed during the live edit.");
         }
@@ -529,7 +638,7 @@ internal sealed partial class AgentWriteAct
             }
             bool? assemblyDirtied = null;
 #pragma warning disable CA1031 // The assembly's own state is reported when it can be read.
-            try { assemblyDirtied = !live.State.Dirty && AgentDocuments.Observe(_app, model).Dirty; }
+            try { assemblyDirtied = !unsavedBefore && AgentDocuments.Observe(_app, model).Dirty; }
             catch (Exception) { }
 #pragma warning restore CA1031
             return settledOutcome = new([.. changed], [.. restored.Select(item => item.Name)], [.. kept], [.. unread],
@@ -693,7 +802,7 @@ internal sealed partial class AgentWriteAct
             try
             {
                 return [.. LoadedPartEdit.ReadDependencies(_app, CancellationToken.None)
-                    .Where(node => node.State.Type == (int)swDocumentTypes_e.swDocASSEMBLY && node.State.DocumentRef != live.State.DocumentRef &&
+                    .Where(node => node.State.Type == (int)swDocumentTypes_e.swDocASSEMBLY && node.State.DocumentRef != source.DocumentRef &&
                         node.Dependencies.Any(dependency => paths.Contains(dependency, PathIdentity.Comparer)))
                     .Select(node => node.State.Title)];
             }
@@ -1133,6 +1242,11 @@ internal sealed partial class AgentWriteAct
 
     // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
     internal const string ChangedAfterApproval = "The live assembly state changed after approval";
+
+    private sealed class Deferred(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
+    }
 
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.
     private sealed record ProtectedPart(string Path, string Title, bool Dirty, PartRead Read, bool InContext, bool WorkerOpened);

@@ -1727,6 +1727,26 @@ check:
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
+- **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
+  its update stamp by one and turns its save flag on, with nothing else different. Neither change is
+  accepted as part of that capture. When the capture's checks otherwise all pass, and the session and
+  saved files are as before, the live assembly edit discards the copy, repeats the whole preflight and
+  captures once more, before `Acting`. What may differ is the target document's stamp, moved by one,
+  and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
+  must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
+  adjusted. This is not a new permission: a second request from the agent approves exactly that state
+  today. A second movement, a flag turned off, a flag change without the stamp, either change first
+  seen at another step, a flag change in another document, or any other difference refuses. The flag
+  cannot be cleared without saving or reloading the assembly, so it stays set even if the change is
+  refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
+  receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
+  request sent again would ask them again, and neither is one without compute time left for the
+  repeat and the verification (three times what the first preflight and capture took). The file
+  observation is interrupted for the repeated preflight, before `Acting`: the approved files are
+  compared by the preflight, and every watched file's identity, length and modification time across
+  the gap. The report names the repeat, the stamps and the step after which the new
+  one was first read. A first save that saves an assembly captures it after `Acting` and is not
+  repeated.
 - When the repeated preflight refuses an export before its publication, the session and checkpoint
   comparison runs first, so a change the snippet made is reported as that.
 

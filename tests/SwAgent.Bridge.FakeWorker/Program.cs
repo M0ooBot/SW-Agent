@@ -411,7 +411,8 @@ internal static class Program
                         capabilities.Add(AgentWriteRequest.CreatedPartBatchCapability);
                         capabilities.Add(AgentWriteRequest.CreatedPartPreferencesCapability);
                     }
-                    if (_agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed")
+                    if (_agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed" ||
+                    _agentWriteMode?.StartsWith("assembly-restamped", StringComparison.Ordinal) == true)
                         capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
                     if (_agentWriteMode == "owned-budget")
                         capabilities.Add(AgentWritePlan.FirstSaveSet);
@@ -950,10 +951,12 @@ internal static class Program
                             "retain-artifacts", Source: null, Destination: null, Document: null,
                             new JsonObject { ["template"] = @"C:\ProgramData\SOLIDWORKS\templates\Part.prtdot" }).ToJson(),
                     });
-                var isAssembly = _agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed";
+                var isAssembly = _agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed" ||
+                    _agentWriteMode.StartsWith("assembly-restamped", StringComparison.Ordinal);
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
-                    "", "Fixture", "Default", true, 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
+                    "", "Fixture", "Default", !_agentWriteMode.StartsWith("assembly-restamped-flag", StringComparison.Ordinal) ||
+                        _agentWriteMode == "assembly-restamped-flagoff", 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
                 var agentPlan = new AgentWritePlan(agent, isAssembly ? AgentWritePlan.LiveAssemblyEdit : AgentWritePlan.LiveEdit, _revision,
                     RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift",
                     isAssembly ? "manual-assembly-copy" : "manual-checked-copy",
@@ -1688,10 +1691,30 @@ internal static class Program
         var firstSave = act.Plan.Route == AgentWritePlan.FirstSave;
         var assembly = act.Plan.Route == AgentWritePlan.LiveAssemblyEdit;
         var liveEdit = assembly || act.Plan.Route == AgentWritePlan.LiveEdit;
-        var current = prior with { Path = act.Plan.Destination ?? prior.Path, Dirty = liveEdit };
+        // SPEC/12: "assembly-restamped" reports a repeated capture, whose checkpoint holds the document under the moved update stamp.
+        // The suffixes spoil that report one way each.
+        var captured = prior;
+        if (_agentWriteMode?.StartsWith("assembly-restamped", StringComparison.Ordinal) == true)
+        {
+            captured = prior with { Stamp = prior.Stamp + 1 };
+            if (_agentWriteMode.StartsWith("assembly-restamped-flag", StringComparison.Ordinal))
+                captured = captured with { Dirty = _agentWriteMode != "assembly-restamped-flagoff" };
+            if (_agentWriteMode == "assembly-restamped-other")
+                captured = captured with { Title = "Another" };
+            if (_agentWriteMode != "assembly-restamped-unreported")
+                fields["checkpointRepeated"] = new JsonObject
+                {
+                    ["stampBefore"] = prior.Stamp + (_agentWriteMode == "assembly-restamped-wrong-before" ? 1 : 0),
+                    ["stampAfter"] = captured.Stamp + (_agentWriteMode == "assembly-restamped-wrong-after" ? 1 : 0),
+                };
+            // "-flag-silent" holds the flag on without reporting it.
+            if (fields["checkpointRepeated"] is JsonObject account && _agentWriteMode != "assembly-restamped-flag-silent")
+                (account["saveFlagBefore"], account["saveFlagAfter"]) = (prior.Dirty, captured.Dirty);
+        }
+        var current = captured with { Path = act.Plan.Destination ?? prior.Path, Dirty = liveEdit };
         var id = "checkpoint-" + Guid.NewGuid().ToString("N");
         var checkpointFolder = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
-        var checkpoint = new AgentDocumentCheckpoint(id, prior, assembly ? "manual-assembly-copy" : "manual-recovery-from-checked-copy",
+        var checkpoint = new AgentDocumentCheckpoint(id, captured, assembly ? "manual-assembly-copy" : "manual-recovery-from-checked-copy",
             Path.Combine(checkpointFolder, Path.ChangeExtension(id, assembly ? ".sldasm" : NativeExtension)),
             new string('a', 64), new string('b', 64), null, ["fixture verified"], []);
         File.WriteAllText(Path.Combine(checkpointFolder, "checkpoint.json"), JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web));
