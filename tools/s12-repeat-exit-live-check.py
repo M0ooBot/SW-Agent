@@ -25,7 +25,6 @@ import json
 from pathlib import Path
 import signal
 import sys
-from threading import Event, Thread
 from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("reads", Path(__file__).with_name("s12-assembly-reads-live-check.py"))
@@ -34,24 +33,6 @@ _spec.loader.exec_module(reads)
 ps, wsl, require = reads.ps, reads.wsl, reads.require
 
 CASES = ("repeat", "small", "large", "virtual")
-
-# A SolidWorks that once failed to load its CAM add-in asks at each start whether to load it, and waits. "Yes, continue" keeps
-# the setting as it is; answered only in the SolidWorks this run started.
-ANSWER_CAM = (reads.ANSWER_PROMPTS
-              .replace('Text(window) != "Simulation Student Edition"', 'Text(window) != "SOLIDWORKS Design"')
-              .replace('''if (buttons.TryGetValue("&No", out button) || buttons.TryGetValue("OK", out button))''',
-                       '''foreach (var each in buttons) if (each.Key.StartsWith("&Yes, continue to load SOLIDWORKS CAM"))''')
-              .replace("PostMessage(button, ", "PostMessage(each.Value, ")
-              .replace("IntPtr button;", ""))
-
-
-def answer_cam(r, done):
-    while not done.wait(1):
-        if getattr(r, "sw", None):
-            try:
-                ps(ANSWER_CAM.replace("PID", str(int(r.sw[0]))))
-            except Exception as error:  # noqa: BLE001
-                r.record("prompts.failed", error=repr(error)[:500])
 
 BOXES = reads.COMMON + r'''
 var made = new List<string>();
@@ -76,18 +57,6 @@ ctx.SetResult(new { count = all.Length, suppressed = all.Count(c => c.GetSuppres
 
 FIRST = ["saveAs.begin", "saveAs.end", "repeat"]
 SECOND = ["saveAs.begin", "saveAs.end", "reopen.begin", "reopen.end", "source.verify.begin", "source.verify.end"]
-
-
-class Run(reads.Run):
-    def call(self, name, timeout=300, **arguments):
-        # While a prompt holds the start of SolidWorks, the status is not yet an answer that can be read.
-        for attempt in range(60):
-            try:
-                return super().call(name, timeout=timeout, **arguments)
-            except json.JSONDecodeError:
-                if name != "sw_status" or attempt == 59:
-                    raise
-                sleep(2)
 
 
 def log_lines(r, change):
@@ -203,7 +172,7 @@ def main():
     print(f"{strftime('%H:%M:%S')} took the measuring lock", flush=True)
     failed = []
     try:
-        r = Run(args)
+        r = reads.Run(args)
 
         def expect(name, ok, evidence):
             r.record("case", name=name, passed=bool(ok))
@@ -212,9 +181,6 @@ def main():
                 failed.append(name)
                 print(json.dumps(evidence, default=str)[:3000])
 
-        done = Event()
-        watcher = Thread(target=answer_cam, args=(r, done), daemon=True)
-        watcher.start()
         try:
             r.start_solidworks()
             r.start_bridge("auto")
@@ -224,8 +190,6 @@ def main():
         except Exception as error:  # noqa: BLE001
             expect("the case ran to its end", False, repr(error))
         finally:
-            done.set()
-            watcher.join(30)
             r.close()
         print(f"{strftime('%H:%M:%S')} Evidence: {r.folder}\\evidence.jsonl")
     finally:

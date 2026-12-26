@@ -690,11 +690,12 @@ public sealed partial class CheckedActRecheckTests
     [Fact]
     public Task The_time_for_a_repeat_counts_what_the_first_capture_left_out() => OnSta(() =>
     {
-        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(5) };
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(8) };
         var copies = 0;
         act.Assembly!.FreshlyOpened = true;
         act.Assembly.Saving = () => copies++;
-        // A preflight of one second: the repeat needs about nine, and three times the first capture alone would be three.
+        // A preflight of one second: the repeat needs about twelve, and without the two preflights that stand for what the first
+        // capture left out it would be six.
         act.Assembly.Reading = () => Thread.Sleep(1000);
 
         var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
@@ -707,7 +708,7 @@ public sealed partial class CheckedActRecheckTests
     [Fact]
     public Task A_slow_hidden_open_in_the_repeat_refuses_before_the_snippet() => OnSta(() =>
     {
-        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(3) };
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(6) };
         var copies = 0;
         act.Assembly!.FreshlyOpened = true;
         act.Assembly.Saving = () => copies++;
@@ -743,6 +744,25 @@ public sealed partial class CheckedActRecheckTests
         Assert.False(ran);
         Assert.DoesNotContain("acting", act.Events);
         Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
+    });
+
+    // The open of a declared part comes after the check and nothing has timed it, so it has an allowance of its own.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task A_part_the_worker_opens_has_time_allowed_for_it(bool withInput) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: withInput) { ComputeLeft = TimeSpan.FromSeconds(4.5) };
+
+        var error = act.RunThrough();
+
+        if (!withInput)
+        {
+            Assert.Null(error);
+            return;
+        }
+        Assert.Contains("The snippet was not run", Assert.IsAssignableFrom<IOException>(error).Message, StringComparison.Ordinal);
+        Assert.Null(act.Input);
     });
 
     [Fact]

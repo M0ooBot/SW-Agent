@@ -181,7 +181,7 @@ internal sealed partial class AgentWriteAct
         report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
         // A job over its compute limit loses its worker, which after the snippet leaves the edit unverified. The verification reads
         // about twice what a capture does, and the protected parts once more, with a quarter to spare.
-        if (TimeShortfall("before-snippet", (captureTook * 2 + protectedPass) * 1.25) is { } tooLittle)
+        if (TimeShortfall("before-snippet", (captureTook * 2 + protectedPass) * 1.25 + UnscaledTime()) is { } tooLittle)
             throw new IOException($"The snippet was not run{(repeated ? " after the repeated capture" : "")}: too little time to verify it, which would " +
                 $"{tooLittle}");
         var verifying = Stopwatch.StartNew();
@@ -428,6 +428,10 @@ internal sealed partial class AgentWriteAct
         // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
         // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
         // are refused under that name by the checkpoint itself (SourceDrift).
+        // What the reads timed so far do not stand for: the command flag, activations and the receipt, which cost about the same
+        // whatever the assembly's size, and each declared part the worker opens before the snippet, which nothing has timed yet.
+        TimeSpan UnscaledTime() => UnscaledAllowance + InputOpenAllowance * inputs.Count(input => input.Live is null);
+
         // Why the job has not the compute time needed, or null when it has; the estimate and what was left are logged either way.
         string? TimeShortfall(string check, TimeSpan need)
         {
@@ -486,7 +490,7 @@ internal sealed partial class AgentWriteAct
             // protected parts' second pass. A capture that ended at its save-copy left out the hidden open of the copy and the
             // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
             var whole = moved.Unopened ? took + _preflightTook * 2 : took;
-            if (TimeShortfall("before-repeat", whole * 3 + protectedPass) is { } shortfall)
+            if (TimeShortfall("before-repeat", whole * 3 + protectedPass + UnscaledTime()) is { } shortfall)
                 throw new IOException($"{moved.Message} The capture was not repeated: the repeat and the verification {shortfall}");
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
@@ -1310,6 +1314,11 @@ internal sealed partial class AgentWriteAct
 
     // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
     internal const string ChangedAfterApproval = "The live assembly state changed after approval";
+
+    // SPEC/12: the allowances of the compute-time checks, set from a live run whose estimates were 1.0 and 1.5 s short, 1.6 s
+    // of it the open of a declared part.
+    private static readonly TimeSpan UnscaledAllowance = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan InputOpenAllowance = TimeSpan.FromSeconds(2);
 
     private sealed class Deferred(Action dispose) : IDisposable
     {

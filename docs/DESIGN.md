@@ -1730,7 +1730,9 @@ check:
 - **Compute time before the snippet.** A job past its compute limit loses its worker, and after the
   snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with 1.25
   times twice its last capture plus the protected parts' pass left, and otherwise refuses before
-  `Acting`. With the default ten minutes this begins with acts of about eight minutes. The estimates
+  `Acting`. Both this check and the one before a repeated capture add 3 s for what does not scale
+  with the assembly and 2 s for each declared part the worker opens. With the default ten minutes
+  this begins with acts of about eight minutes. The estimates
   and the verification's real time are logged (`assembly.timeCheck`).
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
