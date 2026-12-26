@@ -48,8 +48,10 @@ internal sealed partial class AgentWriteAct
         // Replaced when the checkpoint capture is repeated, so whichever is current is disposed.
         using var observing = new Deferred(() => observer?.Dispose());
         observer?.CaptureBaseline(cancel);
-        // The target's state as the checkpoint holds it: its stamp moves only if the capture is repeated.
+        // The target's state as the checkpoint holds it: its stamp and save flag change only if the capture is repeated.
         var source = live.State;
+        // What the user had before any copy of ours, for what the receipt says the edit did.
+        var unsavedBefore = source.Dirty;
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
         // A declared input the worker opened is protected while the assembly holds it; closed again because the assembly does not
@@ -308,7 +310,7 @@ internal sealed partial class AgentWriteAct
                     returned = scopes.Returned.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
                     unprotected = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name).ToArray(),
                     dirtyComponents = dirtyParts,
-                    saveFlagSet = !source.Dirty && current.Dirty,
+                    saveFlagSet = !unsavedBefore && current.Dirty,
                     artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
                 }, Wire)!.AsObject();
                 if (!options.ExpectNoNetChange && addedEquations.Length != 0)
@@ -408,12 +410,16 @@ internal sealed partial class AgentWriteAct
         AgentDocumentCheckpoint CaptureFrom(AgentDocument from) =>
             AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
                 options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
-                unchangedSince: true);
+                unchangedSince: true, turnedOnByCopy: () => report(new("assemblyMarkedUnsaved",
+                    from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
+                    "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
+                    "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
+                    "this change is refused or undone.")));
 
-        // The capture stopped for the stamp alone, before Acting. The copy is discarded, the whole preflight is repeated against the
-        // same approval, and one more capture runs from its read. Only the target's stamp may differ from what was approved and from
-        // the session read before the first capture, by exactly the movement already seen: at least as strict as the same request
-        // sent again, which would approve whatever it found.
+        // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting. The copy is
+        // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
+        // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
+        // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
         // took: the first preflight and capture, which is what the repeat costs again.
         AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
         {
@@ -427,7 +433,8 @@ internal sealed partial class AgentWriteAct
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
             var entry = models[target.Identity];
-            models[target.Identity] = entry with { State = entry.State with { Stamp = moved.To } };
+            var dirty = source.Dirty || moved.FlagTurnedOn;
+            models[target.Identity] = entry with { State = entry.State with { Stamp = moved.To, Dirty = dirty } };
             var restamped = beforeSession with { Models = models };
             try { ClosedStepAct.RequireSession(_app, ui, restamped, cancel, journal); }
             catch (ClosedStepAct.SessionChangedException changed)
@@ -436,8 +443,10 @@ internal sealed partial class AgentWriteAct
                     changed);
             }
             beforeSession = restamped;
-            var why = $"{moved.Message} The new stamp was first read after {moved.Step}. Nothing else differed, so the copy was " +
-                "discarded, the preflight repeated and the capture run once more.";
+            var why = $"{moved.Message} The new stamp was first read after {moved.Step}. " +
+                (moved.FlagTurnedOn ? "The save flag, off before SW-Agent's save-copy, was first seen on after it. " : "") +
+                "The comparisons found nothing else different, so the copy was discarded, the preflight repeated and the capture run " +
+                "once more.";
             report(new("checkpointRepeated", source.Path.Length != 0 ? source.Path : source.Title, why));
             _result["checkpointRepeated"] = new JsonObject
             {
@@ -445,6 +454,8 @@ internal sealed partial class AgentWriteAct
                 ["stampBefore"] = moved.From,
                 ["stampAfter"] = moved.To,
                 ["movedAt"] = moved.Step,
+                ["saveFlagBefore"] = source.Dirty,
+                ["saveFlagAfter"] = dirty,
             };
             try { Directory.Delete(moved.Directory, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -460,7 +471,7 @@ internal sealed partial class AgentWriteAct
             observer?.Dispose();
             observer = null;
             checkpointPhase?.Invoke("repeat");
-            Recheck(restampedTo: moved.To);
+            Recheck(restamped: (moved.To, dirty));
             if (watched.Length != 0)
                 observer = FileWriteObservation.Arm(watched, cancel);
             observer?.CaptureBaseline(cancel);
@@ -470,7 +481,7 @@ internal sealed partial class AgentWriteAct
                     throw new IOException($"The saved file '{watched[index]}' changed while the capture was repeated.");
             baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
             using var again = AgentDocuments.Resolve(_app, source.DocumentRef);
-            if (again.State.Stamp != moved.To)
+            if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
                 throw ScopeDrift();
             source = again.State;
             var captured = CaptureFrom(again);
@@ -619,7 +630,7 @@ internal sealed partial class AgentWriteAct
             }
             bool? assemblyDirtied = null;
 #pragma warning disable CA1031 // The assembly's own state is reported when it can be read.
-            try { assemblyDirtied = !source.Dirty && AgentDocuments.Observe(_app, model).Dirty; }
+            try { assemblyDirtied = !unsavedBefore && AgentDocuments.Observe(_app, model).Dirty; }
             catch (Exception) { }
 #pragma warning restore CA1031
             return settledOutcome = new([.. changed], [.. restored.Select(item => item.Name)], [.. kept], [.. unread],

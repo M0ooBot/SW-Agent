@@ -1047,6 +1047,9 @@ public sealed class WriteAdmissionTests
     [InlineData("assembly-restamped-wrong-before", false)]
     [InlineData("assembly-restamped-wrong-after", false)]
     [InlineData("assembly-restamped-other", false)]
+    [InlineData("assembly-restamped-flag", true)]
+    [InlineData("assembly-restamped-flag-silent", false)]
+    [InlineData("assembly-restamped-flagoff", false)]
     public async Task A_repeated_capture_is_accepted_only_with_an_exact_account_of_the_moved_stamp(string mode, bool accepted)
     {
         var setup = AgentSetup(mode);

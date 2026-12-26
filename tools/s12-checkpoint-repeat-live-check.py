@@ -196,6 +196,11 @@ def check(args):
             verdict = good if not good or repeated else "unknown"
             expect(name, verdict, dict(result=result, components=count, seconds=seconds))
             print(f"        {seconds:.1f} s of the 600 s limit; repeated: {json.dumps(repeated)}")
+            if good and repeated:
+                # The same kind of write again on the same open assembly, which needs no repeat: what the repeat costs.
+                again, single = r.write(name + "-single", ADD, targets=[r.describe(fixtures + "\\" + leaf)])
+                print(f"        {single:.1f} s for the next write (ok {again.get('ok')}, repeated "
+                      f"{bool(again.get('checkpointRepeated'))}); the repeated one took {seconds:.1f} s")
 
         def repeat():
             open_only("a.SLDPRT", "one.SLDASM")
