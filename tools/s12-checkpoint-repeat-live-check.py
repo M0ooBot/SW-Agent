@@ -81,6 +81,7 @@ void Assemble(string leaf, string[] parts)
     ctx.Sw.CloseAllDocuments(true);
 }
 Save(Box(0.04), "a.SLDPRT");
+Save(Box(0.03), "extra.SLDPRT");
 var many = Enumerable.Range(0, count).Select(index => $"p{index}.SLDPRT").ToArray();
 for (var index = 0; index < count; index++)
     Save(Box(0.02 + 0.0005 * index), many[index]);
@@ -97,11 +98,10 @@ ctx.Sw.CloseAllDocuments(true);
 ctx.SetResult(1);
 '''
 
-# A second instance of the first component's part: it is loaded already, so the edit needs no declared input.
-ADD = r'''
+# A declared part is inserted: the assembly route refuses an occurrence of a part the request does not declare.
+INSERT = r'''
 var assembly = (AssemblyDoc)ctx.Document!;
-var first = ((object[])assembly.GetComponents(true)).Cast<Component2>().First();
-_ = assembly.AddComponent5(first.GetPathName(), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
+_ = assembly.AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
 ctx.SetResult(((object[])assembly.GetComponents(true)).Length);
 '''
 COUNT = 'ctx.SetResult(((object[])((AssemblyDoc)ctx.Sw.ActiveDoc).GetComponents(true)).Length);'
@@ -181,9 +181,13 @@ def check(args):
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             r.ok("open", flag_check.OPEN, params=dict(paths="|".join(fixtures + "\\" + leaf for leaf in leaves)))
 
+        extra = fixtures + "\\extra.SLDPRT"
+
+        def insert(name, leaf):
+            return r.write(name, INSERT, targets=[r.describe(fixtures + "\\" + leaf), extra], params=dict(input=extra))
+
         def added(name, leaf, before, dirty=None):
-            assembly = r.describe(fixtures + "\\" + leaf)
-            result, seconds = r.write(name, ADD, targets=[assembly])
+            result, seconds = insert(name, leaf)
             repeated = result.get("checkpointRepeated")
             count = r.ok("count the components", COUNT)["result"]
             good = bool(result.get("ok")) and count == before + 1
@@ -198,21 +202,21 @@ def check(args):
             print(f"        {seconds:.1f} s of the 600 s limit; repeated: {json.dumps(repeated)}")
             if good and repeated:
                 # The same kind of write again on the same open assembly, which needs no repeat: what the repeat costs.
-                again, single = r.write(name + "-single", ADD, targets=[r.describe(fixtures + "\\" + leaf)])
+                again, single = insert(name + "-single", leaf)
                 print(f"        {single:.1f} s for the next write (ok {again.get('ok')}, repeated "
                       f"{bool(again.get('checkpointRepeated'))}); the repeated one took {seconds:.1f} s")
 
         def repeat():
-            open_only("a.SLDPRT", "one.SLDASM")
+            open_only("extra.SLDPRT", "a.SLDPRT", "one.SLDASM")
             added("repeat", "one.SLDASM", 1)
 
         def dirty():
-            open_only("one.SLDASM")
+            open_only("extra.SLDPRT", "one.SLDASM")
             r.ok("change the component's part", DIRTY)
             added("dirty", "one.SLDASM", 1, dirty=fixtures + "\\a.SLDPRT")
 
         def large():
-            open_only("large.SLDASM")
+            open_only("extra.SLDPRT", "large.SLDASM")
             added("large", "large.SLDASM", args.parts)
 
         def spline():
