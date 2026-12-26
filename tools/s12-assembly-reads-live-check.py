@@ -384,19 +384,53 @@ Face2[] Faces(Component2 c) => ((object[])((Body2)((object[])c.GetBodies3((int)s
     .Cast<Face2>().ToArray();
 var mates = 0;
 var x = 0.1;
-foreach (var part in parts.Where(part => !part.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase)))
+var pinPath = parts.Single(p => p.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase));
+// Every face on an occurrence of its own, so that no mate over-defines another: a cylinder concentric with a pin, a plane
+// coincident with whichever datum plane it can meet.
+void MateFaces(Component2 first, Func<Component2> another)
 {
-    var component = Add(part, x += 0.12);
-    var cylinders = Faces(component).Where(f => ((Surface)f.GetSurface()).IsCylinder()).Take(4).ToArray();
-    foreach (var cylinder in cylinders)
+    var count = Math.Min(Faces(first).Length, 10);
+    for (var index = 0; index < count; index++)
     {
-        var pin = Add(parts.Single(p => p.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase)), x += 0.02);
-        var side = Faces(pin).First(f => ((Surface)f.GetSurface()).IsCylinder());
-        asm.ClearSelection2(true);
-        if (Pick(cylinder, false) && Pick(side, true) &&
-            assembly.AddMate5(1, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
+        var component = index == 0 ? first : another();
+        var face = Faces(component)[index];
+        var made = false;
+        if (((Surface)face.GetSurface()).IsCylinder())
+        {
+            var pin = Add(pinPath, x += 0.02);
+            var side = Faces(pin).First(f => ((Surface)f.GetSurface()).IsCylinder());
+            asm.ClearSelection2(true);
+            made = Pick(face, false) && Pick(side, true) &&
+                assembly.AddMate5(1, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
+        }
+        else if (((Surface)face.GetSurface()).IsPlane())
+        {
+            foreach (var plane in new[] { "Front Plane", "Top Plane", "Right Plane" })
+            {
+                asm.ClearSelection2(true);
+                made = Pick(face, false) && asm.Extension.SelectByID2(plane, "PLANE", 0, 0, 0, true, 1, null, 0) &&
+                    assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
+                if (made) break;
+            }
+        }
+        if (made) mates++;
         asm.EditRebuild3();
     }
+}
+foreach (var part in parts.Where(part => part != pinPath))
+{
+    MateFaces(Add(part, x += 0.12), () => Add(part, x += 0.12));
+}
+// And the faces of an embedded part.
+var inner = Add(ctx.Params.GetString("embedded"), x += 0.12);
+if (inner.MakeVirtual2(false))
+{
+    inner = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
+    var virtualName = inner.Name2;
+    var face = Faces(inner).First(f => ((Surface)f.GetSurface()).IsPlane());
+    asm.ClearSelection2(true);
+    if (Pick(face, false) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
+        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
 }
 asm.ClearSelection2(true);
 var saved = 0; var warned = 0;
@@ -718,6 +752,15 @@ class Run(savings.Run):
         # An unsaved document has no path; its title names it.
         return {(row.get("path") or row.get("title")).lower(): row for row in found}
 
+    def snippet(self, label, code, **arguments):
+        # The bridge can be between workers for a moment; wait for it to show the pinned SolidWorks again. The check that it
+        # does, before any snippet, stays.
+        for _ in range(60):
+            if (self.call("sw_status").get("solidWorks") or {}).get("pid") == self.sw[0]:
+                break
+            sleep(2)
+        return super().snippet(label, code, **arguments)
+
     def open(self, paths):
         self.ok("open the fixtures", OPEN, params=dict(paths="|".join(paths), pid=self.sw[0]))
 
@@ -878,7 +921,8 @@ def fixtures_and_comparisons(r, folder, broken):
         paths += [mates["mates"], mates["nested"]]
     face_parts = [built[name] for name in ("mirror", "pattern", "derived") if name in built]
     if mates and face_parts:
-        faces = build("faces", COMMON + FACES, params=dict(parts="|".join(face_parts + [folder + r"\pin.SLDPRT"])))
+        faces = build("faces", COMMON + FACES, params=dict(parts="|".join(face_parts + [folder + r"\pin.SLDPRT"]),
+                                                  embedded=folder + r"\embedded-part.SLDPRT"))
         if faces:
             r.record("faces", mates=faces["mates"])
             paths.append(faces["path"])
@@ -901,15 +945,20 @@ def fixtures_and_comparisons(r, folder, broken):
         judge_same(r, "reopen", first, reopened, broken)
     except Exception as error:  # noqa: BLE001 - the later steps open their own documents
         r.judge("compare", "all documents", "unknown", repr(error)[:2000])
-    for step, code in (("rebuild", REBUILD), ("elsewhere", ELSEWHERE)):
-        if reopened is None:
-            r.judge(step, "setup", "unknown", "the documents were not compared")
-            continue
-        try:
-            r.ok(step, code, targets=paths if step == "rebuild" else (), params=dict(pid=r.sw[0]))
-            judge_same(r, step, reopened, r.compare(), broken)
-        except Exception as error:  # noqa: BLE001
-            r.judge(step, "setup", "unknown", repr(error)[:2000])
+    try:
+        require(reopened is not None, "The documents were not compared")
+        # A forced rebuild can change what the reader in use reads (an equation curve, say), once. So one rebuild settles the
+        # documents and the next is the one the readings must stay across.
+        r.ok("rebuild", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
+        settled = r.compare()
+        judge_both(r, settled, broken, step="rebuilt")
+        r.ok("rebuild again", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
+        rebuilt = r.compare()
+        judge_same(r, "rebuild", settled, rebuilt, broken)
+        r.ok("elsewhere", ELSEWHERE, params=dict(pid=r.sw[0]))
+        judge_same(r, "elsewhere", rebuilt, r.compare(), broken)
+    except Exception as error:  # noqa: BLE001
+        r.judge("rebuild", "setup", "unknown", repr(error)[:2000])
 
     for what, fixture, sketch, ways in CHANGES:
         path = built.get(fixture)
