@@ -1345,6 +1345,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
                 return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var readers) &&
+                readers.ValueKind == JsonValueKind.String && readers.GetString() == CheapReadsJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The reader comparison requires a named test instance."), 0);
+                var compared = CheapReadsJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
             {

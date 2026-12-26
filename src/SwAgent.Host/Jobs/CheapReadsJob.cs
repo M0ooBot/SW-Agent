@@ -1,0 +1,208 @@
+#if DEBUG
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Verification;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Jobs;
+
+/// <summary>
+/// SPEC/12, Debug only: reads every open document with each reader and with the cheaper one that may replace it, twice each, and
+/// reports every difference, the time of each, and a hash of what the cheaper one read, so a caller can tell whether it moved
+/// after a change. It reads only: it opens, activates, rebuilds and saves nothing.
+/// </summary>
+internal static class CheapReadsJob
+{
+    internal const string Name = "cheapReads";
+    private const int Shown = 200;
+
+    internal static JsonObject Run(ISldWorks app, CancellationToken cancel)
+    {
+        var documents = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            var rows = new JsonArray();
+            foreach (var model in documents.OfType<ModelDoc2>())
+                rows.Add(Compare(model, cancel));
+            return new JsonObject { ["documents"] = rows };
+        }
+        finally
+        {
+            foreach (var document in documents)
+                ComObjects.Release(document);
+        }
+    }
+
+    internal static JsonObject Compare(ModelDoc2 model, CancellationToken cancel)
+    {
+        var type = DocTypes.FromSolidWorks(model.GetType());
+        var configuration = KitReader.ActiveConfigurationOf(model, type);
+        var row = new JsonObject
+        {
+            ["title"] = model.GetTitle(), ["path"] = model.GetPathName(), ["type"] = type.ToString(),
+        };
+
+        // The capture's content: the tree walk, and the listed top level.
+        row["featureList"] = Attempt(() => Both(
+            () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
+            () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: true))));
+        if (type == DocType.Part && configuration is not null)
+        {
+            row["oneWalk"] = Attempt(() => Both(
+                () => Checkpoint(CheaperRead.None),
+                () => Checkpoint(CheaperRead.OneWalk)));
+            row["sketchArrays"] = Attempt(SketchArrays);
+        }
+
+        if (type == DocType.Assembly)
+            row["mateTable"] = Attempt(() => Both(
+                () => Snapshot(CheaperRead.None),
+                () => Snapshot(CheaperRead.MateTable)));
+        return row;
+
+        string Checkpoint(CheaperRead reader)
+        {
+            using var use = CheaperReads.Use(reader);
+            return AgentDocuments.ReadCheckpointContent(model, configuration!, cancel, ownedArtifact: true);
+        }
+
+        string Snapshot(CheaperRead reader)
+        {
+            using var use = CheaperReads.Use(reader);
+            var snapshot = AgentAssemblySnapshot.Read(model, cancel);
+            // The bytes the fingerprint is taken of.
+            return JsonSerializer.Serialize(snapshot, AgentWritePreflight.Wire);
+        }
+
+        // The array reading writes its rows in another form, so it is not compared with the object reading as text. The report
+        // reads every covered sketch both ways instead.
+        JsonObject SketchArrays()
+        {
+            string Protected(bool arrays)
+            {
+                using var use = CheaperReads.Use(CheaperRead.None);
+                return AgentDocuments.ReadAssemblyPartContent(model, configuration!, model.GetTitle(), SplineRecord.Exact, cancel, arrays);
+            }
+
+            var (old, oldMs) = Timed(() => Protected(false));
+            var (oldAgain, oldAgainMs) = Timed(() => Protected(false));
+            var (read, newMs) = Timed(() => Protected(true));
+            var (again, againMs) = Timed(() => Protected(true));
+            var report = LivePartStructure.ArrayReport = new();
+            string checkedRead;
+            try { checkedRead = Timed(() => Protected(true)).Read; }
+            finally { LivePartStructure.ArrayReport = null; }
+            var fallbacks = new JsonObject();
+            foreach (var (reason, count) in report.Fallbacks)
+                fallbacks[reason] = count;
+            var unstable = Refused(read) || Refused(again) ? (Count: 0, Paths: new JsonArray()) : Differences(read, again);
+            return new JsonObject
+            {
+                ["same"] = report.DifferenceCount == 0 && Refused(old) == Refused(read) && (!Refused(old) || old == read),
+                ["refused"] = Refused(old) ? old : null,
+                ["oldStable"] = old == oldAgain,
+                ["newStable"] = read == again && read == checkedRead,
+                ["oldMs"] = Math.Min(oldMs, oldAgainMs),
+                ["newMs"] = Math.Min(newMs, againMs),
+                ["oldHash"] = Hash(old),
+                ["newHash"] = Hash(read),
+                ["sketchesByArray"] = report.ByArray,
+                ["sketchesByObject"] = fallbacks,
+                ["differenceCount"] = report.DifferenceCount,
+                ["differences"] = new JsonArray([.. report.Differences.Select(text => (JsonNode)text)]),
+                ["unstableRows"] = unstable.Paths,
+            };
+        }
+    }
+
+    private static JsonObject Attempt(Func<JsonObject> read)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            return new JsonObject { ["error"] = error.Message };
+        }
+    }
+
+    private static string Serialized(ReadModelContent content) => JsonSerializer.Serialize(content);
+
+    // Old and new in turn, twice; the best time of each, so what SolidWorks does once on a first read is not counted.
+    private static JsonObject Both(Func<string> old, Func<string> cheaper)
+    {
+        var (first, oldMs) = Timed(old);
+        var (read, newMs) = Timed(cheaper);
+        var (second, oldAgainMs) = Timed(old);
+        var (again, newAgainMs) = Timed(cheaper);
+        var differences = !Refused(first) && !Refused(read) ? Differences(first, read)
+            : first == read ? (0, new JsonArray()) : (1, new JsonArray((JsonNode)$"{Short(first)} -> {Short(read)}"));
+        return new JsonObject
+        {
+            ["same"] = first == read,
+            ["oldStable"] = first == second,
+            ["newStable"] = read == again,
+            ["oldMs"] = Math.Min(oldMs, oldAgainMs),
+            ["newMs"] = Math.Min(newMs, newAgainMs),
+            ["oldHash"] = Hash(first),
+            ["newHash"] = Hash(read),
+            ["differenceCount"] = differences.Item1,
+            ["differences"] = differences.Item2,
+            // A reader that refuses the document: the cheaper one must refuse it in the same words.
+            ["refused"] = Refused(first) ? first : null,
+        };
+
+        static string Short(string text) => text.Length <= 300 ? text : text[..300] + "...";
+    }
+
+    private const string RefusalPrefix = "refused: ";
+
+    private static bool Refused(string read) => read.StartsWith(RefusalPrefix, StringComparison.Ordinal);
+
+    private static (string Read, double Ms) Timed(Func<string> read)
+    {
+        var started = Stopwatch.GetTimestamp();
+        string text;
+        try { text = read(); }
+        catch (Exception error) when (error is IOException or InvalidOperationException) { text = RefusalPrefix + error.Message; }
+        return (text, Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1));
+    }
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>Every place where two JSON texts differ, the first <see cref="Shown"/> of them listed with both values.</summary>
+    internal static (int Count, JsonArray Paths) Differences(string old, string cheaper)
+    {
+        var (count, paths) = (0, new JsonArray());
+        Walk(JsonNode.Parse(old), JsonNode.Parse(cheaper), "$");
+        return (count, paths);
+
+        void Walk(JsonNode? left, JsonNode? right, string path)
+        {
+            if (left is JsonObject before && right is JsonObject after)
+            {
+                foreach (var key in before.Select(pair => pair.Key).Union(after.Select(pair => pair.Key), StringComparer.Ordinal))
+                    Walk(before[key], after[key], path + "." + key);
+            }
+            else if (left is JsonArray first && right is JsonArray second)
+            {
+                for (var index = 0; index < Math.Max(first.Count, second.Count); index++)
+                    Walk(index < first.Count ? first[index] : null, index < second.Count ? second[index] : null,
+                        FormattableString.Invariant($"{path}[{index}]"));
+            }
+            else if (!JsonNode.DeepEquals(left, right) && ++count <= Shown)
+            {
+                paths.Add($"{path}: {Text(left)} -> {Text(right)}");
+            }
+        }
+
+        static string Text(JsonNode? node)
+        {
+            var text = node?.ToJsonString() ?? "nothing";
+            return text.Length <= 120 ? text : text[..120] + "...";
+        }
+    }
+}
+#endif

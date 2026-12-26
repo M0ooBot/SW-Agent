@@ -1,4 +1,6 @@
+#if DEBUG
 using SwAgent.Core;
+#endif
 
 namespace SwAgent.Host.Verification;
 
@@ -29,11 +31,18 @@ internal static class CheaperReads
 {
     internal const string FileName = "cheaper-reads.txt";
 
+#if DEBUG
     private static volatile int _configured;
+
+    private static CheaperRead Configured => (CheaperRead)_configured;
+#else
+    // Only a Debug test instance can switch one on.
+    private static CheaperRead Configured => CheaperRead.None;
+#endif
 
     [ThreadStatic] private static CheaperRead? _forced;
 
-    internal static bool Uses(CheaperRead read) => ((_forced ?? (CheaperRead)_configured) & read) != 0;
+    internal static bool Uses(CheaperRead read) => ((_forced ?? Configured) & read) != 0;
 
     /// <summary>Exactly these readers on this thread until disposed, for a comparison or a test.</summary>
     internal static IDisposable Use(CheaperRead reads) => new Forced(reads);

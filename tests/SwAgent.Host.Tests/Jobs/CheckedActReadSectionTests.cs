@@ -1,4 +1,5 @@
 using SwAgent.Core.Journal;
+using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -9,6 +10,20 @@ namespace SwAgent.Host.Tests.Jobs;
 /// <summary>SPEC/12: one read section per protected pass, comparison and part binding, and no effect inside one.</summary>
 public sealed partial class CheckedActRecheckTests
 {
+#if DEBUG
+    [Fact]
+    public Task The_comparison_job_reports_each_reader_of_a_part() => OnSta(() =>
+    {
+        var part = new Part { Title = "Compared", Path = @"C:\fixture\compared.sldprt" };
+
+        var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
+
+        foreach (var reader in PartReaders)
+            Assert.True((bool)row[reader]!["same"]!, row[reader]!.ToJsonString());
+    });
+#endif
+
+    private static readonly string[] PartReaders = ["featureList", "oneWalk", "sketchArrays"];
     private static readonly string[] SectionEffects = ["open", "show", "close", "save", "snippet"];
 
     [Fact]

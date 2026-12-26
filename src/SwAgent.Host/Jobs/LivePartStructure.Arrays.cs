@@ -1,6 +1,8 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+#if DEBUG
 using SwAgent.Internal;
+#endif
 
 namespace SwAgent.Host.Jobs;
 

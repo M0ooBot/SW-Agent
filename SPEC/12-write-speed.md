@@ -196,3 +196,28 @@ from outside through the running object table). Cases:
 A check that the run could not show either way ends `unknown`, and the run is then not passed.
 
 Run it for SolidWorks 2024 too if installed.
+
+## Cheaper reads with the same proof
+
+From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
+same two effects. Four readers replace one each, and **all are off** until the comparison below has passed live on 2024 and 2026.
+Until then the reader in use is unchanged.
+
+| Name | What it replaces | With it |
+|---|---|---|
+| `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
+| `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag, all in SolidWorks' order, never sorted. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, a count does not match, or a sketch point is not an end, a centre or a user point |
+| `feature-list` | One `GetNextFeature` per top-level feature in a capture | `GetFeatures(true)`; sub-features walked as before. A sketch the list leaves out of the top level is counted there all the same |
+| `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
+
+`sketch-arrays` rows are in another form, so they compare only with rows read the same way: both protected passes, the read
+after a reload and the copy check use one setting. Across a reload or a copy this holds only if SolidWorks keeps its order
+across an open, which the live comparison must show before the reader goes on. The radius of an arc or circle is not a row of
+its own: it is the distance from its centre to its start, both recorded.
+
+The read sections of a protected pass, of the session comparison after the active window is restored, and of a part binding
+each cover the whole step. None spans an open, close, save, rebuild, activation, visibility change or snippet.
+
+A Debug test instance switches readers on with `cheaper-reads.txt` in its data root (the names above); it is read as each write
+job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
+`tools/s12-assembly-reads-live-check.py` runs it on generated files.
