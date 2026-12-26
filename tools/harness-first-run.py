@@ -22,6 +22,7 @@ import subprocess
 import sys
 from threading import Timer
 from time import monotonic, sleep, strftime
+from types import SimpleNamespace
 
 
 def load(name, file):
@@ -45,13 +46,13 @@ ConvertTo-Json -Compress @{ running = $true; cpu = [int]$process.CPU
 # Its PowerShell ends itself when the call does not return.
 COMPLETED_SECONDS = 30
 COMPLETED = s2.ends_itself(COMPLETED_SECONDS) + s2.WINDOWS + r"""
-try { $sw = __LOOKUP__; if ($sw) { [string]$sw.StartupProcessCompleted } else { 'not registered' } } catch { 'rejected the call' }
+try { $sw = __LOOKUP__; if ($null -ne $sw) { [string](Ask $sw 'StartupProcessCompleted') } else { 'not registered' } } catch { 'rejected the call' }
 """
 CAM = "continue to load SOLIDWORKS CAM"
 MAKE_PART = s2.WINDOWS + r"""
 $sw = __LOOKUP__
-$part = $sw.NewDocument($sw.GetUserPreferenceStringValue(8), 0, 0, 0)
-$part.GetTitle()
+$part = Ask $sw 'NewDocument' @((Ask $sw 'GetUserPreferenceStringValue' @(8)), 0, 0, 0)
+Ask $part 'GetTitle'
 """
 
 
@@ -125,6 +126,27 @@ def load_to_the_end(record, pid):
     raise s2.Failed(f"SolidWorks PID {pid} did not finish loading; it is left running. Never end it while it starts.")
 
 
+class Proof(s2.Run):
+    """A bridge of an installed test instance on the run's SolidWorks, to ask the worker what it sees."""
+
+    def __init__(self, args, record, pid, ticks, temp):
+        super().__init__(SimpleNamespace(instance=args.instance, year=args.year, keep_solidworks=True))
+        self.sw, self.temp, self.created = (pid, ticks), temp, set()
+        self.record = record
+
+    def worker_temp(self):
+        """The worker's own Path.GetTempPath(), which is where it looks for virtual parts."""
+        self.watch_boxes()
+        try:
+            self.start_bridge("auto")
+            result = self.snippet("the worker's temporary folder", "ctx.SetResult(System.IO.Path.GetTempPath());")
+            s2.require(result.get("ok"), "The worker did not say", result)
+            return result["result"]
+        finally:
+            self.stopping = True
+            self.stop_bridge()
+
+
 def signalled(args, record):
     """Check 6 on a real live script: SIGTERM while its SolidWorks loads."""
     child = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name(args.script)), args.year],
@@ -151,6 +173,7 @@ def main():
     parser.add_argument("mode", choices=["run", "next", "stopped", "signalled", "close"])
     parser.add_argument("--pid", type=int)
     parser.add_argument("--ticks", type=int)
+    parser.add_argument("--instance", default="s12clean", help="run: the installed test instance whose worker is asked")
     parser.add_argument("--script", default="s12-command-flag-live-check.py",
                         help="signalled: a live script that handles SIGTERM, with its test instance installed")
     args = parser.parse_args()
@@ -164,17 +187,22 @@ def main():
     try:
         record = Evidence(args.year, args.mode)
         options = s2.sw_user_options.read(s2.ps)
+        users = s2.ps("[IO.Path]::GetTempPath()").rstrip("\\")
+        users_icons = s2.count_icons(users)
+        record("user temp before", folder=users, icons=users_icons)
         roots, titles, failed = [record.folder], (), []
         if args.mode == "close":
             s2.require(args.pid and args.ticks, "close needs --pid and --ticks, as \"stopped\" printed them")
             pid, ticks = args.pid, args.ticks
-            s2.require(s2.ps(f"Test-Path -LiteralPath '{s2.STARTED}\\{pid}-{ticks}'") == "True",
+            marker = f"{s2.STARTED}\\{pid}-{ticks}"
+            s2.require(s2.ps(f"Test-Path -LiteralPath '{marker}'") == "True",
                        f"No run started a SolidWorks with PID {pid} and these ticks, so it is not closed")
+            temp = s2.temp_of(pid, ticks)
         else:
-            pid, ticks = s2.start_disposable(s2.SOLIDWORKS[args.year], s2.major_of(args.year))
-            record("started", pid=pid, ticks=ticks)
-        # Watched from its start: without that, whose the temporary files are is not known.
-        others = s2.OtherSolidWorks(pid) if args.mode != "close" else None
+            temp = s2.new_temp_folder()
+            began = monotonic()
+            pid, ticks = s2.start_disposable(s2.SOLIDWORKS[args.year], s2.major_of(args.year), temp)
+            record("started", pid=pid, ticks=ticks, temp=temp)
         if args.mode == "stopped":
             sleep(10)
             how = s2.close_solidworks(pid, ticks, roots, wait=1)
@@ -183,11 +211,17 @@ def main():
                             f"has finished loading: harness-first-run.py {args.year} close --pid {pid} --ticks {ticks}")
         if args.mode != "close":
             boxes = load_to_the_end(record, pid)
+            record("loaded", seconds=round(monotonic() - began), icons_in_own_folder=s2.count_icons(temp),
+                   icons_in_user_temp=s2.count_icons(users), user_temp_unchanged=s2.count_icons(users) == users_icons)
             if args.mode == "next":
                 unwanted = [box for box in boxes if CAM in box or "Toolbar information" in box]
                 record("check 5", unwanted=unwanted, holds=not unwanted)
                 failed += ["check 5: the next start asked something"] if unwanted else []
         if args.mode == "run":
+            seen = Proof(args, record, pid, ticks, temp).worker_temp()
+            holds = seen.rstrip("\\").lower() == temp.lower()
+            record("worker temp", seen=seen, expected=temp, holds=holds)
+            failed += [] if holds else ["the worker does not see the temporary folder of its SolidWorks"]
             title = s2.ps(resolve(MAKE_PART, pid))
             refused = s2.close_solidworks(pid, ticks, roots, wait=150)
             record("check 1", made=title, refused_while_untold=refused, holds="did not make" in refused)
@@ -199,10 +233,9 @@ def main():
         marker = s2.ps(f"Test-Path '{s2.STARTED}\\{pid}-{ticks}'")
         record("check 4" if args.mode == "run" else "closed", answer=how, seconds=round(monotonic() - started), marker_left=marker,
                measured=measured)
-        if others is None or others.end() or how != "ended":
-            record("temporary.left", why="it was not watched from its start to its end with no other SolidWorks running")
-        else:
-            record("temporary.swept", **s2.sweep_temp(ticks, s2.TEMP_FOLDER))
+        if how == "ended" and temp:
+            record("temporary.removed", folder=temp, icons=s2.remove_temp(temp))
+        record("user temp after", icons=s2.count_icons(users), unchanged=s2.count_icons(users) == users_icons)
         for line in s2.sw_user_options.changed(options, s2.sw_user_options.read(s2.ps)):
             record("userOptions.changed", change=line)
         s2.require(how == "ended" and marker == "False", f"SolidWorks PID {pid} was not ended", how)

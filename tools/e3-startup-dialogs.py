@@ -54,9 +54,9 @@ def local_appdata():
 
 
 class Shim:
-    def __init__(self, stack, exe, instance):
+    def __init__(self, stack, exe, instance, environment=None):
         self.process = subprocess.Popen([str(exe), "--instance", instance, "--caller", "windows"],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=environment)
         stack.callback(self.close)
         self.queue = Queue()
         self.sequence = 0
@@ -213,11 +213,19 @@ def main():
             step("FAILED", reason=message)
             raise SystemExit(1)
 
+    environment = None
+    if args.case != "start" and args.pid and args.start_ticks:
+        # The bridge must have the temporary folder of its SolidWorks: a run's record says which.
+        temp = s2.temp_of(args.pid, args.start_ticks)
+        environment = s2.temp_environment(temp) if temp else None
     if args.case == "start":
         exe = s2.SOLIDWORKS[args.sw_year]
         # Refused beside any running SolidWorks, and recorded as one a run started (s11-s2-acceptance.py).
-        args.pid, args.start_ticks = s2.start_disposable(exe, s2.major_of(args.sw_year))
-        step("started SolidWorks", pid=args.pid, startTicks=args.start_ticks, exe=exe)
+        # Left running for the person to end, so its temporary folder stays too.
+        temp = s2.new_temp_folder()
+        args.pid, args.start_ticks = s2.start_disposable(exe, s2.major_of(args.sw_year), temp)
+        environment = s2.temp_environment(temp)
+        step("started SolidWorks", pid=args.pid, startTicks=args.start_ticks, exe=exe, temp=temp)
     require(args.pid and args.start_ticks, "--pid and --start-ticks name the disposable SolidWorks")
     evidence["solidWorks"] = {"pid": args.pid, "startTicks": args.start_ticks}
 
@@ -237,7 +245,7 @@ def main():
 
         bridge = subprocess.Popen([str(app / "SwAgent.Bridge.exe"), "--instance", args.instance,
                                    *([] if args.tray else ["--test-headless"]), "--sw-pid", str(args.pid), "--test-allow", f"{args.pid}@{args.start_ticks}"],
-                                  stdin=subprocess.PIPE)
+                                  stdin=subprocess.PIPE, env=environment)
         def stop_bridge():
             try:
                 powershell("$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
@@ -252,7 +260,7 @@ def main():
         stack.callback(stop_bridge)
         step("started the test bridge", pid=bridge.pid)
         time.sleep(3)
-        shim = Shim(stack, shim_exe, args.instance)
+        shim = Shim(stack, shim_exe, args.instance, environment)
 
         def status():
             payload, _ = shim.call("sw_status")

@@ -631,7 +631,8 @@ closed without saving first, when it has any), never with `ExitApp` first and ne
 job object; Smoke (`OwnSolidWorks.StopAsync`) and the spike harness (`SwSession.Stop`) kill their
 idle process. Only the spike harness's graceful-only qualification runs, whose evidence is a clean
 exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
-are never changed by SW-Agent.
+are never changed by SW-Agent. The test harness starts each disposable SolidWorks with a temporary folder of the run's own;
+a bridge attached to one must have that SolidWorks' `TEMP`/`TMP`, as its worker looks for virtual parts there.
 
 **A SolidWorks that is still starting is not idle.** One ended then asks at the next start of that
 year, the user's own included, whether to continue loading the add-in it was loading (SolidWorks CAM,
