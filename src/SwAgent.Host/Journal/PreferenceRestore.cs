@@ -83,13 +83,15 @@ internal static class PreferenceRestore
         var oldest = entries.OrderBy(entry => entry.At).First();
         var (type, id, old) = (oldest.ValueType, oldest.Preference, oldest.Old);
         var now = settings.GetPreference(type, id);
-        if (PreferenceEntry.SameValue(type, now, old))
-            return Outcome.AsBefore;
+        var asBefore = PreferenceEntry.SameValue(type, now, old);
         var left = entries.Where(entry => entry.Left is not null).Select(entry => entry.Left!.Value).ToArray();
-        if (left.Length != 0 && !left.Any(value => PreferenceEntry.SameValue(type, now, value)))
+        if (!asBefore && left.Length != 0 && !left.Any(value => PreferenceEntry.SameValue(type, now, value)))
             return Outcome.ChosenSince;
+        // Set also when it already reads so: that changes nothing, and replay sets the old value and reads it back (SPEC/02 §7.2).
         settings.SetPreference(type, id, old);
-        return PreferenceEntry.SameValue(type, settings.GetPreference(type, id), old) ? Outcome.Restored : Outcome.Failed;
+        if (!PreferenceEntry.SameValue(type, settings.GetPreference(type, id), old))
+            return Outcome.Failed;
+        return asBefore ? Outcome.AsBefore : Outcome.Restored;
     }
 
     /// <summary>Whether SolidWorks refused the call: it is busy, and further calls would wait too.</summary>
