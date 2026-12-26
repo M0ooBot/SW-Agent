@@ -1031,19 +1031,31 @@ if (step == "part")
     var features = ctx.Params.GetInt("features"); var perCut = ctx.Params.GetInt("perCut"); var target = ctx.Params.GetInt("targetMb");
     var d = New((int)swUserPreferenceStringValue_e.swDefaultTemplatePart);
     d.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swImageQualityShadedDeviation, 0, 0.000002);
-    Box(d, 0.3, 0.3, 0.02);
-    for (var i = 0; i < features; i++) Holes(d, 0.3, 0.3, i, features, perCut);
-    d.ForceRebuild3(false);
-    Save(d, path);
+    var view = (ModelView)d.ActiveView;
+    view.EnableGraphicsUpdate = false; d.FeatureManager.EnableFeatureTree = false;
     var configurations = 1;
-    while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 400)
+    try
     {
-        _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
-            ?? throw new InvalidOperationException("No configuration.");
+        Box(d, 0.3, 0.3, 0.02);
+        for (var i = 0; i < features; i++) Holes(d, 0.3, 0.3, i, features, perCut);
         d.ForceRebuild3(false);
-        var errors = 0; var warnings = 0;
-        if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+        Save(d, path);
+        // Configurations are added in batches and saved once per batch: a rebuild and a save for each took a minute apiece.
+        var first = new System.IO.FileInfo(path).Length;
+        var batch = 5;
+        while (new System.IO.FileInfo(path).Length < target * 1000000L && configurations < 400)
+        {
+            for (var i = 0; i < batch; i++)
+                _ = d.ConfigurationManager.AddConfiguration2("C" + configurations++, "", "", 0, "", "", true)
+                    ?? throw new InvalidOperationException("No configuration.");
+            var errors = 0; var warnings = 0;
+            if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)) throw new InvalidOperationException("Save " + errors);
+            var length = new System.IO.FileInfo(path).Length;
+            var each = Math.Max(1, (length - first) / (configurations - 1));
+            batch = (int)Math.Max(1, Math.Min(50, (target * 1000000L - length) / each + 1));
+        }
     }
+    finally { view.EnableGraphicsUpdate = true; d.FeatureManager.EnableFeatureTree = true; }
     if (configurations > 1) d.ShowConfiguration2("Default");
     var e = 0; var w = 0;
     d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w);
@@ -1352,10 +1364,14 @@ def judge(result):
     """(passed, lines): the old build must give the real figure within a quarter over all, and each write within a factor of 1.5
     of what its real writes took. The set backs no claim until it has."""
     found = result["summary"]["overall"]
-    if not found or found["total"]["median"] is None:
+    if not result.get("meta", {}).get("only") and (not found or found["total"]["median"] is None):
         return False, ["Acceptance (FAIL): no weighted figures."]
-    partial = result.get("meta", {}).get("withoutBig")
-    if partial:
+    only = result.get("meta", {}).get("only")
+    partial = result.get("meta", {}).get("withoutBig") or bool(only)
+    if only:
+        ok = True
+        lines = [f"over all: NOT JUDGED in this run, which had only {only}; merge it with the run of the other writes"]
+    elif partial:
         weights = sum(REAL_WEIGHTS.values())
         have = sum(weight for (_, name), weight in REAL_WEIGHTS.items() if name not in BIG_WRITES)
         ok = True
@@ -1366,8 +1382,8 @@ def judge(result):
         lines = [f"over all {found['total']['median']:.1f} / {found['total']['p90']:.1f} against {REAL_TARGET['median']} / "
                  f"{REAL_TARGET['p90']} within a quarter: {'ok' if ok else 'outside'}"]
     for name, should in REAL_SHOULD_TAKE.items():
-        if partial and name in BIG_WRITES:
-            lines.append(f"{name}: not judged yet")
+        if (only and name not in only.split(",")) or (not only and partial and name in BIG_WRITES):
+            lines.append(f"{name}: {'not in this run' if only else 'not judged yet'}")
             continue
         values = [s["total"] for s in result.get("samples", []) if s["write"] == name and s["ok"]]
         median = quantile(values, 0.5)
@@ -2086,7 +2102,7 @@ class Bench:
             self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
         self.real_context(6, *unsaved[:6])
         self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
-        for windows in (1, 8):
+        for windows in (1, 8) if not self.only or self.only & {"r-first-save", "r-export-step"} else ():
             self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
             made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of curve features and a loft.",
                                                         code=REAL_CURVES, effects="edits-open-document", newDocument="part",
@@ -2115,7 +2131,10 @@ class Bench:
         require(free >= REAL_FREE_GB, f"The fixtures need {REAL_FREE_GB} GB free on C:", free)
         folder = Path(wsl(self.root))
         require(not folder.exists() or (folder / ".bench-fixtures").exists(), "The fixture folder is not this tool's", self.root)
-        if (folder / "pristine" / "manifest.json").exists():
+        manifest = folder / "pristine" / "manifest.json"
+        # A set built with --without-big gets its big parts later: only they are built, and join the pristine copy.
+        add_big = self.big and manifest.exists() and not (folder / "pristine" / "big.SLDPRT").exists()
+        if manifest.exists() and not add_big:
             # Built already. work holds what the last run edited, so nothing is taken from it again: rebuild only after --delete.
             try:
                 check_manifest(folder, self.scale, self.big)
@@ -2129,7 +2148,10 @@ class Bench:
         (folder / ".bench-fixtures").write_text("write-speed-bench", encoding="utf-8")
         self.switch(self.instances[0])
         built = {}
-        for step, name, params in real_files(self.scale, self.big):
+        steps = real_files(self.scale, self.big)
+        if add_big:
+            steps = [step for step in steps if step[1].startswith("big")]
+        for step, name, params in steps:
             if (work / name).exists():
                 continue
             temporary = "tmp-" + name
@@ -2149,7 +2171,14 @@ class Bench:
                 os.replace(work / temporary, work / name)
             self.record("fixture", name=name, result=built.get(name))
         self.close_documents()
-        self.mirror(self.root + r"\work", self.root + r"\pristine")
+        if add_big:
+            # work holds what runs edited: only the new files are taken from it.
+            for _, name, _ in steps:
+                shutil.copyfile(work / name, folder / "pristine" / name)
+            kept = json.loads(manifest.read_text(encoding="utf-8"))["built"]
+            built = dict(kept, **built)
+        else:
+            self.mirror(self.root + r"\work", self.root + r"\pristine")
         sizes = {p.name: p.stat().st_size for p in (folder / "pristine").iterdir() if p.suffix.lower().startswith(".sld")}
         (folder / "pristine" / "manifest.json").write_text(json.dumps(dict(sizes=sizes, built=built), default=str), encoding="utf-8")
         check_manifest(folder, self.scale, self.big)
