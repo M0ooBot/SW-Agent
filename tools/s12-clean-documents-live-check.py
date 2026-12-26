@@ -247,7 +247,7 @@ def main():
     parser.add_argument("--instance", default="s12clean")
     parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
     parser.add_argument("--sizes", nargs="*", type=int, default=SIZES)
-    parser.add_argument("--gap", type=int, default=60, help="seconds the lock is left free between groups")
+    parser.add_argument("--gap", type=int, default=200, help="seconds the lock is left free between groups; others need 3 minutes")
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
