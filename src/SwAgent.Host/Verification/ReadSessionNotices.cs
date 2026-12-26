@@ -81,7 +81,7 @@ internal sealed class ReadSessionNotices : IDisposable
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
         Func<int, string, bool>? preparedSave = null,
         Func<string, string, string, string, int, bool>? preparedDrawingProperty = null, bool trackPartUi = true,
-        Func<string, string, bool>? preparedNativeProperty = null)
+        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         var events = SolidWorksEvents.DocumentInterface(model)
@@ -106,6 +106,12 @@ internal sealed class ReadSessionNotices : IDisposable
             ("NewSelectionNotify", (Func<int>)Changed),
             ("DestroyNotify2", (Func<int, int>)Destroyed),
         ];
+        // Only for a witness that asks to hear of a reload: the object may stay and hold another state afterwards.
+        if (reloads)
+        {
+            handlers.Add(("FileReloadPreNotify", (Func<int>)ContentChanged));
+            handlers.Add(("FileReloadNotify", (Func<int>)ContentChanged));
+        }
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
         _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
@@ -178,7 +184,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
     /// <summary>Event delivery failed: notices may be missing, so coverage is lost for the session and the model's epoch
     /// moves, which invalidates every comparison in flight.</summary>
-    private void Lost(Guid? model, Exception error)
+    internal void Lost(Guid? model, Exception error)
     {
         lock (_gate)
         {

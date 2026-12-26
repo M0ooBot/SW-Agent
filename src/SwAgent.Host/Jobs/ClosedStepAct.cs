@@ -398,6 +398,8 @@ internal static class ClosedStepAct
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         JobMeasurements.SetOpenDocuments(documents.Length);
+        // SPEC/12, shadow only: asked about each document before its read, which runs as before whatever it answers.
+        var shadow = CleanDocumentShadow.Current?.Begin(ui, active, documents);
         try
         {
             var models = new Dictionary<Guid, SessionModel>();
@@ -408,6 +410,7 @@ internal static class ClosedStepAct
                     throw new IOException("An open SolidWorks model could not be inspected.");
                 if (only is not null && !only.Contains(ui.Identify(model).Identity))
                     continue;
+                var probe = shadow?.Before(model);
                 var mark = Stopwatch.GetTimestamp();
                 var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
                 selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
@@ -415,8 +418,10 @@ internal static class ClosedStepAct
                 mark = Stopwatch.GetTimestamp();
                 var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel,
                     content: selection.Document.Identity != withoutContent));
-                modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                var readMs = Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                modelMs += readMs;
                 var current = new SessionModel(selection, visible, state);
+                shadow?.After(probe, current, readMs);
                 read++;
                 if (state.Dirty)
                     dirty++;
@@ -436,6 +441,7 @@ internal static class ClosedStepAct
         }
         finally
         {
+            shadow?.End();
             foreach (var document in documents)
                 ComObjects.Release(document);
             JobMeasurements.RecordCapture(Stopwatch.GetElapsedTime(started).TotalMilliseconds, read, dirty);

@@ -145,11 +145,13 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="component">The "empty-assembly" route with one loaded component.</param>
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
+        /// <param name="events">The application and the parts raise events.</param>
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
         /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false)
         {
+            CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
             var exporting = name == "export-run" || batch;
@@ -200,7 +202,7 @@ public sealed partial class CheckedActRecheckTests
                 Target = Part.Model;
             if (derived is not null)
                 Open.Add(derived);
-            _app = StandIn.Create<ISldWorks>(
+            _app = AppStandIn(events,
                 ("GetDocuments", _ =>
                 {
                     Listings++;
@@ -440,6 +442,13 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>The clean-documents setting of this act's data root.</summary>
+        internal string CleanDocuments
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.FileName), value);
+        }
+        /// <summary>The lines the clean-documents shadow wrote.</summary>
+        internal List<string> ShadowLines { get; } = [];
         /// <summary>The job's unused compute time, as the act is told it.</summary>
         internal TimeSpan? ComputeLeft { get; set; }
         /// <summary>Each step the act names while it captures a checkpoint.</summary>
@@ -499,6 +508,7 @@ public sealed partial class CheckedActRecheckTests
             {
                 BusyWith = () => null,
                 ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
+                ShadowLog = ShadowLines.Add,
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {
@@ -540,8 +550,14 @@ public sealed partial class CheckedActRecheckTests
             return string.Join('+', kinds);
         }
 
+        private static ISldWorks AppStandIn(bool events, params (string, Func<object?[], object?>)[] answers) => events
+            ? StandIn.Create<CleanDocumentShadowTests.IShadowApp>(
+                [.. answers, .. CleanDocumentShadowTests.Events<DSldWorksEvents_Event>([], static () => false)])
+            : StandIn.Create<ISldWorks>(answers);
+
         public void Dispose()
         {
+            CheckedActRecheckTests.Part.RaiseEvents = false;
             _frame?.Dispose();
             Directory.Delete(_root, recursive: true);
         }

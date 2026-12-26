@@ -238,3 +238,40 @@ each cover the whole step. None spans an open, close, save, rebuild, activation,
 A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` in its data root (the names above); it is read
 as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
 `tools/s12-assembly-reads-live-check.py` runs it on generated files.
+
+## Clean documents (shadow only, awaiting the owner's decision)
+
+A checked agent-v1 write reads every open document's full content before it starts and reads it again, usually twice, to prove
+the documents it did not target untouched. docs/spikes/12-change-notices.md (branch `write-speed-notices`) measured a rule
+under which the later reads of a document that was clean at the start could be skipped. **Skipping is not approved. Nothing is
+skipped, and no setting skips.** The rule is built to run beside the full reads, which run and decide as before, to show on
+real writes how often it would skip, what that would save, and whether it would ever have been wrong.
+
+The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file) or `shadow`;
+anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line; a value that is neither, or a file
+that cannot be read, is logged once by each worker. The worker reads it once.
+
+A document would be taken as untouched at a later read only when all of these hold; otherwise it counts as read in full:
+
+- Its save flag was false at the write's first read, under the input hold, with its events already subscribed
+  (`ReadSessionNotices.Track` with all model items, and both reload events). The order is: subscribe, take the document's notice
+  count, read.
+- At the later read, the cheap values first and the notice count last: the save flag is still false, and the update stamp,
+  active configuration, visibility, selection and path are unchanged; no notice arrived on the document; no event delivery
+  failed or overflowed anywhere; a cheap read that fails means a full read.
+- The input hold is still on, also after the documents were read; the active document is unchanged; the set of open documents
+  changed only by what the write itself opened or closed. A document opened during the write is subscribed and read first, and
+  asked about from then on.
+- The write is not expected to change it: its target, an assembly referencing an edited part, a part with in-context references
+  to an edited assembly and a created document keep today's comparison.
+
+The rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
+separate and stay.
+
+One worker log line per write (`job.cleanShadow`, or `job.cleanShadow.DISAGREEMENT`) gives the documents and how many were
+clean, the later reads, how many the rule would have skipped, why the others fell back, every disagreement (the rule said
+untouched and the full read differs, by kind), the time of the later full reads and of those that could be skipped, and the
+time the cheap checks and the subscriptions took. It names no document and no path. A shadow that cannot work says so in its
+line, after whatever it had found by then; it never changes or fails a write. A document the rule would have skipped whose full
+read then failed is a disagreement of kind `read-failed`. The active document and the open set are checked again after the
+documents are read. Each subscribed document's COM reference is kept until the subscriptions have ended.

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+r"""Live check of the clean-documents shadow (SPEC/12 "Clean documents"), through a Debug test-instance bridge.
+
+It starts its own disposable SolidWorks and builds disposable files under C:\SwAgentSpikes\clean-documents. It never touches
+the installed SW-Agent, its data, or another SolidWorks.
+
+Install the test instance once, from a Windows mirror of the branch:
+
+  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\clean-documents\tools\dev-install.ps1 -Instance s12clean -SkipTask
+
+Then, from WSL:
+
+  python3 tools/s12-clean-documents-live-check.py 2026
+  python3 tools/s12-clean-documents-live-check.py 2024      (if that SolidWorks is installed)
+
+The script shares C:\SwAgentBuild\write-speed-measuring.lock: it waits for it, holds it for one group (one case, or one
+size) with a SolidWorks of its own, and leaves it free for a while before asking again.
+
+Cases (each runs even when an earlier one fails):
+  off       with no setting file a write logs no shadow line.
+  sizes     a checked edit at 1, 15 and 50 open documents: the write passes, and the rule would skip exactly every clean
+            bystander at every later read, with no disagreement.
+  assembly  a checked assembly edit among clean bystanders: the same.
+  tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
+            send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
+            verdict, recorded.
+
+A case whose write fails for another reason, or that writes no line, ends FAIL.
+
+The reload case changes the part, discards the change with a reload and requires the change gone, so the reload is a real one;
+a reload of an unchanged document is cancelled by SolidWorks. "replaced-file" is the reload SolidWorks accepts for a clean
+document: its file is replaced by a changed copy first.
+"""
+
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import re
+import signal
+import sys
+from time import monotonic, sleep, strftime
+
+_spec = importlib.util.spec_from_file_location("flag", Path(__file__).with_name("s12-command-flag-live-check.py"))
+flag_check = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(flag_check)
+drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
+
+CASES = ["off", "sizes", "assembly", "tamper"]
+SIZES = [1, 15, 50]
+
+# Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects.
+BUILD = drawing_check.GUARD + r'''
+int errors = 0, warnings = 0;
+var folder = ctx.Params.GetString("folder");
+string Path(string leaf) => System.IO.Path.Combine(folder, leaf);
+void Save(ModelDoc2 model, string leaf)
+{
+    if (!model.Extension.SaveAs3(Path(leaf), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{leaf} was not saved ({errors}).");
+    ctx.Sw.CloseDoc(model.GetTitle());
+}
+for (var index = 0; index < ctx.Params.GetInt("parts"); index++)
+{
+    var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+    part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    part.SketchManager.InsertSketch(true);
+    part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.02 + 0.0005 * index, 0.02, 0);
+    _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.012, 0, false, false, false, false, 0, 0, false, false,
+        false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+    part.ClearSelection2(true);
+    _ = part.Extension.get_CustomPropertyManager("").Add3("seed", 30, "1", 1);
+    if (index == 1)
+    {
+        // The same part with one more property, saved under another name: what "replaced-file" puts in place of p1.
+        _ = part.Extension.get_CustomPropertyManager("").Add3("changed", 30, "1", 1);
+        if (!part.Extension.SaveAs3(Path("p1-changed.SLDPRT"), 0, 3, null, null, ref errors, ref warnings)) throw new InvalidOperationException("No changed copy.");
+        _ = part.Extension.get_CustomPropertyManager("").Delete2("changed");
+    }
+    Save(part, $"p{index}.SLDPRT");
+}
+ctx.Sw.DocumentVisible(false, 1);
+try { _ = ctx.Sw.OpenDoc6(Path("p0.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p0 did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 1); }
+var assembly = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+_ = ((AssemblyDoc)assembly).AddComponent5(Path("p0.SLDPRT"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+assembly.ForceRebuild3(false);
+Save(assembly, "one.SLDASM");
+var spare = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+ctx.Sw.DocumentVisible(false, 1);
+try { _ = ctx.Sw.OpenDoc6(Path("p1.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p1 did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 1); }
+_ = ((AssemblyDoc)spare).AddComponent5(Path("p1.SLDPRT"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+spare.ForceRebuild3(false);
+Save(spare, "two.SLDASM");
+var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
+_ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(Path("p1.SLDPRT"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
+Save(drawing, "one.SLDDRW");
+ctx.Sw.CloseAllDocuments(true);
+ctx.SetResult(1);
+'''
+
+# The documents named in "hidden" are loaded without a window; those in "shown" get one, the last of them active.
+OPEN = r'''
+int errors = 0, warnings = 0;
+void Open(string path)
+{
+    var type = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase) ? 2 : path.EndsWith(".SLDDRW", StringComparison.OrdinalIgnoreCase) ? 3 : 1;
+    _ = ctx.Sw.OpenDoc6(path, type, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{path} did not open ({errors}).");
+}
+ctx.Sw.DocumentVisible(false, 1);
+try { foreach (var path in ctx.Params.GetString("hidden").Split('|', StringSplitOptions.RemoveEmptyEntries)) Open(path); }
+finally { ctx.Sw.DocumentVisible(true, 1); }
+foreach (var path in ctx.Params.GetString("shown").Split('|', StringSplitOptions.RemoveEmptyEntries))
+{
+    Open(path);
+    _ = ctx.Sw.ActivateDoc3(System.IO.Path.GetFileName(path), false, 0, ref errors);
+}
+'''
+
+EDIT = r'''
+var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
+depth.SetSystemValue3(depth.SystemValue + 0.001, 1, null);
+'''
+INSERT = r'''
+_ = ((AssemblyDoc)ctx.Document!).AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
+'''
+OTHER = 'var other = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));\n'
+SAVE_OTHER = 'if (!other.Save3(1, ref e, ref w)) throw new InvalidOperationException($"Not saved ({e}).");'
+# name: (which bystander, what the snippet does to it)
+TAMPERS = {
+    "property-add": ("part", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
+    "property-delete": ("part", '_ = other.Extension.get_CustomPropertyManager("").Delete2("seed");'),
+    "configuration-property": ("part", '_ = other.Extension.get_CustomPropertyManager("Default").Add3("tamper", 30, "x", 1);'),
+    "feature-rename": ("part", '((Feature)((PartDoc)other).FeatureByName("Boss-Extrude1")).Name = "Renamed";'),
+    "dimension": ("part", '((Dimension)other.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;'),
+    "select": ("part", '_ = other.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);'),
+    "save-after-change": ("part", 'int e = 0, w = 0; _ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1); ' + SAVE_OTHER),
+    # A recorded change, saved, then undone: the save flag alone does not tell it.
+    "undo-past-save": ("part", '''int e = 0, w = 0;
+other.Extension.StartRecordingUndoObject();
+((Dimension)other.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;
+other.EditRebuild3();
+if (!other.Extension.FinishRecordingUndoObject2("tamper", false)) throw new InvalidOperationException("Not recorded.");
+''' + SAVE_OTHER + '''
+other.EditUndo2(1);'''),
+    "reload": ("part", '''_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);
+var status = other.ReloadOrReplace(false, null, true);
+if (status != 0) throw new InvalidOperationException($"Not reloaded ({status}).");
+var reloaded = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));
+if (reloaded.Extension.get_CustomPropertyManager("").Count != 1) throw new InvalidOperationException("The reload was not a real one.");'''),
+    "replaced-file": ("part", '''other.ForceReleaseLocks();
+System.IO.File.Copy(ctx.Params.GetString("changed"), ctx.Params.GetString("other"), true);
+var status = other.ReloadOrReplace(false, null, true);
+if (status != 0) throw new InvalidOperationException($"Not reloaded ({status}).");'''),
+    "assembly-property": ("assembly", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
+    "assembly-select": ("assembly", '_ = other.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);'),
+    "drawing-property": ("drawing", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
+    "drawing-note": ("drawing", '_ = other.InsertNote("tamper") ?? throw new InvalidOperationException("No note.");'),
+}
+BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW"}
+# Why the rule may send a changed document to the full read.
+CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path", "open-set", "active-document"]
+
+
+class Run(flag_check.Run):
+    def __init__(self, args):
+        super().__init__(args)
+        self.folder = self.folder.replace("command-flag", "clean-documents")
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.evidence.close()
+        self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
+
+    def setting(self, value):
+        """Read once per worker, so the bridge is restarted."""
+        self.stop_bridge()
+        path = Path(wsl(self.data + r"\clean-documents.txt"))
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(value, encoding="ascii")
+        self.start_bridge("auto")
+
+    def write(self, label, code, **arguments):
+        """A checked write to its final report, its seconds and its shadow lines."""
+        started = monotonic()
+        result = self.checked(label, code, **arguments)
+        while result.get("pending"):
+            sleep(2)
+            result = self.call("sw_change", timeout=600, id=result["id"])
+        seconds = monotonic() - started
+        sleep(1)
+        change = str(result.get("changeId"))
+        lines = [line for log in (Path(wsl(self.data)) / "logs").rglob("worker-*.log")
+                 for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if "job.cleanShadow" in line and change in line]
+        self.record("written", label=label, seconds=round(seconds, 1), shadow=lines, result=result)
+        return result, seconds, lines
+
+
+def counted(line, name):
+    found = re.search(rf"\b{name}=(\d+)", line)
+    return int(found.group(1)) if found else None
+
+
+def reasons(line):
+    """The reason and count of every fallback the line names."""
+    fell = re.search(r"fell_back=\d+\(([^)]*)\)", line)
+    return {item.split("=")[0]: int(item.split("=")[1]) for item in fell.group(1).split(",")} if fell else {}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("year", choices=sorted(s2.SOLIDWORKS))
+    parser.add_argument("--instance", default="s12clean")
+    parser.add_argument("--cases", nargs="*", choices=CASES, default=CASES)
+    parser.add_argument("--sizes", nargs="*", type=int, default=SIZES)
+    parser.add_argument("--gap", type=int, default=60, help="seconds the lock is left free between groups")
+    parser.add_argument("--keep-solidworks", action="store_true")
+    args = parser.parse_args()
+    # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
+    # One hold per group, so that others get their turns: "off" and "assembly" together, each size and "tamper" by itself.
+    short = [case for case in ("off", "assembly") if case in args.cases]
+    groups = [(short, [])] if short else []
+    if "sizes" in args.cases:
+        groups += [(["sizes"], [size]) for size in args.sizes]
+    if "tamper" in args.cases:
+        groups.append((["tamper"], []))
+    failed = []
+    for index, (cases, sizes) in enumerate(groups):
+        if index:
+            sleep(args.gap)
+        release = waited_lock()
+        try:
+            failed += check(args, cases, sizes)
+        except Exception as error:  # noqa: BLE001
+            print(f"FAIL    {' '.join(cases)}: {error!r}")
+            failed.append(" ".join(cases))
+        finally:
+            release()
+    if failed:
+        raise SystemExit("FAILED: " + ", ".join(failed))
+    print("PASSED")
+
+
+def waited_lock():
+    announced = False
+    while True:
+        try:
+            return flag_check.take_lock()
+        except SystemExit as held:
+            if not announced:
+                print(f"waiting since {strftime('%H:%M:%S')}: {held}")
+                announced = True
+            sleep(5)
+
+
+def check(args, chosen, chosen_sizes):
+    r = Run(args)
+    failed = []
+
+    def expect(name, ok, evidence=None):
+        r.record("case", name=name, verdict="ok" if ok else "FAIL", evidence=None if ok else evidence)
+        print(f"{'ok' if ok else 'FAIL':7} {name}")
+        if not ok:
+            failed.append(name)
+            print(json.dumps(evidence, indent=1, default=str)[:4000])
+
+    try:
+        r.start_solidworks()
+        r.start_bridge("auto")
+        fixtures = r.folder + r"\fixtures"
+        ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
+        parts = max([8, *chosen_sizes])
+        r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts), output=fixtures)
+
+        def path(leaf):
+            return fixtures + "\\" + leaf
+
+        def part(index):
+            return path(f"p{index}.SLDPRT")
+
+        def open_only(shown, hidden=()):
+            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+            r.ok("open", OPEN, params=dict(shown="|".join(shown), hidden="|".join(hidden)))
+
+        def edit(label, code=EDIT, **params):
+            return r.write(label, code, targets=[r.describe(part(0))], params=params)
+
+        def passed(name, result, lines, documents, seconds, excluded=1):
+            """Every clean bystander would be skipped at every later read, and only the write's own documents are not."""
+            line = lines[0] if len(lines) == 1 else ""
+            # A live edit reads the session twice after the first time; a repeated assembly capture once more.
+            later = 3 if result.get("checkpointRepeated") else 2
+            good = (bool(result.get("ok")) and counted(line, "documents") == documents and counted(line, "disagreements") == 0
+                    and counted(line, "later_reads") == later * documents
+                    and counted(line, "would_skip") == later * (documents - excluded)
+                    and reasons(line) == {"expected-to-change": later * excluded})
+            expect(name, good, dict(result=result, shadow=lines, later_reads=later * documents,
+                                    would_skip=later * (documents - excluded)))
+            print(f"        {seconds:.1f} s; fallbacks {reasons(line)}; {line.split(' route=')[-1]}")
+
+        def off():
+            r.setting(None)
+            open_only([part(0)])
+            result, seconds, lines = edit("off")
+            expect("off: no shadow line", bool(result.get("ok")) and not lines, dict(result=result, shadow=lines))
+            print(f"        {seconds:.1f} s")
+
+        def sizes():
+            for size in chosen_sizes:
+                for value in (None, "shadow"):
+                    r.setting(value)
+                    open_only([part(0)], [part(index) for index in range(1, size)])
+                    result, seconds, lines = edit(f"{size} documents {value or 'off'}")
+                    if value:
+                        passed(f"{size} documents", result, lines, size, seconds)
+                    else:
+                        print(f"        {size} documents with the shadow off: {seconds:.1f} s (ok {result.get('ok')})")
+
+        def assembly():
+            r.setting("shadow")
+            assembly_path = path("one.SLDASM")
+            open_only([part(1), assembly_path], [part(index) for index in range(2, 8)])
+            result, seconds, lines = r.write("assembly", INSERT, targets=[r.describe(assembly_path), part(1)],
+                                             params=dict(input=part(1)))
+            # The assembly, its component, the declared part and six more. Only the assembly is the write's to change.
+            passed("assembly edit", result, lines, 9, seconds)
+
+        def tamper():
+            r.setting("shadow")
+            for name, (kind, code) in TAMPERS.items():
+                try:
+                    bystander = path(BYSTANDERS[kind])
+                    # Shown: a reload, a drawing and a selection need a window. The target is opened last, so it is active.
+                    ps(f"Copy-Item -Force '{path('p1.SLDPRT')}' '{path('p1-before.SLDPRT')}'")
+                    open_only([bystander, part(0)])
+                    result, _, lines = edit(f"tamper {name}", OTHER + code + EDIT, other=bystander,
+                                            changed=path("p1-changed.SLDPRT"))
+                    line = lines[0] if len(lines) == 1 else ""
+                    why = reasons(line)
+                    # A tamper the write was never checked against (refused before any later read) shows nothing.
+                    good = counted(line, "disagreements") == 0 and any(reason in CAUGHT for reason in why)
+                    expect(f"tamper {name}", good, dict(result=result, shadow=lines))
+                    print(f"        refused by the full read: {not result.get('ok')}; fallbacks {why}")
+                except Exception as error:  # noqa: BLE001
+                    expect(f"tamper {name}", False, dict(error=repr(error)))
+                finally:
+                    # A tamper that saved or replaced p1 must not carry into the next one.
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
+
+        cases = dict(off=off, sizes=sizes, assembly=assembly, tamper=tamper)
+        for case in chosen:
+            # One case's failure, or crash, must not stop the others.
+            try:
+                cases[case]()
+            except Exception as error:  # noqa: BLE001
+                expect(case, False, dict(error=repr(error)))
+    finally:
+        r.close()
+    print(f"Evidence: {r.folder}\\evidence.jsonl")
+    return failed
+
+
+if __name__ == "__main__":
+    main()
