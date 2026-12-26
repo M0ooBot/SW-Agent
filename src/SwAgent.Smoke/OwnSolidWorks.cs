@@ -103,6 +103,7 @@ internal sealed class OwnSolidWorks : IDisposable
         }
         var before = ForegroundWatch.DescribeCurrent();
         var clock = Stopwatch.StartNew();
+        DisposableSolidWorks.RefuseWhenTempIsFull();
         var process = Launch(install.Exe);
         Own.Add(process.Id);
         DisposableSolidWorks.MarkStarted(process.Id, process.StartTime.ToUniversalTime().Ticks);
@@ -208,12 +209,11 @@ internal sealed class OwnSolidWorks : IDisposable
     public async Task StopAsync(Func<string, bool> isOwn, Action<string> say)
     {
         var waited = Stopwatch.StartNew();
-        DateTime? since = null;
+        var clock = new DisposableSolidWorks.IdleClock();
         while (true)
         {
             bool idle = await RunAsync(IsIdle).ConfigureAwait(false);
-            since = idle ? since ?? DateTime.UtcNow : null;
-            if (since is { } from && DateTime.UtcNow - from >= DisposableSolidWorks.Settle)
+            if (clock.Look(_process, idle))
             {
                 var foreign = await RunAsync(app =>
                 {
@@ -230,7 +230,7 @@ internal sealed class OwnSolidWorks : IDisposable
                 // Looked at again right before the kill: closing may have raised a question.
                 if (await RunAsync(app => IsIdle(app) && Documents(app).Count == 0).ConfigureAwait(false))
                     break;
-                since = null;
+                clock = new DisposableSolidWorks.IdleClock();
             }
             if (waited.Elapsed > IdleWait)
                 throw LeftRunning("it is not idle");
@@ -240,7 +240,7 @@ internal sealed class OwnSolidWorks : IDisposable
         await Sta.RunAsync(ReleaseApp).ConfigureAwait(false);
         _process.Kill(entireProcessTree: false);
         await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp)");
+        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp); {DisposableSolidWorks.Ended(Pid)}");
     }
 
     private bool IsIdle(ISldWorks app)

@@ -166,6 +166,7 @@ public sealed class SwSession
 
         var before = ReadPreflight(policy, log, allowedExisting).Select(p => p.Pid).ToHashSet();
         var foregroundBefore = Win32Windows.Foreground();
+        DisposableSolidWorks.RefuseWhenTempIsFull();
         var (process, startTicks) = Launch(exe);
         int pid = process.Id;
         DisposableSolidWorks.MarkStarted(pid, startTicks);
@@ -637,18 +638,12 @@ public sealed class SwSession
 
     private const string NotIdle = "not idle";
     private TimeSpan _idleWait = TimeSpan.FromMinutes(10);
-    private DateTime? _idleSince;
+    private readonly DisposableSolidWorks.IdleClock _idle = new();
 
     /// <summary>On the STA: finished loading, its windows idle, and both without a break for the settling time.</summary>
     private bool IdleOnSta()
     {
-        if (!App.StartupProcessCompleted || !DisposableSolidWorks.WindowsIdle(_process!))
-        {
-            _idleSince = null;
-            return false;
-        }
-        _idleSince ??= DateTime.UtcNow;
-        return DateTime.UtcNow - _idleSince >= DisposableSolidWorks.Settle;
+        return _idle.Look(_process!, App.StartupProcessCompleted && DisposableSolidWorks.WindowsIdle(_process!));
     }
 
     private async Task<bool> IsIdle()
@@ -707,6 +702,8 @@ public sealed class SwSession
         await ReleaseApp().ConfigureAwait(false);
         var process = _process!;
         bool exited = process.HasExited;
+        if (exited)
+            _log.Event("stop.temporaryFiles", new { pid = Pid, what = DisposableSolidWorks.Ended(Pid) });
         if (exited || !_gracefulOnly)
         {
             OwnedInstances.Remove(Pid);
