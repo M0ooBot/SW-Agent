@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -18,25 +19,30 @@ internal enum CleanDocumentMode
 
     /// <summary>The rule computes its answer beside today's full reads, which run and decide as before.</summary>
     Shadow,
+
+    /// <summary>A read the rule answers for is not made.</summary>
+    On,
 }
 
 /// <summary>
-/// The setting of <see cref="CleanDocumentMode"/>: the file <see cref="FileName"/> in the data root holding <c>off</c> or
-/// <c>shadow</c> (any case). No file, a file that cannot be read and any other value are <c>off</c>. Skipping a read is not a value:
-/// the owner has not approved it. The worker reads it once.
+/// The setting of <see cref="CleanDocumentMode"/>: the file <see cref="SessionFile"/> in the data root holding <c>off</c>,
+/// <c>shadow</c> or <c>on</c> (any case). No file, a file that cannot be read and any other value are <c>off</c>. The worker
+/// reads it once.
 /// </summary>
 internal static class CleanDocumentSetting
 {
-    internal const string FileName = "clean-documents.txt";
+    internal const string SessionFile = "clean-documents.txt";
 
-    private static readonly ConditionalWeakTable<DataRoot, StrongBox<CleanDocumentMode>> Modes = [];
+    private static readonly ConditionalWeakTable<DataRoot, ConcurrentDictionary<string, CleanDocumentMode>> Modes = [];
 
-    internal static CleanDocumentMode For(DataRoot data, Action<string> log) =>
-        Modes.GetValue(data, root => new(Read(root, CleanDocumentShadow.Safely(log)))).Value;
+    internal static CleanDocumentMode Session(DataRoot data, Action<string> log) => For(data, SessionFile, log);
 
-    private static CleanDocumentMode Read(DataRoot data, Action<string> log)
+    private static CleanDocumentMode For(DataRoot data, string file, Action<string> log) =>
+        Modes.GetValue(data, static _ => new()).GetOrAdd(file, name => Read(data, name, CleanDocuments.Safely(log)));
+
+    private static CleanDocumentMode Read(DataRoot data, string file, Action<string> log)
     {
-        var path = Path.Combine(data.Root, FileName);
+        var path = Path.Combine(data.Root, file);
         try
         {
             if (!File.Exists(path))
@@ -44,34 +50,42 @@ internal static class CleanDocumentSetting
             var text = File.ReadAllText(path).Trim();
             if (text.Equals("shadow", StringComparison.OrdinalIgnoreCase))
                 return CleanDocumentMode.Shadow;
+            if (text.Equals("on", StringComparison.OrdinalIgnoreCase))
+                return CleanDocumentMode.On;
             if (!text.Equals("off", StringComparison.OrdinalIgnoreCase))
-                log(FileName + " must hold off or shadow, so it is off.");
+                log(file + " must hold off, shadow or on, so it is off.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            log($"{FileName} could not be read, so it is off ({error.GetType().Name}).");
+            log($"{file} could not be read, so it is off ({error.GetType().Name}).");
         }
         return CleanDocumentMode.Off;
     }
 }
 
 /// <summary>
-/// SPEC/12 "clean documents", in shadow only: would the later session reads of a checked write have been unnecessary for a
-/// document that was clean at the start? <see cref="ClosedStepAct.CaptureSession"/> tells it of each document before and after
-/// its full read, which still runs and still decides. The rule (docs/spikes/12-change-notices.md) takes a document as untouched
-/// only when its save flag was false at the write's first read, under the input hold and already subscribed; no notice has
-/// arrived on it and delivery has not failed anywhere; its save flag is still false and its update stamp, configuration,
-/// visibility, selection and path are unchanged; the active document is unchanged; input is still held; and the set of open
-/// documents changed only by what the write opened or closed. A document the write is expected to change is never taken so. One
-/// log line per write says what the rule would have done. It names no document. Nothing here can change or fail a write.
+/// SPEC/12 "clean documents": may the later reads of a checked write be left out for a document that was clean at the start?
+/// The rule (docs/spikes/12-change-notices.md) takes a document as untouched only when its save flag was false at the write's
+/// first read, under the input hold and already subscribed; no notice has arrived on it and delivery has not failed anywhere; its
+/// save flag is still false and its update stamp, configuration, visibility, selection and path are unchanged; the active document
+/// is unchanged; input is still held; and the set of open documents changed only by what the write opened or closed. A document
+/// the write is expected to change is never taken so.
+/// <para><see cref="ClosedStepAct.CaptureSession"/> tells it of each document of a session read. In shadow the full read runs
+/// and decides as before, and one log line per write says what the rule would have done. On, a later read the rule answers for is
+/// not made: the first read's answer stands, the window and the open documents are looked at again after the last document, and
+/// whatever no longer holds is read in full after all. Both ask <see cref="Refusal"/>, so what shadow runs show holds for on.
+/// Nothing here names a document in the log, and nothing that fails here can fail a write: it only means the full read.</para>
 /// </summary>
-internal sealed class CleanDocumentShadow : IDisposable
+internal sealed class CleanDocuments : IDisposable
 {
-    [ThreadStatic] private static CleanDocumentShadow? _current;
+    [ThreadStatic] private static CleanDocuments? _current;
 
-    /// <summary>The shadow of the write on this thread, if it has one.</summary>
-    internal static CleanDocumentShadow? Current => _current;
+    /// <summary>The rule for the session reads of the write on this thread, if it has one.</summary>
+    internal static CleanDocuments? Current => _current;
 
+    internal CleanDocumentMode Mode { get; }
+
+    private readonly SortedSet<string> _unchanged = new(StringComparer.OrdinalIgnoreCase);
     private readonly ISldWorks _app;
     private readonly IWriteInputHold _hold;
     private readonly Action<string> _log;
@@ -92,8 +106,10 @@ internal sealed class CleanDocumentShadow : IDisposable
     private double _unsubscribeMs;
     private string? _unsubscribeFailed;
 
-    private CleanDocumentShadow(ISldWorks app, IWriteInputHold hold, Action<string> log, Func<object, IDisposable> retain)
+    private CleanDocuments(ISldWorks app, IWriteInputHold hold, Action<string> log, Func<object, IDisposable> retain,
+        CleanDocumentMode mode)
     {
+        Mode = mode;
         _app = app;
         _hold = hold;
         _log = Safely(log);
@@ -138,8 +154,12 @@ internal sealed class CleanDocumentShadow : IDisposable
     internal ReadSessionNotices? Notices { get; private set; }
 
     // retain: tests stand in for the COM reference taken for each subscribed document.
-    internal static CleanDocumentShadow Enter(ISldWorks app, IWriteInputHold hold, Action<string> log,
-        Func<object, IDisposable>? retain = null) => _current = new(app, hold, log, retain ?? Retain);
+    internal static CleanDocuments Enter(ISldWorks app, IWriteInputHold hold, Action<string> log,
+        Func<object, IDisposable>? retain = null, CleanDocumentMode mode = CleanDocumentMode.Shadow) =>
+        _current = new(app, hold, log, retain ?? Retain, mode);
+
+    /// <summary>The documents left unread because the rule judged them unchanged, by path, or title while they have none.</summary>
+    internal IReadOnlyCollection<string> Unchanged => _unchanged;
 
     /// <summary>A document the write is expected to change: it keeps today's comparison.</summary>
     internal void Exclude(Guid identity) => _excluded.Add(identity);
@@ -157,7 +177,41 @@ internal sealed class CleanDocumentShadow : IDisposable
     /// <summary>A document the write itself closed, or unloaded by what it did.</summary>
     internal void Closed(Guid identity) => _closed.Add(identity);
 
-    /// <summary>Starts one session read over the open documents. Null once the shadow has failed.</summary>
+    // The one place the rule answers: the reason a document is read in full, or null when its later read may be left out.
+    // own: what was found on the document itself; everyone: what voids them all; unexplained: the open documents changed by
+    // something else than the write.
+    private string? Refusal(Guid identity, string key, string? own, string? everyone, bool unexplained) =>
+        _excluded.Contains(identity) || _excludedPaths.Contains(key) ? "expected-to-change"
+        : own ?? everyone ?? (unexplained ? "open-set" : null);
+
+    private bool Unexplained(HashSet<Guid> open) => _firstOpen is { } firstOpen &&
+        (firstOpen.Except(open).Except(_closed).Except(_opened).Any() || open.Except(firstOpen).Except(_opened).Any());
+
+    // What holds for every document as things stand: input, delivery, the active window and the open documents.
+    private (string? Everyone, HashSet<Guid>? Open) Now(UiDocumentScope ui)
+    {
+        var everyone = Lapsed();
+        HashSet<Guid>? open = null;
+        var clock = Stopwatch.StartNew();
+#pragma warning disable CA1031 // As every cheap read: one that fails means the full read.
+        try
+        {
+            var active = ui.Active(_app)?.Identity;
+            open = ui.Inventory(_app).Select(document => document.Identity).ToHashSet();
+            if (active != _firstActive)
+                everyone ??= "active-document";
+        }
+        catch (Exception) { everyone ??= "cheap-read-failed"; }
+#pragma warning restore CA1031
+        _cheapMs += clock.Elapsed.TotalMilliseconds;
+        return (everyone, open);
+    }
+
+    private static string Name(string key) => key.StartsWith("doc:", StringComparison.Ordinal) ? key["doc:".Length..] : key;
+
+    // ---- the session reads -------------------------------------------------------------------
+
+    /// <summary>Starts one session read over the open documents. Null once the rule has failed.</summary>
     internal Capture? Begin(UiDocumentScope ui, UiDocument? active, IEnumerable<object?> documents, CancellationToken cancel)
     {
         Capture? capture = null;
@@ -253,14 +307,13 @@ internal sealed class CleanDocumentShadow : IDisposable
         foreach (var capture in _captures)
         {
             var unexplained = Unexplained(capture.Open) || capture.OpenAtEnd is { } atEnd && Unexplained(atEnd);
-            bool Unexplained(HashSet<Guid> open) => firstOpen.Except(open).Except(_closed).Except(_opened).Any() ||
-                open.Except(firstOpen).Except(_opened).Any();
             foreach (var verdict in capture.Verdicts)
             {
                 reads++;
                 rereadMs += verdict.ReadMs;
-                var reason = _excluded.Contains(verdict.Identity) || _excludedPaths.Contains(verdict.Key) ? "expected-to-change"
-                    : verdict.Reason ?? capture.Everyone ?? (unexplained ? "open-set" : null);
+                // A read that was left out was judged when it was; a later exclusion does not take it back.
+                var reason = verdict.Skipped ? null
+                    : Refusal(verdict.Identity, verdict.Key, verdict.Reason, capture.Everyone, unexplained);
                 if (reason is not null)
                 {
                     fell[reason] = fell.GetValueOrDefault(reason) + 1;
@@ -280,6 +333,8 @@ internal sealed class CleanDocumentShadow : IDisposable
             $"documents={_documents.Count} clean={clean} later_reads={reads} would_skip={skip} fell_back={reads - skip}{Counts(fell)} " +
             $"disagreements={disagreed.Values.Sum()}{Counts(disagreed)} reread_ms={rereadMs:F0} skippable_ms={skippableMs:F0} " +
             $"cheap_ms={_cheapMs:F0} subscribe_ms={_subscribeMs:F0} unsubscribe_ms={_unsubscribeMs:F0}");
+        if (Mode == CleanDocumentMode.On)
+            line += " mode=on";
         if (_broken is not null)
             line += " failed=" + _broken;
         if (_unsubscribeFailed is not null)
@@ -295,19 +350,28 @@ internal sealed class CleanDocumentShadow : IDisposable
         internal string? Ineligible;
         internal long Notices;
         internal long PartSelections;
+        internal Baseline? Baseline;
+        /// <summary>The first session read, which stands for a later one that is left out.</summary>
         internal ClosedStepAct.SessionModel? First;
     }
 
-    internal readonly record struct Verdict(Guid Identity, string Key, string? Reason, string? Differs, double ReadMs);
+    // What the cheap reads answered at the first read.
+    private sealed record Baseline(int Stamp, string? Configuration, bool Visible, UiSelection Selection);
+
+    internal readonly record struct Verdict(Guid Identity, string Key, string? Reason, string? Differs, double ReadMs,
+        bool Skipped = false);
 
     internal sealed record Probe(Guid Identity, ModelDoc2 Model, bool First, string? Reason);
 
     /// <summary>One session read.</summary>
-    internal sealed class Capture(CleanDocumentShadow shadow, UiDocumentScope ui, bool first, HashSet<Guid> open,
+    internal sealed class Capture(CleanDocuments shadow, UiDocumentScope ui, bool first, HashSet<Guid> open,
         CancellationToken cancel)
     {
         // Asked about, and not yet told what the full read found.
         private readonly Dictionary<Guid, Probe> _pending = [];
+        // Left unread so far, until the look after the last document.
+        private readonly List<Probe> _kept = [];
+        private bool _concluded;
         internal HashSet<Guid> Open => open;
         /// <summary>The open documents after the last one was read.</summary>
         internal HashSet<Guid>? OpenAtEnd { get; private set; }
@@ -335,6 +399,68 @@ internal sealed class CleanDocumentShadow : IDisposable
             return probe;
         }
 
+        /// <summary>
+        /// The first read's answer where this read may be left out, or null where the document is to be read. Only when on.
+        /// </summary>
+        internal ClosedStepAct.SessionModel? Keep(Probe? probe)
+        {
+            if (shadow.Mode != CleanDocumentMode.On || first || probe is not { First: false })
+                return null;
+            ClosedStepAct.SessionModel? kept = null;
+            shadow.Guard(() =>
+            {
+                var watched = shadow._documents[probe.Identity];
+                if (watched.First is { } earlier && shadow.Refusal(probe.Identity, watched.Key, probe.Reason, Everyone,
+                        shadow.Unexplained(open)) is null)
+                {
+                    kept = earlier;
+                    _kept.Add(probe);
+                    _pending.Remove(probe.Identity);
+                }
+            });
+            return kept;
+        }
+
+        /// <summary>
+        /// After the last document: looks again at input, delivery, the window and the open documents, and returns the documents
+        /// left unread that are now to be read after all.
+        /// </summary>
+        internal IReadOnlyList<Probe> Conclude()
+        {
+            if (_concluded || first)
+                return [];
+            _concluded = true;
+            var again = new List<Probe>();
+            shadow.Guard(() =>
+            {
+                var (everyone, atEnd) = shadow.Now(ui);
+                Everyone ??= everyone;
+                OpenAtEnd = atEnd;
+            });
+            foreach (var probe in _kept)
+            {
+                string? reason = "cheap-read-failed";
+                string key = "";
+                shadow.Guard(() =>
+                {
+                    key = shadow._documents[probe.Identity].Key;
+                    reason = shadow.Refusal(probe.Identity, key, probe.Reason, Everyone,
+                        shadow.Unexplained(open) || OpenAtEnd is { } end && shadow.Unexplained(end));
+                });
+                if (reason is null && shadow._broken is null)
+                {
+                    Verdicts.Add(new(probe.Identity, key, null, null, 0, Skipped: true));
+                    shadow._unchanged.Add(Name(key));
+                    continue;
+                }
+                var refused = probe with { Reason = reason ?? "cheap-read-failed" };
+                _pending[probe.Identity] = refused;
+                again.Add(refused);
+            }
+            _kept.Clear();
+            return again;
+        }
+
         /// <summary>After the document's full read, which took <paramref name="readMs"/>.</summary>
         internal void After(Probe? probe, ClosedStepAct.SessionModel read, double readMs)
         {
@@ -347,8 +473,12 @@ internal sealed class CleanDocumentShadow : IDisposable
                 if (probe.First)
                 {
                     watched.First = read;
+                    watched.Baseline = new(read.State.Stamp, read.State.Configuration, read.Visible, read.Selection);
                     if (read.State.Dirty)
                         watched.Ineligible ??= "unsaved-at-start";
+                    // A first read without the content cannot stand for a later one that compares it.
+                    if (read.State.Content is null)
+                        watched.Ineligible ??= "no-first-read";
                     return;
                 }
                 string? differs = null;
@@ -380,21 +510,12 @@ internal sealed class CleanDocumentShadow : IDisposable
                     reason is null ? "read-failed" : null, 0));
             }
             _pending.Clear();
-            if (first)
-                return;
-            shadow.Guard(() => Everyone ??= shadow.Lapsed());
-            var clock = Stopwatch.StartNew();
-#pragma warning disable CA1031 // As every cheap read: one that fails means the full read.
-            try
+            // A read that broke off before the last document used none of the answers that stood for a read.
+            if (!_concluded)
             {
-                var active = ui.Active(shadow._app)?.Identity;
-                OpenAtEnd = ui.Inventory(shadow._app).Select(document => document.Identity).ToHashSet();
-                if (active != shadow._firstActive)
-                    Everyone ??= "active-document";
+                _kept.Clear();
+                _ = Conclude();
             }
-            catch (Exception) { Everyone ??= "cheap-read-failed"; }
-#pragma warning restore CA1031
-            shadow._cheapMs += clock.Elapsed.TotalMilliseconds;
         }
     }
 
@@ -427,7 +548,7 @@ internal sealed class CleanDocumentShadow : IDisposable
     {
         if (watched.Ineligible is { } never)
             return never;
-        if (watched.First is not { } first || Notices is not { } notices)
+        if (watched.Baseline is not { } first || Notices is not { } notices)
             return "no-first-read";
         var clock = Stopwatch.StartNew();
 #pragma warning disable CA1031 // A cheap read that fails means the full read.
@@ -435,9 +556,9 @@ internal sealed class CleanDocumentShadow : IDisposable
         {
             if (model.GetSaveFlag())
                 return "save-flag";
-            if (model.GetUpdateStamp() != first.State.Stamp)
+            if (model.GetUpdateStamp() != first.Stamp)
                 return "stamp";
-            if (KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType())) != first.State.Configuration)
+            if (KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(model.GetType())) != first.Configuration)
                 return "configuration";
             if (model.Visible != first.Visible)
                 return "visibility";

@@ -40,7 +40,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     /// <summary>Takes each estimate a compute-time check made, and the time the verification took.</summary>
     internal Action<string>? TimeCheckLog { get; init; }
-    // Where the clean-documents shadow writes its line (SPEC/12); without it, or with the setting off, there is no shadow.
+    // Where the clean-documents rule writes its line (SPEC/12); without it, or with its settings off, there is no rule.
     internal Action<string>? ShadowLog { get; init; }
     // How long the preflight a live assembly edit repeats at its start took.
     private TimeSpan _preflightTook;
@@ -114,16 +114,29 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
-        using var shadow = ShadowLog is { } say && CleanDocumentSetting.For(data, say) == CleanDocumentMode.Shadow
-            ? CleanDocumentShadow.Enter(_app, hold, line => say($"{request.ChangeId} route={_plan.Route} {line}"))
+        using var clean = ShadowLog is { } say && CleanDocumentSetting.Session(data, say) is var mode && mode != CleanDocumentMode.Off
+            ? CleanDocuments.Enter(_app, hold, line => say($"{request.ChangeId} route={_plan.Route} {line}"), mode: mode)
             : null;
         try
         {
-            return SessionTrace.Time("act." + _plan.Route, RunRoute);
+            var result = SessionTrace.Time("act." + _plan.Route, RunRoute);
+            if (clean is { Unchanged.Count: > 0 })
+                result["unchangedByNotices"] = new JsonArray([.. clean.Unchanged.Select(name => (JsonNode?)JsonValue.Create(name))]);
+            return result;
         }
         catch (Exception error) when (AttachActWaivers(error))
         {
             throw; // AttachActWaivers never catches: it annotates the failure on its way out.
+        }
+        finally
+        {
+            // A failed write has no receipt of its own to say so.
+            if (clean is { Unchanged.Count: > 0 })
+            {
+                var names = string.Join(", ", clean.Unchanged);
+                report(new("documentsJudgedUnchanged", "(session)", names.Length <= SnippetWireLimits.DetailLength
+                    ? names : string.Concat(names.AsSpan(0, SnippetWireLimits.DetailLength - 1), "…")));
+            }
         }
     }
 
@@ -188,13 +201,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
-        // The documents this write is expected to change keep today's comparison in the shadow's answer too.
+        // The documents this write is expected to change keep today's comparison, whatever the clean-documents rule.
         if (targetIdentity is { } edits)
-            CleanDocumentShadow.Current?.Exclude(edits);
+            CleanDocuments.Current?.Exclude(edits);
         foreach (var parent in parents.Keys)
-            CleanDocumentShadow.Current?.Exclude(parent);
+            CleanDocuments.Current?.Exclude(parent);
         foreach (var dependent in loadedPart?.Dependents ?? [])
-            CleanDocumentShadow.Current?.Exclude(dependent.Path, dependent.Title);
+            CleanDocuments.Current?.Exclude(dependent.Path, dependent.Title);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
@@ -333,7 +346,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     AgentAssemblyCreate.RequireInputDisk(input);
                 }
                 foreach (var document in openedInputs)
-                    CleanDocumentShadow.Current?.Opened(document.Identity);
+                    CleanDocuments.Current?.Opened(document.Identity);
                 if (openedInputs.Count != 0)
                 {
                     inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
@@ -360,8 +373,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
                         throw new IOException($"SolidWorks did not establish a new visible, untitled {kind}. Inspect the open documents.");
                     targetIdentity = created.Identity;
-                    CleanDocumentShadow.Current?.Opened(created.Identity);
-                    CleanDocumentShadow.Current?.Exclude(created.Identity);
+                    CleanDocuments.Current?.Opened(created.Identity);
+                    CleanDocuments.Current?.Exclude(created.Identity);
                     if (createAssembly)
                         retainedAssembly = created;
 #if DEBUG

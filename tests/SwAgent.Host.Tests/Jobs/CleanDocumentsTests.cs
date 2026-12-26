@@ -9,10 +9,10 @@ using Xunit;
 namespace SwAgent.Host.Tests.Jobs;
 
 /// <summary>
-/// SPEC/12 "clean documents", shadow only: what the rule would answer for each document at a later session read, beside the full
-/// read that still runs. Every condition of the rule has its fallback here.
+/// SPEC/12 "clean documents": what the rule answers for each document at a later session read, in shadow beside the full read
+/// that still runs, and on, where the answer decides whether that read is made. Every condition of the rule has its fallback here.
 /// </summary>
-public sealed class CleanDocumentShadowTests : IDisposable
+public sealed class CleanDocumentsTests : IDisposable
 {
     public interface IShadowApp : ISldWorks, DSldWorksEvents_Event;
     public interface IShadowPart : ModelDoc2, PartDoc, DPartDocEvents_Event;
@@ -44,6 +44,8 @@ public sealed class CleanDocumentShadowTests : IDisposable
     [InlineData("reload-coming", "notice")]
     [InlineData("destroyed", "notice")]
     [InlineData("property-added", "notice")]
+    // A change of units leaves flag and stamp as they were; a property linked to the mass reads differently after it.
+    [InlineData("units", "notice")]
     [InlineData("notice-during-the-cheap-reads", "notice")]
     [InlineData("delivery-failed", "delivery-failed")]
     [InlineData("overflow", "overflow")]
@@ -56,42 +58,49 @@ public sealed class CleanDocumentShadowTests : IDisposable
     [InlineData("expected-to-change", "expected-to-change")]
     public Task Any_sign_of_a_change_means_the_full_read(string change, string reason) => OnSta(() =>
     {
-        var line = Run(session =>
+        // The same sign through the same rule in both modes; on, the read it refuses to leave out is made.
+        foreach (var mode in new[] { CleanDocumentMode.Shadow, CleanDocumentMode.On })
         {
-            var part = session.Parts[0];
-            switch (change)
+            var line = Run(mode, out var reads, session =>
             {
-                case "save-flag": part.Dirty = true; break;
-                case "stamp": part.Stamp++; break;
-                case "configuration": part.Configuration = "Other"; break;
-                case "visibility": part.Visible = false; break;
-                case "selection": part.Picks = 1; break;
-                case "path": part.Path = @"C:\Work\renamed.sldprt"; break;
-                case "modified": part.Raise("ModifyNotify"); break;
-                case "reload": part.Raise("FileReloadNotify"); break;
-                case "reload-coming": part.Raise("FileReloadPreNotify"); break;
-                case "destroyed": part.Raise("DestroyNotify2", 0); break;
-                case "property-added": part.Raise("AddCustomPropertyNotify", "Name", "", "Value", 30); break;
-                case "notice-during-the-cheap-reads": part.OnPathRead = () => part.Raise("ModifyNotify"); break;
-                // A failure that belongs to no document moves no document's count.
-                case "delivery-failed": session.Shadow!.Notices!.Lost(null, new InvalidOperationException("undecodable")); break;
-                case "overflow":
-                    for (var index = 0; index <= 512; index++)
-                        session.Raise("FileOpenPostNotify", index.ToString(CultureInfo.InvariantCulture));
-                    break;
-                case "input-released": session.Hold.Released = true; break;
-                case "input-released-mid-read": part.OnContentRead = () => session.Hold.Released = true; break;
-                case "active-document": session.Active = 1; break;
-                case "opened-by-someone": session.Add("Third"); break;
-                case "closed-by-someone": session.Parts.RemoveAt(1); break;
-                case "cheap-read-fails": part.FailSaveFlagOnce = true; break;
-                default: session.Shadow!.Exclude(session.Ui.Identify(part.Model).Identity); break;
-            }
-        });
+                var part = session.Parts[0];
+                switch (change)
+                {
+                    case "save-flag": part.Dirty = true; break;
+                    case "stamp": part.Stamp++; break;
+                    case "configuration": part.Configuration = "Other"; break;
+                    case "visibility": part.Visible = false; break;
+                    case "selection": part.Picks = 1; break;
+                    case "path": part.Path = @"C:\Work\renamed.sldprt"; break;
+                    case "modified": part.Raise("ModifyNotify"); break;
+                    case "reload": part.Raise("FileReloadNotify"); break;
+                    case "reload-coming": part.Raise("FileReloadPreNotify"); break;
+                    case "destroyed": part.Raise("DestroyNotify2", 0); break;
+                    case "property-added": part.Raise("AddCustomPropertyNotify", "Name", "", "Value", 30); break;
+                    case "units": part.Raise("UnitsChangeNotify"); break;
+                    case "notice-during-the-cheap-reads": part.OnPathRead = () => part.Raise("ModifyNotify"); break;
+                    // A failure that belongs to no document moves no document's count.
+                    case "delivery-failed": session.Shadow!.Notices!.Lost(null, new InvalidOperationException("undecodable")); break;
+                    case "overflow":
+                        for (var index = 0; index <= 512; index++)
+                            session.Raise("FileOpenPostNotify", index.ToString(CultureInfo.InvariantCulture));
+                        break;
+                    case "input-released": session.Hold.Released = true; break;
+                    // While the other document is read, which is after this one was asked about.
+                    case "input-released-mid-read": session.Parts[1].OnContentRead = () => session.Hold.Released = true; break;
+                    case "active-document": session.Active = 1; break;
+                    case "opened-by-someone": session.Add("Third"); break;
+                    case "closed-by-someone": session.Parts.RemoveAt(1); break;
+                    case "cheap-read-fails": part.FailSaveFlagOnce = true; break;
+                    default: session.Shadow!.Exclude(session.Ui.Identify(part.Model).Identity); break;
+                }
+            });
 
-        Assert.Contains(" would_skip=0 ", line, StringComparison.Ordinal);
-        Assert.Contains(reason + "=", line, StringComparison.Ordinal);
-        Assert.Contains("disagreements=0 ", line, StringComparison.Ordinal);
+            Assert.Contains(" would_skip=0 ", line, StringComparison.Ordinal);
+            Assert.Contains(reason + "=", line, StringComparison.Ordinal);
+            Assert.Contains("disagreements=0 ", line, StringComparison.Ordinal);
+            Assert.Equal(2, reads);
+        }
     });
 
     [Fact]
@@ -233,7 +242,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
     public Task A_held_wrapper_outlives_the_release_by_the_read() => OnSta(() =>
     {
         var model = Activator.CreateInstance(Type.GetTypeFromProgID("Scripting.Dictionary", throwOnError: true)!)!;
-        var held = CleanDocumentShadow.Retain(model);
+        var held = CleanDocuments.Retain(model);
 
         System.Runtime.InteropServices.Marshal.ReleaseComObject(model);
         Assert.Equal(0, Count());
@@ -249,7 +258,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
     public Task A_log_that_throws_fails_nothing() => OnSta(() =>
     {
         var session = new Session();
-        using var shadow = CleanDocumentShadow.Enter(session.App, session.Hold, _ => throw new IOException("The log is full."));
+        using var shadow = CleanDocuments.Enter(session.App, session.Hold, _ => throw new IOException("The log is full."));
         session.Capture();
 
         shadow.Dispose();
@@ -312,36 +321,106 @@ public sealed class CleanDocumentShadowTests : IDisposable
         shadow.Dispose();
 
         Assert.Equal(0, session.Subscriptions);
-        Assert.Null(CleanDocumentShadow.Current);
+        Assert.Null(CleanDocuments.Current);
+    });
+
+    [Fact]
+    public Task On_an_untouched_clean_document_is_read_once() => OnSta(() =>
+    {
+        var session = new Session();
+        using var rule = session.Enter(mode: CleanDocumentMode.On);
+        var first = session.Capture();
+        var second = session.Capture();
+        var third = ClosedStepAct.CaptureSession(session.App, session.Ui, CancellationToken.None, expected: first);
+        var unchanged = rule.Unchanged.ToArray();
+        rule.Dispose();
+
+        Assert.Equal(1, session.Parts[0].ContentReads);
+        // Unsaved at the start: read every time.
+        Assert.Equal(3, session.Parts[1].ContentReads);
+        Assert.Equal(["Part1"], unchanged);
+        var part = session.Ui.Identify(session.Parts[0].Model).Identity;
+        Assert.Same(first.Models[part], second.Models[part]);
+        Assert.Same(first.Models[part], third.Models[part]);
+        var line = Assert.Single(session.Lines);
+        Assert.Contains("documents=2 clean=1 later_reads=4 would_skip=2 fell_back=2(unsaved-at-start=2) disagreements=0 ", line,
+            StringComparison.Ordinal);
+        Assert.EndsWith(" mode=on", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("Part1", line, StringComparison.Ordinal);
+    });
+
+    // Left unread when it was asked about, then something that voids every document happens while the next one is read.
+    [Theory]
+    [InlineData("input-released", "input-released")]
+    [InlineData("delivery-failed", "delivery-failed")]
+    public Task On_what_was_left_unread_is_read_after_all_when_something_no_longer_holds(string change, string reason) => OnSta(() =>
+    {
+        var session = new Session();
+        using var rule = session.Enter(mode: CleanDocumentMode.On);
+        session.Capture();
+        session.Parts[1].OnContentRead = () =>
+        {
+            session.Parts[1].OnContentRead = null;
+            if (change == "input-released")
+                session.Hold.Released = true;
+            else
+                rule.Notices!.Lost(null, new InvalidOperationException("undecodable"));
+        };
+        session.Capture();
+        var unchanged = rule.Unchanged.Count;
+        rule.Dispose();
+
+        Assert.Equal(2, session.Parts[0].ContentReads);
+        Assert.Equal(0, unchanged);
+        Assert.Contains($"{reason}=1", Assert.Single(session.Lines), StringComparison.Ordinal);
+        Assert.Contains("would_skip=0 ", session.Lines[0], StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task On_a_document_first_read_without_its_content_is_read_again() => OnSta(() =>
+    {
+        var session = new Session();
+        using var rule = session.Enter(mode: CleanDocumentMode.On);
+        var part = session.Ui.Identify(session.Parts[0].Model).Identity;
+        _ = ClosedStepAct.CaptureSession(session.App, session.Ui, CancellationToken.None, withoutContent: part);
+        session.Capture();
+
+        Assert.Equal(1, session.Parts[0].ContentReads);
+        Assert.Empty(rule.Unchanged);
     });
 
     [Theory]
-    [InlineData(null, false, false)]
-    [InlineData("off", false, false)]
-    [InlineData(" Shadow\r\n", true, false)]
-    [InlineData("on", false, true)]
-    [InlineData("", false, true)]
-    public void Only_shadow_turns_it_on_and_there_is_no_value_that_skips_a_read(string? text, bool shadow, bool said)
+    [InlineData(null, "Off", false)]
+    [InlineData("off", "Off", false)]
+    [InlineData(" Shadow\r\n", "Shadow", false)]
+    [InlineData("ON", "On", false)]
+    [InlineData("yes", "Off", true)]
+    [InlineData("", "Off", true)]
+    public void The_setting_is_off_unless_the_file_says_shadow_or_on(string? text, string mode, bool said)
     {
         var data = new DataRoot(_directory);
         if (text is not null)
-            File.WriteAllText(Path.Combine(_directory, CleanDocumentSetting.FileName), text);
+            File.WriteAllText(Path.Combine(_directory, CleanDocumentSetting.SessionFile), text);
         var log = new List<string>();
 
-        Assert.Equal(shadow ? CleanDocumentMode.Shadow : CleanDocumentMode.Off, CleanDocumentSetting.For(data, log.Add));
+        Assert.Equal(Enum.Parse<CleanDocumentMode>(mode), CleanDocumentSetting.Session(data, log.Add));
         Assert.Equal(said, log.Count == 1);
-        Assert.Equal(["Off", "Shadow"], Enum.GetNames<CleanDocumentMode>());
     }
 
     // One clean part and one unsaved one; the change happens between the first session read and the next.
-    private static string Run(Action<Session> change)
+    private static string Run(Action<Session> change) => Run(CleanDocumentMode.Shadow, out _, change);
+
+    // reads: how often the clean part's content was read.
+    private static string Run(CleanDocumentMode mode, out int reads, Action<Session> change)
     {
         var session = new Session();
-        using var shadow = session.Enter();
+        using var rule = session.Enter(mode: mode);
         session.Capture();
+        var clean = session.Parts[0];
         change(session);
         session.Capture();
-        shadow.Dispose();
+        rule.Dispose();
+        reads = clean.ContentReads;
         return Assert.Single(session.Lines);
     }
 
@@ -383,11 +462,11 @@ public sealed class CleanDocumentShadowTests : IDisposable
         internal Holding Hold { get; } = new();
         internal UiDocumentScope Ui { get; } = new();
         internal List<string> Lines { get; } = [];
-        internal CleanDocumentShadow? Shadow { get; private set; }
+        internal CleanDocuments? Shadow { get; private set; }
         internal int Subscriptions => _handlers.Values.Sum(list => list.Count) + Parts.Sum(part => part.Subscriptions);
 
-        internal CleanDocumentShadow Enter(Func<object, IDisposable>? retain = null) =>
-            Shadow = CleanDocumentShadow.Enter(App, Hold, Lines.Add, retain);
+        internal CleanDocuments Enter(Func<object, IDisposable>? retain = null, CleanDocumentMode mode = CleanDocumentMode.Shadow) =>
+            Shadow = CleanDocuments.Enter(App, Hold, Lines.Add, retain, mode);
 
         internal ClosedStepAct.SessionState Capture() => CaptureUntil(CancellationToken.None);
 
@@ -465,6 +544,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
                 ("get_Extension", _ => extension),
                 ("FirstFeature", _ =>
                 {
+                    ContentReads++;
                     OnContentRead?.Invoke();
                     return null;
                 }),
@@ -484,6 +564,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
         internal bool FailSaveFlagOnce { get; set; }
         internal Action? OnPathRead { get; set; }
         internal Action? OnContentRead { get; set; }
+        internal int ContentReads { get; private set; }
         internal int Subscriptions => _handlers.Values.Sum(list => list.Count);
 
         internal void Raise(string name, params object[] args)

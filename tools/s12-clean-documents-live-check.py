@@ -23,6 +23,7 @@ Cases (each runs even when an earlier one fails):
   assembly  a checked assembly edit among clean bystanders: the same.
   creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
   referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
+  on           the rule on: an untouched session is left unread, and every tamper is refused as with the rule off.
   tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
             send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
             verdict, recorded.
@@ -47,7 +48,7 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper"]
+CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on"]
 SIZES = [1, 15, 50]
 
 # Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects.
@@ -178,10 +179,10 @@ class Run(flag_check.Run):
         self.evidence.close()
         self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
 
-    def setting(self, value):
+    def setting(self, value, file="clean-documents.txt"):
         """Read once per worker, so the bridge is restarted."""
         self.stop_bridge()
-        path = Path(wsl(self.data + r"\clean-documents.txt"))
+        path = Path(wsl(self.data + "\\" + file))
         if value is None:
             path.unlink(missing_ok=True)
         else:
@@ -242,8 +243,7 @@ def main():
     groups = [(short, [])] if short else []
     if "sizes" in args.cases:
         groups += [(["sizes"], [size]) for size in args.sizes]
-    if "tamper" in args.cases:
-        groups.append((["tamper"], []))
+    groups += [([case], []) for case in ("tamper", "on") if case in args.cases]
     failed = []
     for index, (cases, sizes) in enumerate(groups):
         if index:
@@ -370,16 +370,26 @@ def check(args, chosen, chosen_sizes):
             # The edited part and the assembly that loads it are the write's to change; three more are bystanders.
             passed("referencing assembly", result, lines, 5, seconds, excluded=2)
 
+        def tampered(name):
+            """One tamper, made by the snippet of a checked edit beside the bystander it changes; its result and lines."""
+            kind, code = TAMPERS[name]
+            bystander = path(BYSTANDERS[kind])
+            # Shown: a reload, a drawing and a selection need a window. The target is opened last, so it is active.
+            ps(f"Copy-Item -Force '{path('p1.SLDPRT')}' '{path('p1-before.SLDPRT')}'")
+            try:
+                open_only([bystander, part(0)])
+                result, _, lines = edit(f"tamper {name}", OTHER + code + EDIT, other=bystander, changed=path("p1-changed.SLDPRT"))
+                return result, lines
+            finally:
+                # A tamper that saved or replaced p1 must not carry into the next one.
+                r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
+
         def tamper():
             r.setting("shadow")
-            for name, (kind, code) in TAMPERS.items():
+            for name in TAMPERS:
                 try:
-                    bystander = path(BYSTANDERS[kind])
-                    # Shown: a reload, a drawing and a selection need a window. The target is opened last, so it is active.
-                    ps(f"Copy-Item -Force '{path('p1.SLDPRT')}' '{path('p1-before.SLDPRT')}'")
-                    open_only([bystander, part(0)])
-                    result, _, lines = edit(f"tamper {name}", OTHER + code + EDIT, other=bystander,
-                                            changed=path("p1-changed.SLDPRT"))
+                    result, lines = tampered(name)
                     line = lines[0] if len(lines) == 1 else ""
                     why = reasons(line)
                     # A tamper the write was never checked against (refused before any later read) shows nothing.
@@ -391,12 +401,37 @@ def check(args, chosen, chosen_sizes):
                     print(f"        refused by the full read: {not result.get('ok')}; fallbacks {why}")
                 except Exception as error:  # noqa: BLE001
                     expect(f"tamper {name}", False, dict(error=repr(error)))
-                finally:
-                    # A tamper that saved or replaced p1 must not carry into the next one.
-                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-                    ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
 
-        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper)
+        def on():
+            # An untouched session first: the reads are left out, and the receipt says of which documents.
+            seconds_by = {}
+            for value in (None, "on"):
+                r.setting(value)
+                open_only([part(0)], [part(index) for index in range(1, 15)])
+                result, seconds, lines = edit(f"15 documents {value or 'off'}")
+                seconds_by[value] = seconds
+            line = lines[0] if len(lines) == 1 else ""
+            later = 3 if result.get("checkpointRepeated") else 2
+            named = result.get("unchangedByNotices") or []
+            expect("on: untouched documents", bool(result.get("ok")) and line.endswith(" mode=on") and len(named) == 14
+                   and counted(line, "would_skip") == later * 14, dict(result=result, shadow=lines))
+            print(f"        15 documents: off {seconds_by[None]:.1f} s, on {seconds_by['on']:.1f} s; {line.split(' route=')[-1]}")
+            # Then every tamper, with the rule off and on: refused, and in the same words.
+            refusals = {}
+            for value in (None, "on"):
+                r.setting(value)
+                for name in TAMPERS:
+                    try:
+                        result, _ = tampered(name)
+                        refusals[name, value] = (bool(result.get("ok")), str((result.get("error") or {}).get("message")))
+                    except Exception as error:  # noqa: BLE001
+                        refusals[name, value] = (None, repr(error))
+            for name in TAMPERS:
+                off_said, on_said = refusals[name, None], refusals[name, "on"]
+                expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
+                       and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
+
+        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
             try:

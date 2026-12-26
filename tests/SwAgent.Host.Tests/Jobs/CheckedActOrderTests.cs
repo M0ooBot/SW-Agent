@@ -452,7 +452,7 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>The clean-documents setting of this act's data root.</summary>
         internal string CleanDocuments
         {
-            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.FileName), value);
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.SessionFile), value);
         }
         /// <summary>The lines the clean-documents shadow wrote.</summary>
         internal List<string> ShadowLines { get; } = [];
@@ -565,8 +565,8 @@ public sealed partial class CheckedActRecheckTests
         }
 
         private static ISldWorks AppStandIn(bool events, params (string, Func<object?[], object?>)[] answers) => events
-            ? StandIn.Create<CleanDocumentShadowTests.IShadowApp>(
-                [.. answers, .. CleanDocumentShadowTests.Events<DSldWorksEvents_Event>([], static () => false)])
+            ? StandIn.Create<CleanDocumentsTests.IShadowApp>(
+                [.. answers, .. CleanDocumentsTests.Events<DSldWorksEvents_Event>([], static () => false)])
             : StandIn.Create<ISldWorks>(answers);
 
         public void Dispose()

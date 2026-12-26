@@ -306,7 +306,7 @@ public sealed partial class CheckedActRecheckTests
         internal static bool RaiseEvents;
 
         private static IPartModel StandInModel(params (string, Func<object?[], object?>)[] answers) => RaiseEvents
-            ? StandIn.Create<IEventPart>([.. answers, .. CleanDocumentShadowTests.Events<DPartDocEvents_Event>([], static () => false)])
+            ? StandIn.Create<IEventPart>([.. answers, .. CleanDocumentsTests.Events<DPartDocEvents_Event>([], static () => false)])
             : StandIn.Create<IPartModel>(answers);
 
         internal Part()

@@ -106,11 +106,13 @@ internal sealed class ReadSessionNotices : IDisposable
             ("NewSelectionNotify", (Func<int>)Changed),
             ("DestroyNotify2", (Func<int, int>)Destroyed),
         ];
-        // Only for a witness that asks to hear of a reload: the object may stay and hold another state afterwards.
+        // Only for a witness that judges a document unchanged by its silence: after a reload the object may stay and hold another
+        // state, and a change of units changes what is read of it (a property linked to the mass, say) without marking it changed.
         if (reloads)
         {
             handlers.Add(("FileReloadPreNotify", (Func<int>)ContentChanged));
             handlers.Add(("FileReloadNotify", (Func<int>)ContentChanged));
+            handlers.Add(("UnitsChangeNotify", (Func<int>)ContentChanged));
         }
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));

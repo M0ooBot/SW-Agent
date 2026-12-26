@@ -970,7 +970,24 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Equal(plain.Events, shadowed.Events);
         Assert.Contains(" route=", Assert.Single(shadowed.ShadowLines), StringComparison.Ordinal);
-        Assert.Null(CleanDocumentShadow.Current);
+        Assert.Null(CleanDocuments.Current);
+    });
+
+    // On, the act passes over documents that raise events, leaves reads out, and its receipt says of which documents. The
+    // stand-ins of the other acts raise none, so there nothing is left out.
+    [Fact]
+    public Task The_receipt_names_what_the_clean_documents_rule_left_unread() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1, events: true) { CleanDocuments = "on" };
+
+        Assert.Null(act.RunThrough());
+
+        var line = Assert.Single(act.ShadowLines);
+        Assert.EndsWith(" mode=on", line, StringComparison.Ordinal);
+        var named = Assert.Single(act.Result!["unchangedByNotices"]!.AsArray())!.GetValue<string>();
+        Assert.Equal(named, Assert.Single(act.Findings, finding => finding.Kind == "documentsJudgedUnchanged").Detail);
+        Assert.DoesNotContain(named, line, StringComparison.Ordinal);
+        Assert.Null(CleanDocuments.Current);
     });
 
     // What the act tells the shadow, through a whole act over documents that raise events. A document wrongly declared as
