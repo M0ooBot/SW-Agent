@@ -50,9 +50,13 @@ internal static class CheapReadsJob
         };
 
         // The capture's content: the tree walk, and the listed top level.
+        // As a write's capture decides it: a drawing keeps the tree walk.
+        var listed = ReadModelContent.ListsTopLevel(type);
         row["featureList"] = Attempt(() => Both(
             () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
-            () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: true))));
+            () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: listed))));
+        row["featureList"]!["listed"] = listed;
+        row["topLevel"] = Attempt(() => TopLevel(model));
         if (type == DocType.Part && configuration is not null)
         {
             row["oneWalk"] = Attempt(OneWalk);
@@ -77,9 +81,16 @@ internal static class CheapReadsJob
 
         JsonObject MateTable()
         {
-            var before = AgentAssemblySnapshot.FaceListSearches;
-            var result = Both(() => Snapshot(CheaperRead.None), () => Snapshot(CheaperRead.MateTable));
-            result["faceListSearches"] = AgentAssemblySnapshot.FaceListSearches - before;
+            // Only the table's own reads are counted: the old reader searches the faces too.
+            var searches = 0;
+            var result = Both(() => Snapshot(CheaperRead.None), () =>
+            {
+                var before = AgentAssemblySnapshot.FaceListSearches;
+                var read = Snapshot(CheaperRead.MateTable);
+                searches += AgentAssemblySnapshot.FaceListSearches - before;
+                return read;
+            });
+            result["faceListSearches"] = searches;
             return result;
         }
 
@@ -135,6 +146,38 @@ internal static class CheapReadsJob
                 ["differences"] = new JsonArray([.. report.Differences.Select(text => (JsonNode)text)]),
                 ["unstableRows"] = unstable.Paths,
             };
+        }
+    }
+
+    // Where the listed top level and the walk's own differ, by name: what explains a difference of the two readings.
+    private static JsonObject TopLevel(ModelDoc2 model)
+    {
+        var walked = new List<string>();
+        for (var item = model.FirstFeature() as Feature; item is not null;)
+        {
+            walked.Add(item.Name);
+            var next = item.GetNextFeature() as Feature;
+            ComObjects.Release(item);
+            item = next;
+        }
+
+        var manager = model.FeatureManager;
+        object?[] listed = [];
+        try
+        {
+            listed = ComObjects.AsArray(manager.GetFeatures(true));
+            var names = listed.OfType<Feature>().Select(feature => feature.Name).ToList();
+            return new JsonObject
+            {
+                ["walkOnly"] = new JsonArray([.. walked.Except(names, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
+                ["listOnly"] = new JsonArray([.. names.Except(walked, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
+            };
+        }
+        finally
+        {
+            foreach (var item in listed)
+                ComObjects.Release(item);
+            ComObjects.Release(manager);
         }
     }
 

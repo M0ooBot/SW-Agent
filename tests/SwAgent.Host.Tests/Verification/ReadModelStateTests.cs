@@ -73,6 +73,27 @@ public sealed class ReadModelStateTests
         Assert.False(before.SameAs(ReadModelContent.Capture(listed.Model, null, CancellationToken.None, topLevelList: true)));
     }
 
+    // A drawing's sheet sketches are met by the walk only under other features, where the listed reading counted them again.
+    [Fact]
+    public void A_drawing_keeps_the_tree_walk_with_the_feature_list_on()
+    {
+        using var use = CheaperReads.Use(CheaperRead.FeatureList);
+        var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+        var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
+        var walks = 0;
+        var drawing = StandIn.Create<ModelDoc2>(("GetType", _ => (int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocDRAWING),
+            ("GetUpdateStamp", _ => 1), ("GetSaveFlag", _ => false), ("get_Extension", _ => extension), ("FirstFeature", _ =>
+            {
+                walks++;
+                return null;
+            }));
+
+        _ = ReadModelState.Capture(drawing, full: true, CancellationToken.None);
+
+        // The stand-in answers no feature manager, so a listed read would have thrown.
+        Assert.Equal(1, walks);
+    }
+
 #if DEBUG
     // SPEC/12: the feature-list reading is off unless a test or the comparison job turns it on.
     [Fact]

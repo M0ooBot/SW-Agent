@@ -21,7 +21,8 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
             throw new InvalidOperationException("The model did not report its active configuration.");
 
         var read = content && (full || dirty)
-            ? ReadModelContent.Capture(model, configuration, cancel, CheaperReads.Uses(CheaperRead.FeatureList))
+            ? ReadModelContent.Capture(model, configuration, cancel,
+                CheaperReads.Uses(CheaperRead.FeatureList) && ReadModelContent.ListsTopLevel(type))
             : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
@@ -57,6 +58,10 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
 
     /// <remarks>With <c>topLevelList</c> the top level of the tree comes from <c>IFeatureManager.GetFeatures(true)</c>, one call,
     /// instead of one <c>GetNextFeature</c> per feature. The sub-features are walked as before, and the content is the same.</remarks>
+    /// <summary>Whether a document of this type may have its top level listed. Not a drawing: its sheets' sketches are reached
+    /// only under other features by the walk, and the listed reading counted each of them a second time (live, 2026-12-25).</summary>
+    internal static bool ListsTopLevel(DocType type) => type is DocType.Part or DocType.Assembly;
+
     internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel, bool topLevelList = false)
     {
         using var collected = new Collector(cancel);

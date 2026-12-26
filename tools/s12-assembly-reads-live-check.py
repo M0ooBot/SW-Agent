@@ -158,6 +158,14 @@ Sketch(d, () =>
 });
 ctx.SetResult(Done(d, "flags.SLDPRT"));
 ''',
+    # A flat pattern holds sketches of its own under its feature, the case a listed top level could count twice, as a drawing did.
+    "sheetmetal": r'''
+var d = Part();
+Sketch(d, () => _ = d.SketchManager.CreateCornerRectangle(0, 0, 0, 0.08, 0.05, 0));
+_ = d.FeatureManager.InsertSheetMetalBaseFlange2(0.001, false, 0.001, 0.02, 0.01, false, 0, 0, 1, null, true, 0, 0.001, 0.001, 0.5,
+    false, true, false, true) ?? throw new InvalidOperationException("No base flange.");
+ctx.SetResult(Done(d, "sheetmetal.SLDPRT"));
+''',
     "equation": r'''
 var d = Part();
 Plate(d);
@@ -291,7 +299,7 @@ ctx.SetResult(Done(d, "folders.SLDPRT"));
 BY_ARRAYS = {"covered": ("Sketch1", "Sketch2")}
 BY_OBJECT = {"flags": ("Sketch1", "Sketch2"), "geometry": ("Sketch1",), "spline": ("Sketch1",), "sketch3d": ("3DSketch1",)}
 # Documents the tree walk's replacement must have read, a rolled-back part, a sub-assembly and a drawing among them.
-TREES = ("geometry", "states", "folders", "mirror", "pattern", "derived", "mates", "nested", "drawing")
+TREES = ("geometry", "states", "folders", "mirror", "pattern", "derived", "sheetmetal", "mates", "nested", "cutfaces")
 
 # A flat assembly with plane, coincident origin, concentric, distance and angle mates, several occurrences of one part and a virtual
 # component; and an assembly holding it as a sub-assembly. Mates are made one by one, and each that fails is named.
@@ -437,6 +445,49 @@ if (inner.MakeVirtual2(false))
 asm.ClearSelection2(true);
 var saved = 0; var warned = 0;
 asm.ForceRebuild3(false);
+if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
+sw.CloseAllDocuments(true);
+ctx.SetResult(new { path, mates });
+'''
+# An assembly-level cut through the blocks, then mates on the faces it trimmed: in the assembly those are not the part's faces,
+# which SolidWorks may not translate to the part, and then the reader searches the part's face list. The assembly's own sketch,
+# absorbed by the cut, is also what a listed top level has to count as the walk does.
+CUT_FACES = r'''
+int errors = 0, warnings = 0;
+var parts = ctx.Params.GetString("parts").Split('|');
+var asm = New(9);
+var path = Save(asm, "cutfaces.SLDASM");
+foreach (var part in parts)
+    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
+sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+var assembly = (AssemblyDoc)asm;
+Component2 Add(string part, double x, double y) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, y, 0)
+    ?? throw new InvalidOperationException("No component."));
+// The first component is fixed; the blocks that get mates come after it.
+_ = Add(parts[1], -0.1, 0);
+var blocks = new[] { Add(parts[0], 0.04, 0.025), Add(parts[0], 0.16, 0.025), Add(parts[0], 0.28, 0.025) };
+Sketch(asm, () =>
+{
+    foreach (var x in new[] { 0.04, 0.16, 0.28 }) _ = asm.SketchManager.CreateCircleByRadius(x, 0.025, 0, 0.006);
+});
+_ = Cut(asm);
+asm.ClearSelection2(true);
+var mates = 0;
+foreach (var block in blocks)
+{
+    var bodies = (object[])block.GetBodies3((int)swBodyType_e.swSolidBody, out _);
+    var trimmed = ((object[])((Body2)bodies[0]).GetFaces()).Cast<Face2>()
+        .First(f => ((Surface)f.GetSurface()).IsPlane() && f.GetLoopCount() > 1);
+    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
+    data.Mark = 1;
+    asm.ClearSelection2(true);
+    if (((Entity)trimmed).Select4(false, data) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
+        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
+    asm.EditRebuild3();
+}
+asm.ClearSelection2(true);
+asm.ForceRebuild3(false);
+var saved = 0; var warned = 0;
 if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
 sw.CloseAllDocuments(true);
 ctx.SetResult(new { path, mates });
@@ -832,7 +883,11 @@ def judge_coverage(r, rows, broken):
         return bool(found) and "error" not in found and not found.get("refused")
 
     for stem in TREES:
-        covered(r, stem, ran(stem, "featureList"), "featureList", broken, result(stem, "featureList"))
+        covered(r, stem, ran(stem, "featureList") and result(stem, "featureList").get("listed") is True, "featureList", broken,
+                result(stem, "featureList"))
+    # A drawing keeps the tree walk, with the reader on as with it off.
+    covered(r, "drawing keeps the walk", result("drawing", "featureList").get("listed") is False, "featureList", broken,
+            result("drawing", "featureList"))
     covered(r, "covered", ran("covered", "oneWalk") and not result("covered", "oneWalk").get("fellBack"), "oneWalk", broken,
             result("covered", "oneWalk"))
     for stem, sketches in BY_ARRAYS.items():
@@ -845,8 +900,11 @@ def judge_coverage(r, rows, broken):
     covered(r, "mates", ran("mates", "mateTable"), "mateTable", broken, result("mates", "mateTable"))
     refusal = result("twoconfig", "mateTable")
     covered(r, "two configurations", bool(refusal.get("refused")) and bool(refusal.get("same")), "mateTable", broken, refusal)
+    # The table's own reads must have searched a face list, on a document it read and did not refuse.
     searches = {stem: (row.get("mateTable") or {}).get("faceListSearches") for stem, row in by_stem.items() if "mateTable" in row}
-    covered(r, "face list", any(searches.values()), "mateTable", broken, searches)
+    covered(r, "face list", any(found and ran(stem, "mateTable") and result(stem, "mateTable").get("same")
+                                for stem, found in searches.items()), "mateTable", broken, searches)
+    r.record("topLevel", differences={stem: row.get("topLevel") for stem, row in by_stem.items()})
 
 
 def read_as(row, sketch, way):
@@ -929,6 +987,13 @@ def fixtures_and_comparisons(r, folder, broken):
         if faces:
             r.record("faces", mates=faces["mates"])
             paths.append(faces["path"])
+    if mates and (cut := build("cutfaces", COMMON + CUT_FACES,
+                               params=dict(parts=folder + r"\block-part.SLDPRT|" + folder + r"\pin.SLDPRT"))):
+        r.record("cutfaces", mates=cut["mates"])
+        if not cut["mates"]:
+            r.judge("build", "cutfaces", "unknown", "no mate on a trimmed face")
+            broken.add("mateTable")
+        paths.append(cut["path"])
     if "configurations" in built and (two := build("twoconfig", COMMON + TWO_CONFIGURATIONS,
                                                    params=dict(part=built["configurations"]))):
         paths.append(two)
