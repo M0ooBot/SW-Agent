@@ -58,6 +58,8 @@ public sealed class CheckpointCopyDiagnosticsTests
     [InlineData(false)]
     public void Checkpoint_keeps_independent_inventory_and_structure_reads(bool transientInInventory)
     {
+        // Of the two walks, which the one walk falls back to on a refusal.
+        using var two = CheaperReads.Use(CheaperRead.None);
         var observations = new List<string>();
         var baselineTop = Feature("Original");
         var transientTop = Feature("Transient", Feature("Transient child", subfeature: true));

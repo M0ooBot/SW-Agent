@@ -9,6 +9,8 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
@@ -523,6 +525,8 @@ internal sealed partial class AgentWriteAct
         void CaptureProtectedPartContent()
         {
             using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
+            // One read section over the whole pass instead of two or three per part (SPEC/12): it only reads.
+            using var flag = JobCommandScope.Reads();
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
                 // A part already held is not looked up again.
@@ -530,8 +534,12 @@ internal sealed partial class AgentWriteAct
                     continue;
                 using var current = AgentDocuments.Resolve(_app, part.Path);
                 if (current.Model is PartDoc)
+                {
+                    var inContext = inContextPaths.Contains(part.Path);
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
-                        ReadProtectedPart(current), inContextPaths.Contains(part.Path), workerOpenedPaths.Contains(part.Path)));
+                        ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext)), inContext,
+                        workerOpenedPaths.Contains(part.Path)));
+                }
             }
         }
 
@@ -569,7 +577,7 @@ internal sealed partial class AgentWriteAct
                 {
                     using var document = AgentDocuments.Resolve(_app, part.Path);
                     readOnlyNow = document.Model.IsOpenedReadOnly();
-                    var now = postContent.TryGetValue(identity, out var read) ? read : ReadProtectedPart(document);
+                    var now = postContent.TryGetValue(identity, out var read) ? read : ReadProtectedPart(document, part.Read.Arrays);
                     var excused = part.InContext && !reachesComponents;
                     difference = ProtectedPartDifference(part.Read, now, part.Dirty, document.State.Dirty, excused);
                     dirtiedOnly = difference is null && excused && !part.Dirty && document.State.Dirty;
@@ -645,7 +653,7 @@ internal sealed partial class AgentWriteAct
                 try
                 {
                     using var document = AgentDocuments.Resolve(_app, part.Path);
-                    var now = ReadProtectedPart(document);
+                    var now = ReadProtectedPart(document, part.Read.Arrays);
                     return ProtectedPartDifference(part.Read, now, dirtyBefore: false, document.State.Dirty, excused: false) is { } again
                         ? "the assembly rebuild changed it again: " + again : null;
                 }
@@ -739,8 +747,8 @@ internal sealed partial class AgentWriteAct
                 return hidden.With(entry.Copy.CopyPath, copy =>
                 {
                     var configuration = KitReader.ActiveConfigurationOf(copy, DocTypes.FromSolidWorks(copy.GetType())) ?? "";
-                    var read = new PartRead(AgentDocuments.ReadAssemblyPartContent(copy, configuration, entry.Title, splines, CancellationToken.None),
-                        ProtectedPartSettings.Read(copy));
+                    var read = new PartRead(AgentDocuments.ReadAssemblyPartContent(copy, configuration, entry.Title, splines, CancellationToken.None,
+                        before.Read.Arrays), ProtectedPartSettings.Read(copy));
                     return ProtectedPartDifference(before.Read, read, dirtyBefore: false, dirtyNow: false, excused: false) is null;
                 }, CancellationToken.None, retainLoadedDependencies: true);
             }
@@ -830,7 +838,7 @@ internal sealed partial class AgentWriteAct
                     return $"it still holds the change: SolidWorks did not reload it (swComponentReloadError_e {code})";
                 // A reload may hand back a new document object: resolve it again by its path.
                 using var reloaded = AgentDocuments.Resolve(_app, part.Path);
-                if (ProtectedPartDifference(part.Read, ReadProtectedPart(reloaded), dirtyBefore: false, reloaded.State.Dirty, excused: false) is { } still)
+                if (ProtectedPartDifference(part.Read, ReadProtectedPart(reloaded, part.Read.Arrays), dirtyBefore: false, reloaded.State.Dirty, excused: false) is { } still)
                     // Fourth review, finding 3: the part now holds its saved version; a setting the user had changed without marking the part
                     // changed (a unit system, say) is gone with the edit's change.
                     return "it was reloaded and now holds the version on disk, which still differs from its state before the edit (" + still +
@@ -847,13 +855,15 @@ internal sealed partial class AgentWriteAct
             }
         }
 
-        static PartRead ReadProtectedPart(AgentDocument document)
+        static PartRead ReadProtectedPart(AgentDocument document, bool sketchArrays)
         {
-            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
+            // Its own name in every pass: the second one runs inside restoreSession and would otherwise be counted there.
+            using var phase = JobMeasurements.Phase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
-            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
-                ProtectedPartSettings.Read(document.Model));
+            // Every later read of a part reads as its first one did, so their rows compare.
+            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None,
+                sketchArrays), ProtectedPartSettings.Read(document.Model), sketchArrays);
         }
 
         void VerifyExactCreatedBindings(AssemblyOccurrence[] created)
@@ -877,6 +887,7 @@ internal sealed partial class AgentWriteAct
         (UiDocument Document, string? EmbeddedContent) BindPart(AssemblyOccurrence occurrence, bool captureEmbeddedContent,
             bool verifyIndependent = false)
         {
+            using var flag = JobCommandScope.Reads();
             using var reads = new AssemblyReads();
             var extension = reads.Keep(model.Extension);
             var native = AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads);
@@ -937,6 +948,8 @@ internal sealed partial class AgentWriteAct
                 if (beforeSession.Active is { } active)
                     Activate(active);
             }
+            // From here to the end nothing closes, activates, shows, saves or rebuilds: one read section (SPEC/12).
+            using var flag = JobCommandScope.Reads();
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             using var compared = JobMeasurements.PhaseUnlessInPhase("restoreSession");
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
@@ -1025,7 +1038,7 @@ internal sealed partial class AgentWriteAct
                 var state = observed.State;
                 if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
-                    var actual = ReadProtectedPart(bystander);
+                    var actual = ReadProtectedPart(bystander, protectedPart.Read.Arrays);
                     postContent[identity] = actual;
                     // The content read (features, the active configuration's dimensions and properties, the unit preferences, every
                     // configuration's material, the appearance), and the save flag: a part that was clean and now has unsaved changes was
@@ -1241,7 +1254,16 @@ internal sealed partial class AgentWriteAct
     /// <summary>What the live assembly edit reads of a protected part (issue #64): the content read and the document settings.</summary>
     /// <param name="Content">The features, the active configuration's dimensions and the custom properties (AgentDocuments.ReadAssemblyPartContent).</param>
     /// <param name="Settings">The unit preferences, every configuration's material and the appearance (ProtectedPartSettings).</param>
-    internal sealed record PartRead(string Content, string Settings);
+    /// <param name="Arrays">Whether the sketches were read from SolidWorks' arrays where those cover them.</param>
+    internal sealed record PartRead(string Content, string Settings, bool Arrays = false);
+
+    /// <summary>
+    /// Whether a protected part is read from SolidWorks' sketch arrays, decided at its first read. A part that already has
+    /// unsaved changes may hold one that was not rebuilt, which the arrays are not shown to reflect; and a part with in-context
+    /// references can turn unsaved with its content as the only check. Both are read object by object.
+    /// </summary>
+    internal static bool ReadsSketchArrays(bool dirty, bool inContext) =>
+        !dirty && !inContext && CheaperReads.Uses(CheaperRead.SketchArrays);
 
     /// <summary>
     /// How a protected part changed through a live assembly edit, in words, or null when it did not (SPEC/11 §6.4 item 6): a change of

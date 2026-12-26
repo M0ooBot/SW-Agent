@@ -146,8 +146,9 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
+        /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false)
         {
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
@@ -183,6 +184,8 @@ public sealed partial class CheckedActRecheckTests
                     var path = Path.Combine(_root, "component.sldprt");
                     File.WriteAllText(path, "saved component");
                     Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
+                    if (unsavedComponent)
+                        Component.Part.Drift("dirty");
                     Assembly.Components.Add(Component);
                     if (unlisted)
                     {
@@ -252,6 +255,7 @@ public sealed partial class CheckedActRecheckTests
                 ("set_CommandInProgress", args =>
                 {
                     commandInProgress = (bool)args[0]!;
+                    Holds += commandInProgress ? 1 : 0;
                     return null;
                 }));
 
@@ -429,6 +433,8 @@ public sealed partial class CheckedActRecheckTests
         internal int Listings { get; private set; }
         /// <summary>The component input the act opened.</summary>
         internal Part? Input { get; private set; }
+        /// <summary>How often <c>CommandInProgress</c> was set.</summary>
+        internal int Holds { get; private set; }
         /// <summary>What happens while SolidWorks opens the input.</summary>
         internal Action? Opening { get; set; }
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>

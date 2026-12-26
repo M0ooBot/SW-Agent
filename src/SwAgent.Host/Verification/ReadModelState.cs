@@ -20,7 +20,10 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
         if (type != DocType.Drawing && string.IsNullOrEmpty(configuration))
             throw new InvalidOperationException("The model did not report its active configuration.");
 
-        var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
+        var read = content && (full || dirty)
+            ? ReadModelContent.Capture(model, configuration, cancel,
+                CheaperReads.Uses(CheaperRead.FeatureList) && ReadModelContent.ListsTopLevel(type))
+            : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
@@ -53,36 +56,32 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
     [ThreadStatic] internal static int LastReused;
 #endif
 
-    internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel)
+    /// <remarks>With <c>topLevelList</c> the top level of the tree comes from <c>IFeatureManager.GetFeatures(true)</c>, one call,
+    /// instead of one <c>GetNextFeature</c> per feature. The sub-features are walked as before, and the content is the same.</remarks>
+    /// <summary>Whether a document of this type may have its top level listed. Not a drawing: its sheets' sketches are reached
+    /// only under other features by the walk, and the listed reading counted each of them a second time (live, 2026-12-25).</summary>
+    internal static bool ListsTopLevel(DocType type) => type is DocType.Part or DocType.Assembly;
+
+    internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel, bool topLevelList = false)
     {
-        var features = new List<string>();
-        var dimensions = new List<ReadDimension>();
-        using var visits = new FeatureVisits<ReadDimension[]>();
+        using var collected = new Collector(cancel);
+        var features = collected.Features;
+        var dimensions = collected.Dimensions;
 #if DEBUG
         if (FromFeatureList)
             ReadFeatureList();
         else
 #endif
+        if (topLevelList)
+            ReadListedTree();
+        else
             WalkFeatures(model.FirstFeature(), subfeatures: false);
 #if DEBUG
-        LastReused = visits.Reused;
+        LastReused = collected.Reused;
 #endif
-        var properties = ReadProperties(model, configuration, cancel);
-        return new(features.Order(StringComparer.Ordinal).ToArray(),
-            dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(), properties);
+        return collected.Finish(model, configuration);
 
-        void Visit(Feature feature)
-        {
-            features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
-            if (visits.TryGet(feature, out var earlier))
-                dimensions.AddRange(earlier);
-            else
-            {
-                var start = dimensions.Count;
-                ReadDimensions(feature, dimensions, cancel);
-                visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
-            }
-        }
+        void Visit(Feature feature) => collected.Visit(feature);
 
 #if DEBUG
         void ReadFeatureList()
@@ -109,6 +108,40 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
         }
 #endif
 
+        // The walk's visits, from the listed top level: each listed feature, then what is under it. The listed top level is the
+        // walk's own: an absorbed sketch is in both, and so met twice, and a sketch the walk reaches only under another feature,
+        // as a drawing's sheet sketches are, is in neither (compared live on 25 documents, 2024, 2026-12-25).
+        void ReadListedTree()
+        {
+            var manager = model.FeatureManager;
+            object?[] listed = [];
+            try
+            {
+                listed = ComObjects.AsArray(manager.GetFeatures(true));
+                // No answer is not an empty tree: every document has its default folders and planes.
+                if (listed.Length == 0)
+                {
+                    WalkFeatures(model.FirstFeature(), subfeatures: false);
+                    return;
+                }
+
+                foreach (var item in listed)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (item is not Feature feature || features.Count >= 1_000_000)
+                        throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
+                    Visit(feature);
+                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth: 1);
+                }
+            }
+            finally
+            {
+                foreach (var item in listed)
+                    ComObjects.Release(item);
+                ComObjects.Release(manager);
+            }
+        }
+
         void WalkFeatures(object? first, bool subfeatures, int depth = 0)
         {
             var current = first;
@@ -129,6 +162,42 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 current = next;
             }
         }
+    }
+
+    /// <summary>The content of the feature visits of one walk, whoever walks: <see cref="Capture"/>, or the one walk that
+    /// also reads a part's structure.</summary>
+    internal sealed class Collector(CancellationToken cancel) : IDisposable
+    {
+        private readonly FeatureVisits<ReadDimension[]> _visits = new();
+
+        internal List<string> Features { get; } = [];
+        internal List<ReadDimension> Dimensions { get; } = [];
+        internal int Reused => _visits.Reused;
+
+        /// <summary>Records one visit and returns the feature's name.</summary>
+        internal string Visit(Feature feature)
+        {
+            var name = feature.Name ?? throw new InvalidOperationException("A feature has no name.");
+            Features.Add(name);
+            if (_visits.TryGet(feature, out var earlier))
+                Dimensions.AddRange(earlier);
+            else
+            {
+                var start = Dimensions.Count;
+                ReadDimensions(feature, Dimensions, cancel);
+                _visits.Add(feature, Dimensions.GetRange(start, Dimensions.Count - start).ToArray());
+            }
+
+            return name;
+        }
+
+        /// <summary>The visits so far, sorted, with the custom properties read now.</summary>
+        internal ReadModelContent Finish(ModelDoc2 model, string? configuration) => new(
+            Features.Order(StringComparer.Ordinal).ToArray(),
+            Dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(),
+            ReadProperties(model, configuration, cancel));
+
+        public void Dispose() => _visits.Dispose();
     }
 
     private static void ReadDimensions(Feature feature, List<ReadDimension> dimensions, CancellationToken cancel)

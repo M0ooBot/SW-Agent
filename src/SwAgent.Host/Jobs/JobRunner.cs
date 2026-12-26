@@ -1345,6 +1345,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
                 return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var readers) &&
+                readers.ValueKind == JsonValueKind.String && readers.GetString() == CheapReadsJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The reader comparison requires a named test instance."), 0);
+                using var job = JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal,
+                    CommandInProgressMode.Reads);
+                var compared = CheapReadsJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
             {
@@ -2275,6 +2285,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool or AgentWriteRequest.Tool or AgentWriteActRequest.Tool
             or AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct or AgentDocumentTools.Checkpoint;
 
+#if DEBUG
+    // SPEC/12: a test instance's log says, for each write job with the one walk on, how often it gave way to the two walks.
+    private OneWalkCount? OneWalkLog(RunMessage run) =>
+        services.DataRoot.Instance is not null && IsWriteTool(run.Tool) && Verification.CheaperReads.Uses(Verification.CheaperRead.OneWalk)
+            ? new($"{run.JobId}", run.Tool, services.Log.Event)
+            : null;
+
+    private sealed class OneWalkCount(string jobId, string? tool, Action<string, string> log) : IDisposable
+    {
+        private readonly int _before = AgentDocuments.OneWalkFallbacks;
+
+        public void Dispose() => log("job.oneWalkFallbacks", $"{jobId} {tool} {AgentDocuments.OneWalkFallbacks - _before}");
+    }
+#endif
+
     // On the STA, around one job's work. Every job first retries a flag restore that did not take.
     private JobCommandScope? CommandScope(RunMessage run)
     {
@@ -2284,6 +2309,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         RetryPreferences();
         if (!IsWriteTool(run.Tool))
             return null;
+#if DEBUG
+        // A write's preflight and act read the same file, which nothing changes between them.
+        Verification.CheaperReads.Load(services.DataRoot, services.Log.Event);
+#endif
         var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
         services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
         // A test instance also logs what the flag really read around the snippet, so an A/B run can discard mismatches.
@@ -2404,6 +2433,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     using var command = CommandScope(run);
+#if DEBUG
+                    using var walks = OneWalkLog(run);
+#endif
                     var optionNotes = new List<JobFinding>();
                     using var options = WatchOptions(run, optionNotes.Add);
                     var flagBefore = ReadCommandFlag(run);

@@ -42,7 +42,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// opt in.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
-        NativeCurveEvidence? evidence = null, bool recordSuppressed = false)
+        NativeCurveEvidence? evidence = null, bool recordSuppressed = false, bool sketchArrays = false, Func<Feature, string>? visited = null)
     {
         using var reads = JobCommandScope.Reads();
         if (evidence is not null && splines != SplineRecord.Exact)
@@ -70,6 +70,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     cancel.ThrowIfCancellationRequested();
                     if (current is not Feature feature || nesting >= 64 || features.Count >= 4096)
                         throw new IOException("The live write cannot establish a bounded feature and sketch structure.");
+                    var name = visited?.Invoke(feature);
                     var type = feature.GetTypeName2();
                     var state = Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null));
                     var suppressed = state ?? feature.IsSuppressed();
@@ -80,7 +81,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     if (suppressed && state is null)
                         throw new IOException($"The suppression state of feature '{feature.Name}' cannot be read.");
                     suppressedSeen |= suppressed;
-                    features.Add($"{nesting}|{feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
+                    features.Add($"{nesting}|{name ?? feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
                     if (type is "ProfileFeature" or "3DProfileFeature")
                     {
                         try
@@ -114,7 +115,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             }
             var (first, raw, tilted) = (sketches.Count, rawSketches?.Count ?? 0, tiltedCopySketches?.Count ?? 0);
             ReadSketch(feature, is3D, sketches, cancel, requireUnconstrained, compareRelations, splines, evidence, rawSketches,
-                tiltedCopySketches);
+                tiltedCopySketches, sketchArrays);
             visits.Add(feature, ([.. sketches.Skip(first)], [.. rawSketches?.Skip(raw) ?? []], [.. tiltedCopySketches?.Skip(tilted) ?? []]));
         }
 
@@ -129,7 +130,8 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 
     internal static void ReadSketch(Feature feature, bool is3D, List<string> sketches, CancellationToken cancel,
         bool requireUnconstrained = false, bool compareRelations = true, SplineRecord splines = SplineRecord.Refused,
-        NativeCurveEvidence? evidence = null, List<string>? rawSketches = null, List<string>? tiltedCopySketches = null)
+        NativeCurveEvidence? evidence = null, List<string>? rawSketches = null, List<string>? tiltedCopySketches = null,
+        bool sketchArrays = false)
     {
         var details = feature.GetSpecificFeature2();
 #if DEBUG
@@ -166,7 +168,12 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                 }
                 finally { ComObjects.Release(transform); }
             }
-            var points = sketch.GetSketchPoints2();
+            var arrays = sketchArrays && !is3D;
+#if DEBUG
+            if (sketchArrays && is3D)
+                ArrayReport?.FellBack(feature.Name, "a 3D sketch");
+#endif
+            var points = arrays ? null : sketch.GetSketchPoints2();
             var segments = sketch.GetSketchSegments();
             var blocks = sketch.GetSketchBlockInstances();
             var text = sketch.GetSketchTextSegments();
@@ -174,14 +181,24 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             {
                 if (blocks is Array { Length: > 0 } || text is Array { Length: > 0 })
                     throw Unverifiable($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
-                foreach (var point in ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal))
-                    Add(point);
-                var segmentRows = ComObjects.AsArray(segments)
-                    .Select(segment => SegmentRow(segment, is3D, modelSpace, feature.Name, splines, evidence)).ToArray();
-                AddRows(segmentRows);
+                if (arrays && ReadSketchArrays(sketch, ComObjects.AsArray(segments), feature) is { } fromArrays)
+                {
+                    foreach (var row in fromArrays)
+                        Add(row);
+                }
+                else
+                {
+                    if (arrays)
+                        points = sketch.GetSketchPoints2();
+                    foreach (var point in ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal))
+                        Add(point);
+                    var segmentRows = ComObjects.AsArray(segments)
+                        .Select(segment => SegmentRow(segment, is3D, modelSpace, feature.Name, splines, evidence)).ToArray();
+                    AddRows(segmentRows);
 #if DEBUG
-                RecordFixtureSketchProfile(feature, segmentRows);
+                    RecordFixtureSketchProfile(feature, segmentRows);
 #endif
+                }
                 if (compareRelations)
                     AddRows(ReadRelations(sketch, is3D, modelSpace, feature.Name, splines, evidence, cancel));
             }
@@ -652,6 +669,24 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 
         internal LivePartStructure? RawStructure { get; set; }
         internal LivePartStructure? TiltedCopyStructure { get; set; }
+
+        /// <summary>Restores what has been recorded as of now, for a walk whose readings are thrown away.</summary>
+        internal Action Mark()
+        {
+            var (traces, rebased) = (new Dictionary<string, NativeTrace>(_traces, StringComparer.Ordinal), _rebased.ToArray());
+            var (unstable, curves, tilted) = (_unstable, HasCurves, HasTiltedCopyRebase);
+            var (raw, copy) = (RawStructure, TiltedCopyStructure);
+            return () =>
+            {
+                _traces.Clear();
+                foreach (var (key, trace) in traces)
+                    _traces.Add(key, trace);
+                _rebased.Clear();
+                _rebased.UnionWith(rebased);
+                (_unstable, HasCurves, HasTiltedCopyRebase) = (unstable, curves, tilted);
+                (RawStructure, TiltedCopyStructure) = (raw, copy);
+            };
+        }
 
         /// <summary>The number of distinct curves whose copy reading was rebased.</summary>
         internal int Rebased => _rebased.Count;
