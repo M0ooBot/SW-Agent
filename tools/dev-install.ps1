@@ -105,7 +105,7 @@
 
 .PARAMETER QuitTimeoutSeconds
     How long to wait for a running SW-Agent to quit after its quit event (or, for a Phase A bridge,
-    to be quit from its tray icon). Default 60.
+    to be quit from its tray icon). Default 180: a quit waits up to two minutes for a hidden SolidWorks still starting.
 
 .PARAMETER SkipTask
     Do not register a scheduled task. An existing enabled task is paused during the swap.
@@ -143,7 +143,7 @@ param(
     [string] $CodexHome,
     [string] $WslCodexHome,
     [switch] $Start,
-    [ValidateRange(0, 3600)] [int] $QuitTimeoutSeconds = 60,
+    [ValidateRange(0, 3600)] [int] $QuitTimeoutSeconds = 180,
     [switch] $SkipTask,
     [switch] $RemoveTask,
     [string[]] $TaskArguments

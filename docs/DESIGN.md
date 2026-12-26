@@ -633,6 +633,39 @@ idle process. Only the spike harness's graceful-only qualification runs, whose e
 exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
 are never changed by SW-Agent.
 
+**A SolidWorks that is still starting is not idle.** One ended then asks at the next start of that
+year, the user's own included, whether to continue loading the add-in it was loading (SolidWorks CAM,
+seen with 2024 and 2026 on 2026-12-26; the study slot starts only 2026). The study slot therefore
+closes its job only once SolidWorks has **settled**: its worker has attached (the worker never
+attaches before `StartupProcessCompleted`), no question is open (a start-up one, or a box holding a
+shown window), and both have held for 60 s, as the test harnesses wait. For a quit alone 15 s is
+enough: the user waits for it, and 60 s would make a quit soon after a start noticeably slow.
+
+- **Left to finish.** A start that fails, passes its 45 s deadline, is cancelled or stops at a
+  question, and a study that fails or is cancelled before SolidWorks has settled, leave the process
+  running; the caller and the tray are told. A later study request takes up a start that is still in
+  progress. A process whose study did not end well is not used again: it is ended as soon as it has
+  settled, and the next study starts a new one.
+- **Then ended.** Once settled it is ended after the idle time (10 minutes). One that never settles is
+  ended 45 minutes after its launch, or 10 minutes after a question nobody can answer appeared:
+  nothing else would end it. The long limit is measured need: with SOLIDWORKS CAM's temporary icon
+  names used up (`%TEMP%\swt*.tmp`, 65,535 names), one start took 31 minutes and then finished.
+- **Meanwhile** the tray menu says the hidden SolidWorks is still starting and that quitting SW-Agent
+  ends it, and an update is held off.
+- **Quit** stops the other slots at once and waits up to 2 minutes for this one to settle; an attached,
+  settled SolidWorks is ended without waiting. One ended before that is told at the next start, with
+  the advice to answer the add-in question with Yes.
+- **Locked or UAC-prompted desktop.** The input desktop cannot be read then, and is taken not to be
+  the private one while waiting. No failure of the wait leaves the process running or cuts the quit
+  short.
+- **Still ended at once,** settled or not: when it shows on the user's desktop.
+- **Accepted, not prevented:** the job's kill-on-close ends it, settled or not, when the bridge itself
+  crashes or is ended, and Windows shutting down or signing out ends it whatever the bridge waits for.
+  The next start of SolidWorks may then ask the add-in question. A process that outlived the bridge to
+  prevent this would have to hold the job open, which is not worth it.
+
+The study slot answers no add-in question: no evidence says an answer changes no file (SPEC/11 §14).
+
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
   `inComCallSince` is stale (the call has returned) once 2 s pass without `MessagePending`. Only one
