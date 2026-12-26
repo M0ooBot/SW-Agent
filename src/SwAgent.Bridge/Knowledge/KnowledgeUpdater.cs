@@ -196,6 +196,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     private CurrentState _state = CurrentState.Empty;
     private string? _installing;
     private string? _pinnedFailure;
+    private DateTimeOffset? _unsavedCheck;
     private DateTimeOffset? _retryAt;
     private DateTimeOffset _startedAt;
     private bool _started;
@@ -813,7 +814,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         if (NeedsPinned(repair))
             return await PinnedCoreAsync(cancel).ConfigureAwait(false);
 
-        var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
+        var cache = ReadCache();
         var now = _time.GetUtcNow();
         // A callback queued before a reschedule can run after another check refreshed the cache.
         if (scheduled && cache.RetryAfter is null && NextCheck(cache, needsPinned: false, now, atStart: false, _options) > now)
@@ -893,7 +894,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     {
         var now = _time.GetUtcNow();
         ClearRetry();
-        WriteCache(c => new UpdateCache(etag, now, outcome, null, refused ?? c.Refused) { Release = release });
+        SavedCheck(now, WriteCache(c => new UpdateCache(etag, now, outcome, null, refused ?? c.Refused) { Release = release }));
         return new KnowledgeOutcome(kind, outcome);
     }
 
@@ -911,7 +912,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         var retry = now + _options.RetryDelay;
         lock (_gate)
             _retryAt = retry;
-        WriteCache(c => c with { LastCheck = checkedForRelease ? now : c.LastCheck, LastOutcome = outcome, RetryAfter = retry });
+        var written = WriteCache(c => c with { LastCheck = checkedForRelease ? now : c.LastCheck, LastOutcome = outcome, RetryAfter = retry });
+        if (checkedForRelease)
+            SavedCheck(now, written);
         return retry;
     }
 
@@ -923,16 +926,35 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
 
     private static string Clock(DateTimeOffset time) => time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
 
-    private void WriteCache(Func<UpdateCache, UpdateCache> change)
+    private bool WriteCache(Func<UpdateCache, UpdateCache> change)
     {
         try
         {
             change(UpdateCache.Read(_root.KnowledgeUpdatePath, _log)).Write(_root.KnowledgeUpdatePath);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _log.Event("knowledge.cacheNotWritten", ex.Message);
+            return false;
         }
+    }
+
+    // A release check whose time the file would not take (another program reading it, say) is remembered here, or it
+    // would be due again at once.
+    private void SavedCheck(DateTimeOffset at, bool written)
+    {
+        lock (_gate)
+            _unsavedCheck = written ? null : at;
+    }
+
+    private UpdateCache ReadCache()
+    {
+        var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
+        lock (_gate)
+            return _unsavedCheck is { } at && (cache.LastCheck is not { } saved || at > saved)
+                ? cache with { LastCheck = at, RetryAfter = _retryAt }
+                : cache;
     }
 
     private bool Announce(KnowledgeNoticeKind kind, string version, string text, KnowledgeReviewTarget? review = null)
@@ -1072,7 +1094,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             return;
         var now = _time.GetUtcNow();
         var needsPinned = Status.Current is not { } current || !SemanticVersion.TryParse(current, out var installed) || _options.Pin.Version.IsNewerThan(installed!);
-        var due = NextCheck(UpdateCache.Read(_root.KnowledgeUpdatePath, _log), needsPinned, now, atStart, _options);
+        var due = NextCheck(ReadCache(), needsPinned, now, atStart, _options);
         if (due < _startedAt + _options.StartDelay && !needsPinned)
             due = _startedAt + _options.StartDelay;
         try
