@@ -11,11 +11,13 @@ Writes every answer to evidence.jsonl in the run folder. Never touches the produ
 import argparse
 import hashlib
 import importlib.util
+from contextlib import contextmanager
 import json
 from pathlib import Path
 from queue import Empty, Queue
+import signal
 from subprocess import PIPE, Popen, run
-from threading import Thread
+from threading import Thread, current_thread, main_thread
 from time import monotonic, sleep, strftime
 
 # Loaded by path: other scripts load this module from their own folders.
@@ -38,6 +40,112 @@ MONITOR_ON = ("Add-Type -Namespace W7 -Name S -MemberDefinition '[DllImport(\"us
 KEEP_AWAKE = """Add-Type -Namespace W -Name P -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
 while ($true) { [void][W.P]::SetThreadExecutionState(0x80000003); Start-Sleep -Seconds 30 }
 """
+
+# Ends a disposable SolidWorks as docs/DESIGN.md says ("Ending a disposable SolidWorks"): killed while it is idle, never with
+# ExitApp or a window close, which save the toolbar layout into the user's profile. Idle means it has finished loading, its main
+# window is there and takes input (a modal dialog disables it), and only the run's own documents were open, now closed without
+# saving. A document is the run's own when it is unsaved, virtual (in a "^" file) or under one of the run's folders.
+# One that is not idle is left running. Answers: gone, ended, or left: <why>.
+CLOSE_SOLIDWORKS = r"""
+$ErrorActionPreference = 'Stop'
+$process = Get-Process -Id __PID__ -ErrorAction SilentlyContinue
+if (-not $process -or $process.StartTime.ToUniversalTime().Ticks -ne __TICKS__) { 'gone'; exit 0 }
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
+public static class OwnSolidWorks {
+  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+  [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
+  [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx context);
+  public static object Find(string name) {
+    IRunningObjectTable table; GetRunningObjectTable(0, out table);
+    IBindCtx context; CreateBindCtx(0, out context);
+    IEnumMoniker monikers; table.EnumRunning(out monikers);
+    var one = new IMoniker[1];
+    while (monikers.Next(1, one, IntPtr.Zero) == 0) {
+      string found; one[0].GetDisplayName(context, null, out found);
+      if (found == name) { object instance; table.GetObject(one[0], out instance); return instance; }
+    }
+    return null;
+  }
+}
+'@
+$roots = @(__ROOTS__)
+$deadline = (Get-Date).AddSeconds(__WAIT__)
+# A SolidWorks that is still loading, busy or asking something is waited out; calls it rejects meanwhile are not failures.
+$why = 'still starting'
+while ($true) {
+  if ($process.HasExited) { 'gone'; exit 0 }
+  try {
+    $sw = __LOOKUP__
+    if ($sw -and $sw.StartupProcessCompleted) {
+      $why = 'a dialog is open or its main window is not there'
+      $process.Refresh()
+      if (__IDLE_WINDOW__) {
+        $why = 'its documents could not be read'
+        $foreign = @($sw.GetDocuments() | Where-Object { $_ } | ForEach-Object { [string]$_.GetPathName() } | Where-Object {
+          $path = $_
+          $path -and $path -notmatch '\^' -and -not ($roots | Where-Object { $path.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) }) })
+        if ($foreign.Count -gt 0) { "left: it holds $($foreign.Count) document(s) the run did not make"; exit 0 }
+        $why = 'its documents did not close'
+        [void]$sw.CloseAllDocuments($true)
+        if (@($sw.GetDocuments() | Where-Object { $_ }).Count -eq 0) { break }
+      }
+    }
+  } catch { }
+  if ((Get-Date) -gt $deadline) { "left: $why"; exit 0 }
+  Start-Sleep -Seconds 2
+}
+if ($sw -is [__ComObject]) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($sw) }
+$process.Kill()
+if (-not $process.WaitForExit(30000)) { 'left: it did not end'; exit 0 }
+'ended'
+"""
+LOOKUP = "[OwnSolidWorks]::Find('SolidWorks_PID___PID__')"
+IDLE_WINDOW = "$process.MainWindowHandle -ne 0 -and [OwnSolidWorks]::IsWindowEnabled($process.MainWindowHandle)"
+# One file per disposable SolidWorks, named <pid>-<start ticks>, from its start until it is seen to be gone: while one of them
+# still runs, no run starts another beside it, also after a run that was killed and so cleaned up nothing.
+STARTED = r"C:\SwAgentSpikes\started-solidworks"
+STILL_RUNNING = r"""
+foreach ($file in @(Get-ChildItem -LiteralPath '__FOLDER__' -File -ErrorAction SilentlyContinue)) {
+  $id, $ticks = $file.Name -split '-'
+  $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($process -and "$($process.StartTime.ToUniversalTime().Ticks)" -eq $ticks) { $id }
+  else { Remove-Item -LiteralPath $file.FullName -ErrorAction SilentlyContinue }
+}
+"""
+
+
+def close_solidworks(pid, ticks, roots, wait=600, lookup=LOOKUP, idle_window=IDLE_WINDOW):
+    """Ends a SolidWorks a run started, as CLOSE_SOLIDWORKS says, and answers how. The last two are replaced by tests."""
+    quoted = ",".join("'" + root.rstrip("\\").replace("'", "''") + "'" for root in roots)
+    script = (CLOSE_SOLIDWORKS.replace("__LOOKUP__", lookup).replace("__IDLE_WINDOW__", idle_window).replace("__ROOTS__", quoted)
+              .replace("__WAIT__", str(wait)).replace("__TICKS__", str(ticks)).replace("__PID__", str(pid)))
+    return ps(script, timeout=wait + 300)
+
+
+def still_running(folder=STARTED):
+    """The process ids of the disposable SolidWorks that are still there."""
+    return [int(line) for line in ps(STILL_RUNNING.replace("__FOLDER__", folder)).split()]
+
+
+def mark_started(pid, ticks, folder=STARTED):
+    ps(f"New-Item -ItemType File -Force -Path '{folder}\\{pid}-{ticks}' | Out-Null")
+
+
+@contextmanager
+def signals_held():
+    """A second stop signal while cleaning up must not cut the clean-up short."""
+    if current_thread() is not main_thread():
+        yield
+        return
+    numbers = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    before = [(number, signal.signal(number, signal.SIG_IGN)) for number in numbers]
+    try:
+        yield
+    finally:
+        for number, handler in before:
+            signal.signal(number, handler)
+
 
 class Failed(Exception):
     pass
@@ -145,6 +253,9 @@ class Run:
         self.record("keepAwake.started", pid=self.awake)
 
     def start_solidworks(self):
+        left = still_running()
+        require(not left, f"A disposable SolidWorks of an earlier run is still running (PID {', '.join(map(str, left))}). Close it by "
+                "hand once it has finished loading; nothing is started beside it.")
         # Per-user options outlive the disposable SolidWorks: compared again in close().
         self.user_options = sw_user_options.read(ps)
         exe = SOLIDWORKS[self.args.year]
@@ -156,6 +267,7 @@ class Run:
                                 "ConvertTo-Json -Compress @{ pid = $r.ProcessId; ticks = $p.StartTime.ToUniversalTime().Ticks }"))
         pid, ticks = created["pid"], created["ticks"]
         self.sw = (pid, ticks)
+        mark_started(pid, ticks)
         self.record("solidworks.started", year=self.args.year, pid=pid, ticks=ticks, exe=exe)
         self.watch_boxes()
 
@@ -223,6 +335,12 @@ class Run:
         self.client = Shim(self.shim, self.instance)
 
     def call(self, name, timeout=300, **arguments):
+        # Before the bridge is up, on a loaded PC, the shim answers sw_status in plain text.
+        for _ in range(60 if name == "sw_status" else 0):
+            try:
+                return self.client.call(name, timeout=timeout, **arguments)
+            except json.JSONDecodeError:
+                sleep(2)
         return self.client.call(name, timeout=timeout, **arguments)
 
     def snippet(self, label, code, targets=(), params=None, output=None, timeout=600):
@@ -267,22 +385,41 @@ class Run:
         return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
 
     def close(self):
-        self.stopping = True
-        try:
-            self.stop_bridge()
-        except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
-            self.record("cleanup.bridgeStopFailed", error=str(error))
-        if self.sw and not self.args.keep_solidworks:
-            ps(f"Stop-Process -Id {self.sw[0]} -Force -ErrorAction SilentlyContinue")
-            self.record("solidworks.stopped", pid=self.sw[0])
-        if self.awake:
-            ps(f"Stop-Process -Id {self.awake} -Force -ErrorAction SilentlyContinue")
-            self.record("keepAwake.stopped")
-        before = getattr(self, "user_options", None)
-        lines = sw_user_options.changed(before, sw_user_options.read(ps)) if before is not None else []
-        for line in lines:
-            self.record("userOptions.changed", change=line)
-        self.evidence.close()
+        """Cleans up, every step whatever the others do; fails, naming the process, if its SolidWorks is left running."""
+        with signals_held():
+            left = None
+            try:
+                self.stop_bridge()
+            except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
+                self.record("cleanup.bridgeStopFailed", error=str(error))
+            if self.sw and not self.args.keep_solidworks:
+                # The start-up boxes go on being answered meanwhile: a slow start may still ask.
+                pid = self.sw[0]
+                try:
+                    roots = [self.folder] + ([self.args.fixtures] if getattr(self.args, "fixtures", None) else [])
+                    how = close_solidworks(*self.sw, roots)
+                except Exception as error:  # noqa: BLE001 - it is then left running, and said so
+                    how = f"left: {error}"
+                if how in ("gone", "ended"):
+                    self.record("solidworks.stopped", pid=pid, how=how)
+                else:
+                    left = f"SolidWorks PID {pid} is left running ({how.removeprefix('left: ')}). Close it by hand once it has " \
+                           "finished loading; never end it while it starts."
+                    self.record("solidworks.leftRunning", pid=pid, why=how)
+            self.stopping = True
+            try:
+                if self.awake:
+                    ps(f"Stop-Process -Id {self.awake} -Force -ErrorAction SilentlyContinue")
+                    self.record("keepAwake.stopped")
+                before = getattr(self, "user_options", None)
+                lines = sw_user_options.changed(before, sw_user_options.read(ps)) if before is not None else []
+                for line in lines:
+                    self.record("userOptions.changed", change=line)
+            except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
+                self.record("cleanup.failed", error=str(error))
+            self.evidence.close()
+            if left:
+                raise Failed(left)
         require(not lines, "The run left a per-user SolidWorks option changed; set it back in SolidWorks", lines)
 
 
@@ -343,6 +480,10 @@ foreach ($box in $boxes) {
   # 2026's CAM add-in asks before a dirty document closes; the user's answer here is No (the live copy keeps the state).
   $no = @($buttons | Where-Object { (Text $_) -eq '&No' })
   if ((Text $box) -eq 'SOLIDWORKS CAM Warning' -and $message -match '^Save changes to ' -and $no.Count -eq 1) { [void][WA.D]::SendMessage($no[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
+  # SolidWorks asks this at a start that follows one ended during its CAM add-in's load. Only ever "Yes": "No" would disable the
+  # user's add-in.
+  $cam = @($buttons | Where-Object { (Text $_) -like '&Yes, continue to load SOLIDWORKS CAM*' })
+  if ($cam.Count -eq 1) { [void][WA.D]::SendMessage($cam[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
   [void]$out.Add(@{ caption = (Text $box); text = $message; buttons = @($buttons | ForEach-Object { Text $_ }); acknowledged = $acknowledged })
 }
 if ($out.Count -gt 0) { ConvertTo-Json -InputObject @($out) -Compress -Depth 4 }
