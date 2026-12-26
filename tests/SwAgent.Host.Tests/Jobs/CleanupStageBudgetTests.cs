@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Core.Errors;
@@ -172,59 +171,110 @@ public sealed class CleanupStageBudgetTests
     [Fact]
     public void A_running_clock_near_expiry_refuses_without_waiting_past_its_unwind_reserve()
     {
-        var clock = new BridgeJobClock(JobId.New(), 100, new FakeTimeProvider());
+        var time = new FakeTimeProvider();
+        var clock = new BridgeJobClock(JobId.New(), 100, time) { WaitTime = time, Sleep = (_, _) => Assert.Fail("The guard slept.") };
         var guard = new CleanupStageBudget(clock, CancellationToken.None).For(Artifact, 1000);
-        var elapsed = Stopwatch.StartNew();
 
         Assert.Throws<CleanupBudgetStop>(() => guard("saveCopy", CleanupNativeOperation.Save));
-
-        Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(500));
     }
 
     [Fact]
-    public async Task A_paused_clock_that_resumes_near_expiry_refuses_without_spending_the_remaining_budget()
+    public void A_paused_clock_that_resumes_near_expiry_refuses_without_spending_the_remaining_budget()
     {
         var time = new FakeTimeProvider();
         var id = JobId.New();
-        var clock = new BridgeJobClock(id, 4000, time);
         var now = time.GetUtcNow();
+        var waits = 0;
+        BridgeJobClock clock = null!;
+        clock = new BridgeJobClock(id, 4000, time)
+        {
+            WaitTime = time,
+            Sleep = (_, _) =>
+            {
+                // The sample arrives during the first sleep, and the guard must not sleep again after reading it.
+                Assert.Equal(1, ++waits);
+                clock.Apply(new(id, 2, now, now.AddMilliseconds(100), Paused: false));
+            },
+        };
         clock.Apply(new(id, 1, now, now.AddSeconds(4), Paused: true));
         var guard = new CleanupStageBudget(clock, CancellationToken.None).For(Artifact, 1000);
-        var resumed = SendNearExpirySample();
 
         Assert.Throws<CleanupBudgetStop>(() => guard("readReopenedContent", CleanupNativeOperation.Content));
-        Assert.True(Stopwatch.GetElapsedTime(await resumed) < TimeSpan.FromMilliseconds(500));
 
-        async Task<long> SendNearExpirySample()
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(50));
-            var started = Stopwatch.GetTimestamp();
-            clock.Apply(new(id, 2, now, now.AddMilliseconds(100), Paused: false));
-            return started;
-        }
+        Assert.Equal(1, waits);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Native_resume_can_precede_the_adjusted_clock_by_a_scheduler_tick(bool priorPaused)
+    public void Native_resume_can_precede_the_adjusted_clock_by_a_scheduler_tick(bool priorPaused)
     {
         var time = new FakeTimeProvider();
         var id = JobId.New();
-        var clock = new BridgeJobClock(id, 4000, time);
         var now = time.GetUtcNow();
+        var tick = TimeSpan.FromMilliseconds(275);
+        var waits = 0;
+        BridgeJobClock clock = null!;
+        clock = new BridgeJobClock(id, 4000, time)
+        {
+            WaitTime = time,
+            Sleep = (_, timeout) =>
+            {
+                // The adjusted sample arrives one tick after the guard has read the old one and gone to sleep.
+                Assert.Equal(1, ++waits);
+                Assert.True(timeout >= tick, $"The guard would wake after {timeout}, before a sample one tick away.");
+                time.Advance(tick);
+                clock.Apply(new(id, 2, now, now.AddSeconds(30), Paused: false));
+            },
+        };
         clock.Apply(new(id, 1, now, now.AddSeconds(4), priorPaused));
         var guard = new CleanupStageBudget(clock, CancellationToken.None).For(Artifact, 1000);
-        var updated = SendGraceAfterOneTick();
 
         guard("readReopenedContent", CleanupNativeOperation.Content);
 
-        await updated;
+        Assert.Equal(1, waits);
+    }
 
-        async Task SendGraceAfterOneTick()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sleeping_guard_is_woken_by_a_new_sample_or_by_cancellation(bool cancelled)
+    {
+        var time = new FakeTimeProvider();
+        var id = JobId.New();
+        var now = time.GetUtcNow();
+        using var cancel = new CancellationTokenSource();
+        var waits = 0;
+        var woken = false;
+        Task? sender = null;
+        BridgeJobClock clock = null!;
+        clock = new BridgeJobClock(id, 4000, time)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(275));
-            clock.Apply(new(id, 2, now, now.AddSeconds(30), Paused: false));
-        }
+            WaitTime = time,
+            Sleep = (gate, _) =>
+            {
+                Assert.Equal(1, ++waits);
+                // The sender needs the gate to pulse, so it cannot do so before Monitor.Wait has released it.
+                sender = Task.Run(() =>
+                {
+                    if (cancelled)
+                        cancel.Cancel();
+                    else
+                        clock.Apply(new(id, 2, now, now.AddSeconds(30), Paused: false));
+                }, TestContext.Current.CancellationToken);
+                // The timeout only bounds a failing run; a pulse ends the wait at once.
+                woken = Monitor.Wait(gate, TimeSpan.FromSeconds(30));
+            },
+        };
+        clock.Apply(new(id, 1, now, now.AddSeconds(4), Paused: true));
+        var guard = new CleanupStageBudget(clock, cancel.Token).For(Artifact, 1000);
+
+        if (cancelled)
+            Assert.ThrowsAny<OperationCanceledException>(() => guard("readReopenedContent", CleanupNativeOperation.Content));
+        else
+            guard("readReopenedContent", CleanupNativeOperation.Content);
+
+        Assert.True(woken, "The sleeping guard was not woken.");
+        await sender!;
     }
 }
