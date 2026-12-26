@@ -1755,7 +1755,8 @@ check:
   receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
   request sent again would ask them again, and neither is one without compute time left for the
   repeat (a preflight, a whole capture and the comparison of the open documents) and for what the
-  check before the snippet will then ask, so that no repeat starts which that check must refuse. A
+  check before the snippet will then ask, so that a repeat that check would refuse is usually not
+  started (a hidden open slower than two preflights can still be refused there, which is safe). A
   capture that ended at its save-copy counts as that plus two preflights for the hidden open and
   read-back it left out. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are

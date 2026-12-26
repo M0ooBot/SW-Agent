@@ -514,8 +514,8 @@ internal sealed partial class AgentWriteAct
                 throw new IOException($"{moved.Message} The open document '{changed.Model}' changed as well, so the capture was not repeated.",
                     changed);
             }
-            // The repeat is run only with room for itself and for what the check before the snippet will ask after it, so it never
-            // starts one that check must refuse. A capture that ended at its save-copy left out the hidden open of the copy and the
+            // The repeat is run only with room for itself and for what the check before the snippet will ask after it, as far as
+            // that can be estimated here; a slower hidden open is still refused there, which is safe. A capture that ended at its save-copy left out the hidden open of the copy and the
             // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
             var whole = moved.Unopened ? took + _preflightTook * 2 : took;
             var repeat = _preflightTook + whole + session.Elapsed;
