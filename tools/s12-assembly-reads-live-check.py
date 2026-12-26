@@ -27,8 +27,9 @@ Steps (each row is ok, FAIL, or unknown when its setup did not happen; unknown i
   copy      an unsaved part and a saved copy of it.
   reload    a part an assembly loads, changed and then reloaded from its file (ReloadOrReplace).
   equation  a checked assembly edit with its checkpoint over a part with an equation curve, readers off and then all on.
-  timing    (left out with --no-timing) the suppression of a component (18 occurrences of 9 parts of 300 circles, 16 mates), with
-            the readers off and with those that passed switched on, twice each, alternating. Beside other load the figures are rough.
+  timing    (left out with --no-timing; alone with --only-timing) a component suppression, a dimension of a loaded part with
+            33 documents open and a first save with 8 windows, the readers off and as the worker has them by default,
+            alternated. Beside other load the figures are rough.
 A reader with a FAIL in any step stays off.
 """
 
@@ -877,11 +878,12 @@ def judge_changed(r, what, before, after, path, keys, broken, sketch=None, ways=
 
 
 def setting(r, names):
+    """Exactly these readers for the test instance's writes: none of them for [], the worker's default for None."""
     path = Path(wsl(r.data)) / "cheaper-reads.txt"
-    if names:
-        path.write_text(" ".join(sorted(names)), encoding="ascii")
-    else:
+    if names is None:
         path.unlink(missing_ok=True)
+    else:
+        path.write_text(" ".join(sorted(names)) or "none", encoding="ascii")
 
 
 # What each change does: the fixture, the sketch, how the arrays must take it before and after, and what else must see it.
@@ -1105,36 +1107,78 @@ def phase_lines(r):
 
 
 def timing(r, folder, broken, rounds):
-    """The suppression write on the measured assembly, with the readers off and with those that passed on."""
+    """Rough times of three writes, the readers off and then as the worker has them by default, alternated."""
     try:
         for index in range(9):
             r.ok(f"bench part {index}", COMMON + BENCH_PART, params=dict(folder=folder, pid=r.sw[0], index=index), output=folder)
         bench = r.ok("bench assembly", COMMON + BENCH_ASSEMBLY, params=dict(folder=folder, pid=r.sw[0]), output=folder)["result"]
         require(bench["mates"] == 16, "The bench assembly has not its 16 mates", bench)
-        r.open([bench["path"]])
-        judge_both(r, r.compare(), broken)
+        others = r.ok("other parts", OTHER_PARTS, params=dict(folder=folder, pid=r.sw[0]), output=folder)["result"]
     except Exception as error:  # noqa: BLE001
         r.judge("timing", "setup", "unknown", repr(error)[:2000])
         return
-    # Only readers that passed everything above are switched on. A reader with no passing row at all has not passed.
-    passed = {key for key in READERS if key not in broken
-              and any(name.split(" ")[1] == key and verdict == "ok" for name, verdict in r.verdicts.items() if name.startswith("compare "))}
-    on = [READERS[key] for key in passed]
-    print(f"timing with these readers on: {sorted(on)}", flush=True)
-    times = dict(off=[], on=[])
+    part = folder + r"\bench-3.SLDPRT"
+
+    def suppress(label):
+        return suppress_write(r, bench["path"], bench["free"], label)
+
+    def dimension(label):
+        # The assembly with its nine parts and 23 others: 33 documents, the assembly active and the part it loads the target.
+        r.open(others + [bench["path"]])
+        target = r.describe(part)
+        started = monotonic()
+        result = r.checked(label, DIMENSION, targets=[target])
+        return result, round(monotonic() - started, 1)
+
+    def first_save(label):
+        r.open(others[:7])
+        title = r.ok("a new part", savings.NEW_PART, params=dict(pid=r.sw[0]))["result"]
+        target = r.describe("doc:" + title)
+        output = r.folder + "\\out-" + label.replace(" ", "-")
+        ps(f"New-Item -ItemType Directory '{output}' | Out-Null")
+        started = monotonic()
+        result = r.checked(label, savings.FIRST_SAVE, effects="writes-new-files", targets=[target],
+                           params=dict(title=title, fileName="first.SLDPRT"), output=output)
+        return result, round(monotonic() - started, 1)
+
+    writes = (("suppress", suppress), ("loaded-part dimension", dimension), ("first save", first_save))
+    times = {name: dict(off=[], on=[]) for name, _ in writes}
     for round_number in range(rounds):
-        for arm, names in (("off", []), ("on", on)):
-            try:
-                setting(r, names)
-                result, seconds = suppress_write(r, bench["path"], bench["free"], f"suppress {arm} {round_number}")
-                require(result.get("ok") and result.get("checkpointId"), "The suppression was not a checked success", result)
-                times[arm].append(seconds)
-                r.judge("timing", f"suppress-{arm} round {round_number}: {seconds} s", "ok")
-            except Exception as error:  # noqa: BLE001
-                r.judge("timing", f"suppress-{arm} round {round_number}", "unknown", repr(error)[:2000])
+        for name, write in writes:
+            for arm, names in (("off", []), ("on", None)):
+                label = f"{name} {arm} {round_number}"
+                try:
+                    setting(r, names)
+                    result, seconds = write(label)
+                    require(result.get("ok"), "The write was not a success", result)
+                    times[name][arm].append(seconds)
+                    r.judge("timing", f"{label}: {seconds} s", "ok")
+                except Exception as error:  # noqa: BLE001
+                    r.judge("timing", label, "unknown", repr(error)[:2000])
     setting(r, [])
-    r.record("timing", readers=sorted(on), seconds=times)
-    print(f"suppress write, seconds: off {times['off']}, on {times['on']} ({', '.join(sorted(on)) or 'none'})")
+    r.record("timing", seconds=times)
+    for name, arms in times.items():
+        print(f"{name}, seconds beside other load: readers off {arms['off']}, default {arms['on']}")
+
+
+OTHER_PARTS = COMMON + r'''
+var made = new List<string>();
+for (var i = 0; i < 23; i++)
+{
+    var d = Part();
+    Sketch(d, () => _ = d.SketchManager.CreateCircleByRadius(0, 0, 0, 0.01));
+    _ = Boss(d, 0.012);
+    made.Add(Done(d, "other-" + i + ".SLDPRT"));
+}
+ctx.SetResult(made);
+'''
+DIMENSION = r'''
+var doc = ctx.Document!;
+var dimension = (Dimension)doc.Parameter("D1@Boss-Extrude1") ?? throw new InvalidOperationException("No depth.");
+dimension.SystemValue += 0.001;
+doc.EditRebuild3();
+ctx.SetResult(dimension.SystemValue);
+'''
 
 
 def suppress_code():
@@ -1153,6 +1197,7 @@ def main():
     parser.add_argument("--instance", default="s12asm")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--no-timing", action="store_true")
+    parser.add_argument("--only-timing", action="store_true", help="The timed writes alone, without the comparisons")
     parser.add_argument("--keep-solidworks", action="store_true")
     parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
     args = parser.parse_args()
@@ -1179,7 +1224,8 @@ def main():
             r.start_bridge("auto")
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
-            fixtures_and_comparisons(r, folder, broken)
+            if not args.only_timing:
+                fixtures_and_comparisons(r, folder, broken)
             if not args.no_timing:
                 timing(r, folder, broken, args.rounds)
             r.record("readers", failed=sorted(broken))
