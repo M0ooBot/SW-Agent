@@ -15,6 +15,10 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
 
     private readonly object _update = new();
 
+    // Test seams for WaitForBudget's timeout and sleep, so its tests can order a sample against the wait instead of racing it.
+    internal TimeProvider WaitTime { get; init; } = TimeProvider.System;
+    internal Action<object, TimeSpan> Sleep { get; init; } = static (gate, timeout) => Monitor.Wait(gate, timeout);
+
     internal readonly record struct Reading(TimeSpan Remaining, bool Paused, bool LeaseExpired, long StageSeq, int StageAllowanceMs);
 
     private Sample _sample = new(0, time.GetTimestamp(), TimeSpan.FromMilliseconds(budgetMs), JobClockMessage.Lease, false);
@@ -38,11 +42,11 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
         using var released = release.Register(Wake);
         lock (_update)
         {
-            var started = Stopwatch.GetTimestamp();
+            var started = WaitTime.GetTimestamp();
             while (true)
             {
                 var current = Read();
-                var left = timeout - Stopwatch.GetElapsedTime(started);
+                var left = timeout - WaitTime.GetElapsedTime(started);
                 if (!current.Paused)
                 {
                     var available = current.Remaining - unwindReserve;
@@ -55,7 +59,7 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
                     return;
                 // Esc Esc is local to the frame hold, so poll its cheap atomic state while waiting for IPC.
                 var releasePoll = TimeSpan.FromMilliseconds(50);
-                Monitor.Wait(_update, isHolding is not null && releasePoll < left ? releasePoll : left);
+                Sleep(_update, isHolding is not null && releasePoll < left ? releasePoll : left);
             }
         }
 
