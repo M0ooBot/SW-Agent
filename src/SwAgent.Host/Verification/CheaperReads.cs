@@ -1,0 +1,93 @@
+using SwAgent.Core;
+
+namespace SwAgent.Host.Verification;
+
+/// <summary>The readers of SPEC/12 that read the same compared values with fewer calls. Each keeps the reader it can replace.</summary>
+[Flags]
+internal enum CheaperRead
+{
+    None = 0,
+
+    /// <summary>One lookup table per assembly read for the source documents of the mate ends.</summary>
+    MateTable = 1,
+
+    /// <summary>Lines, arcs and user points of a protected part's sketch from SolidWorks' arrays.</summary>
+    SketchArrays = 2,
+
+    /// <summary>The top level of a capture's feature tree from the feature list.</summary>
+    FeatureList = 4,
+
+    /// <summary>One tree walk for both halves of a part's checkpoint content.</summary>
+    OneWalk = 8,
+}
+
+/// <summary>
+/// Which cheaper readers are in use. None is by default: each goes on only after the <c>cheapReads</c> comparison has passed
+/// live. A Debug test instance switches them on with <see cref="FileName"/> in its data root.
+/// </summary>
+internal static class CheaperReads
+{
+    internal const string FileName = "cheaper-reads.txt";
+
+    private static volatile int _configured;
+
+    [ThreadStatic] private static CheaperRead? _forced;
+
+    internal static bool Uses(CheaperRead read) => ((_forced ?? (CheaperRead)_configured) & read) != 0;
+
+    /// <summary>Exactly these readers on this thread until disposed, for a comparison or a test.</summary>
+    internal static IDisposable Use(CheaperRead reads) => new Forced(reads);
+
+#if DEBUG
+    /// <summary>
+    /// Takes the setting of a test instance: names separated by commas or spaces (<c>mate-table</c>, <c>sketch-arrays</c>,
+    /// <c>feature-list</c>, <c>one-walk</c>). No file, an unreadable one or a normal install switches nothing on.
+    /// </summary>
+    internal static void Load(DataRoot data, Action<string, string> log)
+    {
+        var chosen = CheaperRead.None;
+        var path = Path.Combine(data.Root, FileName);
+        try
+        {
+            if (data.Instance is not null && File.Exists(path))
+                chosen = Parse(File.ReadAllText(path), name => log("job.cheaperReads", $"{path}: unknown name '{name}'."));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log("job.cheaperReads", $"{path} could not be read, so nothing is on: {error.Message}");
+        }
+        if (_configured != (int)chosen)
+            log("job.cheaperReads", $"Cheaper readers in use: {chosen}.");
+        _configured = (int)chosen;
+    }
+
+    internal static CheaperRead Parse(string text, Action<string> unknown)
+    {
+        var chosen = CheaperRead.None;
+        foreach (var name in text.Split([',', ' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var read = name.ToUpperInvariant() switch
+            {
+                "MATE-TABLE" => CheaperRead.MateTable,
+                "SKETCH-ARRAYS" => CheaperRead.SketchArrays,
+                "FEATURE-LIST" => CheaperRead.FeatureList,
+                "ONE-WALK" => CheaperRead.OneWalk,
+                _ => CheaperRead.None,
+            };
+            if (read == CheaperRead.None)
+                unknown(name);
+            chosen |= read;
+        }
+        return chosen;
+    }
+#endif
+
+    private sealed class Forced : IDisposable
+    {
+        private readonly CheaperRead? _previous = _forced;
+
+        internal Forced(CheaperRead reads) => _forced = reads;
+
+        public void Dispose() => _forced = _previous;
+    }
+}

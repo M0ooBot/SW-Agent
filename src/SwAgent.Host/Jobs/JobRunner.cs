@@ -2284,6 +2284,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         RetryPreferences();
         if (!IsWriteTool(run.Tool))
             return null;
+#if DEBUG
+        // A write's preflight and act read the same file, which nothing changes between them.
+        Verification.CheaperReads.Load(services.DataRoot, services.Log.Event);
+#endif
         var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
         services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
         // A test instance also logs what the flag really read around the snippet, so an A/B run can discard mismatches.
