@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Globalization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -297,6 +298,14 @@ internal static class Tamper
     private static void Rename(ModelDoc2 doc) =>
         (Features(doc).FirstOrDefault(f => f.Name == "Sketch3") ?? Feature(doc, "Front Plane")).Name = "Renamed";
 
+    private static void DeleteSketch(ModelDoc2 doc)
+    {
+        doc.ClearSelection2(true);
+        Probe.Require(Feature(doc, "Sketch3").Select2(false, 0), "select Sketch3");
+        doc.EditDelete();
+        Probe.Require(Features(doc).All(f => f.Name != "Sketch3"), "Sketch3 was deleted");
+    }
+
     private static void Save(ModelDoc2 doc)
     {
         int errors = 0, warnings = 0;
@@ -345,6 +354,54 @@ internal static class Tamper
             }
             throw new InvalidOperationException("RunMacro2 ran nothing: " + string.Join(", ", errors));
         });
+    }
+
+    private static Sketch Sketch(ModelDoc2 doc, string name) =>
+        (Sketch)SketchFeature(doc, name).GetSpecificFeature2();
+
+    // Sketch1 sits under its feature, so the top-level walk does not reach it.
+    private static Feature SketchFeature(ModelDoc2 doc, string name) =>
+        (Feature?)((PartDoc)doc).FeatureByName(name) ?? throw new InvalidOperationException($"No feature {name}.");
+
+    private static SketchPoint[] SketchPoints(Sketch sketch) =>
+        ((object[]?)sketch.GetSketchPoints2() ?? []).Cast<SketchPoint>().ToArray();
+
+    private static string Points(ModelDoc2 doc, string name) =>
+        string.Join(";", SketchPoints(Sketch(doc, name)).Select(p => FormattableString.Invariant($"{p.X:R},{p.Y:R}")));
+
+    private static void Move(Sketch sketch, Func<SketchPoint, bool> which)
+    {
+        foreach (var point in SketchPoints(sketch).Where(which).ToArray())
+            point.SetCoords(point.X + 0.001, point.Y, point.Z);
+    }
+
+    private static object[] RelationList(Sketch sketch) =>
+        (object[]?)sketch.RelationManager.GetRelations((int)swSketchRelationFilterType_e.swAll) ?? [];
+
+    private static string Relations(ModelDoc2 doc, string name) =>
+        string.Join(",", RelationList(Sketch(doc, name)).Cast<SketchRelation>().Select(r => r.GetRelationType()));
+
+    private static void AddFix(Sketch sketch)
+    {
+        var line = ((object[])sketch.GetSketchSegments())[0];
+        sketch.RelationManager.AddRelation(new[] { new DispatchWrapper(line) }, (int)swConstraintType_e.swConstraintType_FIXED);
+    }
+
+    private static void DeleteOne(Sketch sketch)
+    {
+        var relations = RelationList(sketch);
+        Probe.Require(relations.Length > 0, "the sketch has a relation to delete");
+        sketch.RelationManager.DeleteRelation((SketchRelation)relations[0]);
+    }
+
+    private static void Edited(ModelDoc2 doc, string name, Action<Sketch> change)
+    {
+        doc.ClearSelection2(true);
+        Probe.Require(SketchFeature(doc, name).Select2(false, 0), $"select {name}");
+        doc.SketchManager.InsertSketch(true);
+        change((Sketch)(doc.SketchManager.ActiveSketch ?? throw new InvalidOperationException("No sketch opened.")));
+        doc.SketchManager.InsertSketch(true);
+        doc.ClearSelection2(true);
     }
 
     private static string Selection(ModelDoc2 doc) =>
@@ -822,16 +879,16 @@ internal static class Tamper
         }),
 
         // ---- redo ----
-        // The step is recorded and undone first; the redo is the change. The undo leaves the part dirty.
-        ["redo"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditRedo2(1), () =>
+        // A step recorded through the API would not redo; deleting a sketch does. Undone first: the redo is the change.
+        ["redo"] = c => new(() => Tree(c.Doc), () => c.Doc.EditRedo2(1), () =>
         {
-            RecordedChange(c.Doc);
+            DeleteSketch(c.Doc);
             c.Doc.EditUndo2(1);
         }),
         // Saved between the step and its undo: the part is clean when the redo arrives (the narrower rule's case).
-        ["redo-after-save"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditRedo2(1), () =>
+        ["redo-after-save"] = c => new(() => Tree(c.Doc), () => c.Doc.EditRedo2(1), () =>
         {
-            RecordedChange(c.Doc);
+            DeleteSketch(c.Doc);
             Save(c.Doc);
             c.Doc.EditUndo2(1);
         }),
@@ -872,5 +929,20 @@ internal static class Tamper
         ["macro-dim"] = c => Macro(c, () => Dimension(c.Doc, "D1@Boss-Extrude1"),
             "doc.Parameter(\"D1@Boss-Extrude1\").SystemValue = doc.Parameter(\"D1@Boss-Extrude1\").SystemValue * 1.1"),
         ["macro-rename"] = c => Macro(c, () => Tree(c.Doc), "doc.FeatureByName(\"Sketch3\").Name = \"Renamed\""),
+
+        // ---- sketch geometry and relations (Sketch1: the rectangle under Boss-Extrude1; Sketch3: a circle nothing uses) ----
+        // Direct calls: no selection, no sketch opened, no rebuild.
+        ["sk-point"] = c => new(() => Points(c.Doc, "Sketch3"), () => Move(Sketch(c.Doc, "Sketch3"), p => true)),
+        ["sk-line"] = c => new(() => Points(c.Doc, "Sketch1"), () =>
+        {
+            var sketch = Sketch(c.Doc, "Sketch1");
+            var right = SketchPoints(sketch).Max(p => p.X);
+            Move(sketch, p => Math.Abs(p.X - right) < 1e-9);
+        }),
+        ["sk-rel-add"] = c => new(() => Relations(c.Doc, "Sketch1"), () => AddFix(Sketch(c.Doc, "Sketch1"))),
+        ["sk-rel-delete"] = c => new(() => Relations(c.Doc, "Sketch3") + Relations(c.Doc, "Sketch1"), () => DeleteOne(Sketch(c.Doc, "Sketch1"))),
+        // The same through an opened sketch, the documented way (visible parts only).
+        ["sk-rel-add-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", AddFix)),
+        ["sk-rel-delete-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", DeleteOne)),
     };
 }

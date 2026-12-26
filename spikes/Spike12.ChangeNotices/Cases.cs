@@ -52,6 +52,8 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         "other.rename-and-save", "other.dim-and-save", "asm.rename-and-save", "drw.view-move",
         "part.redo", "part.redo-after-save", "part.multi", "part.multi-save", "asm.asm-multi",
         "part.real-reload", "readonly.real-reload", "part.macro-prop", "part.macro-dim", "part.macro-rename",
+        "part.sk-point", "part.sk-line", "part.sk-rel-add", "part.sk-rel-delete", "part.sk-rel-add-edit", "part.sk-rel-delete-edit",
+        "other.sk-point", "other.sk-line", "other.sk-rel-add", "other.sk-rel-delete",
     ];
 
     private static IEnumerable<string> Ids(string victim, string ops) => ops.Split(' ').Select(op => victim + "." + op);
@@ -135,10 +137,14 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("transient", "part", "rename-and-save dim-and-save prop-and-save save-close-reopen");
         Add("transient", "other", "rename-and-save dim-and-save");
         Add("transient", "asm", "rename-and-save");
-        Add("redo", "part", "redo redo-after-save");
+        // Redo acts on the active document only (inactive, it did nothing).
+        Add("redo", "part", "redo redo-after-save", active: true);
         Add("real-reload", "part", "real-reload");
         Add("real-reload", "readonly", "real-reload");
         Add("in-process", "part", "macro-prop macro-dim macro-rename");
+        Add("sketch", "part", "sk-point sk-line sk-rel-add sk-rel-delete sk-rel-add-edit sk-rel-delete-edit", active: true);
+        // Windowless (loaded only as a component). No sketch is opened there.
+        Add("sketch", "other", "sk-point sk-line sk-rel-add sk-rel-delete");
         Add("several", "part", "multi multi-save");
         Add("several", "asm", "asm-multi");
 
