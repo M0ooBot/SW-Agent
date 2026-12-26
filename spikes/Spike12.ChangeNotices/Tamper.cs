@@ -394,6 +394,14 @@ internal static class Tamper
         sketch.RelationManager.DeleteRelation((SketchRelation)relations[0]);
     }
 
+    private static void Selected(ModelDoc2 doc, string name, Action change)
+    {
+        doc.ClearSelection2(true);
+        Probe.Require(SketchFeature(doc, name).Select2(false, 0), $"select {name}");
+        change();
+        doc.ClearSelection2(true);
+    }
+
     private static void Edited(ModelDoc2 doc, string name, Action<Sketch> change)
     {
         doc.ClearSelection2(true);
@@ -885,12 +893,12 @@ internal static class Tamper
             DeleteSketch(c.Doc);
             c.Doc.EditUndo2(1);
         }),
-        // Saved between the step and its undo: the part is clean when the redo arrives (the narrower rule's case).
+        // Saved after the undo: the part is clean when the redo arrives (the narrower rule's case).
         ["redo-after-save"] = c => new(() => Tree(c.Doc), () => c.Doc.EditRedo2(1), () =>
         {
             DeleteSketch(c.Doc);
-            Save(c.Doc);
             c.Doc.EditUndo2(1);
+            Save(c.Doc);
         }),
 
         // ---- several changes in one write ----
@@ -941,7 +949,16 @@ internal static class Tamper
         }),
         ["sk-rel-add"] = c => new(() => Relations(c.Doc, "Sketch1"), () => AddFix(Sketch(c.Doc, "Sketch1"))),
         ["sk-rel-delete"] = c => new(() => Relations(c.Doc, "Sketch3") + Relations(c.Doc, "Sketch1"), () => DeleteOne(Sketch(c.Doc, "Sketch1"))),
+        // The Modify Sketch calls: the sketch is selected, never opened.
+        ["sk-translate"] = c => new(() => Points(c.Doc, "Sketch3"), () => Selected(c.Doc, "Sketch3", () => c.Doc.SketchModifyTranslate(0, 0, 0.001, 0))),
+        ["sk-scale"] = c => new(() => Points(c.Doc, "Sketch3"), () => Selected(c.Doc, "Sketch3", () => c.Doc.SketchModifyScale(1.1))),
         // The same through an opened sketch, the documented way (visible parts only).
+        ["sk-point-edit"] = c => new(() => Points(c.Doc, "Sketch3"), () => Edited(c.Doc, "Sketch3", sketch => Move(sketch, p => true))),
+        ["sk-line-edit"] = c => new(() => Points(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", sketch =>
+        {
+            var right = SketchPoints(sketch).Max(p => p.X);
+            Move(sketch, p => Math.Abs(p.X - right) < 1e-9);
+        })),
         ["sk-rel-add-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", AddFix)),
         ["sk-rel-delete-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", DeleteOne)),
     };

@@ -53,6 +53,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         "part.redo", "part.redo-after-save", "part.multi", "part.multi-save", "asm.asm-multi",
         "part.real-reload", "readonly.real-reload", "part.macro-prop", "part.macro-dim", "part.macro-rename",
         "part.sk-point", "part.sk-line", "part.sk-rel-add", "part.sk-rel-delete", "part.sk-rel-add-edit", "part.sk-rel-delete-edit",
+        "part.sk-point-edit", "part.sk-line-edit", "part.sk-translate", "part.sk-scale",
         "other.sk-point", "other.sk-line", "other.sk-rel-add", "other.sk-rel-delete",
     ];
 
@@ -142,7 +143,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("real-reload", "part", "real-reload");
         Add("real-reload", "readonly", "real-reload");
         Add("in-process", "part", "macro-prop macro-dim macro-rename");
-        Add("sketch", "part", "sk-point sk-line sk-rel-add sk-rel-delete sk-rel-add-edit sk-rel-delete-edit", active: true);
+        Add("sketch", "part", "sk-point sk-line sk-rel-add sk-rel-delete sk-rel-add-edit sk-rel-delete-edit sk-point-edit sk-line-edit sk-translate sk-scale", active: true);
         // Windowless (loaded only as a component). No sketch is opened there.
         Add("sketch", "other", "sk-point sk-line sk-rel-add sk-rel-delete");
         Add("several", "part", "multi multi-save");
