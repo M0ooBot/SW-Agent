@@ -164,6 +164,26 @@ public sealed class CleanDocumentShadowTests : IDisposable
             StringComparison.Ordinal);
     });
 
+    // A cancel is no evidence against the rule: the read it would have skipped was stopped, not failed.
+    [Fact]
+    public Task A_read_left_unfinished_by_a_cancel_is_no_disagreement() => OnSta(() =>
+    {
+        var session = new Session();
+        using var cancel = new CancellationTokenSource();
+        using var shadow = session.Enter();
+        session.Capture();
+        session.Parts[0].OnContentRead = () =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException(cancel.Token);
+        };
+        Assert.ThrowsAny<OperationCanceledException>(() => session.CaptureUntil(cancel.Token));
+        shadow.Dispose();
+
+        var line = Assert.Single(session.Lines);
+        Assert.Contains("would_skip=0 fell_back=1(cancelled=1) disagreements=0 ", line, StringComparison.Ordinal);
+    });
+
     // The session read itself looks at both again after the last document, and refuses.
     [Theory]
     [InlineData("active-document", "active-document")]
@@ -369,7 +389,9 @@ public sealed class CleanDocumentShadowTests : IDisposable
         internal CleanDocumentShadow Enter(Func<object, IDisposable>? retain = null) =>
             Shadow = CleanDocumentShadow.Enter(App, Hold, Lines.Add, retain);
 
-        internal ClosedStepAct.SessionState Capture() => ClosedStepAct.CaptureSession(App, Ui, CancellationToken.None);
+        internal ClosedStepAct.SessionState Capture() => CaptureUntil(CancellationToken.None);
+
+        internal ClosedStepAct.SessionState CaptureUntil(CancellationToken cancel) => ClosedStepAct.CaptureSession(App, Ui, cancel);
 
         internal FakePart Add(string title)
         {

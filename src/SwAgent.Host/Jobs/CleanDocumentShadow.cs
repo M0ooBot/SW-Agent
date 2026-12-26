@@ -158,7 +158,7 @@ internal sealed class CleanDocumentShadow : IDisposable
     internal void Closed(Guid identity) => _closed.Add(identity);
 
     /// <summary>Starts one session read over the open documents. Null once the shadow has failed.</summary>
-    internal Capture? Begin(UiDocumentScope ui, UiDocument? active, IEnumerable<object?> documents)
+    internal Capture? Begin(UiDocumentScope ui, UiDocument? active, IEnumerable<object?> documents, CancellationToken cancel)
     {
         Capture? capture = null;
         Guard(() =>
@@ -170,7 +170,7 @@ internal sealed class CleanDocumentShadow : IDisposable
                 (_firstOpen, _firstActive) = (open, active?.Identity);
                 Subscribing(() => Notices = new ReadSessionNotices(_app));
             }
-            capture = new(this, ui, first, open);
+            capture = new(this, ui, first, open, cancel);
             if (!first)
             {
                 capture.Everyone = Lapsed() ?? (active?.Identity != _firstActive ? "active-document" : null);
@@ -303,7 +303,8 @@ internal sealed class CleanDocumentShadow : IDisposable
     internal sealed record Probe(Guid Identity, ModelDoc2 Model, bool First, string? Reason);
 
     /// <summary>One session read.</summary>
-    internal sealed class Capture(CleanDocumentShadow shadow, UiDocumentScope ui, bool first, HashSet<Guid> open)
+    internal sealed class Capture(CleanDocumentShadow shadow, UiDocumentScope ui, bool first, HashSet<Guid> open,
+        CancellationToken cancel)
     {
         // Asked about, and not yet told what the full read found.
         private readonly Dictionary<Guid, Probe> _pending = [];
@@ -366,14 +367,18 @@ internal sealed class CleanDocumentShadow : IDisposable
         /// <summary>
         /// After the last document, or after the read that failed: input, delivery, the active window and the open set may all
         /// have changed while the documents were read, and today's read checks the last two again here. A document that was asked
-        /// about and never read counts too: where the rule would have skipped it, the full read it would have saved failed.
+        /// about and never read counts too: where the rule would have skipped it, the full read it would have saved failed. One
+        /// left unread because the write was cancelled says nothing about the rule, and is counted as cancelled.
         /// </summary>
         internal void End()
         {
             // Kept whatever else has failed, since these are answers already given.
             foreach (var probe in _pending.Values)
-                Verdicts.Add(new(probe.Identity, shadow._documents[probe.Identity].Key, probe.Reason,
-                    probe.Reason is null ? "read-failed" : null, 0));
+            {
+                var reason = probe.Reason ?? (cancel.IsCancellationRequested ? "cancelled" : null);
+                Verdicts.Add(new(probe.Identity, shadow._documents[probe.Identity].Key, reason,
+                    reason is null ? "read-failed" : null, 0));
+            }
             _pending.Clear();
             if (first)
                 return;

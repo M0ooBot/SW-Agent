@@ -399,7 +399,7 @@ internal static class ClosedStepAct
         var documents = ComObjects.AsArray(app.GetDocuments());
         JobMeasurements.SetOpenDocuments(documents.Length);
         // SPEC/12, shadow only: asked about each document before its read, which runs as before whatever it answers.
-        var shadow = CleanDocumentShadow.Current?.Begin(ui, active, documents);
+        var shadow = CleanDocumentShadow.Current?.Begin(ui, active, documents, cancel);
         try
         {
             var models = new Dictionary<Guid, SessionModel>();

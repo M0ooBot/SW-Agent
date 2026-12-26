@@ -21,6 +21,8 @@ Cases (each runs even when an earlier one fails):
   sizes     a checked edit at 1, 15 and 50 open documents: the write passes, and the rule would skip exactly every clean
             bystander at every later read, with no disagreement.
   assembly  a checked assembly edit among clean bystanders: the same.
+  creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
+  referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
   tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
             send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
             verdict, recorded.
@@ -46,7 +48,7 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["off", "sizes", "assembly", "tamper"]
+CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper"]
 SIZES = [1, 15, 50]
 
 # Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects.
@@ -124,6 +126,15 @@ depth.SetSystemValue3(depth.SystemValue + 0.001, 1, null);
 INSERT = r'''
 _ = ((AssemblyDoc)ctx.Document!).AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
 '''
+# A box in the created part.
+BOX = r'''
+var part = ctx.Document!;
+part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+part.SketchManager.InsertSketch(true);
+part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
+_ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false,
+    false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+'''
 OTHER = 'var other = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));\n'
 SAVE_OTHER = 'if (!other.Save3(1, ref e, ref w)) throw new InvalidOperationException($"Not saved ({e}).");'
 # name: (which bystander, what the snippet does to it)
@@ -158,8 +169,9 @@ if (status != 0) throw new InvalidOperationException($"Not reloaded ({status})."
     "drawing-note": ("drawing", '_ = other.InsertNote("tamper") ?? throw new InvalidOperationException("No note.");'),
 }
 BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW"}
-# Why the rule may send a changed document to the full read.
-CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path", "open-set", "active-document"]
+# The reasons that show the changed document itself was noticed. "open-set" and "active-document" send every document to the full
+# read, so they show nothing about the change.
+CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path"]
 
 
 class Run(flag_check.Run):
@@ -179,6 +191,15 @@ class Run(flag_check.Run):
         else:
             path.write_text(value, encoding="ascii")
         self.start_bridge("auto")
+
+    def checked(self, label, code, effects="edits-open-document", targets=(), params=None, new_document=None):
+        arguments = dict(code=code, purpose=f"SPEC/12 clean documents: {label}.", effects=effects, targets=list(targets),
+                         params=params or {}, writeContract="agent-v1", recoveryPolicy="agent-managed")
+        if new_document:
+            arguments["newDocument"] = new_document
+        result = self.call("sw_run_snippet", timeout=600, **arguments)
+        self.record("checked", label=label, result=result)
+        return result
 
     def write(self, label, code, **arguments):
         """A checked write to its final report, its seconds and its shadow lines."""
@@ -220,8 +241,8 @@ def main():
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
-    # One hold per group, so that others get their turns: "off" and "assembly" together, each size and "tamper" by itself.
-    short = [case for case in ("off", "assembly") if case in args.cases]
+    # One hold per group, so that others get their turns: the small cases together, each size and "tamper" by itself.
+    short = [case for case in ("off", "assembly", "creation", "referencing") if case in args.cases]
     groups = [(short, [])] if short else []
     if "sizes" in args.cases:
         groups += [(["sizes"], [size]) for size in args.sizes]
@@ -249,6 +270,8 @@ def waited_lock():
     while True:
         try:
             return flag_check.take_lock()
+        except FileNotFoundError:
+            continue  # released between the refusal and the read of who held it
         except SystemExit as held:
             if not announced:
                 print(f"waiting since {strftime('%H:%M:%S')}: {held}")
@@ -328,6 +351,29 @@ def check(args, chosen, chosen_sizes):
             # The assembly, its component, the declared part and six more. Only the assembly is the write's to change.
             passed("assembly edit", result, lines, 9, seconds)
 
+        def creation():
+            r.setting("shadow")
+            # The created document takes the active window, so bystanders are read in full after it: what is checked is that the
+            # write's own documents are told apart, with nothing unexplained and no disagreement.
+            for name, code, arguments in (
+                    ("created assembly", INSERT, dict(new_document="assembly", targets=[part(3)], params=dict(input=part(3)))),
+                    ("created part", BOX, dict(new_document="part"))):
+                open_only([part(1)], [part(2)])
+                result, seconds, lines = r.write(name, code, **arguments)
+                line = lines[0] if len(lines) == 1 else ""
+                why = reasons(line)
+                good = (bool(result.get("ok")) and counted(line, "disagreements") == 0 and "open-set" not in why
+                        and why.get("expected-to-change", 0) > 0)
+                expect(name, good, dict(result=result, shadow=lines))
+                print(f"        {seconds:.1f} s; fallbacks {why}; {line.split(' route=')[-1]}")
+
+        def referencing():
+            r.setting("shadow")
+            open_only([path("two.SLDASM"), part(1)], [part(index) for index in range(2, 5)])
+            result, seconds, lines = r.write("referencing", EDIT, targets=[r.describe(part(1))])
+            # The edited part and the assembly that loads it are the write's to change; three more are bystanders.
+            passed("referencing assembly", result, lines, 5, seconds, excluded=2)
+
         def tamper():
             r.setting("shadow")
             for name, (kind, code) in TAMPERS.items():
@@ -351,7 +397,7 @@ def check(args, chosen, chosen_sizes):
                     r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
                     ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
 
-        cases = dict(off=off, sizes=sizes, assembly=assembly, tamper=tamper)
+        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
             try:
