@@ -17,6 +17,18 @@ _spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s
 s2 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s2)
 
+# No test may so much as look into the user's temporary folder: a script that names it is not run.
+_run = s2.ps
+
+
+def _guarded(script, timeout=300):
+    if "GetTempPath" in script:
+        raise AssertionError("A test's script names the real temporary folder")
+    return _run(script, timeout=timeout)
+
+
+s2.ps = _guarded
+
 ROOT = r"C:\SwAgentSpikes\run"
 DATA = r"C:\Users\someone\AppData\Local\SwAgentData-x"
 OWN = [ROOT + r"\fixtures\a.SLDPRT", r"C:\Temp\swx\VC~~\b^a.sldprt"]
@@ -114,6 +126,12 @@ class Closing(StandIn):
         self.pid, self.ticks = self.process(self.spinning)
         self.left(self.close(solidworks(), wait=10, settle=3), "using the processor")
 
+    def test_the_idle_time_measured_is_told(self):
+        measured = []
+        self.assertEqual("ended", s2.close_solidworks(self.pid, self.ticks, [ROOT], wait=20, settle=3, pause=1, lookup=solidworks(),
+                                                      idle_window="$true", folder=self.folder, measured=measured))
+        self.assertRegex(measured[0], r"^idle: [0-9.]+ s of processor time over [0-9]+ s$")
+
     def test_nothing_is_killed_after_the_deadline(self):
         # Idle from the third look on, which is past the deadline with the settling time to come.
         late = "(++$global:looks) -ge 3"
@@ -171,7 +189,7 @@ class Starting(StandIn):
         return f"'{self.folder}'"
 
     def start(self, name):
-        return s2.start_disposable(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        return s2.start_disposable(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", 10,
                                    command="powershell.exe -NoProfile -WindowStyle Hidden -Command Start-Sleep 60", name=name,
                                    folder=self.folder, temp=self.temp())
 
@@ -191,6 +209,7 @@ class Starting(StandIn):
         self.assertIn("possibly yours", text)
 
 
+POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 BMP, PNG = "66,77,0,0", "137,80,78,71,13,10,26,10,0"
 
 
@@ -216,27 +235,52 @@ class TemporaryFiles(unittest.TestCase):
         for name, head in (("swt1.tmp", BMP), ("swt2.tmp", PNG), ("swt3.tmp", "137,80,0,0,0,0,0,0"), ("swt4.tmp", "1,2,3"),
                            ("swt5.tmp", "66"), ("other.tmp", BMP)):
             self.make(name, head)
-        self.assertEqual({"deleted": 2, "kept": 3}, s2.sweep_temp(ticks, name="no-such-process", temp=self.temp))
-        self.assertEqual(["other.tmp", "swt0.tmp", "swt3.tmp", "swt4.tmp", "swt5.tmp"], self.names())
+        for name in ("swt-notes.tmp", "swt12345.tmp", "swtG.tmp"):
+            self.make(name, BMP)
+        self.make("SWTAB.TMP", PNG)
+        self.assertEqual({"deleted": 3, "kept": 3}, s2.sweep_temp(ticks, self.temp, name="no-such-process"))
+        self.assertEqual(sorted(["other.tmp", "swt-notes.tmp", "swt0.tmp", "swt12345.tmp", "swt3.tmp", "swt4.tmp", "swt5.tmp", "swtG.tmp"]),
+                         self.names())
 
     def test_nothing_is_deleted_while_a_solidworks_runs(self):
         ticks = int(s2.ps("[DateTime]::UtcNow.Ticks"))
         self.make("swt1.tmp", BMP)
-        self.assertIn("left", s2.sweep_temp(ticks, name="powershell", temp=self.temp))
+        self.assertIn("left", s2.sweep_temp(ticks, self.temp, name="powershell"))
         self.assertEqual(["swt1.tmp"], self.names())
 
     def test_no_start_when_the_names_are_running_out(self):
         for index in range(3):
             self.make(f"swt{index}.tmp", BMP)
         with self.assertRaisesRegex(s2.Failed, "3 swt.*loops for ever"):
-            s2.start_disposable(r"C:\no\such.exe", name="no-such-process", folder=self.folder, temp=self.temp, limit=2)
+            s2.start_disposable(POWERSHELL, 10, name="no-such-process", folder=self.folder, temp=self.temp, limit=2)
         self.assertEqual(50000, s2.TEMP_LIMIT)
+
+    def test_no_start_of_an_executable_of_another_version(self):
+        with self.assertRaisesRegex(s2.Failed, "is file version 10, not the 34 asked for"):
+            s2.start_disposable(POWERSHELL, 34, name="no-such-process", folder=self.folder, temp=self.temp)
+
+    def test_each_year_is_its_own_folder_and_version(self):
+        self.assertEqual((32, 34), (s2.major_of("2024"), s2.major_of("2026")))
+        self.assertIn("SOLIDWORKS (2)", s2.SOLIDWORKS["2024"])
+        self.assertIn("SOLIDWORKS (3)", s2.SOLIDWORKS["2026"])
+
+    def test_the_real_folder_cannot_be_reached_from_a_test(self):
+        with self.assertRaisesRegex(AssertionError, "real temporary folder"):
+            s2.sweep_temp(1, s2.TEMP_FOLDER)
 
     def test_another_solidworks_seen_at_any_time_leaves_the_files(self):
         watch = s2.OtherSolidWorks(0, name="no-such-process", pause=0.1)
         self.assertFalse(watch.end())
         watch = s2.OtherSolidWorks(0, name="powershell", pause=0.1)
         self.assertTrue(watch.end())
+
+
+class Blocked(unittest.TestCase):
+    def test_a_powershell_that_may_block_ends_itself(self):
+        started = monotonic()
+        with self.assertRaises(s2.Failed):
+            s2.ps(s2.ends_itself(3) + "Start-Sleep 120", timeout=90)
+        self.assertLess(monotonic() - started, 60)
 
 
 class CleanUp(unittest.TestCase):
@@ -262,7 +306,7 @@ class CleanUp(unittest.TestCase):
             run = self.run_with(how)
             run.others = SimpleNamespace(end=lambda: another)
             asked = []
-            self.patch("sweep_temp", lambda ticks: asked.append(ticks) or {"deleted": 1, "kept": 0})
+            self.patch("sweep_temp", lambda ticks, temp: asked.append(ticks) or {"deleted": 1, "kept": 0})
             run.close()
             self.assertEqual([1] if swept else [], asked, (how, another))
             self.assertIn("temporary.swept" if swept else "temporary.left", run.events)

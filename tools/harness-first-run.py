@@ -42,10 +42,11 @@ ConvertTo-Json -Compress @{ running = $true; cpu = [int]$process.CPU
   mainWindow = [OwnSolidWorks]::ClassOf($process.MainWindowHandle); dialogs = @([OwnSolidWorks]::Dialogs($process.Id)) }
 """
 # Asked of SolidWorks: the call can block for as long as a start hangs.
-COMPLETED = s2.WINDOWS + r"""
+# Its PowerShell ends itself when the call does not return.
+COMPLETED_SECONDS = 30
+COMPLETED = s2.ends_itself(COMPLETED_SECONDS) + s2.WINDOWS + r"""
 try { $sw = __LOOKUP__; if ($sw) { [string]$sw.StartupProcessCompleted } else { 'not registered' } } catch { 'rejected the call' }
 """
-COMPLETED_SECONDS = 30
 CAM = "continue to load SOLIDWORKS CAM"
 MAKE_PART = s2.WINDOWS + r"""
 $sw = __LOOKUP__
@@ -75,8 +76,8 @@ class Evidence:
 def look_at(record, pid):
     look = json.loads(s2.ps(resolve(LOOK, pid)))
     try:
-        look["completed"] = s2.ps(resolve(COMPLETED, pid), timeout=COMPLETED_SECONDS)
-    except subprocess.TimeoutExpired:
+        look["completed"] = s2.ps(resolve(COMPLETED, pid), timeout=COMPLETED_SECONDS + 30)
+    except (subprocess.TimeoutExpired, s2.Failed):  # it ended itself, or could not be ended
         look["completed"] = "busy"
     record("look", **look)
     s2.require(look["running"], "SolidWorks ended while loading")
@@ -93,7 +94,7 @@ def answer_boxes(record, pid):
 def load_to_the_end(record, pid):
     """Watches until StartupProcessCompleted, answering "Yes" to the CAM question only after watching it for a while.
     Returns every box it saw."""
-    deadline, held, asked, boxes_seen, gone = monotonic() + s2.LOAD_SECONDS, 0, [], [], None
+    deadline, held, asked, boxes_seen, gone, clicked = monotonic() + s2.LOAD_SECONDS, 0, [], [], None, False
     while monotonic() < deadline:
         look = look_at(record, pid)
         boxes_seen += [box for box in look["dialogs"] if box not in boxes_seen]
@@ -109,15 +110,18 @@ def load_to_the_end(record, pid):
         # Five looks with the question open, for check 2; every other known box is answered at once.
         if look["dialogs"] and (not look["question"] or held >= 5):
             answer_boxes(record, pid)
-            if look["question"]:
-                sleep(2)
-                gone = not look_at(record, pid)["question"]
+            clicked = clicked or look["question"]
+        if clicked:
+            # True from the first look that no longer sees the question, however late that is.
+            gone = gone or not look["question"]
         if look["completed"] == "True" and not look["question"]:
             record("check 2", holds=True if asked else "not seen", completed_while_open=asked)
             record("check 3", holds=gone if asked else "not seen", loading_finished=True, question_gone_after_yes=gone)
             s2.require(gone is not False, f"The CAM question was still open after \"Yes\"; SolidWorks PID {pid} is left running")
             return boxes_seen
         sleep(2)
+    if clicked:
+        record("check 3", holds=False, loading_finished=False, question_gone_after_yes=bool(gone))
     raise s2.Failed(f"SolidWorks PID {pid} did not finish loading; it is left running. Never end it while it starts.")
 
 
@@ -167,7 +171,7 @@ def main():
             s2.require(s2.ps(f"Test-Path -LiteralPath '{s2.STARTED}\\{pid}-{ticks}'") == "True",
                        f"No run started a SolidWorks with PID {pid} and these ticks, so it is not closed")
         else:
-            pid, ticks = s2.start_disposable(s2.SOLIDWORKS[args.year])
+            pid, ticks = s2.start_disposable(s2.SOLIDWORKS[args.year], s2.major_of(args.year))
             record("started", pid=pid, ticks=ticks)
         # Watched from its start: without that, whose the temporary files are is not known.
         others = s2.OtherSolidWorks(pid) if args.mode != "close" else None
@@ -190,13 +194,15 @@ def main():
             s2.require("did not make" in refused, "The close did not read the document it was not told of", refused)
             titles = (title,)
         started = monotonic()
-        how = s2.close_solidworks(pid, ticks, roots, titles)
+        measured = []
+        how = s2.close_solidworks(pid, ticks, roots, titles, measured=measured)
         marker = s2.ps(f"Test-Path '{s2.STARTED}\\{pid}-{ticks}'")
-        record("check 4" if args.mode == "run" else "closed", answer=how, seconds=round(monotonic() - started), marker_left=marker)
+        record("check 4" if args.mode == "run" else "closed", answer=how, seconds=round(monotonic() - started), marker_left=marker,
+               measured=measured)
         if others is None or others.end() or how != "ended":
             record("temporary.left", why="it was not watched from its start to its end with no other SolidWorks running")
         else:
-            record("temporary.swept", **s2.sweep_temp(ticks))
+            record("temporary.swept", **s2.sweep_temp(ticks, s2.TEMP_FOLDER))
         for line in s2.sw_user_options.changed(options, s2.sw_user_options.read(s2.ps)):
             record("userOptions.changed", change=line)
         s2.require(how == "ended" and marker == "False", f"SolidWorks PID {pid} was not ended", how)

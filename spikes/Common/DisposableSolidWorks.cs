@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace SwAgent.Spikes;
 
@@ -10,7 +11,7 @@ namespace SwAgent.Spikes;
 /// started by a run, and when one may be ended (DESIGN.md §7.3 and "Ending a disposable SolidWorks"). The live scripts use
 /// the same record and the same rule (tools/s11-s2-acceptance.py).
 /// </summary>
-internal static class DisposableSolidWorks
+internal static partial class DisposableSolidWorks
 {
     /// <summary>One file per disposable SolidWorks, named &lt;pid&gt;-&lt;start ticks, UTC&gt;.</summary>
     private const string StartedFolder = @"C:\SwAgentSpikes\started-solidworks";
@@ -42,12 +43,28 @@ internal static class DisposableSolidWorks
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     private static readonly ConcurrentDictionary<int, OtherWatch> Watched = new();
 
-    /// <summary>Refuses a start when the names are running out: it would loop for ever while loading.</summary>
-    public static void RefuseWhenTempIsFull()
+    /// <summary>The names that are CAM's: "swt" and up to four hexadecimal digits.</summary>
+    [GeneratedRegex(@"^swt[0-9A-F]{1,4}\.tmp$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TempName();
+
+    private static IEnumerable<string> TempFiles(string folder) =>
+        Directory.EnumerateFiles(folder, "swt*").Where(path => TempName().IsMatch(Path.GetFileName(path)));
+
+    /// <summary>Refuses an executable whose file version is not the asked one: the folder names do not say the year.</summary>
+    public static void RefuseWrongVersion(string executable, int major)
     {
-        string temp = Path.GetTempPath();
-        int count = Directory.EnumerateFiles(temp, "swt*.tmp").Count();
-        if (count > TempLimit)
+        int found = FileVersionInfo.GetVersionInfo(executable).FileMajorPart;
+        if (found != major)
+            throw new InvalidOperationException($"{executable} is file version {found}, not the {major} asked for. Nothing is started.");
+    }
+
+    /// <summary>Refuses a start when the names are running out: it would loop for ever while loading.</summary>
+    public static void RefuseWhenTempIsFull() => RefuseWhenTempIsFull(Path.GetTempPath(), TempLimit);
+
+    internal static void RefuseWhenTempIsFull(string temp, int limit)
+    {
+        int count = TempFiles(temp).Count();
+        if (count > limit)
             throw new InvalidOperationException($"{count} swt*.tmp files are in {temp}. SOLIDWORKS CAM writes its toolbar icons there at " +
                 "every start and never deletes them; once all 65,535 names are used, every start loops for ever. Nothing is " +
                 "started: the old files have to be deleted first, which is the owner's decision.");
@@ -55,14 +72,17 @@ internal static class DisposableSolidWorks
 
     /// <summary>
     /// To be called once a SolidWorks a run started has ended: takes back the swt*.tmp files made between its start and now,
-    /// if no other SolidWorks ran meanwhile, and says what was done. Anything else is left.
+    /// if the run ended it (not where it ended by itself) and no other SolidWorks ran meanwhile, and says what was done.
+    /// Anything else is left.
     /// </summary>
-    public static string Ended(int pid)
+    public static string Ended(int pid, bool endedByRun)
     {
         if (!Watched.TryRemove(pid, out var watch))
             return "the swt*.tmp files stay: this SolidWorks was not watched from its start";
         using (watch)
         {
+            if (!endedByRun)
+                return "the swt*.tmp files stay: the run did not see its SolidWorks end";
             if (watch.SawAnother())
                 return "the swt*.tmp files stay: another SolidWorks ran meanwhile, so whose they are is not known";
             try
@@ -80,11 +100,8 @@ internal static class DisposableSolidWorks
     internal static (int Deleted, int Kept) SweepTemp(string folder, DateTime fromUtc, DateTime toUtc)
     {
         int deleted = 0, kept = 0;
-        foreach (var path in Directory.GetFiles(folder, "swt*.tmp"))
+        foreach (var path in TempFiles(folder).ToList())
         {
-            var name = Path.GetFileName(path);
-            if (!name.StartsWith("swt", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-                continue;
             try
             {
                 var created = File.GetCreationTimeUtc(path);
@@ -126,13 +143,23 @@ internal static class DisposableSolidWorks
 
         public DateTime FromUtc { get; }
 
+        /// <summary>On a timer thread, where an exception would end the program: what cannot be looked at counts as seen.</summary>
         private void Look()
         {
-            foreach (var process in Process.GetProcessesByName("SLDWORKS"))
+#pragma warning disable CA1031 // Whatever fails here, the answer is the careful one.
+            try
             {
-                using (process)
-                    if (process.Id != _pid) _seen = true;
+                foreach (var process in Process.GetProcessesByName("SLDWORKS"))
+                {
+                    using (process)
+                        if (process.Id != _pid) _seen = true;
+                }
             }
+            catch (Exception)
+            {
+                _seen = true;
+            }
+#pragma warning restore CA1031
         }
 
         public bool SawAnother()
@@ -174,27 +201,41 @@ internal static class DisposableSolidWorks
     }
 
     /// <summary>
-    /// Idle without a break for the settling time: what the caller saw, and little processor time between one look and the
-    /// next (a SolidWorks still loading in a loop takes a whole core).
+    /// Idle without a break for the settling time: what the caller saw, and little processor time over the whole of it, at
+    /// most a fifth of one core (12 s over 60 s; a SolidWorks still loading in a loop takes a whole core). Never judged
+    /// from one look to the next, so that a look right after another says the same.
     /// </summary>
     internal sealed class IdleClock
     {
         private const double BusyShare = 0.2;
         private DateTime? _since;
-        private DateTime _looked;
-        private TimeSpan _used;
+        private TimeSpan _before;
+
+        /// <summary>The processor time taken and the time passed since it has been idle, as of the last look.</summary>
+        public (TimeSpan Processor, TimeSpan Over) Measured { get; private set; }
 
         public bool Look(Process process, bool idle)
         {
             ArgumentNullException.ThrowIfNull(process);
             process.Refresh();
-            var now = DateTime.UtcNow;
-            var used = process.TotalProcessorTime;
-            bool busy = _looked != default && used - _used > (now - _looked) * BusyShare;
-            _used = used;
-            _looked = now;
-            _since = idle && !busy ? _since ?? now : null;
-            return _since is { } since && now - since >= Settle;
+            return Look(process.TotalProcessorTime, DateTime.UtcNow, idle);
+        }
+
+        internal bool Look(TimeSpan used, DateTime now, bool idle)
+        {
+            if (!idle)
+            {
+                _since = null;
+                Measured = default;
+                return false;
+            }
+            if (_since is null || used - _before > Settle * BusyShare)
+            {
+                _since = now;
+                _before = used;
+            }
+            Measured = (used - _before, now - _since.Value);
+            return Measured.Over >= Settle;
         }
     }
 

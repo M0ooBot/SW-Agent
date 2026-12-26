@@ -103,6 +103,7 @@ internal sealed class OwnSolidWorks : IDisposable
         }
         var before = ForegroundWatch.DescribeCurrent();
         var clock = Stopwatch.StartNew();
+        DisposableSolidWorks.RefuseWrongVersion(install.Exe, install.Major);
         DisposableSolidWorks.RefuseWhenTempIsFull();
         var process = Launch(install.Exe);
         Own.Add(process.Id);
@@ -240,7 +241,7 @@ internal sealed class OwnSolidWorks : IDisposable
         await Sta.RunAsync(ReleaseApp).ConfigureAwait(false);
         _process.Kill(entireProcessTree: false);
         await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp); {DisposableSolidWorks.Ended(Pid)}");
+        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp); idle for {clock.Measured.Over.TotalSeconds:0} s with {clock.Measured.Processor.TotalSeconds:0.00} s of processor time; {DisposableSolidWorks.Ended(Pid, endedByRun: true)}");
     }
 
     private bool IsIdle(ISldWorks app)

@@ -214,10 +214,9 @@ def main():
             raise SystemExit(1)
 
     if args.case == "start":
-        exe = {"2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
-               "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe"}[args.sw_year]
+        exe = s2.SOLIDWORKS[args.sw_year]
         # Refused beside any running SolidWorks, and recorded as one a run started (s11-s2-acceptance.py).
-        args.pid, args.start_ticks = s2.start_disposable(exe)
+        args.pid, args.start_ticks = s2.start_disposable(exe, s2.major_of(args.sw_year))
         step("started SolidWorks", pid=args.pid, startTicks=args.start_ticks, exe=exe)
     require(args.pid and args.start_ticks, "--pid and --start-ticks name the disposable SolidWorks")
     evidence["solidWorks"] = {"pid": args.pid, "startTicks": args.start_ticks}
