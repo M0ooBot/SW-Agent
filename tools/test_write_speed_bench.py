@@ -203,6 +203,8 @@ class Rounds(unittest.TestCase):
         original = bench.ps
         bench.ps = lambda script, **__: "False False 1920x1080" if "BenchSee" in script else ""
         self.addCleanup(setattr, bench, "ps", original)
+        self.addCleanup(setattr, bench, "wsl_cores", bench.wsl_cores)
+        bench.wsl_cores = lambda *_: 0.0
 
     def test_a_real_round_runs_every_weighted_write_of_the_real_set(self):
         b, instance, _ = fake_bench(self.folder, "real")
