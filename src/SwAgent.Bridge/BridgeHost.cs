@@ -116,6 +116,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         }
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
+        if (Study is not null)
+            Study.Notice += line => Notice?.Invoke(line);
         _knowledge = config.Knowledge;
         Knowledge = new KnowledgeUpdater(_dataRoot, config.KnowledgeUpdates, _knowledge, _log, config.Time);
         var versions = BridgeVersions.Current();

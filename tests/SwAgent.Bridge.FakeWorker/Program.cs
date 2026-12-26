@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
@@ -176,11 +177,20 @@ internal static class Program
     private static bool _largeServiceRead;
     private static int? _elevated;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int MessageBoxW(nint owner, string text, string caption, uint type);
+
     private static int Main(string[] args)
     {
         if (args is ["/b"])
         {
-            Thread.Sleep(Timeout.Infinite); // the stand-in for the study slot's SolidWorks
+            // The stand-in for the study slot's SolidWorks. With question.txt beside it, it asks that as it starts, and
+            // nobody answers: its start never ends.
+            var question = Path.Combine(AppContext.BaseDirectory, "question.txt");
+            if (File.Exists(question))
+                _ = MessageBoxW(0, File.ReadAllText(question), "SOLIDWORKS", 4 /* Yes, No */);
+            Thread.Sleep(Timeout.Infinite);
             return 0;
         }
 

@@ -633,6 +633,18 @@ idle process. Only the spike harness's graceful-only qualification runs, whose e
 exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
 are never changed by SW-Agent.
 
+**A SolidWorks that is still loading is not idle.** One ended then asks at the next start of that
+year, the user's own included, whether to continue loading the add-in it was loading (SolidWorks CAM,
+seen with 2024, 2026-12-26). The study slot therefore closes its job only once the process has
+finished loading, which it sees as its worker attaching (the worker never attaches before
+`StartupProcessCompleted`). A start that fails, passes its 45 s deadline, is cancelled or stops at a
+question leaves the process running, and the caller and the tray are told; a later study request
+takes that same process up. Otherwise it is ended once it has loaded and idled, or 10 minutes after
+its launch if it never does (nothing else would end it). Quit waits up to 2 minutes for it. It is
+still ended at once when it shows on the user's desktop, and the job's kill-on-close still ends it,
+loading or not, when the bridge itself crashes or is ended. The study slot answers no add-in
+question: no evidence says an answer changes no file (SPEC/11 §14).
+
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
   `inComCallSince` is stale (the call has returned) once 2 s pass without `MessagePending`. Only one
