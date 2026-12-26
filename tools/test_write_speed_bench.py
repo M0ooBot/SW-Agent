@@ -612,6 +612,19 @@ class Series(unittest.TestCase):
         self.assertIn("curve part", state["failures"][0]["error"])
 
 
+class Stopping(Series):
+    def test_a_solidworks_left_running_stops_the_series_after_the_failure_is_saved(self):
+        def left(year, work):
+            raise bench.LeftRunning("not ended")
+
+        bench.held_solidworks = left
+        with self.assertRaises(bench.LeftRunning):
+            self.run_series()
+        state = json.loads((self.root / "state.json").read_text())
+        self.assertEqual((len(state["failures"]), state["done"]), (1, {}))
+        self.assertFalse((self.root / "lock").exists())
+
+
 class Joining(unittest.TestCase):
     CELLS = [cell for cell in bench.REAL_WEIGHTS]
 
@@ -649,6 +662,8 @@ class Joining(unittest.TestCase):
         self.assertIn("INCOMPLETE", text)
         self.assertIn("| wsold | 10 | r-assembly-suppress | 4 | 0 | 0 | 0 |", text)
         self.assertIn("Steps that failed (set-up or lock): 0.", text)
+        self.assertIn("| without dump/suppress on the large part |", text)
+        self.assertIn("Acceptance (", text)
 
 
 class Warm(unittest.TestCase):

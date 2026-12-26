@@ -1793,6 +1793,10 @@ SERIES_GROUPS = dict(
     big=("r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"))
 
 
+class LeftRunning(Failed):
+    """A disposable SolidWorks may still be running: nothing more starts, as the next step would wait for it holding the lock."""
+
+
 def held_solidworks(year, work):
     """Runs work(path of ready.json) on a disposable SolidWorks of its own, and waits for it to have ended."""
     before = spike_runs()
@@ -1802,7 +1806,8 @@ def held_solidworks(year, work):
         return work(wait_spike(process, before, log, seconds=1800))
     finally:
         release_spike(process, before)
-        require(process.poll() == 0, f"The disposable SolidWorks was not ended cleanly; see {log}")
+        if process.poll() != 0:
+            raise LeftRunning(f"The disposable SolidWorks was not ended cleanly; see {log}")
 
 
 # Rounds are a multiple of four, and which build goes first changes every second round (old, old, new, new) while every second
@@ -1869,6 +1874,9 @@ def series(args):
             except (Exception, subprocess.TimeoutExpired) as error:  # noqa: BLE001 - listed, and the other steps still run
                 state["failures"].append(dict(step=name, at=strftime("%H:%M:%S"), error=f"{type(error).__name__}: {error}"[:800]))
                 print(f"{strftime('%H:%M:%S')} {name}: FAILED: {state['failures'][-1]['error']}", flush=True)
+                state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+                if isinstance(error, LeftRunning):
+                    raise
                 require(name.split("-")[0] != "fixtures", "The fixtures could not be built", name)
                 require(len(state["failures"]) < 4, "Too many steps failed", [f["step"] for f in state["failures"]])
             else:
@@ -1919,6 +1927,23 @@ def series_report(args, state, out):
     text += "\n\n| Build | Docs | Write | Samples | Refused, then retried | Fell back to unrestricted | Failed |\n|---|---|---|---|---|---|---|\n"
     text += "\n".join(counts)
     text += f"\n\nReceipts differ in {len(differ)} of {shared} old/new pairs: {differ[:30] or 'none'}."
+    # Planned before the run: the figure over all writes with and without dump/suppress on the large part, whose fixture rebuilds
+    # far more slowly than the real part did (the set is a stress set, not the owner's real writes).
+    text += "\n\nOver all writes, seconds (median / p90), old → new. A change under about 10 % is not told from noise in four rounds."
+    text += "\n\n| Writes | Total | Added |\n|---|---|---|"
+    for label_, left_out in (("all", ()), ("without dump/suppress on the large part", ("r-dump-suppress",))):
+        row = []
+        for part in ("total", "added"):
+            found = []
+            for name in (args.old, args.new):
+                chosen = [s for s in joined[name]["samples"] if s["write"] not in left_out]
+                pairs = sorted({key(s) for s in chosen} & set(REAL_WEIGHTS))
+                short = joined[name]["meta"]["incomplete"] or {c for c in REAL_WEIGHTS if c[1] not in left_out} - set(pairs)
+                figure = None if short or any(not s["ok"] for s in chosen) else weighted(chosen, pairs, None, "real")[part]
+                found.append("withheld" if figure is None else f"{number(figure['median'])} / {number(figure['p90'])}")
+            row.append(" → ".join(found))
+        text += f"\n| {label_} | {row[0]} | {row[1]} |"
+    text += "\n\n" + acceptance(joined[args.old])
     failures = state.get("failures") or []
     text += f"\n\nSteps that failed (set-up or lock): {len(failures)}."
     text += "".join(f"\n- {f['step']} at {f['at']}: {f['error']}" for f in failures)
