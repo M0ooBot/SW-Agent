@@ -1039,6 +1039,44 @@ public sealed class WriteAdmissionTests
         Assert.True(approved.Plan.Request.Batch == true);
     }
 
+    // SPEC/12: a repeated capture holds the assembly under the update stamp it moved to. The applied edit is a success only when the
+    // receipt accounts for that movement and nothing else differs; reported as partial, the agent would send it again.
+    [Theory]
+    [InlineData("assembly-restamped", true)]
+    [InlineData("assembly-restamped-unreported", false)]
+    [InlineData("assembly-restamped-wrong-before", false)]
+    [InlineData("assembly-restamped-wrong-after", false)]
+    [InlineData("assembly-restamped-other", false)]
+    [InlineData("assembly-restamped-flag", true)]
+    [InlineData("assembly-restamped-flag-silent", false)]
+    [InlineData("assembly-restamped-flagoff", false)]
+    public async Task A_repeated_capture_is_accepted_only_with_an_exact_account_of_the_moved_stamp(string mode, bool accepted)
+    {
+        var setup = AgentSetup(mode);
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Edit the open assembly.",
+            effects = "edits-open-document",
+            targets = LiveAssemblyTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+
+        if (accepted)
+            Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        else
+            Assert.Equal("verify_incomplete", Code(result));
+    }
+
     [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {

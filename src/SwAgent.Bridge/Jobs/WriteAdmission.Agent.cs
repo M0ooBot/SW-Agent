@@ -866,6 +866,19 @@ internal sealed partial class WriteAdmission
             outcome: result.Ok ? "checkpointed" : running.Job.EndedWorker is { Quitting: true } ? "cancelled" : "failed");
     }
 
+    // The checkpoint holds the approved document. SPEC/12: a repeated capture holds it under the update stamp it moved to, which the
+    // receipt must report, from the approved number to the captured one. It may hold the save flag on where the approval had it off,
+    // reported as that. Everything else is equal.
+    private static bool MatchesCapturedState(AgentDocumentState approved, AgentDocumentState captured, JsonNode? repeated) =>
+        captured == approved ||
+        repeated is JsonObject move && Is(move["stampBefore"], approved.Stamp) && Is(move["stampAfter"], captured.Stamp) &&
+        (captured with { Stamp = approved.Stamp } == approved ||
+            !approved.Dirty && captured.Dirty && Is(move["saveFlagBefore"], false) && Is(move["saveFlagAfter"], true) &&
+            captured with { Stamp = approved.Stamp, Dirty = false } == approved);
+
+    private static bool Is<T>(JsonNode? node, T expected) =>
+        node is JsonValue value && value.TryGetValue<T>(out var found) && EqualityComparer<T>.Default.Equals(found, expected);
+
     private bool MatchesLiveWriteReceipt(string id, AgentWritePlan plan, JsonObject receipt)
     {
         if (plan.Route == AgentWritePlan.LiveAssemblyEdit)
@@ -875,7 +888,8 @@ internal sealed partial class WriteAdmission
                 assemblyBefore.DocumentRef == currentAssembly.DocumentRef && assemblyBefore.Configuration == currentAssembly.Configuration &&
                 PathIdentity.Comparer.Equals(assemblyBefore.Path, currentAssembly.Path) &&
                 receipt["checkpoint"] is JsonObject assemblyCheckpoint &&
-                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) == assemblyBefore &&
+                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) is { } captured &&
+                MatchesCapturedState(assemblyBefore, captured, receipt["checkpointRepeated"]) &&
                 ReceiptText(receipt, "checkpointId") == ReceiptText(assemblyCheckpoint, "checkpointId") &&
                 MatchesCheckpoint(assemblyCheckpoint, assemblyBefore.DocumentRef, Path.Combine(backupsDirectory, id), type: 2) &&
                 receipt["created"] is JsonObject && receipt["removed"] is JsonObject && receipt["changed"] is JsonObject &&

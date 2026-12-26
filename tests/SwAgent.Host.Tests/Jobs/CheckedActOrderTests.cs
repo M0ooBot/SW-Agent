@@ -145,8 +145,9 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="component">The "empty-assembly" route with one loaded component.</param>
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
+        /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false)
         {
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
@@ -183,7 +184,13 @@ public sealed partial class CheckedActRecheckTests
                     File.WriteAllText(path, "saved component");
                     Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
                     Assembly.Components.Add(Component);
-                    Open.Add(Component.Part);
+                    if (unlisted)
+                    {
+                        Component.Part.Drift("dirty");
+                        Component.Part.Saving = copy => File.WriteAllText(copy, "unlisted copy");
+                    }
+                    else
+                        Open.Add(Component.Part);
                 }
             }
             else if (open)
@@ -342,6 +349,9 @@ public sealed partial class CheckedActRecheckTests
                 if (component)
                     files.Add(new(Component!.Part.Path, LivePartWritePreflight.ReadFile(Component.Part.Path)));
                 evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
+                if (unlisted)
+                    evidence["componentCopiesUnlisted"] =
+                        JsonSerializer.SerializeToNode(new[] { Component!.Part.Path }, AgentWritePreflight.Wire);
                 evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
                 Assembly.SnapshotReads = 0;
             }
@@ -424,6 +434,10 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>The job's unused compute time, as the act is told it.</summary>
+        internal TimeSpan? ComputeLeft { get; set; }
+        /// <summary>Each step the act names while it captures a checkpoint.</summary>
+        internal Action<string>? Phase { get; set; }
         /// <summary>What the snippet does.</summary>
         internal Action? Snippet { get; set; }
         /// <summary>What happens during the repeated preflight.</summary>
@@ -450,7 +464,9 @@ public sealed partial class CheckedActRecheckTests
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
             var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
-            var reopened = new ReopenedCopy(copy, () => { }) { Loaded = Component is null ? [] : [Component.Part.Path] };
+            // A part missing from the document list is not seen to be loaded by the copy either.
+            var reopened = new ReopenedCopy(copy, () => { })
+            { Loaded = Component is null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path] };
             var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
@@ -473,9 +489,10 @@ public sealed partial class CheckedActRecheckTests
                             SwPath.From(destination, CallerContext.Windows));
                     Snippet?.Invoke();
                     return null;
-                }, Findings.Add, TestContext.Current.CancellationToken)
+                }, Findings.Add, TestContext.Current.CancellationToken, checkpointPhase: phase => Phase?.Invoke(phase))
             {
                 BusyWith = () => null,
+                ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {
