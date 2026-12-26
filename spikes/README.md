@@ -749,6 +749,7 @@ cd C:\SwAgentBuild\write-speed-notices
 .\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self    # the other modes
 .\spikes\run.ps1 -Spike spike12 2026 cost                           # 1, 15, 50 documents
 .\spikes\run.ps1 -Spike spike12 2026 hand --states dirty            # the changes only a person can make (interactive terminal)
+.\spikes\run.ps1 -Spike spike12 2026 hand --states clean --cases part.save-ctrl-z,part.ctrl-y,part.dim-dialog,part.rename-tree,part.prop-dialog   # shortest useful set, about 10 minutes
 ```
 
 `2024` in place of `2026` repeats a run on SolidWorks 2024. `all` does cost, delivery and the whole matrix in one session.

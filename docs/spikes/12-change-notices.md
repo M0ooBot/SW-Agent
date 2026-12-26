@@ -7,64 +7,126 @@ reading each one's full content again?
 
 **Yes for a document that was clean when the write started, under the rule below. No for a dirty one.**
 
-On clean documents no change that today's full read sees went untold, in any of the five modes. On dirty documents the same
-notices miss renames and unrebuilt dimension changes completely.
+On clean documents no change that today's session read sees went untold, in any of the five modes (SW 2026), provided the two
+reload events are subscribed with the worker's list. On dirty documents the same notices miss renames and unrebuilt dimension
+changes completely.
 
 ### The rule
 
-A bystander may be taken as untouched, without re-reading its content, only when **all** of these hold:
+Order: subscribe each open document; note how many notices it has raised; make the first read; make the later cheap reads; read
+its notice count **last**. A bystander may then be taken as untouched, without re-reading its content, only when **all** of
+these hold:
 
-1. Its save flag was false at the write's first reads, made under the input hold, and its events had been subscribed before them.
-2. No subscribed notice has arrived on it since, and notice coverage was not interrupted (subscription or handler failure,
-   overflow, a closed, reopened or replaced document).
-3. At the check its save flag is still false, and its update stamp, active configuration, visibility, selection and path are
-   unchanged.
-4. The set of open documents is unchanged.
+1. The input hold is still on at the check. Otherwise read in full.
+2. Its save flag was false at the first reads, made under the hold.
+3. Its own notice count has not moved, and, checked separately, no delivery failed and coverage was not interrupted (subscription
+   or handler failure, overflow, a closed, reopened or replaced document).
+4. Its save flag is still false, and its update stamp, active configuration, visibility, selection and path are unchanged.
+5. The active document is unchanged.
+6. The set of open documents changed only by what the write itself opened or closed. A newly opened document needs its own
+   subscription and first read.
+7. No cheap read failed. Any failure means a full read.
 
-A document dirty at the start keeps today's full read. For a clean one that fails 2 or 3 there are two choices:
+A document that fails any of these, or that was dirty at the start, is read in full. **The first read is kept** for every
+document and the two later reads are skipped, so the rule can refuse nothing that is not refused today.
 
-- **Keep the first capture** of every document and compare against it, as today. Skips the two later reads. Nothing new can be
-  refused. This is the recommended first step.
-- **Treat it as changed.** Also skips the first capture, but a notice or a moved value with unchanged content now refuses a write.
-  In 159 no-change control runs (921 document checks) the worker's events and the cheap values gave no such false alarm.
+The rule replaces only the session read. It does not replace the separate checks on referencing assemblies or in assembly
+creation. An assembly the write is expected to dirty keeps today's comparison. Subscribe with `allModelItems: true`.
 
 ### Which events
 
-The worker's own list is enough: nothing has to be added. That is `ReadSessionNotices.Track` (lines 90–110), with
-`ComponentConfigurationChangeNotify` on assemblies and `PartUiObservation`'s `UserSelectionPostNotify` on parts. Checked offline
-against every clean run: the changes told only by a notice were told by `AddCustomPropertyNotify`,
-`DeleteCustomPropertyNotify`, `UndoPostNotify`, `FileSavePostNotify` (with `ModifyNotify`) or `NewSelectionNotify`, all on it.
-No by-reference event was needed. The worker's sink must stay subscribed: the save flag alone is not enough (below).
+The worker's list, `ReadSessionNotices.Track` with `ComponentConfigurationChangeNotify` on assemblies and
+`PartUiObservation`'s `UserSelectionPostNotify` on parts, **plus `FileReloadPreNotify` and `FileReloadNotify`**, which it
+does not subscribe today (the shadow build does). A real reload changes content while the save flag stays false, the stamp does
+not move and nothing on today's list fires.
+
+This was checked as a filter over the event names the spike recorded, not by running the worker's class. No by-reference event
+was needed. The sink must stay subscribed: the save flag alone is not enough (below).
 
 ### What is never seen
 
-Changed through the API, the save flag stays false, nothing is raised, and **today's full read does not see it either**, so the
-rule is no weaker than today: deleting an equation, the display mode, a drawing note's text, a drawing view's display mode, and
-adding a layer. Deleting an equation is the one that matters.
+Changed through the API, the save flag stays false, no cheap value moves, no listed event fires, **and today's session read does
+not see it either**, so the rule is no weaker than today:
+
+- Nothing at all is raised: deleting an equation, the display mode, a drawing note's text, a drawing view's display mode, adding
+  a layer.
+- Only an event outside the list: adding a display state, changing units, moving a component, moving or scaling a drawing view,
+  and deleting a sketch relation with no sketch open (`SketchSolveNotify`).
+
+Deleting an equation is the one that matters most. The protected-part read is different: see "Protected parts".
 
 ### What it saves (estimate)
 
-Not measured by this spike: no cost run was made. From the known 165–175 ms per document read, a clean share of 86–89% (below),
-and three captures per checked live edit:
+Not measured by this spike: no cost run was made. From #60's 175–211 ms per document read
+(docs/spikes/write-cost-map.md), net of subscribing and the cheap reads, with about 85% of documents clean: **about 3.3 s at 15
+open documents and about 11 s at 50**. Small sessions gain little: with 1–7 documents open 70% of them were dirty (below).
 
-| Open documents (about clean) | Keep the first capture (skip 2) | Treat notices as change (skip 3) |
-|---|---|---|
-| 15 (13) | about 4.4 s | about 6.6 s |
-| 50 (43) | about 14.5 s | about 22 s |
-
-Against this stand subscribing (15–18 ms a document in spike 51: about 0.3 s at 15, 0.9 s at 50; less if subscriptions the
-worker already makes are reused) and the cheap checks, whose cost was not measured.
+An ordinary assembly edit that made most untouched parts raise a notice would take this away. The count for a 16-part assembly
+(suppress a component, rebuild) has **not been measured yet**.
 
 ### What was not tested
 
-- **Changes made by a person's hand** (the spike's 20 hand steps were never run), by add-ins, and redo. Input is held during a
-  write, but this is the largest gap: every change here came through the API, from another process or from the listening one.
-- SolidWorks 2024.
-- More than one change per run, beyond the change-then-save and save-then-undo cases.
+- **Changes made by a person's hand**: the hand steps were never run (see "Hand steps"). Input is held during a write, but this is
+  the largest gap: every change here came through the API.
+- **A real add-in.** A text macro run by SolidWorks in its own process (`RunMacro2`) added a property, changed a dimension and
+  renamed a sketch; the flag or a listed event told each. An add-in that holds its own event handlers is unproven.
+- **SolidWorks 2024, the whole matrix.** Only the cases under "Added cases" ran there. The full clean run, the flag-held and
+  self-cip `decide-clean` runs and the delivery test are still to do.
+- The delivery test with a reload SolidWorks accepts, on either version.
 - Cost.
 
-SolidWorks 2026 (revision 34.0.0), 2026-12-25/26, on generated documents in the spike's own SolidWorks. Harness:
-`spikes/Spike12.ChangeNotices`; how to run it is in `spikes/README.md`.
+SolidWorks 2026 (revision 34.0.0) unless said otherwise, 2026-12-25/26, on generated documents in the spike's own SolidWorks.
+Harness: `spikes/Spike12.ChangeNotices`; how to run it is in `spikes/README.md`.
+
+## Added cases (clean documents, plain mode, 2026 and 2024)
+
+| Change | Save flag / stamp | Listed events that told | Session read sees it |
+|---|---|---|---|
+| redo on a part saved after the undo | false / same | `RedoPostNotify` only | yes |
+| real reload of a writable and of a read-only part | false / same | `FileReloadPreNotify`, `FileReloadNotify` only | yes |
+| macro: add a property | false / same | `AddCustomPropertyNotify` only | yes |
+| macro: change a dimension, rename a sketch | true / same | `ModifyNotify` | yes |
+| several changes in one write (two part cases, one assembly case) | flag or stamp | properties, `ModifyNotify`, save | yes |
+| point or line moved, or relation added or deleted, through an opened sketch | flag or stamp moved | `NewSelection`, `AddItem` (and usually `Modify`) | no |
+| Modify Sketch scale or translate on a selected sketch | true / same | `NewSelection`, `Modify` | no |
+| sketch relation deleted, no sketch open (visible and windowless part) | **false / same** | **none** (`SketchSolveNotify`) | **no** |
+
+`SetCoords` and `AddRelation` with no sketch open did nothing. In the changed clean documents of these cases nothing went
+untold by flag, cheap value or listed event, apart from the last row, which today's read does not see either. On 2024,
+deleting a relation through an opened sketch left the flag false and moved the stamp.
+
+## Protected parts (the part-content read, not the session read)
+
+A live assembly edit reads the parts it protects with `ReadAssemblyPartContent` and their settings, which include sketch
+geometry and relations. This section is about that read only; the rule above does not cover it. **SW 2024 only so far; the 2026
+run has not been made.**
+
+| Change | Part read sees it | Save flag / stamp | Told by |
+|---|---|---|---|
+| point or line moved through an opened sketch | yes | moved | flag, stamp |
+| relation added or deleted through an opened sketch | yes | flag or stamp moved | flag, stamp |
+| Modify Sketch scale, translate | yes | true / same | flag |
+| **relation deleted with no sketch open**, visible and windowless part | **yes** | **false / same** | **`SketchSolveNotify` only** |
+
+So **any skipping of the part-content read must subscribe `SketchSolveNotify`**, which is not in the worker's list; with it
+the case is told. False alarms: `SketchSolveNotify` fired in none of the 213 no-change control runs (1219 document checks)
+over all the spike's runs, and the part read itself raised none.
+
+## Reload: what the earlier runs proved
+
+Every reload case in the matrix, and the reload in the delivery test, showed `FileReloadPreNotify` then
+`FileReloadCancelNotify`: the file had not changed, so SolidWorks **cancelled every reload**. Nothing about reload was proven
+by them. The real reload under "Added cases" replaces the file on disk with a later version first (`ForceReleaseLocks`,
+copy, `ReloadOrReplace`).
+
+## Hand steps, for the owner
+
+About 10 minutes (an estimate), at the PC, on the spike's own SolidWorks and generated documents. It prompts in the terminal for
+each step, with no-change controls between.
+
+    .\spikes\run.ps1 -Spike spike12 2026 hand --states clean --cases part.save-ctrl-z,part.ctrl-y,part.dim-dialog,part.rename-tree,part.prop-dialog
+
+Ctrl+Z after Ctrl+S, redo (Ctrl+Y), a dimension change, a rename in the tree, File > Properties.
 
 ## Clean documents
 
@@ -82,17 +144,17 @@ SolidWorks 2026 (revision 34.0.0), 2026-12-25/26, on generated documents in the 
 (The last column counts changed documents, not runs.) Documents already dirty at the start of a run (untitled parts, the
 `undo`, `save` and `rebuild-on-*` setups) are read in full under the rule and are not counted. No notice arrived after the
 check in any run. The three `decide-clean` runs are sound; each whole-matrix run says `NO CONCLUSION` because some of its rows
-are changes that did nothing on a clean document: rebuilds, `ReloadOrReplace` of an unchanged document, and closing and
-reopening a part the assembly keeps loaded (and `asm.comp-rename` in the plain run, a tamper fault fixed for the later ones).
+are changes that did nothing on a clean document: rebuilds, reloads, and closing and
+reopening a part the assembly keeps loaded (the reloads did nothing because SolidWorks cancelled them, see below) (and `asm.comp-rename` in the plain run, a tamper fault fixed for the later ones).
 The gfx and cip runs were each split in two by pauses; the two parts are read together.
 
 ### The save flag alone is not enough: the subscriptions are needed
 
-The full read sees these, the save flag stays false and no cheap check moves, so **only a notice tells**:
+The full read sees these, the save flag stays false and no cheap check moves, so **only a notice tells** (23 cases):
 
-part.prop-add, part.prop-delete, part.cfgprop-add, part.cfgprop-delete, other.prop-add, asm.prop-add, asm.prop-delete, drw.prop-add, drw.prop-delete, asm.component-model-prop, derived.prop-add, part.save-undo, part.prop-add-legacy, part.prop-delete-legacy, loose.prop-add, readonly.prop-add, vasm.virtual-prop-add, sub.prop-add, part.rename-and-save, part.prop-and-save, other.rename-and-save, asm.rename-and-save.
+part.prop-add, part.prop-delete, part.cfgprop-add, part.cfgprop-delete, other.prop-add, asm.prop-add, asm.prop-delete, drw.prop-add, drw.prop-delete, drw.select-view, asm.component-model-prop, derived.prop-add, part.save-undo, part.prop-add-legacy, part.prop-delete-legacy, loose.prop-add, readonly.prop-add, vasm.virtual-prop-add, sub.prop-add, part.rename-and-save, part.prop-and-save, other.rename-and-save, asm.rename-and-save.
 
-That is: custom and configuration properties added or deleted through the API (a *changed* value does set the flag), an undo back
+That is: a selection in a drawing, custom and configuration properties added or deleted through the API (a *changed* value does set the flag), an undo back
 past a save, and anything changed and saved again before the check (there the save's own notices tell).
 
 Told by a cheap check while the flag stays false: part.rollback, part.sketch-edit-norebuild, part.sketch-edit-open, part.select, part.select-clear, asm.cfg-switch, asm.select-comp, asm.select-clear-comp, asm.close-reopen, drw.close-reopen, part.window-close, other.window-open, part.save-as, part.dim-and-save, part.save-close-reopen, other.dim-and-save.
@@ -116,7 +178,8 @@ Told by a cheap check while the flag stays false: part.rollback, part.sketch-edi
 | lwasm.resolve-all | ClearSelectionsNotify, ComponentStateChangeNotify, ComponentStateChangeNotify2, ComponentStateChangeNotify3 |
 
 
-The bold ones are the "never seen" list above. For the others a notice arrives, so the rule is stricter than today's read.
+The bold ones raise nothing. Several of the others raise only events outside the worker's list, so only a listener to every event
+would be stricter than today's read (see "What is never seen").
 
 ## Delivery
 
@@ -132,7 +195,8 @@ One run, on 2026-12-26 with a CFD run loading eight cores, so **delays are under
 
 The rebuild failure does not touch the rule: the check runs after the change call has returned, and the stamp it reads shows the
 rebuild by itself. The call also waited for a slow handler in every kind that raises a notice, and old subscriptions kept
-delivering after `ReloadOrReplace` and after closing and reopening a part held by an assembly.
+delivering after closing and reopening a part held by an assembly (which keeps it loaded). Its reload was cancelled by
+SolidWorks, so it says nothing about delivery after a reload.
 
 ## The original proposal: rejected on dirty documents
 
@@ -244,6 +308,10 @@ Catch and miss verdicts do not rest on timing, and no matrix run hit a timeout.
 
 ## Faults found while running, and fixed
 
+- Twice on 2026-12-26 a SolidWorks 2026 the spike started stayed on its splash behind the "problems loading SOLIDWORKS CAM" box
+  and the harness left it running; no case of those two runs was executed. The first was ended with a window close while still
+  loading, against the rule in docs/DESIGN.md "Ending a disposable SolidWorks".
+
 - Dirtying a drawing tried to insert a reference plane (a drawing has none); it now adds a note.
 - Dirtying a hidden subassembly, then closing its window, dropped the change; the window is now hidden instead.
 - `part.eq-change`, `derived.feat-rename` and `asm.comp-rename` changed nothing at first; all three apply now.
@@ -259,7 +327,8 @@ a lightweight load). It never attached to another SolidWorks.
 ## Evidence
 
 Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-clean-plain.jsonl`,
-`12-change-notices-clean-selfcip.jsonl`; delivery: `12-change-notices-delivery.json`. Full reports are under
+`12-change-notices-clean-selfcip.jsonl`; delivery: `12-change-notices-delivery.json`; added cases:
+`12-change-notices-added-2026.jsonl`, `12-change-notices-added-2024.jsonl`. Full reports are under
 `C:\SwAgentSpikesNotices\runs\`:
 
 | Run | Folder |
@@ -271,3 +340,5 @@ Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-cle
 | matrix gfx | `20261225-211327-…` and `20261225-222647-…` |
 | matrix self | `20261226-002135-…` |
 | delivery | `20261226-023742-…` |
+| added cases, 2026 | `20261226-033256-…`, `20261226-042047-…`, `20261226-043019-…` |
+| added cases and protected parts, 2024 | `20261226-045258-…` |
