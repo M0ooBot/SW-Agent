@@ -355,7 +355,8 @@ internal static partial class AgentDocuments
     {
         using var reads = JobCommandScope.Reads();
         var (content, structure) = (CheaperReads.Uses(CheaperRead.OneWalk) ? InOneWalk() : null) ?? InTwoWalks();
-        var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
+        var dimensions = content.Dimensions
+            .Select(row => new ReadModelContent.ReadDimension(WithoutDocument(row.Name), LivePartStructure.Unsigned(row.Value)))
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         variants = new(
             evidence is { HasCurves: true, RawStructure: { } rawStructure } ? Serialize(rawStructure) : null,
@@ -394,7 +395,7 @@ internal static partial class AgentDocuments
             content.Features,
             content.Properties,
             Dimensions = dimensions,
-            Structure = captured,
+            Structure = captured.Unsigned(),
         });
     }
 

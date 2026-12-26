@@ -213,7 +213,7 @@ internal static class LoadedAssemblyRestoreAct
             {
                 using var approvedLive = LivePartState.Capture(live, LoadedAssemblyRestoreEvidence.Dimension, cancel,
                     compareStrict: true);
-                if (approvedLive.Dirty || approvedLive.NativeContentSha256() != item.Approval.LiveContentSha256 ||
+                if (approvedLive.Dirty || !approvedLive.MatchesNativeContent(item.Approval.LiveContentSha256) ||
                     live.GetUpdateStamp() != item.Approval.Stamp || live.IsOpenedReadOnly() != item.Approval.Released)
                     throw new IOException($"'{item.Path}' changed since its native preflight inspection.");
                 item.OriginalCopy = Path.Combine(backup.Path, $"original-{item.Index}{Path.GetExtension(item.Path)}");
@@ -238,7 +238,7 @@ internal static class LoadedAssemblyRestoreAct
                     compareStrict: true);
                 if (!approvedLive.SameLiveState(recheckedLive, (PartDoc)live))
                     throw new IOException($"Capturing the native live archive changed '{item.Path}'.");
-                if (item.DesiredModel.Dirty || item.DesiredModel.NativeContentSha256() != item.Approval.ArchivedContentSha256 ||
+                if (item.DesiredModel.Dirty || !item.DesiredModel.MatchesNativeContent(item.Approval.ArchivedContentSha256) ||
                     !LivePartDimension.SameValue(item.DesiredModel.Metres, item.Approval.ArchivedMetres))
                     throw new IOException($"The exact staged restore copy for '{item.Path}' no longer matches approval.");
             }

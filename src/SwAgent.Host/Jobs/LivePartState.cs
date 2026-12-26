@@ -72,17 +72,26 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     internal bool SameStructure(LivePartState other) =>
         structure.SameAs(other.Structure) && documentMetadata == other.DocumentMetadata;
 
-    internal string NativeContentSha256(bool includeBodyName = false)
+    /// <summary>Whether another reading recorded this content. The hash that is written down keeps the sign of a negative
+    /// zero, as earlier versions wrote it, so their backups still match; a reading that has a "-0" also matches what was
+    /// recorded without one (<see cref="LivePartStructure.Unsigned()"/>).</summary>
+    internal bool MatchesNativeContent(string recorded) =>
+        NativeContentSha256() == recorded || NativeContentSha256(unsigned: true) == recorded;
+
+    internal string NativeContentSha256(bool includeBodyName = false, bool unsigned = false)
     {
         var content = state.Content!;
+        var read = unsigned ? structure.Unsigned() : structure;
+        var dimensions = Dimensions(content, qualifiedDimension, ignoreTarget: false)
+            .Select(row => unsigned ? row with { Value = LivePartStructure.Unsigned(row.Value) } : row).ToArray();
         var contentHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             state.Configuration,
             content.Features,
             content.Properties,
-            Dimensions = Dimensions(content, qualifiedDimension, ignoreTarget: false).ToArray(),
-            NativeFeatures = structure.Features,
-            structure.Sketches,
+            Dimensions = dimensions,
+            NativeFeatures = read.Features,
+            read.Sketches,
             documentMetadata,
         })));
         if (!includeBodyName)

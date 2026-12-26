@@ -21,6 +21,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- One record of started SolidWorks and one rule for ending one, shared with the spikes. -->
+    <Compile Include="..\..\spikes\Common\DisposableSolidWorks.cs" Link="DisposableSolidWorks.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Starts Smoke's own SolidWorks through WMI (OwnSolidWorks.Launch). -->
     <PackageReference Include="System.Management" />
     <!-- The MCP session to the real bridge (SmokeBridge). -->

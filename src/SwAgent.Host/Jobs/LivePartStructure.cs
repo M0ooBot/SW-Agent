@@ -30,7 +30,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 
     internal bool SameAs(LivePartStructure other) =>
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
-        Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
+        Unsigned(Sketches).SequenceEqual(Unsigned(other.Sketches), StringComparer.Ordinal);
 
     /// <remarks>Unless <paramref name="splines"/> opts in, every spline is refused. Owned cleanup, first-save set
     /// proofs and protected assembly edit part reads opt in. The reopened copy comparison passes <paramref name="evidence"/> with
@@ -626,7 +626,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 
     /// <summary>Equal at the row's declared precision: the same recorded <see cref="Number"/>.</summary>
     private static bool Same(double left, double right) =>
-        double.IsFinite(left) && double.IsFinite(right) && Number(left) == Number(right);
+        double.IsFinite(left) && double.IsFinite(right) && Unsigned(Math.Round(left, 12)) == Unsigned(Math.Round(right, 12));
 
     /// <summary>A curve's native length and evaluated Cartesian points across its own native parameter range.</summary>
     internal sealed record NativeTrace(double Length, double[][] Samples);
