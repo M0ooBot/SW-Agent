@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace SwAgent.Spikes;
 
@@ -9,7 +11,7 @@ namespace SwAgent.Spikes;
 /// started by a run, and when one may be ended (DESIGN.md §7.3 and "Ending a disposable SolidWorks"). The live scripts use
 /// the same record and the same rule (tools/s11-s2-acceptance.py).
 /// </summary>
-internal static class DisposableSolidWorks
+internal static partial class DisposableSolidWorks
 {
     /// <summary>One file per disposable SolidWorks, named &lt;pid&gt;-&lt;start ticks, UTC&gt;.</summary>
     private const string StartedFolder = @"C:\SwAgentSpikes\started-solidworks";
@@ -30,6 +32,143 @@ internal static class DisposableSolidWorks
                 File.Delete(file);
         }
         File.WriteAllText(Marker(pid, startTicksUtc), string.Empty);
+        Watched[pid] = new OtherWatch(pid, new DateTime(startTicksUtc, DateTimeKind.Utc));
+    }
+
+    // ---- SOLIDWORKS CAM's temporary icons ------------------------------------------------------
+    // It writes each toolbar icon to a new swt*.tmp (a BMP or a PNG) in the user's temporary folder and leaves it there.
+    // There are 65,535 such names; with all of them taken, SolidWorks never finishes starting.
+
+    private const int TempLimit = 50_000;
+    private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    private static readonly ConcurrentDictionary<int, OtherWatch> Watched = new();
+
+    /// <summary>The names that are CAM's: "swt" and up to four hexadecimal digits.</summary>
+    [GeneratedRegex(@"^swt[0-9A-F]{1,4}\.tmp$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TempName();
+
+    private static IEnumerable<string> TempFiles(string folder) =>
+        Directory.EnumerateFiles(folder, "swt*").Where(path => TempName().IsMatch(Path.GetFileName(path)));
+
+    /// <summary>Refuses an executable whose file version is not the asked one: the folder names do not say the year.</summary>
+    public static void RefuseWrongVersion(string executable, int major)
+    {
+        int found = FileVersionInfo.GetVersionInfo(executable).FileMajorPart;
+        if (found != major)
+            throw new InvalidOperationException($"{executable} is file version {found}, not the {major} asked for. Nothing is started.");
+    }
+
+    /// <summary>Refuses a start when the names are running out: it would loop for ever while loading.</summary>
+    public static void RefuseWhenTempIsFull() => RefuseWhenTempIsFull(Path.GetTempPath(), TempLimit);
+
+    internal static void RefuseWhenTempIsFull(string temp, int limit)
+    {
+        int count = TempFiles(temp).Count();
+        if (count > limit)
+            throw new InvalidOperationException($"{count} swt*.tmp files are in {temp}. SOLIDWORKS CAM writes its toolbar icons there at " +
+                "every start and never deletes them; once all 65,535 names are used, every start loops for ever. Nothing is " +
+                "started: the old files have to be deleted first, which is the owner's decision.");
+    }
+
+    /// <summary>
+    /// To be called once a SolidWorks a run started has ended: takes back the swt*.tmp files made between its start and now,
+    /// if the run ended it (not where it ended by itself) and no other SolidWorks ran meanwhile, and says what was done.
+    /// Anything else is left.
+    /// </summary>
+    public static string Ended(int pid, bool endedByRun)
+    {
+        if (!Watched.TryRemove(pid, out var watch))
+            return "the swt*.tmp files stay: this SolidWorks was not watched from its start";
+        using (watch)
+        {
+            if (!endedByRun)
+                return "the swt*.tmp files stay: the run did not see its SolidWorks end";
+            if (watch.SawAnother())
+                return "the swt*.tmp files stay: another SolidWorks ran meanwhile, so whose they are is not known";
+            try
+            {
+                var (deleted, kept) = SweepTemp(Path.GetTempPath(), watch.FromUtc, DateTime.UtcNow);
+                return string.Create(CultureInfo.InvariantCulture, $"swt*.tmp files of this run: {deleted} deleted, {kept} left");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"the swt*.tmp files stay: {ex.Message}";
+            }
+        }
+    }
+
+    internal static (int Deleted, int Kept) SweepTemp(string folder, DateTime fromUtc, DateTime toUtc)
+    {
+        int deleted = 0, kept = 0;
+        foreach (var path in TempFiles(folder).ToList())
+        {
+            try
+            {
+                var created = File.GetCreationTimeUtc(path);
+                if (created < fromUtc || created > toUtc) continue;
+                var head = new byte[8];
+                int read;
+                using (var stream = File.OpenRead(path))
+                    read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+                bool image = (read >= 2 && head[0] == (byte)'B' && head[1] == (byte)'M') || (read == 8 && head.AsSpan().SequenceEqual(Png));
+                if (!image)
+                {
+                    kept++;
+                    continue;
+                }
+                File.Delete(path);
+                deleted++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                kept++;
+            }
+        }
+        return (deleted, kept);
+    }
+
+    /// <summary>Whether any SolidWorks but the run's own is seen while it runs.</summary>
+    private sealed class OtherWatch : IDisposable
+    {
+        private readonly int _pid;
+        private readonly Timer _timer;
+        private volatile bool _seen;
+
+        public OtherWatch(int pid, DateTime fromUtc)
+        {
+            _pid = pid;
+            FromUtc = fromUtc;
+            _timer = new Timer(_ => Look(), null, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+        }
+
+        public DateTime FromUtc { get; }
+
+        /// <summary>On a timer thread, where an exception would end the program: what cannot be looked at counts as seen.</summary>
+        private void Look()
+        {
+#pragma warning disable CA1031 // Whatever fails here, the answer is the careful one.
+            try
+            {
+                foreach (var process in Process.GetProcessesByName("SLDWORKS"))
+                {
+                    using (process)
+                        if (process.Id != _pid) _seen = true;
+                }
+            }
+            catch (Exception)
+            {
+                _seen = true;
+            }
+#pragma warning restore CA1031
+        }
+
+        public bool SawAnother()
+        {
+            Look();
+            return _seen;
+        }
+
+        public void Dispose() => _timer.Dispose();
     }
 
     /// <summary>Whether the running process is one a run started and has not seen end.</summary>
@@ -61,7 +200,50 @@ internal static class DisposableSolidWorks
         return window != 0 && IsWindowEnabled(window) && !Asks(process.Id);
     }
 
-    /// <summary>A visible dialog (#32770) of the process with a button, owned or not; "Components Updating" is progress.</summary>
+    /// <summary>
+    /// Idle without a break for the settling time: what the caller saw, and little processor time over the whole of it, at
+    /// most a fifth of one core (12 s over 60 s; a SolidWorks still loading in a loop takes a whole core). Never judged
+    /// from one look to the next, so that a look right after another says the same.
+    /// </summary>
+    internal sealed class IdleClock
+    {
+        private const double BusyShare = 0.2;
+        private DateTime? _since;
+        private TimeSpan _before;
+
+        /// <summary>The processor time taken and the time passed since it has been idle, as of the last look.</summary>
+        public (TimeSpan Processor, TimeSpan Over) Measured { get; private set; }
+
+        public bool Look(Process process, bool idle)
+        {
+            ArgumentNullException.ThrowIfNull(process);
+            process.Refresh();
+            return Look(process.TotalProcessorTime, DateTime.UtcNow, idle);
+        }
+
+        internal bool Look(TimeSpan used, DateTime now, bool idle)
+        {
+            if (!idle)
+            {
+                _since = null;
+                Measured = default;
+                return false;
+            }
+            if (_since is null || used - _before > Settle * BusyShare)
+            {
+                _since = now;
+                _before = used;
+            }
+            Measured = (used - _before, now - _since.Value);
+            return Measured.Over >= Settle;
+        }
+    }
+
+    /// <summary>
+    /// A visible dialog (#32770) of the process with a button, owned or not. SolidWorks' panels about an assembly being
+    /// updated are progress, not questions: one reading "Components Updating", or "Components" or "Components Update" with a
+    /// Close button.
+    /// </summary>
     private static bool Asks(int pid)
     {
         bool asking = false;
@@ -69,16 +251,22 @@ internal static class DisposableSolidWorks
         {
             _ = GetWindowThreadProcessId(window, out uint owner);
             if (owner != pid || !IsWindowVisible(window) || ClassOf(window) != "#32770") return true;
-            bool button = false, progress = false;
+            bool button = false, close = false, updating = false, components = false;
             _ = EnumChildWindows(window, (child, other) =>
             {
                 if (!IsWindowVisible(child)) return true;
-                if (ClassOf(child) == "Button") button = true;
-                var text = new char[2048];
-                if (new string(text, 0, GetWindowText(child, text, text.Length)).Contains("Components Updating", StringComparison.Ordinal)) progress = true;
+                var buffer = new char[2048];
+                var text = new string(buffer, 0, GetWindowText(child, buffer, buffer.Length));
+                if (ClassOf(child) == "Button")
+                {
+                    button = true;
+                    if (text.Replace("&", string.Empty, StringComparison.Ordinal) == "Close") close = true;
+                }
+                if (text.Contains("Components Updating", StringComparison.Ordinal)) updating = true;
+                if (text.Split('\n').Any(line => line.Trim() is "Components" or "Components Update")) components = true;
                 return true;
             }, 0);
-            if (button && !progress) asking = true;
+            if (button && !updating && !(components && close)) asking = true;
             return true;
         }, 0);
         return asking;
