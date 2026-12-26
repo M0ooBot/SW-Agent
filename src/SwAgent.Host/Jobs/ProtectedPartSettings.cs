@@ -51,7 +51,8 @@ internal static class ProtectedPartSettings
                 text.Append("material of '").Append(configuration).Append("'=").Append(material).Append('|').Append(database).Append('\n');
             }
         if (model.MaterialPropertyValues is double[] appearance)
-            text.Append("appearance=").Append(string.Join(",", appearance.Select(value => value.ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
+            text.Append("appearance=").Append(string.Join(",", appearance.Select(value =>
+                LivePartStructure.Unsigned(value).ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
         return text.ToString();
     }
 

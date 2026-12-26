@@ -37,11 +37,6 @@ s2 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s2)
 require, ps, wsl, Failed = s2.require, s2.ps, s2.wsl, s2.Failed
 
-# This PC's installs: "(3)" is 2026 SP0 (34.0), "(2)" is 2024 (32.5).
-s2.SOLIDWORKS = {
-    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe",
-    "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
-}
 LOCK = r"C:\SwAgentBuild\write-speed-measuring.lock"
 
 GUARD = r'''

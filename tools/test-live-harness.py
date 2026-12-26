@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""The live scripts' handling of the SolidWorks they start (s11-s2-acceptance.py), without SolidWorks: the script that ends
+one runs on a stand-in process, with a stand-in for what SolidWorks would answer. Run from WSL: python3 tools/test-live-harness.py
+"""
+
+import base64
+import importlib.util
+import io
+import os
+from pathlib import Path
+import signal
+from time import monotonic, monotonic_ns, sleep
+from types import SimpleNamespace
+import unittest
+
+_spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
+s2 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(s2)
+
+# No test may so much as look into the user's temporary folder: a script that names it is not run.
+_run = s2.ps
+
+
+def _guarded(script, timeout=300):
+    if "GetTempPath" in script:
+        raise AssertionError("A test's script names the real temporary folder")
+    return _run(script, timeout=timeout)
+
+
+s2.ps = _guarded
+
+ROOT = r"C:\SwAgentSpikes\run"
+DATA = r"C:\Users\someone\AppData\Local\SwAgentData-x"
+OWN = [ROOT + r"\fixtures\a.SLDPRT", r"C:\Temp\swx\VC~~\b^a.sldprt"]
+
+
+def solidworks(paths=(), loaded=True, closes=True):
+    """PowerShell standing in for the object SolidWorks registers. A path without a backslash is an untitled document's title."""
+    held = ",".join(f"'{path}'" for path in paths)
+    return (f"$(if ($null -eq $global:held) {{ $global:held = [Collections.ArrayList]@({held}) }}; "
+            f"[pscustomobject]@{{ StartupProcessCompleted = ${str(loaded).lower()} }} | "
+            "Add-Member -PassThru ScriptMethod GetDocuments { foreach ($d in $global:held) { [pscustomobject]@{ Name = $d } | "
+            "Add-Member -PassThru ScriptMethod GetPathName { if ($this.Name.Contains('\\')) { $this.Name } else { '' } } | "
+            "Add-Member -PassThru ScriptMethod GetTitle { $this.Name } } } | "
+            f"Add-Member -PassThru ScriptMethod CloseAllDocuments {{ param($unsaved) if (${str(closes).lower()}) {{ $global:held.Clear() }} }})")
+
+
+# A process with a dialog window of its own, unowned and off the screen, so that nothing comes to the front.
+DIALOG = r"""
+Add-Type -Name U -Namespace T -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr CreateWindowEx(int ex, string cls, string name, uint style, int x, int y, int w, int h, System.IntPtr parent, System.IntPtr menu, System.IntPtr instance, System.IntPtr param);'
+$box = [T.U]::CreateWindowEx(0x08000080, '#32770', 'stand-in', 2415919104, -30000, -30000, 200, 100, 0, 0, 0, 0)
+$null = [T.U]::CreateWindowEx(0, 'Button', 'BUTTON', 0x50000000, 0, 0, 50, 20, $box, 0, 0, 0)
+if ('TEXT') { $null = [T.U]::CreateWindowEx(0, 'Static', 'TEXT', 0x50000000, 0, 30, 180, 20, $box, 0, 0, 0) }
+if ($box -ne [IntPtr]::Zero -and [int64]$box -ne 0) { New-Item -ItemType File -Force 'READY' | Out-Null }
+Start-Sleep 300
+"""
+
+
+class StandIn(unittest.TestCase):
+    """A process of the test's own, standing in for SolidWorks."""
+
+    command = "Start-Sleep 300"
+    spinning = "while ($true) { }"
+
+    def setUp(self):
+        self.folder = r"C:\SwAgentSpikes\test-live-harness-" + str(os.getpid())
+        self.addCleanup(lambda: s2.ps(f"Remove-Item -Recurse -Force '{self.folder}' -ErrorAction SilentlyContinue; exit 0"))
+        self.pid, self.ticks = self.process(self.command)
+
+    def process(self, command):
+        encoded = base64.b64encode(command.encode("utf-16-le")).decode()
+        made = s2.ps("$p = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile',"
+                     f"'-EncodedCommand','{encoded}'; \"$($p.Id) $($p.StartTime.ToUniversalTime().Ticks)\"")
+        pid, ticks = map(int, made.split())
+        self.addCleanup(lambda: s2.ps(f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue; exit 0"))
+        return pid, ticks
+
+    def alive(self):
+        return s2.ps(f"[bool](Get-Process -Id {self.pid} -ErrorAction SilentlyContinue)") == "True"
+
+    def close(self, lookup, idle="$true", ticks=None, titles=(), wait=6, settle=0, pid=None):
+        return s2.close_solidworks(pid or self.pid, ticks or self.ticks, [ROOT, DATA], titles, wait=wait, settle=settle, pause=1,
+                                   lookup=lookup, idle_window=idle, folder=self.folder)
+
+    def left(self, answer, how):
+        self.assertIn(how, answer)
+        self.assertTrue(answer.startswith("left: "), answer)
+        self.assertTrue(self.alive())
+
+
+class Closing(StandIn):
+    def test_an_idle_one_holding_only_the_runs_documents_is_ended_and_forgotten(self):
+        s2.ps(f"New-Item -ItemType File -Force '{self.folder}\\{self.pid}-{self.ticks}' | Out-Null")
+        paths = [*OWN, DATA + r"\copies\c.SLDPRT", "Part1"]
+        self.assertEqual("ended", self.close(solidworks(paths), titles=["Part1"]))
+        self.assertFalse(self.alive())
+        self.assertEqual("False", s2.ps(f"Test-Path '{self.folder}\\{self.pid}-{self.ticks}'"))
+
+    def test_it_is_looked_for_under_the_name_it_registers(self):
+        sent = []
+        before = s2.ps
+        s2.ps = lambda script, timeout=0: sent.append(script) or "left: x"
+        try:
+            s2.close_solidworks(4242, 1, [ROOT])
+        finally:
+            s2.ps = before
+        self.assertIn("[OwnSolidWorks]::Find('SolidWorks_PID_4242')", sent[0])
+
+    def test_one_that_never_registers_is_left_as_still_starting(self):
+        self.left(self.close(s2.LOOKUP), "still starting")
+
+    def test_one_still_loading_is_left(self):
+        self.left(self.close(solidworks(loaded=False)), "still starting")
+
+    def test_one_whose_window_is_not_ready_is_left(self):
+        self.left(self.close(solidworks(), idle="$false"), "a dialog is open")
+
+    def test_idle_must_last_for_the_settling_time(self):
+        self.left(self.close(solidworks(), wait=5, settle=30), "not been idle for long enough")
+
+    def test_idle_broken_now_and_then_never_adds_up(self):
+        busy = "((++$global:looks) % 3) -ne 0"
+        self.left(self.close(solidworks(), idle=busy, wait=9, settle=4), "")
+
+    def test_one_using_the_processor_is_not_idle(self):
+        self.pid, self.ticks = self.process(self.spinning)
+        self.left(self.close(solidworks(), wait=10, settle=3), "using the processor")
+
+    def test_the_idle_time_measured_is_told(self):
+        measured = []
+        self.assertEqual("ended", s2.close_solidworks(self.pid, self.ticks, [ROOT], wait=20, settle=3, pause=1, lookup=solidworks(),
+                                                      idle_window="$true", folder=self.folder, measured=measured))
+        self.assertRegex(measured[0], r"^idle: [0-9.]+ s of processor time over [0-9]+ s$")
+
+    def test_nothing_is_killed_after_the_deadline(self):
+        # Idle from the third look on, which is past the deadline with the settling time to come.
+        late = "(++$global:looks) -ge 3"
+        self.left(self.close(solidworks(), idle=late, wait=3, settle=2), "")
+
+    def test_one_holding_a_document_the_run_did_not_make_is_left(self):
+        for document in (r"C:\Users\someone\mine.SLDPRT", ROOT + r"-other\a.SLDPRT", "Part7"):
+            self.left(self.close(solidworks([*OWN, document]), titles=["Part1"]), "did not make")
+
+    def test_one_whose_documents_do_not_close_is_left(self):
+        self.left(self.close(solidworks(OWN, closes=False)), "did not close")
+
+    def test_a_process_id_reused_by_another_process_is_not_touched(self):
+        self.assertEqual("gone", self.close(solidworks(), ticks=self.ticks + 1))
+        self.assertTrue(self.alive())
+
+
+class Dialogs(StandIn):
+    def dialog(self, text, button="Yes"):
+        ready = self.folder + "\\ready-" + str(monotonic_ns())
+        s2.ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.pid, self.ticks = self.process(DIALOG.replace("BUTTON", button).replace("TEXT", text).replace("READY", ready))
+        deadline = monotonic() + 60
+        while s2.ps(f"Test-Path '{ready}'") != "True":
+            self.assertLess(monotonic(), deadline)
+            sleep(1)
+
+    def dialogs(self):
+        return s2.ps(s2.WINDOWS + f"[OwnSolidWorks]::Dialogs({self.pid})")
+
+    def test_one_showing_an_unowned_dialog_with_a_button_is_left(self):
+        self.dialog("Continue?")
+        self.left(self.close(solidworks()), "a dialog is open")
+
+    def test_the_components_updating_panel_does_not_count(self):
+        self.dialog("Components Updating")
+        self.assertIn("caption=stand-in", self.dialogs())
+        self.assertEqual("ended", self.close(solidworks()))
+
+    def test_a_components_panel_with_a_close_button_does_not_count(self):
+        for title in ("Components", "Components Update"):
+            with self.subTest(title):
+                self.dialog(title, button="&Close")
+                self.assertEqual("ended", self.close(solidworks()))
+
+    def test_components_without_a_close_button_is_a_question(self):
+        self.dialog("Components")
+        self.left(self.close(solidworks()), "a dialog is open")
+
+
+class Starting(StandIn):
+    def temp(self):
+        """A folder of the test's own in place of the user's temporary one, so that the real one is not even counted."""
+        s2.ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        return f"'{self.folder}'"
+
+    def start(self, name):
+        return s2.start_disposable(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", 10,
+                                   command="powershell.exe -NoProfile -WindowStyle Hidden -Command Start-Sleep 60", name=name,
+                                   folder=self.folder, temp=self.temp())
+
+    def test_a_start_is_recorded_in_the_call_that_makes_it(self):
+        pid, ticks = self.start("no-such-process")
+        self.addCleanup(lambda: s2.ps(f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue; exit 0"))
+        self.assertEqual("True", s2.ps(f"Test-Path '{self.folder}\\{pid}-{ticks}'"))
+
+    def test_nothing_is_started_beside_one_that_runs_and_the_text_says_whose(self):
+        s2.ps(f"New-Item -ItemType File -Force '{self.folder}\\{self.pid}-{self.ticks}' | Out-Null")
+        with self.assertRaises(s2.Failed) as refused:
+            self.start("powershell")
+        text = str(refused.exception)
+        self.assertIn("of an earlier run is still running", text)
+        self.assertIn(str(self.pid), text.split("of an earlier run")[1].split(".")[0])
+        self.assertIn("no run started is running", text)
+        self.assertIn("possibly yours", text)
+
+
+POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+BMP, PNG = "66,77,0,0", "137,80,78,71,13,10,26,10,0"
+
+
+class TemporaryFiles(unittest.TestCase):
+    """SolidWorks CAM's swt*.tmp files, in a folder standing in for the user's temporary one, which is never touched."""
+
+    def setUp(self):
+        self.folder = r"C:\SwAgentSpikes\test-live-harness-temp-" + str(os.getpid())
+        s2.ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.addCleanup(lambda: s2.ps(f"Remove-Item -Recurse -Force '{self.folder}' -ErrorAction SilentlyContinue; exit 0"))
+        self.temp = f"'{self.folder}'"
+
+    def make(self, name, head):
+        s2.ps(f"[IO.File]::WriteAllBytes('{self.folder}\\{name}', [byte[]]({head}))")
+
+    def names(self):
+        return sorted(s2.ps(f"(Get-ChildItem -LiteralPath '{self.folder}').Name").split())
+
+    def test_only_the_images_this_run_made_are_deleted(self):
+        self.make("swt0.tmp", BMP)
+        s2.ps(f"(Get-Item '{self.folder}\\swt0.tmp').CreationTimeUtc = [DateTime]::UtcNow.AddHours(-1)")
+        ticks = int(s2.ps("[DateTime]::UtcNow.Ticks"))
+        for name, head in (("swt1.tmp", BMP), ("swt2.tmp", PNG), ("swt3.tmp", "137,80,0,0,0,0,0,0"), ("swt4.tmp", "1,2,3"),
+                           ("swt5.tmp", "66"), ("other.tmp", BMP)):
+            self.make(name, head)
+        for name in ("swt-notes.tmp", "swt12345.tmp", "swtG.tmp"):
+            self.make(name, BMP)
+        self.make("SWTAB.TMP", PNG)
+        self.assertEqual({"deleted": 3, "kept": 3}, s2.sweep_temp(ticks, self.temp, name="no-such-process"))
+        self.assertEqual(sorted(["other.tmp", "swt-notes.tmp", "swt0.tmp", "swt12345.tmp", "swt3.tmp", "swt4.tmp", "swt5.tmp", "swtG.tmp"]),
+                         self.names())
+
+    def test_nothing_is_deleted_while_a_solidworks_runs(self):
+        ticks = int(s2.ps("[DateTime]::UtcNow.Ticks"))
+        self.make("swt1.tmp", BMP)
+        self.assertIn("left", s2.sweep_temp(ticks, self.temp, name="powershell"))
+        self.assertEqual(["swt1.tmp"], self.names())
+
+    def test_no_start_when_the_names_are_running_out(self):
+        for index in range(3):
+            self.make(f"swt{index}.tmp", BMP)
+        with self.assertRaisesRegex(s2.Failed, "3 swt.*loops for ever"):
+            s2.start_disposable(POWERSHELL, 10, name="no-such-process", folder=self.folder, temp=self.temp, limit=2)
+        self.assertEqual(50000, s2.TEMP_LIMIT)
+
+    def test_no_start_of_an_executable_of_another_version(self):
+        with self.assertRaisesRegex(s2.Failed, "is file version 10, not the 34 asked for"):
+            s2.start_disposable(POWERSHELL, 34, name="no-such-process", folder=self.folder, temp=self.temp)
+
+    def test_each_year_comes_from_the_folder_it_registered(self):
+        self.assertEqual((32, 34), (s2.major_of("2024"), s2.major_of("2026")))
+        asked, before = [], s2.ps
+        s2.ps = lambda script, timeout=0: asked.append(script) or ("" if "2024" in script else "D:\\CAD\\SOLIDWORKS\\")
+        try:
+            installed = s2.Installed()
+            self.assertEqual(["2024", "2026"], sorted(installed))
+            self.assertEqual(r"D:\CAD\SOLIDWORKS\SLDWORKS.exe", installed["2026"])
+            self.assertEqual(installed["2026"], installed["2026"])
+            with self.assertRaisesRegex(s2.Failed, "SolidWorks 2024 has no SolidWorks Folder"):
+                installed["2024"]
+        finally:
+            s2.ps = before
+        self.assertEqual(2, len(asked))
+        self.assertIn(r"SOLIDWORKS 2026\Setup", asked[0])
+
+    def test_the_real_folder_cannot_be_reached_from_a_test(self):
+        with self.assertRaisesRegex(AssertionError, "real temporary folder"):
+            s2.sweep_temp(1, s2.TEMP_FOLDER)
+
+    def test_another_solidworks_seen_at_any_time_leaves_the_files(self):
+        watch = s2.OtherSolidWorks(0, name="no-such-process", pause=0.1)
+        self.assertFalse(watch.end())
+        watch = s2.OtherSolidWorks(0, name="powershell", pause=0.1)
+        self.assertTrue(watch.end())
+
+
+class Blocked(unittest.TestCase):
+    def test_a_powershell_that_may_block_ends_itself(self):
+        started = monotonic()
+        with self.assertRaises(s2.Failed):
+            s2.ps(s2.ends_itself(3) + "Start-Sleep 120", timeout=90)
+        self.assertLess(monotonic() - started, 60)
+
+
+class CleanUp(unittest.TestCase):
+    def run_with(self, how, attached=True):
+        run = s2.Run.__new__(s2.Run)
+        run.args = SimpleNamespace(keep_solidworks=False)
+        run.folder, run.data, run.sw, run.awake, run.stopping = ROOT, DATA, (4242, 1), None, False
+        run.attached, run.created = attached, {"Part1"}
+        run.client = run.bridge = None
+        run.evidence = io.StringIO()
+        run.events, run.asked = [], []
+        run.record = lambda event, **fields: run.events.append(event)
+        self.patch("close_solidworks", lambda *given, **named: run.asked.append((given, named)) or how)
+        return run
+
+    def patch(self, name, value):
+        before = getattr(s2, name)
+        setattr(s2, name, value)
+        self.addCleanup(setattr, s2, name, before)
+
+    def test_the_temporary_files_are_taken_back_only_after_a_solidworks_seen_to_end_alone(self):
+        for how, another, swept in (("ended", False, True), ("ended", True, False), ("gone", False, False)):
+            run = self.run_with(how)
+            run.others = SimpleNamespace(end=lambda: another)
+            asked = []
+            self.patch("sweep_temp", lambda ticks, temp: asked.append(ticks) or {"deleted": 1, "kept": 0})
+            run.close()
+            self.assertEqual([1] if swept else [], asked, (how, another))
+            self.assertIn("temporary.swept" if swept else "temporary.left", run.events)
+
+    def test_a_solidworks_left_running_fails_the_run_and_names_it(self):
+        run = self.run_with("left: still starting")
+        with self.assertRaisesRegex(s2.Failed, "PID 4242 is left running .still starting."):
+            run.close()
+        self.assertIn("solidworks.leftRunning", run.events)
+        self.assertTrue(run.evidence.closed)
+
+    def test_the_close_is_told_the_runs_folders_and_documents(self):
+        run = self.run_with("ended")
+        run.close()
+        given, named = run.asked[0]
+        self.assertEqual((4242, 1, [ROOT, DATA], {"Part1"}), given)
+        self.assertEqual(600, named["wait"])
+
+    def test_one_that_never_attached_is_waited_for_longer(self):
+        run = self.run_with("ended", attached=False)
+        run.close()
+        self.assertEqual(1800, run.asked[0][1]["wait"])
+
+    def test_the_documents_a_call_makes_without_a_file_are_the_runs_own(self):
+        run = self.run_with("ended")
+        run.created = set()
+        seen = iter([{"Part1"}, {"Part1", "Part2"}])
+        run.untitled = lambda: next(seen)
+        run.client = SimpleNamespace(call=lambda name, **arguments: {"ok": True})
+        run.call("sw_run_snippet", code="ctx.Sw.NewDocument(t, 0, 0, 0);")
+        self.assertEqual({"Part2"}, run.created)
+
+    def test_a_stop_signal_waits_for_the_clean_up_and_is_then_delivered(self):
+        run = self.run_with("ended")
+        heard = []
+        before = signal.signal(signal.SIGTERM, lambda *received: heard.append(list(run.events)))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        run.stop_bridge = lambda: os.kill(os.getpid(), signal.SIGTERM)
+        run.close()
+        self.assertEqual([["solidworks.stopped", "temporary.left"]], heard)
+
+
+if __name__ == "__main__":
+    unittest.main()
