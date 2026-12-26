@@ -2161,7 +2161,7 @@ class Bench:
                     shutil.copyfile(work / params["source"], work / temporary)
                 else:
                     # Generator limits, not the fixtures: a part grows by one configuration at a time until it is large enough.
-                    minutes = 240 if name.startswith("big") else 30 if step == "part" else 20
+                    minutes = 120 if name.startswith("big") else 30 if step == "part" else 20
                     result = self.finish(self.current.client.call(
                         "sw_run_snippet", effects="unrestricted", purpose=f"SPEC/12 real fixtures: {name}.", code=REAL_FIXTURES,
                         params=dict(params, step=step, name=temporary, pid=self.pid, folder=self.root + r"\work"),
