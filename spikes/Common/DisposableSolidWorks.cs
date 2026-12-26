@@ -229,16 +229,22 @@ internal static partial class DisposableSolidWorks
             !string.Equals(Path.GetDirectoryName(full), TempRoot, StringComparison.OrdinalIgnoreCase) ||
             !RunFolderName().IsMatch(Path.GetFileName(full)))
             return $"{folder} is not a run's folder under {TempRoot}: left";
-        try
+        // A file of the ended SolidWorks can stay held for some seconds, by it or by a helper it started: tried again.
+        for (var attempt = 1; ; attempt++)
         {
-            if (new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint))
-                return $"{folder} is a link: left";
-            RemoveOwn(new DirectoryInfo(folder));
-            return $"{folder} removed";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return $"{folder} left: {ex.Message}";
+            try
+            {
+                if (new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    return $"{folder} is a link: left";
+                RemoveOwn(new DirectoryInfo(folder));
+                return $"{folder} removed";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 30)
+                    return $"{folder} left: {ex.Message}";
+                Thread.Sleep(1000);
+            }
         }
     }
 
