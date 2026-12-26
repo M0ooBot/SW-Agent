@@ -82,6 +82,13 @@ generated and simple: no mates, in-context features or equations.
 
 - **Changes made by a person's hand**: the hand steps were never run (see "Hand steps"). Input is held during a write, but this is
   the largest gap: every change here came through the API.
+- **PDM.** No vault was involved: check-in, check-out, state changes and a vault's own reloads are untested.
+- **Real models.** Every document was generated and simple: no mates beyond one distance mate, no in-context features, linked
+  equations, design tables, derived configurations or imported geometry.
+- **Seventeen of the 207 cases on SW 2024 changed nothing**, so say nothing either way: `asm.rebuild`, `asm.reload`,
+  `derived.rebuild`, `drw.reload`, `other.rebuild-on-activate`, `part.rebuild`, `part.reload`, `part.close-reopen`,
+  `part.rebuild-on-activate`, `readonly.reload`, and `sk-point`, `sk-line`, `sk-rel-add` on `part` and `other` (no sketch
+  open) and `part.sk-translate` (the points read back did not move; the protected-part read did see the sketch plane move).
 - **A real add-in.** A text macro run by SolidWorks in its own process (`RunMacro2`) added a property, changed a dimension and
   renamed a sketch; the flag or a listed event told each. An add-in that holds its own event handlers is unproven.
 - The cip, gfx and self modes on SW 2024.
@@ -134,8 +141,11 @@ results.
 | Modify Sketch scale, translate | yes | true / same | flag |
 | **relation deleted with no sketch open**, visible and windowless part | **yes** | **false / same** | **`SketchSolveNotify` only** |
 
-So **any skipping of the part-content read must subscribe `SketchSolveNotify`**, which is not in the worker's list; with it
-the case is told. False alarms: `SketchSolveNotify` fired in none of the 213 no-change control runs (1219 document checks)
+So skipping the part-content read for a sketch change needs `SketchSolveNotify`, which is not in the worker's list. **That
+covers sketch changes only.** The table lists only the sketch cases, the only ones this read was run on. The read also covers
+document settings: changing units (`part.units`) raises only `UnitsChangeNotify`, leaves the save flag false, and today's
+protected-part read sees it. So **which events a skip of this read would need is not known** until the read has been run over
+every part case. False alarms for `SketchSolveNotify`: `SketchSolveNotify` fired in none of the 213 no-change control runs (1219 document checks)
 over all the spike's runs, and the part read itself raised none.
 
 ## Open items in the harness
@@ -391,3 +401,6 @@ Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-cle
 | decide-clean 2024, flag held | `20261226-135803-…`, `-141927-…`, `-143407-…` |
 | decide-clean 2024, self-cip | `20261226-150349-…`, `-151950-…`, `-155259-…` |
 | delivery with the real reload, 2026; 2024 | `20261226-161439-…`; `20261226-162839-…` |
+
+The rows of the 2026 16-part count and protected-part runs are `12-change-notices-parts16-2026.jsonl` and
+`12-change-notices-protected-2026.jsonl`.
