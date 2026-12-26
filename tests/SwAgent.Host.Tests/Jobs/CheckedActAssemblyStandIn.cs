@@ -69,7 +69,6 @@ public sealed partial class CheckedActRecheckTests
                 ("get_ConfigurationManager", _ => configurations), ("GetActiveConfiguration", _ => configuration),
                 ("GetConfigurationNames", _ => Configurations), ("GetConfigurationCount", _ => Configurations.Length),
                 ("get_Extension", _ => extension), ("FirstFeature", _ => null),
-                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ => Array.Empty<object>()))),
                 ("GetLightSourceCount", _ =>
                 {
                     // Only a full structure read asks for the lights.

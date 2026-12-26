@@ -118,6 +118,13 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
             try
             {
                 listed = ComObjects.AsArray(manager.GetFeatures(true));
+                // No answer is not an empty tree: every document has its default folders and planes.
+                if (listed.Length == 0)
+                {
+                    WalkFeatures(model.FirstFeature(), subfeatures: false);
+                    return;
+                }
+
                 foreach (var item in listed)
                 {
                     cancel.ThrowIfCancellationRequested();

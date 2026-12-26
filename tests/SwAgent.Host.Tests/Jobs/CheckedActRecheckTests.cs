@@ -338,12 +338,7 @@ public sealed partial class CheckedActRecheckTests
                     return "";
                 }), ("GetConfigurationNames", _ => Configurations),
                 ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
-                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ =>
-                {
-                    ContentReads++;
-                    Reading?.Invoke("content");
-                    return ListedTree.Of(Tree);
-                }))),
+                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ => Array.Empty<object>()))),
                 ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
                 ("FirstFeature", _ =>
                 {

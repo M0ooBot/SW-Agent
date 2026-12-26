@@ -74,6 +74,22 @@ public sealed class ReadModelStateTests
         Assert.False(before.SameAs(ReadModelContent.Capture(listed.Model, null, CancellationToken.None, topLevelList: true)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_feature_list_without_an_answer_is_read_by_the_walk(bool answersNull)
+    {
+        var walked = new ConsumedSketch(sameObject: true);
+        var unlisted = new ConsumedSketch(sameObject: true) { Listed = () => answersNull ? null : Array.Empty<object>() };
+
+        var before = ReadModelContent.Capture(walked.Model, null, CancellationToken.None);
+        var after = ReadModelContent.Capture(unlisted.Model, null, CancellationToken.None, topLevelList: true);
+
+        Assert.True(before.SameAs(after));
+        Assert.NotEmpty(after.Features);
+        Assert.Equal(walked.Steps, unlisted.Steps);
+    }
+
     // A drawing's sheet sketches are met by the walk only under other features, where the listed reading counted them again.
     [Fact]
     public void A_drawing_keeps_the_tree_walk_with_the_feature_list_on()
@@ -152,6 +168,7 @@ public sealed class ReadModelStateTests
             var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
             var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
             var manager = StandIn.Create<FeatureManager>(("GetFeatures", args =>
+                Listed is { } answer ? answer() :
                 !(bool)args[0]! ? [consumed, boss, sameObject ? consumed : Sketch()]
                 : AtTopLevel ? new object[] { boss, consumed } : new object[] { boss }));
             Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => AtTopLevel ? consumed : boss),
@@ -163,6 +180,8 @@ public sealed class ReadModelStateTests
         internal int Names { get; private set; }
         internal int Steps { get; private set; }
         internal bool AtTopLevel { get; init; } = true;
+        /// <summary>What the feature list answers instead of the tree.</summary>
+        internal Func<object?>? Listed { get; init; }
         internal double Depth { get; set; } = 0.01;
     }
 

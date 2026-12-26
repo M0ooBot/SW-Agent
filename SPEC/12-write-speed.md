@@ -201,7 +201,9 @@ Run it for SolidWorks 2024 too if installed.
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
 same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
-**On by default: `one-walk`, `sketch-arrays` and `feature-list`** (passed on both by 2026-12-26). Off: `mate-table`, which
+**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26). Off: `feature-list`, which matched on the
+generated documents of both but is not yet compared on weldments and cut lists, surface and imported bodies, component
+folders and patterns, suppressed components or a realistic file, and has no measured gain of its own; and `mate-table`, which
 agreed with the old reader on every document, also with every face end sent to the part's face list by the comparison job,
 but no live fixture has made SolidWorks refuse a face translation, so its face list has not run on its natural path.
 
@@ -209,7 +211,7 @@ but no live fixture has made SolidWorks refuse a face translation, so its face l
 |---|---|---|
 | `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
 | `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
-| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk |
+| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk, and so does a document the list answers nothing for |
 | `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
 
 The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only

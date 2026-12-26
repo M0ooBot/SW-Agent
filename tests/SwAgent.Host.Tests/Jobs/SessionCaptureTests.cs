@@ -304,13 +304,7 @@ public sealed class SessionCaptureTests : IDisposable
                 {
                     Session!.ContentReads.Add((Title, Session.CommandInProgress));
                     return Feature(0);
-                }),
-                // A capture lists the top level instead (SPEC/12): the same features, the same content read.
-                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ =>
-                {
-                    Session!.ContentReads.Add((Title, Session.CommandInProgress));
-                    return ListedTree.Of(Feature(0));
-                }))));
+                }));
         }
 
         internal string Title { get; }
