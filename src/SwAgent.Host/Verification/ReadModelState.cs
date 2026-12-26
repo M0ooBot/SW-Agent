@@ -59,9 +59,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
     /// instead of one <c>GetNextFeature</c> per feature. The sub-features are walked as before, and the content is the same.</remarks>
     internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel, bool topLevelList = false)
     {
-        var features = new List<string>();
-        var dimensions = new List<ReadDimension>();
-        using var visits = new FeatureVisits<ReadDimension[]>();
+        using var collected = new Collector(cancel);
+        var features = collected.Features;
+        var dimensions = collected.Dimensions;
 #if DEBUG
         if (FromFeatureList)
             ReadFeatureList();
@@ -72,24 +72,11 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
         else
             WalkFeatures(model.FirstFeature(), subfeatures: false);
 #if DEBUG
-        LastReused = visits.Reused;
+        LastReused = collected.Reused;
 #endif
-        var properties = ReadProperties(model, configuration, cancel);
-        return new(features.Order(StringComparer.Ordinal).ToArray(),
-            dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(), properties);
+        return collected.Finish(model, configuration);
 
-        void Visit(Feature feature)
-        {
-            features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
-            if (visits.TryGet(feature, out var earlier))
-                dimensions.AddRange(earlier);
-            else
-            {
-                var start = dimensions.Count;
-                ReadDimensions(feature, dimensions, cancel);
-                visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
-            }
-        }
+        void Visit(Feature feature) => collected.Visit(feature);
 
 #if DEBUG
         void ReadFeatureList()
@@ -180,6 +167,42 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 current = next;
             }
         }
+    }
+
+    /// <summary>The content of the feature visits of one walk, whoever walks: <see cref="Capture"/>, or the one walk that
+    /// also reads a part's structure.</summary>
+    internal sealed class Collector(CancellationToken cancel) : IDisposable
+    {
+        private readonly FeatureVisits<ReadDimension[]> _visits = new();
+
+        internal List<string> Features { get; } = [];
+        internal List<ReadDimension> Dimensions { get; } = [];
+        internal int Reused => _visits.Reused;
+
+        /// <summary>Records one visit and returns the feature's name.</summary>
+        internal string Visit(Feature feature)
+        {
+            var name = feature.Name ?? throw new InvalidOperationException("A feature has no name.");
+            Features.Add(name);
+            if (_visits.TryGet(feature, out var earlier))
+                Dimensions.AddRange(earlier);
+            else
+            {
+                var start = Dimensions.Count;
+                ReadDimensions(feature, Dimensions, cancel);
+                _visits.Add(feature, Dimensions.GetRange(start, Dimensions.Count - start).ToArray());
+            }
+
+            return name;
+        }
+
+        /// <summary>The visits so far, sorted, with the custom properties read now.</summary>
+        internal ReadModelContent Finish(ModelDoc2 model, string? configuration) => new(
+            Features.Order(StringComparer.Ordinal).ToArray(),
+            Dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(),
+            ReadProperties(model, configuration, cancel));
+
+        public void Dispose() => _visits.Dispose();
     }
 
     private static void ReadDimensions(Feature feature, List<ReadDimension> dimensions, CancellationToken cancel)

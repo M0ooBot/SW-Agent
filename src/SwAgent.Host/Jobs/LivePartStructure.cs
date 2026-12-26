@@ -42,7 +42,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// opt in.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,
-        NativeCurveEvidence? evidence = null, bool recordSuppressed = false, bool sketchArrays = false)
+        NativeCurveEvidence? evidence = null, bool recordSuppressed = false, bool sketchArrays = false, Func<Feature, string>? visited = null)
     {
         using var reads = JobCommandScope.Reads();
         if (evidence is not null && splines != SplineRecord.Exact)
@@ -70,6 +70,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     cancel.ThrowIfCancellationRequested();
                     if (current is not Feature feature || nesting >= 64 || features.Count >= 4096)
                         throw new IOException("The live write cannot establish a bounded feature and sketch structure.");
+                    var name = visited?.Invoke(feature);
                     var type = feature.GetTypeName2();
                     var state = Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null));
                     var suppressed = state ?? feature.IsSuppressed();
@@ -80,7 +81,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     if (suppressed && state is null)
                         throw new IOException($"The suppression state of feature '{feature.Name}' cannot be read.");
                     suppressedSeen |= suppressed;
-                    features.Add($"{nesting}|{feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
+                    features.Add($"{nesting}|{name ?? feature.Name}|{type}{(suppressed ? SuppressedMarker : "")}");
                     if (type is "ProfileFeature" or "3DProfileFeature")
                     {
                         try

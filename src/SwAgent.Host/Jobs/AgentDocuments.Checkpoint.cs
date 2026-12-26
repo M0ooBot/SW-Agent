@@ -341,15 +341,34 @@ internal static partial class AgentDocuments
         bool sketchArrays = false)
     {
         using var reads = JobCommandScope.Reads();
-        var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
-            recordSuppressed: true, sketchArrays: sketchArrays);
+        var (content, structure) = (CheaperReads.Uses(CheaperRead.OneWalk) ? InOneWalk() : null) ?? InTwoWalks();
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         variants = new(
             evidence is { HasCurves: true, RawStructure: { } rawStructure } ? Serialize(rawStructure) : null,
             evidence?.TiltedCopyStructure is { } tiltedCopy ? Serialize(tiltedCopy) : null);
         return Serialize(structure);
+
+        (ReadModelContent, LivePartStructure) InTwoWalks() => (ReadModelContent.Capture(model, configuration, cancel),
+            LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                recordSuppressed: true, sketchArrays: sketchArrays));
+
+        // Both walks visit the same features in the same order, so one walk fills both.
+        (ReadModelContent, LivePartStructure)? InOneWalk()
+        {
+            try
+            {
+                using var collected = new ReadModelContent.Collector(cancel);
+                var walked = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                    recordSuppressed: true, sketchArrays: sketchArrays, visited: collected.Visit);
+                return (collected.Finish(model, configuration), walked);
+            }
+            catch (Exception refused) when (refused is IOException or InvalidOperationException)
+            {
+                // A refusal names what the two walks would have met first, and keeps their rules and limits: let them say it.
+                return null;
+            }
+        }
 
         string Serialize(LivePartStructure captured) => JsonSerializer.Serialize(new
         {
