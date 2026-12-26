@@ -250,6 +250,44 @@ Seconds saved per write, **all [P]**. "Suppress" counts the 9 assembly reads of 
 After A1 and A2, the stamp repeat is again a large piece (about 5 s). fix-checkpoint-retry records after which step the stamp moved. If it
 is always the same step on a freshly opened assembly, look at the cause then.
 
+### Measured after A1, A4 and A5 (2026-12-26)
+
+The large suppression took **54.6 and 55.1 s** on SolidWorks 2026 with the default readers (`sketch-arrays`, `one-walk`, the
+checkpoint repeat), against the **22 to 28 s** projected above. Both runs were beside a long CFD run on the same PC, and the same
+build with the readers off took 92.6 and 95.4 s where 69 s was measured quiet, so on a quiet PC the figure would be about 40 s
+(derived, not run). The rest of the gap:
+
+- **The mate source table (A2, 8 to 9 s) is not on.** Timed only in the comparison job's paired reads, it saved about 0.05 s of an
+  assembly read with 16 plane mates, far below the projected two thirds (SPEC/12).
+- **A protected pass is still about 11.5 s.** The arrays took the two passes from about 60 s to 23 s in these runs; the
+  settings, relations and feature reads of 9 parts remain.
+- **The checkpoint repeat costs about 10 to 11 s**, not the 5 s expected: a whole discarded capture and a second preflight.
+- **A3 (feature list) gave nothing measurable** and was removed.
+
+SW-Agent's time is the total less the script's 0.5 s. Seconds, from the timing and worker logs of the two runs:
+
+| Step (timing-log phase) | Run 1 | Run 2 |
+|---|---|---|
+| Preflight job (the plan) | 2.5 | 2.7 |
+| Repeated preflight in the act, twice with the repeat (`recheck`) | 4.5 | 4.9 |
+| Protected parts, the pass before and the pass after the script (`protectedParts`) | 23.4 | 22.7 |
+| Backup: save-copy and read-back of the source, two captures (`backup`) | 6.0 | 6.3 |
+| Hidden open and read of the copy, two captures (`reopenedCopy`) | 5.2 | 5.6 |
+| Assembly read after the script and at the end (`assemblyRead`) | 4.4 | 4.2 |
+| Open-document captures (`snapshot`) | 3.4 | 3.3 |
+| Comparisons of captures (`snapshotDiff`) | 3.2 | 3.4 |
+| `CommandInProgress` (`commandFlag`) | 0.7 | 0.7 |
+| Script and rebuild | 0.5 | 0.5 |
+| Everything else (`dependencies`, `restoreSession`, input hold, unattributed) | 0.7 | 0.8 |
+| **Total** | **54.5** | **55.1** |
+
+What the repeat costs, from the `assembly.checkpoint` lines: the first capture from its save-copy to `repeat` 7.3 and 7.7
+(save-copy 0.7, hidden open 2.7 and 2.8, source read-back 2.2 and 2.3, the rest comparisons), then the second preflight up to the
+next save-copy 2.7 and 2.8.
+
+Largest things left to cut: the two protected passes (23 s), the repeat (10 to 11 s: find why the stamp moves on a freshly
+opened assembly), and the captures' hidden open, read-backs and comparisons.
+
 ## 8. What the change-notice rule adds, and what only it can save
 
 The rule (12-change-notices.md): a document that is **clean** at the start is proven untouched by no notice plus unchanged cheap checks.
