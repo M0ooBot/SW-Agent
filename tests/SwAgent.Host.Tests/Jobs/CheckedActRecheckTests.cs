@@ -346,6 +346,7 @@ public sealed partial class CheckedActRecheckTests
                     args[1] = "";
                     return "";
                 }), ("GetConfigurationNames", _ => Configurations),
+                ("GetActiveConfiguration", _ => StandIn.Create<Configuration>(("get_Name", _ => "Default"))),
                 ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
                 ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
                 ("FirstFeature", _ =>
@@ -388,6 +389,8 @@ public sealed partial class CheckedActRecheckTests
 
         /// <summary>The documents the copy refers to, which are open in their own windows.</summary>
         internal string[] Loaded { get; set; } = [];
+        /// <summary>What the copy is told when it is opened: its file.</summary>
+        internal Action<string>? Opened { get; set; }
 
         public bool GetDocumentVisible(int type) => true;
         public void SetDocumentVisible(bool visible, int type) { }
@@ -402,6 +405,7 @@ public sealed partial class CheckedActRecheckTests
             opening();
             errors = warnings = 0;
             _open = path;
+            Opened?.Invoke(path);
             return copy;
         }
 

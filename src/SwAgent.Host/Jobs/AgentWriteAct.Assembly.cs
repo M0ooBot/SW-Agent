@@ -151,7 +151,7 @@ internal sealed partial class AgentWriteAct
         var capturing = Stopwatch.StartNew();
         try
         {
-            try { checkpoint = CaptureFrom(live); }
+            try { checkpoint = CaptureFrom(live, mayRepeat: !_plan.RequiresApproval); }
             // A second movement is not caught here: it refuses like any other failed capture. A plan the user confirmed is not
             // repeated: the same request sent again would ask them again.
             catch (AgentAssemblyCheckpoint.StampMovedException moved) when (!_plan.RequiresApproval)
@@ -414,16 +414,17 @@ internal sealed partial class AgentWriteAct
         // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
         // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
         // are refused under that name by the checkpoint itself (SourceDrift).
-        AgentDocumentCheckpoint CaptureFrom(AgentDocument from) =>
+        AgentDocumentCheckpoint CaptureFrom(AgentDocument from, bool mayRepeat) =>
             AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
                 options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
                 unchangedSince: true, turnedOnByCopy: () => report(new("assemblyMarkedUnsaved",
                     from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
                     "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
                     "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
-                    "this change is refused or undone.")));
+                    "this change is refused or undone.")), mayRepeat: mayRepeat);
 
-        // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting. The copy is
+        // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting: at once
+        // after the save-copy, or after the full verification where the stamp was first seen moved elsewhere. The copy is
         // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
         // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
         // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
@@ -487,11 +488,19 @@ internal sealed partial class AgentWriteAct
                 if (OnDisk(watched[index]) != onDisk[index])
                     throw new IOException($"The saved file '{watched[index]}' changed while the capture was repeated.");
             baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
+            // The preflight does not read virtual parts and the discarded capture read none of them back from its copy, so they are
+            // compared with what was read when the act began.
+            foreach (var (name, before) in virtualBefore)
+            {
+                var now = BindPart(baseline.Components.Single(item => item.Name == name), captureEmbeddedContent: true);
+                if (now.Document.Identity != before.Document.Identity || now.EmbeddedContent != before.EmbeddedContent)
+                    throw new IOException($"The loaded virtual component '{name}' changed while the capture was repeated.");
+            }
             using var again = AgentDocuments.Resolve(_app, source.DocumentRef);
             if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
                 throw ScopeDrift();
             source = again.State;
-            var captured = CaptureFrom(again);
+            var captured = CaptureFrom(again, mayRepeat: false);
             foreach (var (path, state) in unlisted)
                 if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
                     throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");

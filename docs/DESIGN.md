@@ -1729,9 +1729,14 @@ check:
   assembly once more, to say when the cause is a change since approval.
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
-  accepted as part of that capture. When the capture's checks otherwise all pass, and the session and
-  saved files are as before, the live assembly edit discards the copy, repeats the whole preflight and
-  captures once more, before `Acting`. What may differ is the target document's stamp, moved by one,
+  accepted as part of that capture. Where the stamp is first seen moved by exactly one right after
+  SW-Agent's save-copy, and the save flag is unchanged or went from off to on, the capture ends there:
+  the copy is not opened and the source is not read back from it, since nothing vouches for that copy.
+  The virtual parts, which the preflight does not read, and the saved assembly file are compared at
+  once. A stamp first seen moved elsewhere gets the full verification first. The live assembly edit
+  then requires the other open documents as before, discards the copy, repeats the whole preflight,
+  compares the loaded virtual parts with what it read when it began, and captures once more, before
+  `Acting`. What may differ is the target document's stamp, moved by one,
   and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
   must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
   adjusted. This is not a new permission: a second request from the agent approves exactly that state

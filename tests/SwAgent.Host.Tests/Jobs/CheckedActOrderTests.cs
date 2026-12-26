@@ -147,9 +147,10 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="parameters">The request's parameters.</param>
         /// <param name="events">The application and the parts raise events.</param>
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
+        /// <param name="virtualComponent">The "empty-assembly" route with one loaded virtual component.</param>
         /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false)
         {
             CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
@@ -200,6 +201,12 @@ public sealed partial class CheckedActRecheckTests
             }
             else if (open)
                 Target = Part.Model;
+            if (virtualComponent)
+            {
+                Component = new AssemblyComponent(new Part(), "member");
+                Assembly!.Components.Add(Component);
+                Open.Add(Component.Part);
+            }
             if (derived is not null)
                 Open.Add(derived);
             _app = AppStandIn(events,
@@ -478,10 +485,14 @@ public sealed partial class CheckedActRecheckTests
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
-            var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
+            var assemblyCopy = Assembly?.Copy();
+            var copy = assemblyCopy is null ? CopyPart() : assemblyCopy.Model;
             // A part missing from the document list is not seen to be loaded by the copy either.
             var reopened = new ReopenedCopy(copy, () => { })
-            { Loaded = Component is null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path] };
+            {
+                Loaded = Component is null || Component.Member is not null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path],
+                Opened = assemblyCopy is null ? null : assemblyCopy.OpenedFrom,
+            };
             var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);

@@ -541,6 +541,77 @@ public sealed partial class CheckedActRecheckTests
         Assert.Single(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
     });
 
+    // The copy of a capture that only our save-copy stopped is thrown away unopened; the one kept is opened and read back.
+    [Fact]
+    public Task The_discarded_copy_is_neither_opened_nor_read_back() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        act.Assembly!.FreshlyOpened = true;
+        var steps = new List<string>();
+        act.Phase = steps.Add;
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(["saveAs.begin", "saveAs.end", "repeat", "saveAs.begin", "saveAs.end", "reopen.begin", "reopen.end",
+            "source.verify.begin", "source.verify.end"], steps);
+    });
+
+    // Without the repeat there is no second capture to show what else differs, so the copy is verified and the refusal names it.
+    [Fact]
+    public Task A_copy_of_a_confirmed_plan_is_verified_before_its_refusal() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true,
+            parameters: new JsonObject { ["discardUnsaved"] = true });
+        act.Assembly!.FreshlyOpened = true;
+        var steps = new List<string>();
+        act.Phase = steps.Add;
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("reopen.begin", steps);
+    });
+
+    // SPEC/12: a virtual part is in the assembly's own file, and neither the preflight nor the discarded copy reads it again.
+    [Theory]
+    [InlineData("never")]
+    [InlineData("in-the-save-copy")]
+    [InlineData("between-the-captures")]
+    public Task A_virtual_part_changed_across_the_repeat_is_refused_before_acting(string moment) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true, virtualComponent: true);
+        // A feature's type is in the part's content, and not in what the session comparison of open documents reads.
+        var type = "RefPlane";
+        act.Component!.Part.Tree = StandIn.Create<Feature>(("get_Name", _ => "Plane1"), ("GetTypeName2", _ => type),
+            ("IsSuppressed2", _ => NotSuppressedState), ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null),
+            ("GetNextSubFeature", _ => null), ("GetFirstDisplayDimension", _ => null), ("GetSpecificFeature2", _ => null));
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () =>
+        {
+            if (copies++ == 0 && moment == "in-the-save-copy")
+                type = "Tampered";
+        };
+        act.Phase = phase =>
+        {
+            if (phase == "repeat" && moment == "between-the-captures")
+                type = "Tampered";
+        };
+
+        var error = act.RunThrough();
+
+        if (moment == "never")
+        {
+            Assert.Null(error);
+            Assert.Equal(2, copies);
+            return;
+        }
+        Assert.Contains(moment == "in-the-save-copy"
+                ? "embedded part content changed during checkpoint capture"
+                : "changed while the capture was repeated",
+            Assert.IsAssignableFrom<IOException>(error).Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
     [Fact]
     public Task A_second_movement_of_the_update_stamp_is_refused() => OnSta(() =>
     {
