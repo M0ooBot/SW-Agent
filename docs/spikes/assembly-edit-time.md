@@ -288,6 +288,110 @@ next save-copy 2.7 and 2.8.
 Largest things left to cut: the two protected passes (23 s), the repeat (10 to 11 s: find why the stamp moves on a freshly
 opened assembly), and the captures' hidden open, read-backs and comparisons.
 
+### What could still be cut from the ~55 s (design note, 2026-12-26; nothing built or run)
+
+Basis: the step table above (two runs, 54.5 and 55.1 s, beside a long CFD run). "Measured" is a time read from those logs;
+"estimated" is a saving or total nothing has run. Effort: small = one place in the code and a live run; medium = several places,
+new tests and live runs on 2024 and 2026.
+
+#### 1. The two protected passes: 23.4 and 22.7 s (measured), about 11.5 s each
+
+| Pass | What it protects against |
+|---|---|
+| Before the script | Nothing by itself: it is the record of each loaded part that the second pass, and a restore, are checked against. It stays |
+| After the script | The script reached a part the assembly loads (`Component2.GetModelDoc2`) and changed it (#64). Such a change is refused and the part reloaded from its file |
+
+**Could the second pass be shortened?** Yes, for a part that was clean at the start, is not in-context, and at the check shows no
+save flag, stamp, configuration, visibility, selection or path change and no notice: the clean-document rule of
+12-change-notices.md, which today only runs in shadow. Keep the settings read (units, materials, appearance) and skip the content
+read. Features, dimensions and custom properties are still compared, because the session captures read them for every open
+document. Subscribe before the first pass.
+
+**What would then go unseen, compared with today:** a change of **sketch geometry or sketch relations** in a clean loaded part that
+moves none of those values and raises none of the subscribed notices. No such change is known, and none is ruled out:
+
+- The notice spike judged clean documents by the session read, which has no sketch geometry. Its two unrebuilt sketch edits left the
+  flag and the stamp unmoved; they showed in the selection and in selection notices. A sketch point moved through the API without
+  selecting anything was not tried.
+- It ran on 2026 only, with changes made through the API only.
+- If the settings read were skipped as well, a **unit change** would pass: it moves neither flag nor stamp, and the worker does not
+  subscribe `UnitsChangeNotify`.
+
+A part that was already unsaved, or is in-context, keeps the full read (the spike's misses are all on unsaved documents).
+
+- **Saves:** about 10 to 11 s here (estimated: the pass less the settings read, which is not timed alone, and the cheap checks).
+- **Safety change:** the post-script comparison of sketch geometry and relations for clean parts rests on the flag, stamp,
+  selection and notices instead of reading them.
+- **Owner decides:** yes; skipping is not approved (SPEC/12, "Clean documents").
+- **Effort:** medium. First needed: live tries of sketch point and relation changes without selection or rebuild, and shadow logs.
+
+#### 2. The checkpoint repeat: about 10 to 11 s (measured)
+
+Every receipt of these runs says the stamp moved at the save-copy, with the save flag going from off to on. The discarded capture
+is 7.3 and 7.7 s: save-copy 0.7, hidden open and read of the copy 2.7 and 2.8, source read-back 2.2 and 2.3, then comparisons up
+to `repeat` (about 1.7, including the check of the other open documents). The second preflight is 2.7 and 2.8 s.
+
+**2a. Check stamp and flag right after the save-copy, and repeat at once** when they moved in exactly the permitted way (stamp +1,
+flag off to on). Keep the check that the other documents did not change. Skip the hidden open and the source read-back of a copy
+that is thrown away. The repeated preflight then compares the live assembly with the approval, exactly (the fingerprint; the
+read-back allows the edit's tolerance), and the second capture opens and checks its own copy.
+
+- **Saves:** about 5 s (estimated from the two measured steps).
+- **Safety change:** none, with one addition: the second capture must compare the content of loaded virtual parts with what was
+  read when the act began. Today the discarded read-back covers a change of theirs across the first save-copy; without the added
+  comparison it would be found only after the script, as a failure instead of a refusal. This fixture has no virtual part.
+- **Owner decides:** no; SPEC/12's description of the retry changes.
+- **Effort:** small.
+
+**2b. Make a throw-away save-copy first, before the act's repeated preflight, and capture only once the stamp has moved.** There is
+then no second preflight and no discarded capture: the accepted pattern is the same as today's.
+
+- **Saves:** about 8 s on a freshly opened assembly (estimated: 10 to 11 less a save-copy of 0.7 and the check of the other
+  documents). On any other write it **costs** about 0.7 s plus that check, since SolidWorks moves the stamp only on the first
+  save-copy and nothing cheap says in advance whether this is it.
+- **Safety change:** our save-copy, which marks the assembly unsaved, runs before the act has checked again that it is still the
+  approved one, and a stamp +1 across it is accepted before anything else was compared. The full preflight and capture follow.
+- **Owner decides:** yes.
+- **Effort:** medium.
+
+Not considered further: a save-copy in the plan preflight, which would change the document before anyone approved. A confirmed
+plan (Ask) is not repeated at all today, so it is refused on a freshly opened assembly; neither 2a nor 2b changes that.
+
+#### 3. Which reads are the same read of an unchanged thing twice
+
+The write reads the assembly nine times, about 2.2 s each (measured): (1) plan preflight, (2) preflight repeated in the act,
+(3) hidden copy and (4) source read-back of the discarded capture, (5) preflight again, (6) hidden copy and (7) source read-back,
+(8) after the script, (9) at the end.
+
+| Read | Same read twice? |
+|---|---|
+| (3), (4) | (3) reads a copy that is thrown away, so it proves nothing for the write. (4) and (5) are the same live assembly seconds apart with nothing meant to happen between. 2a removes (3) and (4) |
+| Repeated preflight (2) against (1) | Same live document, **on purpose**: it shows the approval still holds. Reusing (1) by its approved hash would save 2.2 s (estimated); a change between the two jobs would then be found only by the checkpoint, after a save-copy and by a comparison that allows the tolerance. Safety change, owner decides, small; not recommended (B2 above) |
+| Hidden open of the copy (6) | No: another file, and the only proof that the backup is good |
+| Backup read-back (7) | No: the only comparison after our own save-copy and hidden open, both of which are known to move values |
+| (8) and (9) | No: the second protected pass, about 11 s of reads, lies between them |
+| Hashes of the saved files | The same unchanged bytes are hashed in the preflights, the capture and the disk checks. Not timed alone; inside the "everything else" steps, so small (estimated) |
+
+#### 4. `mate-table`
+
+It saves about 0.05 s of an assembly read with 16 plane mates (measured in paired reads), so **about 0.3 to 0.45 s of this write**,
+and about 0.2 s a read with face mates, so 1.2 to 1.8 s on such an assembly (both estimated from the pairs). Against that: a class
+of about 140 lines plus its wiring, its own test file, comparison-job and live-check code, and a face-list path that SolidWorks has
+never taken in a live run. **Recommendation: remove it.** No safety change; no owner decision; small. The 2a change takes two of
+the nine reads away and makes it worth less still.
+
+#### Realistic totals for this assembly
+
+| | Seconds | Rating |
+|---|---|---|
+| Today, default readers | 54.6 and 55.1 | measured, beside the CFD run |
+| (a) No safety change: 2a; `mate-table` removed | **about 50** | estimated |
+| (b) Everything here: 2b instead of 2a (about 8), second pass for clean parts (10 to 11), plan read reused (2.2), `mate-table` on (0.3) | **about 33 to 35** | estimated |
+| On a quiet PC, (a) and (b) | about 37 and about 25 | estimated, more weakly: from the readers-off run being 1.35 times the quiet 69 s |
+
+Without the owner, this note finds only about 5 s. The larger cuts are the clean-part rule and reordering the save-copy. C1 above
+(no sketch geometry in either pass) is not included: it gives up more than the clean-part rule does.
+
 ## 8. What the change-notice rule adds, and what only it can save
 
 The rule (12-change-notices.md): a document that is **clean** at the start is proven untouched by no notice plus unchanged cheap checks.
