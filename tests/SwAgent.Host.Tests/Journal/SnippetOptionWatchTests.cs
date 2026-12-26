@@ -7,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
