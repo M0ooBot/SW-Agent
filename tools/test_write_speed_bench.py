@@ -190,6 +190,8 @@ def fake_bench(folder, chosen, spec="one"):
     b.monitor = SimpleNamespace(load=lambda *_: 10.0, builds=lambda *_: "", solidworks=lambda *_: set())
     b.record = lambda *_, **__: None
     b.mirror = lambda *_: None
+    b.probe, b.stuck = lambda *_: dict(flag=False, frozen=[]), []
+    b.big = True
     return b, instance, client
 
 
@@ -199,14 +201,50 @@ class Rounds(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
         original = bench.ps
-        bench.ps = lambda *_, **__: ""
+        bench.ps = lambda script, **__: "False False 1920x1080" if "BenchSee" in script else ""
         self.addCleanup(setattr, bench, "ps", original)
+        self.addCleanup(setattr, bench, "wsl_cores", bench.wsl_cores)
+        bench.wsl_cores = lambda *_: 0.0
 
     def test_a_real_round_runs_every_weighted_write_of_the_real_set(self):
         b, instance, _ = fake_bench(self.folder, "real")
         b.real_round(0)
         ran = {(s["level"], s["write"]) for s in instance.measured}
         self.assertEqual(ran, set(bench.REAL_WEIGHTS))
+
+    def test_a_refused_step_export_falls_back_to_an_unrestricted_one_and_times_both(self):
+        b, instance, client = fake_bench(self.folder, "real")
+        sent = []
+        plain = client.call
+
+        def refusing(tool, **arguments):
+            sent.append(arguments)
+            if "Kit.Docs.Export" in arguments.get("code", ""):
+                return dict(ok=False, error=dict(code="preflight_failed", ruleId=bench.UNVERIFIABLE_RULE))
+            return plain(tool, **arguments)
+
+        client.call = refusing
+        b.real_round(0)
+        export = next(s for s in instance.measured if s["write"] == "r-export-step")
+        self.assertTrue(export["ok"])
+        self.assertEqual(len(export["refused"]), 1)
+        fallback = next(a for a in sent if a.get("code") == bench.EXPORT_UNRESTRICTED)
+        self.assertEqual(fallback["effects"], "unrestricted")
+        self.assertTrue(fallback["params"]["destination"].endswith(r"export\curves.step"))
+
+    def test_without_the_big_parts_nothing_opens_them_and_the_overall_figure_is_not_judged(self):
+        b, instance, _ = fake_bench(self.folder, "real")
+        b.big = False
+        b.real_round(0)
+        ran = {s["write"] for s in instance.measured}
+        self.assertEqual(ran, {name for _, name in bench.REAL_WEIGHTS} - set(bench.BIG_WRITES))
+        self.assertFalse(any(step[1].startswith("big") for step in bench.real_files("full", big=False)))
+        good = [sample(name, float(should), level=1) for name, should in bench.REAL_SHOULD_TAKE.items() if name in ran]
+        result = dict(summary=dict(overall=dict(total=dict(median=16.8, p90=65.9))), samples=good, meta=dict(withoutBig=True))
+        passed, lines = bench.judge(result)
+        self.assertFalse(passed)
+        self.assertIn("PARTIAL, PASS", lines[0])
+        self.assertIn("NOT JUDGED YET", lines[1])
 
     def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:
@@ -286,6 +324,8 @@ class World:
         self.time += seconds
 
     def ps(self, script, timeout=300):
+        if "BenchSee" in script:
+            return "False False 1920x1080"
         if "BenchRot" in script:
             self.flag_scripts.append(script)
             if not (self.probe_answers and f'"SolidWorks_PID_{PID}"' in script):
