@@ -752,6 +752,65 @@ public sealed partial class CheckedActRecheckTests
         Assert.DoesNotContain("acting", act.Events);
     });
 
+    // The shadow only observes: with it on, the act passes and takes its steps in the same order. These stand-ins raise no events,
+    // so here it also cannot work, which the write must not notice either.
+    [Theory]
+    [InlineData("live-edit")]
+    [InlineData("empty-assembly")]
+    public Task The_clean_documents_shadow_changes_nothing_about_an_act(string route) => OnSta(() =>
+    {
+        using var plain = new ActHarness(route, bystanders: 1);
+        Assert.Null(plain.RunThrough());
+        Assert.Empty(plain.ShadowLines);
+
+        using var shadowed = new ActHarness(route, bystanders: 1) { CleanDocuments = "shadow" };
+        Assert.Null(shadowed.RunThrough());
+
+        Assert.Equal(plain.Events, shadowed.Events);
+        Assert.Contains(" route=", Assert.Single(shadowed.ShadowLines), StringComparison.Ordinal);
+        Assert.Null(CleanDocumentShadow.Current);
+    });
+
+    // What the act tells the shadow, through a whole act over documents that raise events. A document wrongly declared as
+    // expected to change would file a real disagreement as that. The live edit leaves the part derived from its target as it is,
+    // and the assembly edit opens its declared input itself.
+    [Theory]
+    [InlineData("live-edit-referenced", "would_skip=2 fell_back=4(expected-to-change=4)")]
+    [InlineData("empty-assembly", "would_skip=2 fell_back=2(expected-to-change=2)")]
+    public Task The_shadow_is_told_what_an_act_expects_to_change_and_what_it_opens(string route, string answer) => OnSta(() =>
+    {
+        using var act = new ActHarness(route, bystanders: 1, withInput: route == "empty-assembly", events: true)
+        { CleanDocuments = "shadow" };
+
+        Assert.Null(act.RunThrough());
+
+        var line = Assert.Single(act.ShadowLines);
+        Assert.Contains(answer, line, StringComparison.Ordinal);
+        Assert.Contains("disagreements=0 ", line, StringComparison.Ordinal);
+    });
+
+    // A created part takes the active window, so the bystander is read in full from then on; the part itself is the write's own,
+    // neither an unexplained new document nor one the rule may skip.
+    [Fact]
+    public Task The_shadow_is_told_of_the_part_an_act_creates() => OnSta(() =>
+    {
+        using var act = new ActHarness("create-part", bystanders: 1, events: true) { CleanDocuments = "shadow" };
+        act.Creating = () =>
+        {
+            var created = new Part { Title = "Part1" };
+            act.Target = created.Model;
+            return created.Model;
+        };
+
+        act.RunThrough();
+
+        var line = Assert.Single(act.ShadowLines);
+        Assert.Contains("expected-to-change=", line, StringComparison.Ordinal);
+        Assert.Contains("active-document=", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("open-set", line, StringComparison.Ordinal);
+        Assert.Contains("disagreements=0 ", line, StringComparison.Ordinal);
+    });
+
     // SPEC/11 §6.5 gives a weaker copy to live edits and saves, not to an export, so no mode gets an export past this.
     [Theory]
     [InlineData("export-run", true)]
