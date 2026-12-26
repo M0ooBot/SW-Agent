@@ -196,6 +196,8 @@ def main():
                 print(json.dumps(evidence, default=str)[:3000])
 
         try:
+            # The readers in use are the worker's own defaults, whatever an earlier run left in this instance's data.
+            reads.setting(r, None)
             r.start_solidworks()
             r.start_bridge("auto")
             folder = r.folder + r"\fixtures"
