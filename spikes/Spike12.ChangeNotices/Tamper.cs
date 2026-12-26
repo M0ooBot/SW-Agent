@@ -309,6 +309,16 @@ internal static class Tamper
         Save(doc);
     });
 
+    private static string Several(ModelDoc2 doc) =>
+        Properties(doc) + "|" + Tree(doc) + "|" + Dimension(doc, "D1@Boss-Extrude1");
+
+    private static void ChangeSeveral(ModelDoc2 doc)
+    {
+        doc.Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue);
+        Rename(doc);
+        SetDimension(doc, "D1@Boss-Extrude1", 1.1);
+    }
+
     private static string Selection(ModelDoc2 doc) =>
         ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
 
@@ -782,5 +792,34 @@ internal static class Tamper
             Probe.Open(c.App, path);
             c.Fixtures.Activate(c.App, "target");
         }),
+
+        // ---- redo ----
+        // The step is recorded and undone first; the redo is the change. The undo leaves the part dirty.
+        ["redo"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditRedo2(1), () =>
+        {
+            RecordedChange(c.Doc);
+            c.Doc.EditUndo2(1);
+        }),
+        // Saved between the step and its undo: the part is clean when the redo arrives (the narrower rule's case).
+        ["redo-after-save"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1"), () => c.Doc.EditRedo2(1), () =>
+        {
+            RecordedChange(c.Doc);
+            Save(c.Doc);
+            c.Doc.EditUndo2(1);
+        }),
+
+        // ---- several changes in one write ----
+        ["multi"] = c => new(() => Several(c.Doc), () => ChangeSeveral(c.Doc)),
+        ["multi-save"] = c => AndSave(c.Doc, () => Several(c.Doc), () => ChangeSeveral(c.Doc)),
+        // Two documents: the assembly's own values and a component's part, through the assembly.
+        ["asm-multi"] = c => new(
+            () => Properties(c.Doc) + "|" + MateValue(c.Doc) + "|" + ComponentRows(c.Doc) + "|" + Properties(c.Named("other")),
+            () =>
+            {
+                c.Doc.Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue);
+                SetMateValue(c.Doc, rebuild: false);
+                ((ModelDoc2)Component(c.Doc, "other").GetModelDoc2()).Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue);
+                Component(c.Doc, "other").Visible = (int)swComponentVisibilityState_e.swComponentHidden;
+            }),
     };
 }

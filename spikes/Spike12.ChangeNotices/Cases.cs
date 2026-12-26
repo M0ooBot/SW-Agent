@@ -13,7 +13,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
     /// <summary>Cases whose setup or reopening must not be followed by the save that makes documents clean.</summary>
     public static readonly IReadOnlySet<string> KeepsUnsaved = new HashSet<string>
     {
-        "undo", "reload", "close-reopen", "save", "rebuild-on-activate", "rebuild-on-save",
+        "undo", "redo", "redo-after-save", "reload", "close-reopen", "save", "rebuild-on-activate", "rebuild-on-save",
     };
 
     /// <summary>Cases that save as their point, so a dirty run of them starts saved by design.</summary>
@@ -50,6 +50,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
     [
         "part.save-as", "part.rename-and-save", "part.dim-and-save", "part.prop-and-save", "part.save-close-reopen",
         "other.rename-and-save", "other.dim-and-save", "asm.rename-and-save", "drw.view-move",
+        "part.redo", "part.redo-after-save", "part.multi", "part.multi-save", "asm.asm-multi",
     ];
 
     private static IEnumerable<string> Ids(string victim, string ops) => ops.Split(' ').Select(op => victim + "." + op);
@@ -133,6 +134,9 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("transient", "part", "rename-and-save dim-and-save prop-and-save save-close-reopen");
         Add("transient", "other", "rename-and-save dim-and-save");
         Add("transient", "asm", "rename-and-save");
+        Add("redo", "part", "redo redo-after-save");
+        Add("several", "part", "multi multi-save");
+        Add("several", "asm", "asm-multi");
 
         // Every victim has a no-change control with the target active and one with itself active.
         foreach (var victim in cases.Select(c => c.Victim).Distinct().ToList())
@@ -157,6 +161,8 @@ public sealed record HandStep(string Id, string Victim, string Ask, string? Firs
         // What comes first is done before the notices are listened to: only the Ctrl+Z is the change.
         new("save-ctrl-z", "part", "part.SLDPRT: press Ctrl+Z once.",
             "part.SLDPRT: double-click Boss-Extrude1, change its depth in the Modify box, rebuild (Ctrl+B), then save (Ctrl+S)."),
+        new("ctrl-y", "part", "part.SLDPRT: press Ctrl+Y once.",
+            "part.SLDPRT: double-click Boss-Extrude1, change its depth in the Modify box, rebuild (Ctrl+B), save (Ctrl+S), then press Ctrl+Z."),
         new("click-select", "part", "part.SLDPRT: click one face of the model (change nothing else)."),
         new("sketch-open", "part", "part.SLDPRT: edit Sketch3, draw one line, and leave the sketch OPEN."),
         new("appearance-pane", "part", "part.SLDPRT: drag an appearance from the task pane onto the part."),
