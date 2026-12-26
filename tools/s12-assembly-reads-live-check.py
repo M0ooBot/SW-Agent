@@ -621,6 +621,8 @@ def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS, unmoved_o
         name = f"{key} {leaf(path)}"
         later = later_row.get(key)
         if unmoved_only and later and later.get("oldHash") != result.get("oldHash"):
+            r.record("not.judged", step=step, name=name, why="the reader in use read something else afterwards")
+            print(f"skipped {step:9} {name}: the reader in use read something else afterwards", flush=True)
             continue
         if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
             r.judge(step, name, "unknown", dict(before=result.get("oldHash"), after=later))
@@ -979,8 +981,7 @@ def samples(r, broken):
     for path in paths:
         name = leaf(path)
         if not Path(wsl(path)).exists():
-            r.record("sample.missing", name=name)
-            print(f"missing sample {name}", flush=True)
+            r.judge("sample", name, "unknown", "the sample file is missing")
             continue
         try:
             r.ok(f"open {name}", OPEN_SAMPLE, params=dict(path=path, pid=r.sw[0]))
@@ -988,11 +989,12 @@ def samples(r, broken):
             r.ok(f"rebuild {name}", REBUILD, params=dict(pid=r.sw[0]))
             later = r.compare()
         except Exception as error:  # noqa: BLE001 - a sample that cannot be opened or read says nothing
-            r.record("sample.skipped", name=name, error=repr(error)[:1000])
-            print(f"skipped sample {name}: {repr(error)[:300]}", flush=True)
+            r.judge("sample", name, "unknown", repr(error)[:1000])
             continue
         rows = {document: {key: row[key] for key in (*SAMPLE_READERS, "kinds") if key in row} for document, row in rows.items()}
         judge_both(r, rows, broken, step=f"sample {name}")
+        later = {document: {key: row[key] for key in SAMPLE_READERS if key in row} for document, row in later.items()}
+        judge_both(r, later, broken, step=f"sample rebuilt {name}")
         judge_same(r, f"sample rebuild {name}", rows, later, broken, unmoved_only=True)
         for document, row in rows.items():
             read = row.get("oneWalk") or {}

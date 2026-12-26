@@ -201,9 +201,14 @@ Run it for SolidWorks 2024 too if installed.
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
 same two effects. Two readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
-**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26, and on both
-again over SolidWorks' sample files: weldments with a cut list, surface and imported bodies, multibody and mould parts, and
-the parts of a drawing and three small assemblies). 
+**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26).
+
+**Over SolidWorks' sample files** (2026-12-26) both readers were also run on 30 parts: part files, two imported neutral files,
+and the parts a drawing and three small assemblies load. Where both read, they matched. **12 of the 30 were refused by both
+readers**, which shows only that both refuse alike. Read and compared: weldments, one with a cut list, parts with surface bodies,
+imported bodies and a multibody part. **No mould part was read**: the one sample (`telephone.sldprt`) was refused. The 2024 run
+was complete. The 2026 run was stopped by hand before its coverage check (its kinds were counted from its records afterwards),
+and the larger sample assemblies were then dropped from the list.
 
 **Removed: a mate source table** for the assembly read (the planes, origin and faces of each mate end's source document found
 once per read). It agreed with the old reader on every generated document of 2024 and 2026, also with every face end sent to

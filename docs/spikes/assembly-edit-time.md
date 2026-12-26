@@ -254,8 +254,8 @@ is always the same step on a freshly opened assembly, look at the cause then.
 
 The large suppression took **54.6 and 55.1 s** on SolidWorks 2026 with the default readers (`sketch-arrays`, `one-walk`, the
 checkpoint repeat), against the **22 to 28 s** projected above. Both runs were beside a long CFD run on the same PC, and the same
-build with the readers off took 92.6 and 95.4 s where 69 s was measured quiet, so on a quiet PC the figure would be about 40 s
-(derived, not run). The rest of the gap:
+build with the readers off took 92.6 and 95.4 s. 69 s had been **projected** for that build on a quiet PC, not measured, so the
+about 40 s this suggests for a quiet PC is a projection too. The rest of the gap:
 
 - **The mate source table (A2, 8 to 9 s) is not on.** Timed only in the comparison job's paired reads, it saved about 0.05 s of an
   assembly read with 16 plane mates, far below the projected two thirds (SPEC/12).
@@ -387,7 +387,7 @@ the nine reads away and makes it worth less still.
 | Today, default readers | 54.6 and 55.1 | measured, beside the CFD run |
 | (a) No safety change: 2a; `mate-table` removed | **about 50** | estimated |
 | (b) Everything here: 2b instead of 2a (about 8), second pass for clean parts (10 to 11), plan read reused (2.2), `mate-table` on (0.3) | **about 33 to 35** | estimated |
-| On a quiet PC, (a) and (b) | about 37 and about 25 | estimated, more weakly: from the readers-off run being 1.35 times the quiet 69 s |
+| On a quiet PC, (a) and (b) | about 37 and about 25 | **projected**: the readers-off run was 1.35 times the 69 s that was itself projected, not measured |
 
 Without the owner, this note finds only about 5 s. The larger cuts are the clean-part rule and reordering the save-copy. C1 above
 (no sketch geometry in either pass) is not included: it gives up more than the clean-part rule does.
