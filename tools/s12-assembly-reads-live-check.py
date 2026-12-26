@@ -66,8 +66,8 @@ void Sketch(ModelDoc2 d, Action draw, string plane = "Front Plane")
     d.SketchManager.AddToDB = true;
     try { draw(); }
     finally { d.SketchManager.AddToDB = false; }
+    // The sketch stays selected: the extrusion or cut that follows takes it.
     d.SketchManager.InsertSketch(true);
-    d.ClearSelection2(true);
 }
 Feature Boss(ModelDoc2 d, double depth) => d.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, depth, 0, false, false, false,
     false, 0, 0, false, false, false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
