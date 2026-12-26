@@ -16,6 +16,9 @@ Cases, each a checked edit of a freshly opened assembly:
 Checked: the first capture ends at its save-copy (no hidden open before the repeat), one checkpoint folder is kept, the edit is
 applied once, and the receipt says what happened. Printed: both compute-time estimates beside the time that followed them, and
 the act's steps.
+
+--before is for timing the same write on a build without the early repeat (another --instance): only that the write succeeded,
+kept one checkpoint folder and applied the edit once is checked there.
 """
 
 import argparse
@@ -69,7 +72,7 @@ def stamp(line):
     return datetime.fromisoformat(line.split()[0].replace("Z", "+00:00"))
 
 
-def run_case(r, case, folder, expect):
+def run_case(r, case, folder, expect, before_build=False):
     def make(label, code, **params):
         return r.ok(label, code, params=dict(folder=folder, pid=r.sw[0], **params), output=folder)["result"]
 
@@ -107,16 +110,9 @@ def run_case(r, case, folder, expect):
     expect("the write succeeded", bool(result.get("ok")), result)
 
     steps = [line.rsplit(": ", 1)[1].strip() for line in lines if "assembly.checkpoint " in line]
-    expect("the first capture ended at its save-copy, with no hidden open", steps == FIRST + SECOND, steps)
-    repeated = result.get("checkpointRepeated") or {}
-    expect("the receipt says the copy was discarded unopened",
-           "discarded unopened" in repeated.get("reason", "") and repeated.get("movedAt") == "the save-copy"
-           and repeated.get("saveFlagBefore") is False and repeated.get("saveFlagAfter") is True
-           and result.get("saveFlagSet") is True, result)
     folders = [found for found in (Path(wsl(r.data)) / "backups" / change).rglob("checkpoint-*") if found.is_dir()]
     expect("one checkpoint folder is kept, the receipt's", [f.name for f in folders] == [result.get("checkpointId")],
            dict(folders=[f.name for f in folders], receipt=result.get("checkpointId")))
-    expect("no discarded copy was left", "discardedCopyUnverified" not in json.dumps(result), result)
     if case == "repeat":
         once = after["count"] == before["count"] + 1 and after["suppressed"] == before["suppressed"]
     else:
@@ -124,6 +120,16 @@ def run_case(r, case, folder, expect):
     expect("the edit is applied once", once, dict(before=before, after=after))
     if case == "virtual":
         expect("the assembly holds its virtual component", before["virtualCount"] == 1 and after["virtualCount"] == 1, after)
+    if before_build:
+        report_steps(r, case, result, total)
+        return
+    expect("the first capture ended at its save-copy, with no hidden open", steps == FIRST + SECOND, steps)
+    repeated = result.get("checkpointRepeated") or {}
+    expect("the receipt says the copy was discarded unopened",
+           "discarded unopened" in repeated.get("reason", "") and repeated.get("movedAt") == "the save-copy"
+           and repeated.get("saveFlagBefore") is False and repeated.get("saveFlagAfter") is True
+           and result.get("saveFlagSet") is True, result)
+    expect("no discarded copy was left", "discardedCopyUnverified" not in json.dumps(result), result)
 
     checks = {}
     for line in lines:
@@ -144,7 +150,11 @@ def run_case(r, case, folder, expect):
                 expect(f"{name}: estimate {need} s is at least 1.25 times the {used:.1f} s used", need >= 1.25 * used, values)
                 print(f"        {name}: need {need} s, used {used:.1f} s ({need / max(used, 0.1):.2f}x)")
         print(f"        check to snippet {parts[0]} s, snippet {parts[1]} s, verification {parts[2]} s")
-    print(f"        total {total} s")
+    report_steps(r, case, result, total)
+
+
+def report_steps(r, case, result, total):
+    print(f"        total {total} s, checkpoint repeated: {'checkpointRepeated' in result}")
     for row in reads.phase_lines(r):
         if row.get("changeId") == result.get("changeId") and str(row.get("route", "")).startswith("agent-v1"):
             print(f"        {row.get('route')} {row.get('totalMs')} ms: "
@@ -158,6 +168,7 @@ def main():
     parser.add_argument("--case", choices=CASES, required=True)
     parser.add_argument("--instance", default="s12asm")
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--before", action="store_true", help="Time a build without the early repeat")
     parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
     args = parser.parse_args()
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
@@ -189,7 +200,7 @@ def main():
             r.start_bridge("auto")
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
-            run_case(r, args.case, folder, expect)
+            run_case(r, args.case, folder, expect, args.before)
         except Exception as error:  # noqa: BLE001
             expect("the case ran to its end", False, repr(error))
         finally:
