@@ -1,3 +1,6 @@
+using System.Globalization;
+using Microsoft.Win32;
+
 namespace SwAgent.Spikes;
 
 /// <summary>The SolidWorks versions installed on the development machine (SPEC/00 "Machine and prerequisites").</summary>
@@ -10,16 +13,19 @@ public enum SwVersion
 
 public static class SwInstalls
 {
-    private const string Corp = @"C:\Program Files\SOLIDWORKS Corp";
+    /// <summary>The install folder the version registered. Folders are named in installation order, so the name does not
+    /// say the year and differs from one PC to another.</summary>
+    public static string InstallDir(SwVersion version) => RegisteredDir(version)
+        ?? throw new InvalidOperationException($"SolidWorks {(int)version} has no absolute SolidWorks Folder in HKLM\\{SetupKey(version)}.");
 
-    /// <summary>The install folder. Each version went into its own folder, named in installation order.</summary>
-    public static string InstallDir(SwVersion version) => version switch
+    private static string SetupKey(SwVersion version) => string.Create(CultureInfo.InvariantCulture, $@"SOFTWARE\SolidWorks\SOLIDWORKS {(int)version}\Setup");
+
+    private static string? RegisteredDir(SwVersion version)
     {
-        SwVersion.Sw2024 => Path.Combine(Corp, "SOLIDWORKS (2)"),
-        SwVersion.Sw2025 => Path.Combine(Corp, "SOLIDWORKS"),
-        SwVersion.Sw2026 => Path.Combine(Corp, "SOLIDWORKS (3)"),
-        _ => throw new ArgumentOutOfRangeException(nameof(version), version, null),
-    };
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var setup = machine.OpenSubKey(SetupKey(version));
+        return setup?.GetValue("SolidWorks Folder") is string folder && Path.IsPathFullyQualified(folder) ? folder : null;
+    }
 
     public static string Exe(SwVersion version) => Path.Combine(InstallDir(version), "SLDWORKS.exe");
 
@@ -43,7 +49,8 @@ public static class SwInstalls
         if (string.IsNullOrEmpty(imagePath)) return null;
         foreach (var v in Enum.GetValues<SwVersion>())
         {
-            if (string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(Exe(v)), StringComparison.OrdinalIgnoreCase))
+            if (RegisteredDir(v) is { } folder
+                && string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(Path.Combine(folder, "SLDWORKS.exe")), StringComparison.OrdinalIgnoreCase))
                 return v;
         }
         return null;
