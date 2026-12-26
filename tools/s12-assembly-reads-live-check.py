@@ -316,8 +316,7 @@ var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
 Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
     ?? throw new InvalidOperationException("No component."));
 var blocks = new[] { Add(blockPath, 0), Add(blockPath, 0.12), Add(blockPath, 0.24) };
-_ = Add(innerPath, 0.48);
-var hidden = ((object[])assembly.GetComponents(true)).Cast<Component2>().Last();
+var hidden = Add(innerPath, 0.48);
 if (!hidden.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
 var virtualPart = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
 var pins = new[] { Add(pinPath, 0.36), Add(pinPath, 0.42) };
@@ -698,6 +697,9 @@ class Run(savings.Run):
 
     def compare(self):
         answer = self.call("test_job", timeout=900, what="cheapReads", timeoutSeconds=900)
+        # A long answer is cut; the whole of it is in the file it names.
+        if answer.get("truncated") and answer.get("fullResultPath"):
+            answer = json.loads(Path(wsl(answer["fullResultPath"])).read_text(encoding="utf-8-sig"))
         self.record("cheapReads", answer=answer)
         found = []
 
@@ -888,14 +890,21 @@ def fixtures_and_comparisons(r, folder, broken):
     if not paths:
         return
 
-    r.open(paths)
-    first = r.compare()
-    judge_both(r, first, broken)
-    judge_coverage(r, first, broken)
-    r.open(paths)
-    reopened = r.compare()
-    judge_same(r, "reopen", first, reopened, broken)
+    reopened = None
+    try:
+        r.open(paths)
+        first = r.compare()
+        judge_both(r, first, broken)
+        judge_coverage(r, first, broken)
+        r.open(paths)
+        reopened = r.compare()
+        judge_same(r, "reopen", first, reopened, broken)
+    except Exception as error:  # noqa: BLE001 - the later steps open their own documents
+        r.judge("compare", "all documents", "unknown", repr(error)[:2000])
     for step, code in (("rebuild", REBUILD), ("elsewhere", ELSEWHERE)):
+        if reopened is None:
+            r.judge(step, "setup", "unknown", "the documents were not compared")
+            continue
         try:
             r.ok(step, code, targets=paths if step == "rebuild" else (), params=dict(pid=r.sw[0]))
             judge_same(r, step, reopened, r.compare(), broken)

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 
@@ -22,6 +23,8 @@ internal static class CheapReadsJob
 
     internal static JsonObject Run(ISldWorks app, CancellationToken cancel)
     {
+        // As the reads of a write are made (SPEC/12). Without it each call costs several times more with many documents open.
+        using var flag = JobCommandScope.Reads();
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
         {

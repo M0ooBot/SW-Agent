@@ -1350,6 +1350,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             {
                 if (services.DataRoot.Instance is null)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The reader comparison requires a named test instance."), 0);
+                using var job = JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal,
+                    CommandInProgressMode.Reads);
                 var compared = CheapReadsJob.Run((ISldWorks)instance.App, cancel);
                 return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
             }
