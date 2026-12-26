@@ -61,8 +61,22 @@ Not measured by this spike: no cost run was made. From #60's 175–211 ms per do
 (docs/spikes/write-cost-map.md), net of subscribing and the cheap reads, with about 85% of documents clean: **about 3.3 s at 15
 open documents and about 11 s at 50**. Small sessions gain little: with 1–7 documents open 70% of them were dirty (below).
 
-An ordinary assembly edit that made most untouched parts raise a notice would take this away. The count for a 16-part assembly
-(suppress a component, rebuild) has **not been measured yet**.
+An ordinary assembly edit that made most untouched parts raise a notice would take this away. Measured, see "An ordinary
+assembly edit" below: a normal rebuild does not, a forced rebuild of the whole assembly does.
+
+### An ordinary assembly edit
+
+A 16-part assembly, every part clean: suppress one component, rebuild. "Hit" means a notice on the worker's list, a reload event
+or `SketchSolveNotify`, or a moved flag, stamp, configuration, visibility, selection or membership. The same on SW 2026 and 2024.
+
+| Rebuild | Untouched parts hit, of 15 |
+|---|---|
+| `EditRebuild3` | **0** (no event of any kind) |
+| `ForceRebuild3(false)` | **15** (`ModifyNotify` and `SketchSolveNotify`, flag set, stamp moved; content reads unchanged) |
+| no change (control), of 16 | 0 |
+
+So the saving stands after a normal rebuild and is gone for a write that force-rebuilds the whole assembly. The parts are
+generated and simple: no mates, in-context features or equations.
 
 ### What was not tested
 
@@ -98,8 +112,8 @@ deleting a relation through an opened sketch left the flag false and moved the s
 ## Protected parts (the part-content read, not the session read)
 
 A live assembly edit reads the parts it protects with `ReadAssemblyPartContent` and their settings, which include sketch
-geometry and relations. This section is about that read only; the rule above does not cover it. **SW 2024 only so far; the 2026
-run has not been made.**
+geometry and relations. This section is about that read only; the rule above does not cover it. SW 2024 and 2026 gave the same
+results.
 
 | Change | Part read sees it | Save flag / stamp | Told by |
 |---|---|---|---|
@@ -111,6 +125,12 @@ run has not been made.**
 So **any skipping of the part-content read must subscribe `SketchSolveNotify`**, which is not in the worker's list; with it
 the case is told. False alarms: `SketchSolveNotify` fired in none of the 213 no-change control runs (1219 document checks)
 over all the spike's runs, and the part read itself raised none.
+
+## Open items in the harness
+
+- Every SolidWorks the spike harness starts now has a temporary folder of its own. Spikes 9 and 11 hold a SolidWorks for a
+  separately started bridge, which then needs the same `TEMP`: the folder should be written to `ready.json` so their scripts
+  can pass it on. Not done.
 
 ## Reload: what the earlier runs proved
 
