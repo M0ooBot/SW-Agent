@@ -9,7 +9,6 @@ using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Host.Journal;
 using SwAgent.Core.Timing;
-using System.Runtime.InteropServices;
 
 namespace SwAgent.Host.Jobs;
 
@@ -82,15 +81,6 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 {
     internal const double DefaultTolerance = 1e-9;
 
-#if DEBUG
-    /// <summary>Debug only, for the comparison job: how often a mate end on this thread had to be found among its part's faces.</summary>
-    [ThreadStatic] internal static int FaceListSearches;
-
-    /// <summary>Debug only, for the comparison job: a face end skips the direct translation to its part, so it is searched for
-    /// among the part's faces. No live fixture has made SolidWorks refuse a translation.</summary>
-    [ThreadStatic] internal static bool SearchFaceLists;
-#endif
-
     internal bool HasLightweightOccurrences() => Components.Any(component =>
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
@@ -155,8 +145,6 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var mates = observations?.Mates ?? new List<AssemblyMate>();
         var features = new List<AssemblyFeature>();
         var budget = 65_536;
-        // Disposed with the read, before the objects it holds are released: nothing is carried to another read.
-        using var sources = CheaperReads.Uses(CheaperRead.MateTable) ? new MateSources(reads, () => GuardWalk(0)) : null;
         var mateGroups = 0;
         bool? notesEmpty = null;
         int lightCount = model.GetLightSourceCount();
@@ -249,18 +237,13 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             if (owner is null)
                 throw new IOException($"The assembly-context mate endpoint has no verified portable reference (native type {endpointType}).");
             var child = ResolveMateSource(owner);
-            var known = sources?.Of(child);
-            var childExtension = known?.Extension ?? reads.Keep(child.Extension);
+            var childExtension = reads.Keep(child.Extension);
             bool topology = reference is Face2 or Edge or Vertex;
             var underlying = reads.Keep(topology ? childExtension.GetCorrespondingEntity2(reference) : childExtension.GetCorresponding2(reference));
             var endpointToken = Token(extension, reference);
             var nativeToken = TryToken(childExtension, underlying ?? reference);
             string? originFailure = null;
-            var direct = nativeToken.Length != 0;
-#if DEBUG
-            direct &= !(SearchFaceLists && reference is Face2);
-#endif
-            if (direct && Resolve(childExtension, nativeToken, reads) is { } native)
+            if (nativeToken.Length != 0 && Resolve(childExtension, nativeToken, reads) is { } native)
             {
                 if (MatchesOccurrence(native))
                     return "component-entity:" + nativeToken;
@@ -274,7 +257,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     !owner.IsVirtual && !PathIdentity.Comparer.Equals(child.GetPathName(), owner.GetPathName()))
                     throw new IOException("A mate sketch point does not bind a verified part occurrence.");
                 if (TryComponentOrigin(owner, child, childExtension, extension, reference, endpointToken, reads,
-                    () => GuardWalk(0), out originFailure, known) is { } originToken)
+                    () => GuardWalk(0), out originFailure) is { } originToken)
                     return "component-origin:" + originToken;
             }
             if (reference is Face2 && child is PartDoc part)
@@ -282,17 +265,25 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 // Some IMateEntity2 faces do not translate in the assembly-to-part direction.
                 // Enumerate source topology and accept only a unique exact native roundtrip.
                 string? sourceToken = null;
-#if DEBUG
-                FaceListSearches++;
-#endif
-                // Every face is tried against this occurrence for every mate end; the table only spares listing them again.
-                foreach (var face in known is null ? SourceFaces(part, () => GuardWalk(0)) : known.Faces(part, item => SourceFaces(item, static () => { })))
+                var bodies = ReadNativeArray(part.GetBodies2((int)swBodyType_e.swAllBodies, false), "mate endpoint source bodies");
+                reads.KeepAll(bodies);
+                foreach (var bodyObject in bodies)
                 {
                     GuardWalk(0);
-                    if (!MatchesOccurrence(face)) continue;
-                    if (sourceToken is not null)
-                        throw new IOException("A mate endpoint maps to multiple source faces.");
-                    sourceToken = known is null ? Token(childExtension, face) : known.FaceToken(face);
+                    if (bodyObject is not Body2 body) throw new IOException("A mate endpoint source body is unreadable.");
+                    var faces = ReadNativeArray(body.GetFaces(), "mate endpoint source faces");
+                    reads.KeepAll(faces);
+                    if (body.GetFaceCount() != faces.Length)
+                        throw new IOException("A mate endpoint source face inventory is incomplete.");
+                    foreach (var faceObject in faces)
+                    {
+                        GuardWalk(0);
+                        if (faceObject is not Face2 face) throw new IOException("A mate endpoint source face is unreadable.");
+                        if (!MatchesOccurrence(face)) continue;
+                        if (sourceToken is not null)
+                            throw new IOException("A mate endpoint maps to multiple source faces.");
+                        sourceToken = Token(childExtension, face);
+                    }
                 }
                 if (sourceToken is not null) return "component-entity:" + sourceToken;
             }
@@ -308,45 +299,13 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             }
         }
 
-        IEnumerable<Face2> SourceFaces(PartDoc part, Action guardBody)
-        {
-            var bodies = ReadNativeArray(part.GetBodies2((int)swBodyType_e.swAllBodies, false), "mate endpoint source bodies");
-            reads.KeepAll(bodies);
-            foreach (var bodyObject in bodies)
-            {
-                guardBody();
-                if (bodyObject is not Body2 body) throw new IOException("A mate endpoint source body is unreadable.");
-                var faces = ReadNativeArray(body.GetFaces(), "mate endpoint source faces");
-                reads.KeepAll(faces);
-                if (body.GetFaceCount() != faces.Length)
-                    throw new IOException("A mate endpoint source face inventory is incomplete.");
-                foreach (var faceObject in faces)
-                    yield return faceObject as Face2 ?? throw new IOException("A mate endpoint source face is unreadable.");
-            }
-        }
-
         string PortablePlane(Component2? owner, object reference)
         {
             var source = owner is null ? model : ResolveMateSource(owner);
-            var known = sources?.Of(source, owner is null ? extension : null);
-            var sourceExtension = known?.Extension ?? (owner is null ? extension : reads.Keep(source.Extension));
+            var sourceExtension = owner is null ? extension : reads.Keep(source.Extension);
             var endpoint = TryToken(extension, reference);
             string? result = null;
-            if (known is not null)
-            {
-                // Every plane of the source is still mapped into this occurrence and tested, so two that map still refuse.
-                foreach (var plane in known.Planes())
-                {
-                    GuardWalk(0);
-                    var sameKind = reference is RefPlane ? plane.Specific : plane.Feature;
-                    if (sameKind is null) continue;
-                    var mapped = owner is null ? sameKind : reads.Keep(owner.GetCorresponding(sameKind));
-                    if (!Matches(mapped)) continue;
-                    if (result is not null) throw new IOException("A mate datum plane maps to multiple source features.");
-                    result = owner is null ? "assembly-plane:" + plane.Name : "component-plane:" + plane.Token;
-                }
-            }
-            else for (var feature = NativeFeature(source.FirstFeature()); feature is not null;
+            for (var feature = NativeFeature(source.FirstFeature()); feature is not null;
                  feature = NativeFeature(feature.GetNextFeature()))
             {
                 GuardWalk(0);
@@ -374,9 +333,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         {
             var child = reads.Keep(owner.GetModelDoc2() as ModelDoc2)
                 ?? throw new IOException($"The endpoint document for '{owner.Name2}' is unresolved.");
-            var active = sources is null ? reads.Keep(child.GetActiveConfiguration() as Configuration)?.Name
-                : sources.Of(child).ActiveConfiguration;
-            if (active != owner.ReferencedConfiguration)
+            if (reads.Keep(child.GetActiveConfiguration() as Configuration)?.Name != owner.ReferencedConfiguration)
                 throw new IOException($"The source configuration for mate endpoint '{owner.Name2}' is not active.");
             return child;
         }
@@ -672,29 +629,26 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal static string? TryComponentOrigin(Component2 owner, ModelDoc2 source, ModelDocExtension sourceExtension,
         ModelDocExtension assemblyExtension, object endpoint, string endpointToken, AssemblyReads reads, Action guardWalk,
-        out string? failure, MateSources.Source? known = null)
+        out string? failure)
     {
         // A mate's external sketch point may not translate from assembly to part.
         // Find the native origin in the source graph, then translate it into this occurrence.
         Feature? origin = null;
-        if (known is not null)
-            origin = known.Origin();
-        else
-            for (var item = reads.Keep(source.FirstFeature()); item is not null;)
+        for (var item = reads.Keep(source.FirstFeature()); item is not null;)
+        {
+            guardWalk();
+            if (item is not Feature feature)
+                throw new IOException("The mate source feature graph contains an unreadable entry.");
+            if (feature.GetTypeName2() == "OriginProfileFeature")
             {
-                guardWalk();
-                if (item is not Feature feature)
-                    throw new IOException("The mate source feature graph contains an unreadable entry.");
-                if (feature.GetTypeName2() == "OriginProfileFeature")
-                {
-                    if (origin is not null)
-                        throw new IOException("The mate source contains multiple native origin features.");
-                    origin = feature;
-                }
-                item = reads.Keep(feature.GetNextFeature());
+                if (origin is not null)
+                    throw new IOException("The mate source contains multiple native origin features.");
+                origin = feature;
             }
+            item = reads.Keep(feature.GetNextFeature());
+        }
         failure = origin is null ? "The source origin feature is absent." : "The source origin sketch did not return a point.";
-        if (origin is null || (known is null ? OriginPoint(origin) : known.OriginPoint(() => OriginPoint(origin))) is not { } sourcePoint)
+        if (origin is null || OriginPoint(origin) is not { } sourcePoint)
             return null;
 
         var direct = reads.Keep(owner.GetCorresponding(sourcePoint));
@@ -743,147 +697,6 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 return true;
             var mappedToken = TryToken(assemblyExtension, mapped);
             return mappedToken.Length != 0 && SameIdentity(assemblyExtension, endpointToken, mappedToken);
-        }
-    }
-
-    // What one read learns once about each source document its mate ends come from, keyed by the document's COM identity. Only
-    // what belongs to the source alone is kept: mapping into an occurrence, and the tests that exactly one object maps, stay per
-    // mate end. Every object is held by the read's own AssemblyReads, and nothing outlives the read.
-    internal sealed class MateSources(AssemblyReads reads, Action guardWalk) : IDisposable
-    {
-        private readonly Dictionary<nint, Source> _sources = [];
-
-        internal Source Of(ModelDoc2 model, ModelDocExtension? extension = null)
-        {
-            var identity = Marshal.GetIUnknownForObject(model);
-            if (_sources.TryGetValue(identity, out var known))
-            {
-                Marshal.Release(identity);
-                return known;
-            }
-
-            // The reference held until disposal keeps the address from being given to another object.
-            var source = new Source(model, extension, reads, guardWalk);
-            _sources.Add(identity, source);
-            return source;
-        }
-
-        public void Dispose()
-        {
-            foreach (var identity in _sources.Keys)
-                Marshal.Release(identity);
-            _sources.Clear();
-        }
-
-        internal sealed class Plane(Feature feature, AssemblyReads reads, Func<ModelDocExtension> extension)
-        {
-            private object? _specific;
-            private bool _specificRead;
-            private string? _name, _token;
-
-            internal Feature Feature => feature;
-
-            internal object? Specific
-            {
-                get
-                {
-                    if (!_specificRead)
-                    {
-                        _specific = reads.Keep(feature.GetSpecificFeature2());
-                        _specificRead = true;
-                    }
-
-                    return _specific;
-                }
-            }
-
-            internal string Name => _name ??= feature.Name;
-
-            internal string Token => _token ??= AgentAssemblySnapshot.Token(extension(), feature);
-        }
-
-        internal sealed class Source(ModelDoc2 model, ModelDocExtension? extension, AssemblyReads reads, Action guardWalk)
-        {
-            private ModelDocExtension? _extension = extension;
-            private string? _configuration;
-            private bool _configurationRead;
-            private List<(Feature Feature, string Type)>? _features;
-            private Plane[]? _planes;
-            private Feature? _origin;
-            private bool _originRead, _originPointRead;
-            private SketchPoint? _originPoint;
-            private Face2[]? _faces;
-            private readonly Dictionary<Face2, string> _faceTokens = new(ReferenceEqualityComparer.Instance);
-
-            internal ModelDocExtension Extension => _extension ??= reads.Keep(model.Extension);
-
-            internal string? ActiveConfiguration
-            {
-                get
-                {
-                    if (!_configurationRead)
-                    {
-                        _configuration = reads.Keep(model.GetActiveConfiguration() as Configuration)?.Name;
-                        _configurationRead = true;
-                    }
-
-                    return _configuration;
-                }
-            }
-
-            internal Plane[] Planes() => _planes ??= [.. Features("A native assembly feature graph entry was unreadable.")
-                .Where(item => item.Type == "RefPlane").Select(item => new Plane(item.Feature, reads, () => Extension))];
-
-            internal Feature? Origin()
-            {
-                if (_originRead)
-                    return _origin;
-                var origins = Features("The mate source feature graph contains an unreadable entry.")
-                    .Where(item => item.Type == "OriginProfileFeature").Take(2).ToArray();
-                if (origins.Length > 1)
-                    throw new IOException("The mate source contains multiple native origin features.");
-                _origin = origins.Length == 0 ? null : origins[0].Feature;
-                _originRead = true;
-                return _origin;
-            }
-
-            internal SketchPoint? OriginPoint(Func<SketchPoint?> read)
-            {
-                if (!_originPointRead)
-                {
-                    _originPoint = read();
-                    _originPointRead = true;
-                }
-
-                return _originPoint;
-            }
-
-            internal Face2[] Faces(PartDoc part, Func<PartDoc, IEnumerable<Face2>> list) => _faces ??= [.. list(part)];
-
-            internal string FaceToken(Face2 face)
-            {
-                if (!_faceTokens.TryGetValue(face, out var token))
-                    _faceTokens.Add(face, token = Token(Extension, face));
-                return token;
-            }
-
-            // The source's top-level features with their types, walked once.
-            private List<(Feature Feature, string Type)> Features(string unreadable)
-            {
-                if (_features is not null)
-                    return _features;
-                var listed = new List<(Feature, string)>();
-                for (var item = reads.Keep(model.FirstFeature()); item is not null;)
-                {
-                    guardWalk();
-                    if (item is not Feature feature)
-                        throw new IOException(unreadable);
-                    listed.Add((feature, feature.GetTypeName2()));
-                    item = reads.Keep(feature.GetNextFeature());
-                }
-
-                return _features = listed;
-            }
         }
     }
 

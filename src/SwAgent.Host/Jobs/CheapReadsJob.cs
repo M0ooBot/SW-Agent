@@ -2,7 +2,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Journal;
@@ -55,16 +54,6 @@ internal static class CheapReadsJob
             row["oneWalk"] = Attempt(OneWalk);
             row["sketchArrays"] = Attempt(SketchArrays);
         }
-
-        if (type == DocType.Assembly)
-        {
-            row["mateTable"] = Attempt(MateTable);
-            // Again with every face end sent to the part's face list, both readers alike.
-            AgentAssemblySnapshot.SearchFaceLists = true;
-            try { row["mateTableFaces"] = Attempt(MateTable); }
-            finally { AgentAssemblySnapshot.SearchFaceLists = false; }
-        }
-
         return row;
 
         // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
@@ -81,33 +70,10 @@ internal static class CheapReadsJob
             return result;
         }
 
-        JsonObject MateTable()
-        {
-            // Only the table's own reads are counted: the old reader searches the faces too.
-            var searches = 0;
-            var result = Both(() => Snapshot(CheaperRead.None), () =>
-            {
-                var before = AgentAssemblySnapshot.FaceListSearches;
-                var read = Snapshot(CheaperRead.MateTable);
-                searches += AgentAssemblySnapshot.FaceListSearches - before;
-                return read;
-            });
-            result["faceListSearches"] = searches;
-            return result;
-        }
-
         string Checkpoint(CheaperRead reader)
         {
             using var use = CheaperReads.Use(reader);
             return AgentDocuments.ReadCheckpointContent(model, configuration!, cancel, ownedArtifact: true);
-        }
-
-        string Snapshot(CheaperRead reader)
-        {
-            using var use = CheaperReads.Use(reader);
-            var snapshot = AgentAssemblySnapshot.Read(model, cancel);
-            // The bytes the fingerprint is taken of.
-            return JsonSerializer.Serialize(snapshot, AgentWritePreflight.Wire);
         }
 
         // The array reading writes its rows in another form, so it is not compared with the object reading as text. The report

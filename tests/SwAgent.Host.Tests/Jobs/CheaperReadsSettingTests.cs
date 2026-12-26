@@ -16,8 +16,8 @@ public sealed class CheaperReadsSettingTests
             Assert.Equal((CheaperReads.Passed & read) != 0, CheaperReads.Uses(read));
 
         var unknown = new List<string>();
-        Assert.Equal(CheaperRead.MateTable | CheaperRead.SketchArrays | CheaperRead.OneWalk,
-            CheaperReads.Parse("mate-table, sketch-arrays\r\nONE-WALK all", unknown.Add));
+        Assert.Equal(CheaperRead.SketchArrays | CheaperRead.OneWalk,
+            CheaperReads.Parse("sketch-arrays\r\nONE-WALK all", unknown.Add));
         Assert.Equal(CheaperRead.None, CheaperReads.Parse("none", unknown.Add));
         Assert.Equal(["all"], unknown);
 

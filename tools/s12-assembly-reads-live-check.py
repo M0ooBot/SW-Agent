@@ -21,7 +21,7 @@ Steps (each row is ok, FAIL, or unknown when its setup did not happen; unknown i
   rebuild   the same after a forced rebuild.
   elsewhere the same after an edit of an unrelated part.
   change    one change at a time (coordinate, radius, arc direction, entity deleted and added again, relation, construction flags,
-            a change without a rebuild on an unsaved part, a mate value): the cheaper readers see each, both readers still agree on
+            a change without a rebuild on an unsaved part): the cheaper readers see each, both readers still agree on
             the changed state, and the changed sketch was read the expected way before and after.
   suppress  a component suppressed and unsuppressed.
   copy      an unsaved part and a saved copy of it.
@@ -303,225 +303,6 @@ ctx.SetResult(Done(d, "folders.SLDPRT"));
 # The unconsumed sketches, by fixture, that the arrays must cover, and that must be read object by object.
 BY_ARRAYS = {"covered": ("Sketch1", "Sketch2")}
 BY_OBJECT = {"flags": ("Sketch1", "Sketch2"), "geometry": ("Sketch1",), "spline": ("Sketch1",), "sketch3d": ("3DSketch1",)}
-# A flat assembly with plane, coincident origin, concentric, distance and angle mates, several occurrences of one part and a virtual
-# component; and an assembly holding it as a sub-assembly. Mates are made one by one, and each that fails is named.
-MATES = r'''
-var block = Part();
-Plate(block);
-var blockPath = Done(block, "block-part.SLDPRT");
-var pin = Part();
-Sketch(pin, () => _ = pin.SketchManager.CreateCircleByRadius(0, 0, 0, 0.005));
-_ = Boss(pin, 0.04);
-var pinPath = Done(pin, "pin.SLDPRT");
-int errors = 0, warnings = 0;
-// The part that becomes virtual has one occurrence: of a part placed several times every occurrence turns virtual.
-var inner = Part();
-Plate(inner);
-var innerPath = Done(inner, "embedded-part.SLDPRT");
-var asm = New(9);
-var path = Save(asm, "mates.SLDASM");
-foreach (var part in new[] { blockPath, pinPath, innerPath }) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
-Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
-    ?? throw new InvalidOperationException("No component."));
-var blocks = new[] { Add(blockPath, 0), Add(blockPath, 0.12), Add(blockPath, 0.24) };
-var hidden = Add(innerPath, 0.48);
-if (!hidden.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
-var virtualPart = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
-var pins = new[] { Add(pinPath, 0.36), Add(pinPath, 0.42) };
-var failed = new List<string>();
-void Mate(string label, int type, double distance, double angle, Func<bool> first, Func<bool> second)
-{
-    asm.ClearSelection2(true);
-    var status = 0;
-    Mate2? mate = null;
-    if (first() && second())
-        mate = assembly.AddMate5(type, 2, false, distance, distance, distance, 0, 0, angle, angle, angle, false, false, 0, out status);
-    if (mate is null) failed.Add(label + " (" + status + ")");
-    asm.ClearSelection2(true);
-    asm.EditRebuild3();
-}
-bool Named(string id, string type, bool append) => asm.Extension.SelectByID2(id, type, 0, 0, 0, append, 1, null, 0);
-bool Face(Component2 c, string plane, bool append) => Named(plane + "@" + c.Name2 + "@" + name, "PLANE", append);
-bool Cylinder(Component2 c, bool append)
-{
-    var bodies = (object[])c.GetBodies3((int)swBodyType_e.swSolidBody, out _);
-    var face = ((object[])((Body2)bodies[0]).GetFaces()).Cast<Face2>().First(f => ((Surface)f.GetSurface()).IsCylinder());
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    return ((Entity)face).Select4(append, data);
-}
-Mate("plane coincident", 0, 0, 0, () => Face(blocks[1], "Front Plane", false), () => Named("Front Plane", "PLANE", true));
-Mate("plane to plane", 0, 0, 0, () => Face(blocks[2], "Front Plane", false), () => Face(blocks[1], "Front Plane", true));
-Mate("distance", 5, 0.03, 0, () => Face(blocks[1], "Top Plane", false), () => Named("Top Plane", "PLANE", true));
-Mate("angle", 6, 0, 0.5, () => Face(blocks[2], "Right Plane", false), () => Named("Right Plane", "PLANE", true));
-Mate("concentric", 1, 0, 0, () => Cylinder(pins[0], false), () => Cylinder(pins[1], true));
-Mate("origin point", 0, 0, 0, () => Named("Point1@Origin@" + pins[0].Name2 + "@" + name, "EXTSKETCHPOINT", false),
-    () => Named("Right Plane", "PLANE", true));
-Mate("virtual component", 0, 0, 0, () => Face(virtualPart, "Front Plane", false), () => Named("Front Plane", "PLANE", true));
-var saved = 0; var warned = 0;
-asm.ForceRebuild3(false);
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-var sub = New(9);
-var subPath = Save(sub, "nested.SLDASM");
-sw.ActivateDoc3(sub.GetTitle(), false, 0, ref errors);
-_ = ((AssemblyDoc)sub).AddComponent5(path, 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No sub-assembly.");
-if (!sub.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The top assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { mates = path, nested = subPath, failed });
-'''
-
-# Face mates over mirrored, patterned and derived holes and faces: some of them SolidWorks does not translate from the assembly
-# to the part, which is what sends the reader to the part's face list. The job counts that.
-FACES = r'''
-int errors = 0, warnings = 0;
-var asm = New(9);
-var path = Save(asm, "faces.SLDASM");
-var parts = ctx.Params.GetString("parts").Split('|');
-foreach (var part in parts.Append(ctx.Params.GetString("embedded")))
-    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
-    ?? throw new InvalidOperationException("No component."));
-bool Pick(Face2 face, bool append)
-{
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    return ((Entity)face).Select4(append, data);
-}
-Face2[] Faces(Component2 c) => ((object[])((Body2)((object[])c.GetBodies3((int)swBodyType_e.swSolidBody, out _))[0]).GetFaces())
-    .Cast<Face2>().ToArray();
-var mates = 0;
-var x = 0.1;
-var pinPath = parts.Single(p => p.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase));
-// Every face on an occurrence of its own, so that no mate over-defines another: a cylinder concentric with a pin, a plane
-// coincident with whichever datum plane it can meet.
-void MateFaces(Component2 first, Func<Component2> another)
-{
-    var count = Math.Min(Faces(first).Length, 10);
-    for (var index = 0; index < count; index++)
-    {
-        var component = index == 0 ? first : another();
-        var face = Faces(component)[index];
-        var made = false;
-        if (((Surface)face.GetSurface()).IsCylinder())
-        {
-            var pin = Add(pinPath, x += 0.02);
-            var side = Faces(pin).First(f => ((Surface)f.GetSurface()).IsCylinder());
-            asm.ClearSelection2(true);
-            made = Pick(face, false) && Pick(side, true) &&
-                assembly.AddMate5(1, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
-        }
-        else if (((Surface)face.GetSurface()).IsPlane())
-        {
-            foreach (var plane in new[] { "Front Plane", "Top Plane", "Right Plane" })
-            {
-                asm.ClearSelection2(true);
-                made = Pick(face, false) && asm.Extension.SelectByID2(plane, "PLANE", 0, 0, 0, true, 1, null, 0) &&
-                    assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
-                if (made) break;
-            }
-        }
-        if (made) mates++;
-        asm.EditRebuild3();
-    }
-}
-foreach (var part in parts.Where(part => part != pinPath))
-{
-    MateFaces(Add(part, x += 0.12), () => Add(part, x += 0.12));
-}
-// And the faces of an embedded part.
-var inner = Add(ctx.Params.GetString("embedded"), x += 0.12);
-if (inner.MakeVirtual2(false))
-{
-    inner = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
-    var virtualName = inner.Name2;
-    var face = Faces(inner).First(f => ((Surface)f.GetSurface()).IsPlane());
-    asm.ClearSelection2(true);
-    if (Pick(face, false) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
-}
-asm.ClearSelection2(true);
-var saved = 0; var warned = 0;
-asm.ForceRebuild3(false);
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { path, mates });
-'''
-# An assembly-level cut through the blocks, then mates on the faces it trimmed: in the assembly those are not the part's faces,
-# which SolidWorks may not translate to the part, and then the reader searches the part's face list.
-CUT_FACES = r'''
-int errors = 0, warnings = 0;
-var parts = ctx.Params.GetString("parts").Split('|');
-var asm = New(9);
-var path = Save(asm, "cutfaces.SLDASM");
-foreach (var part in parts)
-    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-Component2 Add(string part, double x, double y) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, y, 0)
-    ?? throw new InvalidOperationException("No component."));
-// The first component is fixed; the blocks that get mates come after it.
-_ = Add(parts[1], -0.1, 0);
-var blocks = new[] { Add(parts[0], 0.04, 0.025), Add(parts[0], 0.16, 0.025), Add(parts[0], 0.28, 0.025) };
-Sketch(asm, () =>
-{
-    foreach (var x in new[] { 0.04, 0.16, 0.28 }) _ = asm.SketchManager.CreateCircleByRadius(x, 0.025, 0, 0.006);
-});
-_ = Cut(asm);
-asm.ClearSelection2(true);
-var mates = 0;
-foreach (var block in blocks)
-{
-    var bodies = (object[])block.GetBodies3((int)swBodyType_e.swSolidBody, out _);
-    var trimmed = ((object[])((Body2)bodies[0]).GetFaces()).Cast<Face2>()
-        .First(f => ((Surface)f.GetSurface()).IsPlane() && f.GetLoopCount() > 1);
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    asm.ClearSelection2(true);
-    if (((Entity)trimmed).Select4(false, data) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
-    asm.EditRebuild3();
-}
-asm.ClearSelection2(true);
-asm.ForceRebuild3(false);
-var saved = 0; var warned = 0;
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { path, mates });
-'''
-# Two occurrences of one part in two configurations, both mated: only one configuration can be the part's active one.
-TWO_CONFIGURATIONS = r'''
-int errors = 0, warnings = 0;
-var part = ctx.Params.GetString("part");
-var asm = New(9);
-var path = Save(asm, "twoconfig.SLDASM");
-_ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
-var x = 0.0;
-foreach (var configuration in new[] { "Default", "Default", "Second" })
-{
-    var component = (Component2)(assembly.AddComponent5(part, 0, "", true, configuration, x += 0.12, 0.02, 0.02)
-        ?? throw new InvalidOperationException("No component."));
-    if (component.ReferencedConfiguration != configuration) throw new InvalidOperationException("Wrong configuration.");
-    if (component.IsFixed()) continue;
-    asm.ClearSelection2(true);
-    if (!asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + name, "PLANE", 0, 0, 0, false, 1, null, 0) ||
-        !asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) ||
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is null)
-        throw new InvalidOperationException("No mate.");
-}
-asm.ClearSelection2(true);
-var saved = 0; var warned = 0;
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(path);
-'''
 # An assembly of the given parts, the first fixed and none mated.
 HOLDER = r'''
 int errors = 0, warnings = 0;
@@ -736,25 +517,7 @@ if (code != (int)swComponentReloadError_e.swReloadOkay) throw new InvalidOperati
 var again = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(path) ?? throw new InvalidOperationException("The part is gone.");
 ctx.SetResult(again.GetSaveFlag());
 '''
-MATE_CHANGE = r'''
-var d = ctx.Document!;
-for (var feature = (Feature)d.FirstFeature(); feature is not null; feature = (Feature)feature.GetNextFeature())
-{
-    if (feature.GetTypeName2() != "MateGroup") continue;
-    for (var mate = (Feature)feature.GetFirstSubFeature(); mate is not null; mate = (Feature)mate.GetNextSubFeature())
-    {
-        if (mate.GetTypeName2() != "MateDistanceDim") continue;
-        var dimension = (Dimension)((DisplayDimension)mate.GetFirstDisplayDimension()).GetDimension2(0);
-        dimension.SystemValue += 0.001;
-        d.EditRebuild3();
-        ctx.SetResult(dimension.SystemValue);
-        return;
-    }
-}
-throw new InvalidOperationException("No distance mate.");
-'''
-
-READERS = dict(oneWalk="one-walk", sketchArrays="sketch-arrays", mateTable="mate-table")
+READERS = dict(oneWalk="one-walk", sketchArrays="sketch-arrays")
 
 
 READER_KEYS = tuple(READERS)
@@ -836,25 +599,6 @@ def judge_both(r, rows, broken, step="compare"):
                 broken.add(key)
 
 
-def judge_forced(r, rows, broken, step):
-    """The mate table with every face end sent to the face list. It shows the list search on real faces; it is not the natural
-    path, so it does not by itself cover the face list."""
-    for path, row in sorted(rows.items()):
-        result = row.get("mateTableFaces")
-        if not result or not result.get("faceListSearches"):
-            continue
-        name = f"face search forced {leaf(path)}: {result['faceListSearches']} searches"
-        if "error" in result or not result.get("oldStable"):
-            r.judge(step, name, "unknown", result)
-        elif result.get("same") and result.get("newStable"):
-            r.judge(step, name, "ok")
-            if result.get("refused"):
-                print(f"        (both refuse: {result['refused'][:200]})")
-        else:
-            r.judge(step, name, "FAIL", result)
-            broken.add("mateTable")
-
-
 def judge_same(r, step, before, after, broken, unmoved_only=False):
     """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not.
     With `unmoved_only`, a document the reader in use itself reads differently afterwards is left to the next step."""
@@ -913,15 +657,6 @@ def judge_coverage(r, rows, broken):
         taken = result(stem, "sketchArrays").get("sketchesByArray") or []
         covered(r, f"{stem} by object", bool(result(stem, "sketchArrays")) and not any(name in taken for name in sketches),
                 "sketchArrays", broken, result(stem, "sketchArrays"))
-    covered(r, "mates", ran("mates", "mateTable"), "mateTable", broken, result("mates", "mateTable"))
-    refusal = result("twoconfig", "mateTable")
-    covered(r, "two configurations", bool(refusal.get("refused")) and bool(refusal.get("same")), "mateTable", broken, refusal)
-    # The table's own reads must have searched a face list, on a document it read and did not refuse.
-    searches = {stem: (row.get("mateTable") or {}).get("faceListSearches") for stem, row in by_stem.items() if "mateTable" in row}
-    covered(r, "face list", any(found and ran(stem, "mateTable") and result(stem, "mateTable").get("same")
-                                for stem, found in searches.items()), "mateTable", broken, searches)
-
-
 def read_as(row, sketch, way):
     taken = row.get("sketchesByArray") or []
     return sketch in taken if way == "array" else sketch not in taken and sketch in (row.get("sketchesByObject") or {})
@@ -989,29 +724,6 @@ def fixtures_and_comparisons(r, folder, broken):
 
     built = {name: path for name, code in PARTS.items() if (path := build(name, COMMON + code))}
     paths = list(built.values())
-    mates = build("mates", COMMON + MATES)
-    if mates:
-        if mates["failed"]:
-            r.judge("build", "mates", "unknown", mates["failed"])
-            broken.add("mateTable")
-        paths += [mates["mates"], mates["nested"]]
-    face_parts = [built[name] for name in ("mirror", "pattern", "derived") if name in built]
-    if mates and face_parts:
-        faces = build("faces", COMMON + FACES, params=dict(parts="|".join(face_parts + [folder + r"\pin.SLDPRT"]),
-                                                  embedded=folder + r"\embedded-part.SLDPRT"))
-        if faces:
-            r.record("faces", mates=faces["mates"])
-            paths.append(faces["path"])
-    if mates and (cut := build("cutfaces", COMMON + CUT_FACES,
-                               params=dict(parts=folder + r"\block-part.SLDPRT|" + folder + r"\pin.SLDPRT"))):
-        r.record("cutfaces", mates=cut["mates"])
-        if not cut["mates"]:
-            r.judge("build", "cutfaces", "unknown", "no mate on a trimmed face")
-            broken.add("mateTable")
-        paths.append(cut["path"])
-    if "configurations" in built and (two := build("twoconfig", COMMON + TWO_CONFIGURATIONS,
-                                                   params=dict(part=built["configurations"]))):
-        paths.append(two)
     if not paths:
         return
 
@@ -1020,7 +732,6 @@ def fixtures_and_comparisons(r, folder, broken):
         r.open(paths)
         first = r.compare()
         judge_both(r, first, broken)
-        judge_forced(r, first, broken, "compare")
         judge_coverage(r, first, broken)
         r.open(paths)
         reopened = r.compare()
@@ -1068,20 +779,6 @@ def fixtures_and_comparisons(r, folder, broken):
                           may_stay=what == "added again")
         except Exception as error:  # noqa: BLE001
             r.judge("change", what, "unknown", repr(error)[:2000])
-
-    if mates:
-        try:
-            path = mates["mates"]
-            r.open([path])
-            before = r.compare()
-            r.ok("change: mate value", MATE_CHANGE, targets=[path])
-            after = r.compare()
-            judge_both(r, after, broken, step="changed: mate value")
-            judge_changed(r, "mate value", before, after, path.lower(), ("mateTable",), broken)
-        except Exception as error:  # noqa: BLE001
-            r.judge("change", "mate value", "unknown", repr(error)[:2000])
-    else:
-        r.judge("change", "mate value", "unknown", "its fixture was not built")
 
     persistence(r, folder, built, build, broken)
     equation(r, folder, built, build, broken)

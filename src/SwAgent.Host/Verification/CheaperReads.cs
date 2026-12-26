@@ -10,14 +10,11 @@ internal enum CheaperRead
 {
     None = 0,
 
-    /// <summary>One lookup table per assembly read for the source documents of the mate ends.</summary>
-    MateTable = 1,
-
     /// <summary>Lines, arcs and user points of a protected part's sketch from SolidWorks' arrays.</summary>
-    SketchArrays = 2,
+    SketchArrays = 1,
 
     /// <summary>One tree walk for both halves of a part's checkpoint content.</summary>
-    OneWalk = 4,
+    OneWalk = 2,
 }
 
 /// <summary>
@@ -49,8 +46,7 @@ internal static class CheaperReads
 
 #if DEBUG
     /// <summary>
-    /// Takes the setting of a test instance: the readers to use, exactly, separated by commas or spaces (<c>mate-table</c>,
-    /// <c>sketch-arrays</c>, <c>one-walk</c>), or <c>none</c>. No file or a normal install is
+    /// Takes the setting of a test instance: the readers to use, exactly, separated by commas or spaces (<c>sketch-arrays</c>, <c>one-walk</c>), or <c>none</c>. No file or a normal install is
     /// <see cref="Passed"/>; a file that cannot be read is none, since someone set out to change the default.
     /// </summary>
     internal static void Load(DataRoot data, Action<string, string> log)
@@ -79,7 +75,6 @@ internal static class CheaperReads
         {
             var read = name.ToUpperInvariant() switch
             {
-                "MATE-TABLE" => CheaperRead.MateTable,
                 "SKETCH-ARRAYS" => CheaperRead.SketchArrays,
                 "ONE-WALK" => CheaperRead.OneWalk,
                 _ => CheaperRead.None,
