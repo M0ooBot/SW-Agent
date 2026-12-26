@@ -84,7 +84,7 @@ out of 94). The fixture assemblies open with the load warning "needs rebuild", w
 | Loaded dimension | 18.8 | 20 | yes |
 | Over all, median / p90 | 11.7 / 215.9 | 16.8 / 65.9 within a quarter | **no** |
 
-2 rounds for the writes without the large part, 1 for those with it. The large-part generator makes 90 cuts of 60 holes each, which
+2 quiet rounds for the writes without the large part; 1 for those with it, mostly beside the CFD run. The large-part generator makes 90 cuts of 60 holes each, which
 rebuilds far more slowly than the real part did (about 100 features; the real script took 28 s typically).
 
 ## What cannot reach the target, and why
