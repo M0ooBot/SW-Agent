@@ -1265,7 +1265,7 @@ KINDS = dict(
     weldment=lambda kinds: "WeldmentFeature" in kinds.get("featureTypes", []),
     cut_list=lambda kinds: "CutListFolder" in kinds.get("featureTypes", []),
     surface_body=lambda kinds: kinds.get("surfaceBodies", 0) > 0,
-    imported_body=lambda kinds: any("import" in t.lower() for t in kinds.get("featureTypes", [])),
+    imported_body=lambda kinds: "BaseBody" in kinds.get("featureTypes", []),
 )
 # The readers on by default: the real files are judged for these.
 SAMPLE_READERS = ("oneWalk", "sketchArrays")
