@@ -260,6 +260,15 @@ array reader, dimension values, the assembly snapshot's numbers and the assembly
   worker that made them.
 - Still open: the paired standalone evidence and the loaded parent's content hash keep the sign, so they can still refuse falsely.
 
+Seen on SolidWorks 2024 with four of its own sample files (copies of `tutorial\weldments\weldment_box.sldprt` and
+`weldment_box2.sldprt`, `tutorial\api\weldment_box3.sldprt`, `tutorial\multibody\multi_local.sldprt`): without the fix, the
+first forced rebuild changes 1, 22, 2 and 1 sketch rows of the content, and a second rebuild changes nothing more. The rows were
+captured live without the fix and read through the fixed normaliser offline (the live run with the fix did not happen: SolidWorks
+2024 did not finish starting). With it none differ, except one in `weldment_box2`. **Still open:** there the plane of
+`Sketch11` really changes at the first rebuild, its X and Y axes turning half a turn (`plane|1|0|0|0|0|1|0|-1|...` becomes
+`plane|-1|0|0|0|0|1|0|1|...`, signs of zero aside), so that part still reads as changed once. These files read the same before
+and after a rebuild on 2026.
+
 **Open: a part with an equation curve reads differently after every forced rebuild.** Seen 2026-12-26 on SolidWorks 2024 and
 2026 (`tools/s12-assembly-reads-live-check.py` and `tools/signed-zero-live-check.py`, a part with a 2D Equation Driven Curve).
 The content the reader in use records (`ReadCheckpointContent`: features, dimensions, properties, sketch geometry and relations)
