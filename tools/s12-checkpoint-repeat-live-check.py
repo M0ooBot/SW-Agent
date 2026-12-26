@@ -58,17 +58,28 @@ ModelDoc2 Box(double width)
     part.ClearSelection2(true);
     return part;
 }
+// Each saved document is closed: a window per part runs SolidWorks out of GDI objects long before the large assembly's count.
 void Save(ModelDoc2 model, string leaf)
 {
     if (!model.Extension.SaveAs3(Path(leaf), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{leaf} was not saved ({errors}).");
+    ctx.Sw.CloseDoc(model.GetTitle());
 }
 void Assemble(string leaf, string[] parts)
 {
+    // AddComponent5 needs each part loaded; loaded hidden, none gets a window.
+    ctx.Sw.DocumentVisible(false, 1);
+    try
+    {
+        foreach (var part in parts)
+            _ = ctx.Sw.OpenDoc6(Path(part), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{part} did not open ({errors}).");
+    }
+    finally { ctx.Sw.DocumentVisible(true, 1); }
     var assembly = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
     for (var index = 0; index < parts.Length; index++)
         _ = ((AssemblyDoc)assembly).AddComponent5(Path(parts[index]), 0, "", false, "", 0.05 * index, 0, 0) ?? throw new InvalidOperationException("No component.");
     assembly.ForceRebuild3(false);
     Save(assembly, leaf);
+    ctx.Sw.CloseAllDocuments(true);
 }
 Save(Box(0.04), "a.SLDPRT");
 Save(Box(0.03), "extra.SLDPRT");
