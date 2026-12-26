@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Jobs;
 using SwAgent.Spikes.Spike11;
 
 namespace SwAgent.Spikes.Spike12;
@@ -69,7 +70,17 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                     }
                 });
             }
-            long ownStart = 0, ownEnd = 0;
+            long ownStart = 0, ownEnd = 0, partStart = 0, partEnd = 0;
+            AgentWriteAct.PartRead? partBefore = null, partAfter = null;
+            // The deeper read a live assembly edit makes of the parts it protects: asked about the sketch cases and their controls.
+            var partRead = test.Group == "sketch" || (test.Control && test.Subject is "part" or "other");
+            AgentWriteAct.PartRead ReadPart(ISldWorks app) => Held(app, () =>
+            {
+                var model = fixtures.Find(app, test.Subject);
+                return new AgentWriteAct.PartRead(AgentDocuments.ReadAssemblyPartContent(model,
+                    model.ConfigurationManager.ActiveConfiguration.Name, model.GetTitle(), SplineRecord.Exact, p.Cancel),
+                    ProtectedPartSettings.Read(model));
+            });
             await p.Run("case.subscribe", app =>
             {
                 observer = new Observer();
@@ -82,6 +93,12 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 ownStart = Stopwatch.GetTimestamp();
                 var rows = Observer.Full(app);
                 ownEnd = Stopwatch.GetTimestamp();
+                if (partRead)
+                {
+                    partStart = Stopwatch.GetTimestamp();
+                    partBefore = ReadPart(app);
+                    partEnd = Stopwatch.GetTimestamp();
+                }
                 return (rows, Held(app, () => Observer.Cheap(app)), Observer.Active(app));
             });
 
@@ -112,10 +129,25 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 : self ? await p.Run("case.readback", _ => _pending!.ReadBack())
                 : (await Request("readback", new { }))["result"]!["value"]!.GetValue<string>();
             var after = await p.Run("case.after", app => Observer.Full(app));
+            if (partRead)
+                partAfter = await p.Run("case.partAfter", ReadPart);
 
             var times = new Times(ownStart, ownEnd, changed.Start, changed.End, firstCheck, restore, lastCheck, readBack);
-            Add(Build(test, state, mode, changed, afterValue, byHand is not null, observer!.Failures, before, cheapBefore, first, cheap, after,
-                observer.Notices, times, activeBefore, activeAfter) with { Attempt = attempt });
+            var row = Build(test, state, mode, changed, afterValue, byHand is not null, observer!.Failures, before, cheapBefore, first, cheap,
+                after, observer.Notices, times, activeBefore, activeAfter) with { Attempt = attempt };
+            if (partBefore is not null && partAfter is not null)
+            {
+                var name = test.Subject;
+                var seen = AgentWriteAct.ProtectedPartDifference(partBefore, partAfter, dirtyBefore: true, dirtyNow: true, excused: true);
+                var own = observer.Notices.Where(n => n.At >= partStart && n.At <= partEnd).Select(n => n.Document + ":" + n.Event)
+                    .Distinct().ToArray();
+                row = row with
+                {
+                    Documents = row.Documents.Select(d => string.Equals(d.Document, name, StringComparison.OrdinalIgnoreCase)
+                        ? d with { PartReadRan = true, PartReadDifference = seen, PartReadOwnNotices = own } : d).ToArray(),
+                };
+            }
+            Add(row);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

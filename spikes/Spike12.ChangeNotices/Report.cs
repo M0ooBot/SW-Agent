@@ -22,6 +22,12 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
     /// <summary>The save flag, the stamp and the configuration, each by itself, at the last check against the baseline.</summary>
     public bool FlagSet { get; init; }
 
+    /// <summary>Whether the deeper read of a protected part (content and settings) was made, what it saw, and what it raised itself.
+    /// Reported only; no verdict uses it.</summary>
+    public bool PartReadRan { get; init; }
+    public string? PartReadDifference { get; init; }
+    public IReadOnlyList<string>? PartReadOwnNotices { get; init; }
+
     public bool StampMoved { get; init; }
 
     public bool ConfigurationMoved { get; init; }
