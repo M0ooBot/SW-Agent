@@ -204,6 +204,7 @@ internal static class Program
         var silentWhenRecovering = false;
         string? recovery = null;
         int? attached = null;
+        string? exitWhile = null;
         (int Pid, int Milliseconds)? attachLater = null;
         var ignoreShutdown = false;
         int? exitAfterReady = null;
@@ -230,6 +231,7 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attach-when": _attachWhen = args[++i]; break;
+                case "--fake-exit-while": exitWhile = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-attached-started": _started = DateTimeOffset.ParseExact(args[++i], "O", CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
@@ -341,6 +343,8 @@ internal static class Program
             _privateBytes = 0; // a later start: lean
         if (starts is not null)
             AppendStart(starts, recovering, recoveringInstance, selectionArg, slot);
+        if (exitWhile is not null && File.Exists(exitWhile))
+            return 3;
         _attached = attached;
         if (attached is { } given && !_seen.Contains(given))
             _seen.Insert(0, given);

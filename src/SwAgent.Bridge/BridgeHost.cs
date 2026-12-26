@@ -112,7 +112,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                     slot.Scheduler.Changed += ObserveChanged;
                     JobEnds.Watch(slot.Scheduler, ObserveStudyCompletion); // as long as the slot lives
                     return slot;
-                }, _log, config.Time, config.StudyIdleClose, config.StudyTimings, config.StudyExecutableCheck);
+                }, _log, config.Time, config.StudyIdleClose, config.StudyTimings, config.StudyExecutableCheck, config.StudyInputDesktop);
         }
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
@@ -428,6 +428,12 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>What the last Quit may have left in SolidWorks when it had to kill the worker (<see cref="QuitReport"/>), read at <see cref="Start"/>; null when nothing.</summary>
     public QuitReportFound? QuitReportAtStart { get; private set; }
 
+    /// <summary>What the last quit had to tell of the study slot and could not, read at <see cref="Start"/>; null when nothing.</summary>
+    public string? StudyNoticeAtStart { get; private set; }
+
+    /// <summary>The tray's line while the study slot's hidden SolidWorks is still starting; else null.</summary>
+    public string? StudyStartingLine => Study is { Starting: true } ? StudySlotLifecycle.StartingLine : null;
+
     /// <summary>The SolidWorks options SW-Agent changed and has not set back, for sw_status and the tray.</summary>
     public IReadOnlyList<string> UnrestoredOptions() => OptionNotices.Read(_dataRoot);
 
@@ -464,6 +470,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         if (!updateTrial)
             WriteToolsJson();
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
+        StudyNoticeAtStart = StudySlotLifecycle.TakeNotice(_dataRoot.Root, _log);
         PruneResults();
         if (!updateTrial)
             Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
@@ -556,6 +563,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     {
         if (Quitting)
             return "SW-Agent is shutting down.";
+        if (Study is { Starting: true })
+            return "SW-Agent's hidden SolidWorks is still starting; the update waits until it has finished. Quitting SW-Agent ends it.";
         if (Changes.SlotStatus is { } user)
             return $"User change {user.ChangeId} is {user.Stage}.";
         if (StudyVariants.Status is { } study)
@@ -633,10 +642,8 @@ internal sealed class BridgeHost : IAsyncDisposable
                 _log.Event("bridge.pipeStop", ex.GetType().Name);
             }
         }
-        if (Study is { } study)
-            await study.DisposeAsync().ConfigureAwait(false);
-        await StudyVariants.DisposeAsync().ConfigureAwait(false);
-        await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync())).ConfigureAwait(false);
+        // At once: the study slot may wait minutes for a SolidWorks still starting, and no other slot's stop waits for that.
+        await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync()).Append(StopStudyAsync())).ConfigureAwait(false);
         // The ledger persists outcomes after the scheduler and any write transaction finish reporting.
         // Release deferred admissions and queued work while the scheduler can still process cancellation.
         var serviceOutcomes = _serviceLedger.StopDelegatedAsync();
@@ -648,6 +655,22 @@ internal sealed class BridgeHost : IAsyncDisposable
         OptionNotices.ReportAtQuit(_dataRoot, _log);
         await Knowledge.StopAsync().ConfigureAwait(false); // its operation under way is cancelled and waited for (10 s)
         _status.WriteStopped(); // the last state (SPEC/02 §12.2)
+    }
+
+    private async Task StopStudyAsync()
+    {
+        try
+        {
+            if (Study is { } study)
+                await study.DisposeAsync().ConfigureAwait(false);
+            await StudyVariants.DisposeAsync().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // The rest of the quit (pending changes, the ledger, the journals) goes on whatever the study slot does.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            _log.Event("bridge.studyStop", error.ToString());
+        }
     }
 
     /// <inheritdoc/>
@@ -1110,6 +1133,9 @@ internal sealed record BridgeConfig(
 
     /// <summary>Tests only: admits a stand-in, under its own name, for the installed SolidWorks.</summary>
     public Func<string, bool>? StudyExecutableCheck { get; init; }
+
+    /// <summary>Tests only: reads the input desktop's name.</summary>
+    public Func<string>? StudyInputDesktop { get; init; }
 
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);

@@ -123,6 +123,14 @@ internal sealed partial class TrayIcon : IDisposable
             Refresh();
             _jobMenu.Open();
         };
+        var studyStarting = new ToolStripMenuItem { Enabled = false, Visible = false };
+        menu.Items.Add(studyStarting);
+        menu.Opening += (_, _) =>
+        {
+            var starting = _host.StudyStartingLine;
+            studyStarting.Text = starting;
+            studyStarting.Visible = starting is not null;
+        };
         var stopStudy = new ToolStripMenuItem("Stop study job", null, (_, _) => _host.StudyVariants.CancelFromTray());
         stopStudy.Visible = false;
         menu.Items.Add(stopStudy);
@@ -205,6 +213,8 @@ internal sealed partial class TrayIcon : IDisposable
             Notify(QuitBalloon(quitReport), ToolTipIcon.Warning);
         else if (_host.BridgeElevated)
             Notify("SW-Agent is running as administrator; it cannot see a SolidWorks started normally", ToolTipIcon.Warning);
+        if (_host.StudyNoticeAtStart is { } studyNotice)
+            Notify(studyNotice, ToolTipIcon.Warning);
     }
 
     /// <summary>The icon, for tests.</summary>

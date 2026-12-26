@@ -22,8 +22,17 @@ internal sealed record StudyTimings
     /// <summary>How long a study request waits for the slot's SolidWorks to be ready.</summary>
     public TimeSpan Startup { get; init; } = TimeSpan.FromSeconds(45);
 
-    /// <summary>How long after its launch a SolidWorks nobody waits for may still finish loading before it is ended anyway.</summary>
-    public TimeSpan Loading { get; init; } = TimeSpan.FromMinutes(10);
+    /// <summary>
+    /// How long after its launch a SolidWorks may still be loading before it is ended anyway. One was seen to take 31 minutes
+    /// and then finish (SolidWorks CAM's temporary icon names used up).
+    /// </summary>
+    public TimeSpan Loading { get; init; } = TimeSpan.FromMinutes(45);
+
+    /// <summary>How long a start-up question may stay open, nobody being able to answer it, before SolidWorks is ended.</summary>
+    public TimeSpan Question { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long an attached SolidWorks with no question open is left alone before it may be ended.</summary>
+    public TimeSpan Quiet { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>How long a quit waits for a SolidWorks that is still loading.</summary>
     public TimeSpan Quit { get; init; } = TimeSpan.FromMinutes(2);
@@ -43,6 +52,8 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private (nint Hwnd, long Since)? _seenDialog;
     private readonly StudyTimings _timings;
     private readonly Func<string, bool> _supported;
+    private readonly Func<string> _inputDesktop;
+    private readonly string _noticePath;
     private readonly string _executable;
     private readonly string _ownershipPath;
     private readonly string _scopePath;
@@ -62,10 +73,42 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     /// <summary>A line for the user (the tray).</summary>
     internal event Action<string>? Notice;
 
+    /// <summary>The slot's SolidWorks runs and may not be ended yet: it is still starting.</summary>
+    internal bool Starting => Volatile.Read(ref _active) is { Launched: not null, Settled: false };
+
+    /// <summary>The tray's line while <see cref="Starting"/>.</summary>
+    internal const string StartingLine = "Hidden SolidWorks still starting; quitting SW-Agent ends it";
+
+    private const string EndedEarly = "SW-Agent ended its hidden SolidWorks before it finished starting. If SolidWorks 2026 asks " +
+        "whether to continue loading an add-in, answer Yes to keep it.";
+
+    /// <summary>What the last quit had to tell and could not, its tray closing; null when nothing. Read once.</summary>
+    internal static string? TakeNotice(string dataRoot, IBridgeLog log)
+    {
+        var path = Path.Combine(dataRoot, NoticeFileName);
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            var notice = File.ReadAllText(path);
+            File.Delete(path);
+            return notice;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.Event("study.noticeUnreadable", error.Message);
+            return null;
+        }
+    }
+
+    private const string NoticeFileName = "study-notice.txt";
+
     public StudySlotLifecycle(string executable, string ownershipPath, string scopePath, BridgeSlots slots,
         Func<InstanceRef, PrivateDesktop, IProcessJob, InstanceSlot> createSlot, IBridgeLog log, TimeProvider time,
-        TimeSpan? idleClose = null, StudyTimings? timings = null, Func<string, bool>? supported = null)
+        TimeSpan? idleClose = null, StudyTimings? timings = null, Func<string, bool>? supported = null,
+        Func<string>? inputDesktop = null)
     {
+        _inputDesktop = inputDesktop ?? PrivateDesktop.InputName;
         _timings = timings ?? new StudyTimings();
         _supported = supported ?? StudyInstall.IsSupportedExecutable;
         _executable = Path.GetFullPath(executable);
@@ -73,6 +116,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         if (supported is null && !string.Equals(Path.GetFileName(_executable), "SLDWORKS.exe", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The study executable must be an installed SLDWORKS.exe.", nameof(executable));
         _ownershipPath = ownershipPath;
+        _noticePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(ownershipPath))!, NoticeFileName);
         _scopePath = scopePath;
         _slots = slots;
         _createSlot = createSlot;
@@ -123,12 +167,18 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             await CancelIdleAsync().ConfigureAwait(false);
             if (_active is { HasExited: true })
                 await CloseAsync("process already exited").ConfigureAwait(false);
-            if (_active is not { Ready: true })
+            if (_active is not { Ready: true, Spent: false })
             {
                 using var startup = new CancellationTokenSource(_timings.Startup, _time);
                 using var starting = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, request.Token);
                 try
                 {
+                    // One whose study did not end well is not used again.
+                    if (_active is { Spent: true } spent)
+                    {
+                        await AwaitSettledAsync(spent, null, starting.Token).ConfigureAwait(false);
+                        await CloseAsync("its last study did not end well").ConfigureAwait(false);
+                    }
                     if (_active is null)
                         await LaunchAsync(starting.Token).ConfigureAwait(false);
                     await AwaitReadyAsync(_active!, starting.Token).ConfigureAwait(false);
@@ -148,6 +198,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
                 scope.Scope.Publish(_scopePath);
             using var elapsed = new CancellationTokenSource(deadline, _time);
             using var working = CancellationTokenSource.CreateLinkedTokenSource(elapsed.Token, request.Token);
+            current.Spent = true; // until the study has ended well
             var work = DispatchAndVerifyEmptyAsync(current, dispatch, working.Token);
             try
             {
@@ -161,9 +212,14 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
                 Check(current);
                 var result = await work.ConfigureAwait(false);
                 if (!result.Ok)
-                    await CloseAsync("study needs isolated recovery").ConfigureAwait(false);
+                {
+                    await ReleaseAsync("study needs isolated recovery").ConfigureAwait(false);
+                }
                 else
-                    ScheduleIdle();
+                {
+                    current.Spent = false;
+                    ScheduleEnd(current);
+                }
                 return result;
             }
             finally
@@ -229,7 +285,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             _slots.ReserveStudy(instance);
             if (!await _slots.ConfirmStudyExclusionAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
                 throw new StudyFailure(ErrorCode.SwBusy, "The user worker did not acknowledge the study process exclusion.");
-            if (string.Equals(PrivateDesktop.InputName(), desktop.Name, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_inputDesktop(), desktop.Name, StringComparison.OrdinalIgnoreCase))
                 throw new StudyFailure(ErrorCode.SwNotRunning, "The study desktop was the current Windows input desktop.");
             var slot = _createSlot(instance, desktop, job);
             var generation = new Generation(instance, desktop, job, process, slot);
@@ -276,39 +332,64 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             $"{Endpoints.FormatInstance(instance.Pid, instance.Start)} startupMs={_time.GetElapsedTime(generation.Launched!.Value).TotalMilliseconds:N0}"));
     }
 
-    // SolidWorks has finished loading once the worker is attached to it: the worker never attaches to one whose
-    // StartupProcessCompleted is still false.
-    private static bool Loaded(Generation generation)
+    // The worker has attached: it never attaches to a SolidWorks whose StartupProcessCompleted is still false.
+    private bool Loaded(Generation generation)
     {
-        if (!generation.Loaded && generation.Slot.Supervisor.Snapshot().Connection is
+        if (generation.LoadedAt is null && generation.Slot.Supervisor.Snapshot().Connection is
                 { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } &&
             generation.Instance == new InstanceRef(pid, start))
-            generation.Loaded = true;
-        return generation.Loaded;
+            generation.LoadedAt = _time.GetTimestamp();
+        return generation.LoadedAt is not null;
     }
 
-    // Ends the generation, unless SolidWorks is still loading: one ended then asks about its add-ins at the next start of
+    private static bool Asking(Generation generation) =>
+        DialogRule.FindStartupDialog(generation.Desktop.Windows(), generation.Instance.Pid, WindowSnapshot.Caption) is not null;
+
+    // Loaded, and quiet for a moment with no question open: only then may it be ended. Once so, it stays so.
+    private bool Settled(Generation generation)
+    {
+        if (generation.Settled)
+            return true;
+        if (Asking(generation))
+        {
+            generation.AskingSince ??= _time.GetTimestamp();
+            generation.QuietSince = null;
+            return false;
+        }
+        generation.AskingSince = null;
+        if (!Loaded(generation))
+            return false;
+        generation.QuietSince ??= _time.GetTimestamp();
+        if (_time.GetElapsedTime(generation.QuietSince.Value) < _timings.Quiet)
+            return false;
+        generation.Settled = true;
+        Changed?.Invoke();
+        return true;
+    }
+
+    // Ends the generation, unless SolidWorks is still starting: one ended then asks about its add-ins at the next start of
     // that year, the user's own too (DESIGN, "Ending a disposable SolidWorks"). True when it was left to finish.
     private async Task<bool> ReleaseAsync(string reason)
     {
-        if (_active is not { Launched: not null } active || active.HasExited || Loaded(active))
+        if (_active is not { Launched: not null } active || active.HasExited || Settled(active))
         {
             await CloseAsync(reason).ConfigureAwait(false);
             return false;
         }
         _log.Event("study.stillLoading", $"{Endpoints.FormatInstance(active.Instance.Pid, active.Instance.Start)} left to finish loading: {reason}");
-        Notice?.Invoke("SW-Agent's private SolidWorks is still starting. It is left to finish loading and is then ended.");
-        _idle = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        _ = EndWhenLoadedAsync(active, _idle.Token);
+        Notice?.Invoke("SW-Agent's hidden SolidWorks is still starting. It is left to finish and is then ended; quitting SW-Agent ends it.");
+        ScheduleEnd(active);
         return true;
     }
 
-    // Until SolidWorks has loaded or exited, or its time to load is over, or (quitting) the wait given is over.
-    private async Task AwaitLoadedAsync(Generation generation, TimeSpan? atMost, CancellationToken cancellationToken)
+    // Until SolidWorks may be ended: settled or exited, its time to load or to have a question open over, shown to the user,
+    // or (quitting) the wait given over.
+    private async Task AwaitSettledAsync(Generation generation, TimeSpan? atMost, CancellationToken cancellationToken)
     {
         var began = _time.GetTimestamp();
-        while (!generation.HasExited && !Loaded(generation) && !Exposed(generation) &&
+        while (!generation.HasExited && !Settled(generation) && !Shown(generation) &&
             _time.GetElapsedTime(generation.Launched!.Value) < _timings.Loading &&
+            (generation.AskingSince is not { } asked || _time.GetElapsedTime(asked) < _timings.Question) &&
             (atMost is null || _time.GetElapsedTime(began) < atMost))
         {
             // The worker's attach is the only sign of the end of loading: a worker that gave up is asked again.
@@ -318,19 +399,38 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         }
     }
 
-    // A later request takes the generation back: it cancels this, as it does the idle close.
-    private async Task EndWhenLoadedAsync(Generation generation, CancellationToken cancellationToken)
+    // Ends the generation once it may be and has then idled. A later request takes it back by cancelling this.
+    private void ScheduleEnd(Generation generation)
+    {
+        _idle = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        _ = EndAsync(generation, _idle.Token);
+    }
+
+    private async Task EndAsync(Generation generation, CancellationToken cancellationToken)
     {
         try
         {
-            await AwaitLoadedAsync(generation, null, cancellationToken).ConfigureAwait(false);
-            if (Loaded(generation))
-                await Task.Delay(_idleClose, _time, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await AwaitSettledAsync(generation, null, cancellationToken).ConfigureAwait(false);
+                if (generation.Settled)
+                    await Task.Delay(_idleClose, _time, cancellationToken).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Whatever goes wrong while waiting, the hidden SolidWorks must still be ended.
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                _log.Event("study.waitFailed", error.ToString());
+            }
             await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (!cancellationToken.IsCancellationRequested && _active == generation)
-                    await CloseAsync(Ending(generation)).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested || _active != generation)
+                    return;
+                var early = !generation.Settled && !generation.HasExited;
+                if (early)
+                    Notice?.Invoke(EndedEarly);
+                await CloseAsync(early ? "ended while still loading" : "idle timeout").ConfigureAwait(false);
             }
             finally
             {
@@ -342,20 +442,23 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         }
     }
 
-    // Why a generation left loading is ended now; told to the user when it had not loaded.
-    private string Ending(Generation generation)
+    // Whether SolidWorks shows on the user's desktop. At the lock screen or a UAC prompt the input desktop cannot be read:
+    // the private one is not it then.
+    private bool Shown(Generation generation)
     {
-        if (Loaded(generation))
-            return "loaded, and idle";
-        if (generation.HasExited)
-            return "it exited";
-        Notice?.Invoke("SW-Agent ended its private SolidWorks before it finished starting. If SolidWorks 2026 then asks " +
-            "whether to continue loading an add-in, answer Yes to keep it.");
-        return "ended while still loading";
+        try
+        {
+            if (string.Equals(_inputDesktop(), generation.Desktop.Name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch (Win32Exception)
+        {
+        }
+        return WindowSnapshot.TopLevel().Any(window => window.Pid == generation.Instance.Pid && window.Visible);
     }
 
-    private static bool Exposed(Generation generation) =>
-        string.Equals(PrivateDesktop.InputName(), generation.Desktop.Name, StringComparison.OrdinalIgnoreCase) ||
+    private bool Exposed(Generation generation) =>
+        string.Equals(_inputDesktop(), generation.Desktop.Name, StringComparison.OrdinalIgnoreCase) ||
         WindowSnapshot.TopLevel().Any(window => window.Pid == generation.Instance.Pid && window.Visible);
 
     private async Task<ToolResult> DispatchAndVerifyEmptyAsync(Generation current,
@@ -459,11 +562,11 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         if (_active is not { } active)
             return;
         Volatile.Write(ref _active, null);
-        Changed?.Invoke();
-        // Close this study's whole process group first. A modal can hold its COM call and worker shutdown.
-        active.Job.Dispose();
         try
         {
+            Changed?.Invoke();
+            // Close this study's whole process group first. A modal can hold its COM call and worker shutdown.
+            active.Job.Dispose();
             await active.Slot.DisposeAsync().ConfigureAwait(false);
             await active.Process.WaitForExitAsync().WaitAsync(CloseDeadline, _time).ConfigureAwait(false);
             File.Delete(_scopePath);
@@ -471,7 +574,9 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             _slots.ReleaseStudy(active.Instance);
             _log.Event("study.closed", $"{Endpoints.FormatInstance(active.Instance.Pid, active.Instance.Start)} {reason}");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or TimeoutException)
+#pragma warning disable CA1031 // Ending the slot never cuts short what its caller does next: a timer, the quit.
+        catch (Exception error)
+#pragma warning restore CA1031
         {
             _log.Event("study.closeIncomplete", error.Message);
         }
@@ -479,33 +584,6 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         {
             active.Process.Dispose();
             active.Desktop.Dispose();
-        }
-    }
-
-    private void ScheduleIdle()
-    {
-        _idle = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        _ = CloseWhenIdleAsync(_idle.Token);
-    }
-
-    private async Task CloseWhenIdleAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await Task.Delay(_idleClose, _time, cancellationToken).ConfigureAwait(false);
-            await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if (!cancellationToken.IsCancellationRequested)
-                    await CloseAsync("idle timeout").ConfigureAwait(false);
-            }
-            finally
-            {
-                _admission.Release();
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
         }
     }
 
@@ -530,19 +608,34 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         try
         {
             await CancelIdleAsync().ConfigureAwait(false);
-            if (_active is { Launched: not null } loading && !loading.HasExited && !Loaded(loading))
-            {
-                // The job would end it with the bridge all the same, so the quit waits, within a limit.
-                _log.Event("study.quitWaitsForLoading", Endpoints.FormatInstance(loading.Instance.Pid, loading.Instance.Start));
-                Notice?.Invoke("SW-Agent is waiting for its private SolidWorks to finish starting before it quits.");
-                await AwaitLoadedAsync(loading, _timings.Quit, CancellationToken.None).ConfigureAwait(false);
-                await CloseAsync("bridge stopped: " + Ending(loading)).ConfigureAwait(false);
-            }
+            if (_active is { Launched: not null } loading)
+                await AwaitQuitAsync(loading).ConfigureAwait(false);
             await CloseAsync("bridge stopped").ConfigureAwait(false);
         }
         finally
         {
             _admission.Release();
+        }
+    }
+
+    // The job would end a SolidWorks still starting with the bridge all the same, so the quit waits for it, within a limit.
+    private async Task AwaitQuitAsync(Generation loading)
+    {
+        try
+        {
+            if (loading.HasExited || Settled(loading))
+                return;
+            _log.Event("study.quitWaitsForLoading", Endpoints.FormatInstance(loading.Instance.Pid, loading.Instance.Start));
+            Notice?.Invoke("SW-Agent is waiting for its hidden SolidWorks to finish starting before it quits.");
+            await AwaitSettledAsync(loading, _timings.Quit, CancellationToken.None).ConfigureAwait(false);
+            if (!loading.Settled && !loading.HasExited)
+                File.WriteAllText(_noticePath, EndedEarly); // said at the next start: this tray is closing
+        }
+#pragma warning disable CA1031 // The quit goes on, and the slot is closed, whatever goes wrong here.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            _log.Event("study.waitFailed", error.ToString());
         }
     }
 
@@ -555,7 +648,16 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         /// <summary>When the process began to run; null while it is held suspended.</summary>
         public long? Launched { get; set; }
 
-        public bool Loaded { get; set; }
+        public long? LoadedAt { get; set; }
+
+        public long? AskingSince { get; set; }
+
+        public long? QuietSince { get; set; }
+
+        public bool Settled { get; set; }
+
+        /// <summary>A study was dispatched to it and has not ended well.</summary>
+        public bool Spent { get; set; }
 
         /// <summary>A study may use it: attached, qualified and proved empty.</summary>
         public bool Ready { get; set; }

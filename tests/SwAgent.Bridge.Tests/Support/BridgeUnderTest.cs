@@ -58,6 +58,8 @@ internal sealed record BridgeSetup
     /// <summary>The bridge's own study slot, its SolidWorks a stand-in at this path, and its worker's arguments.</summary>
     public (string Executable, IReadOnlyList<string> WorkerArgs, StudyTimings Timings, TimeSpan IdleClose)? StudyStandIn { get; init; }
 
+    public Func<string>? StudyInputDesktop { get; init; }
+
     public Func<DataRoot, ToolResult, ToolResult>? StudyOutcome { get; init; }
 
     /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
@@ -178,6 +180,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             StudyWorkerArguments = setup.StudyStandIn?.WorkerArgs ?? [],
             StudyTimings = setup.StudyStandIn?.Timings,
             StudyIdleClose = setup.StudyStandIn?.IdleClose,
+            StudyInputDesktop = setup.StudyInputDesktop,
             StudyExecutableCheck = setup.StudyStandIn is null ? null : static _ => true,
             StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>
             {

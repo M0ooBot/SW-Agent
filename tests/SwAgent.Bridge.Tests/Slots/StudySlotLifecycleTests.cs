@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -21,6 +22,9 @@ public sealed class StudySlotLifecycleTests : IDisposable
     private readonly ConcurrentQueue<string> _notices = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // A short quiet time: the tests wait it out.
+    private static readonly StudyTimings Quick = new() { Quiet = TimeSpan.FromSeconds(1) };
+
     private string Gate => Path.Combine(_temp.Path, "loaded.txt");
 
     public void Dispose() => _temp.Dispose();
@@ -28,7 +32,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [Fact]
     public async Task A_cancelled_start_leaves_the_loading_SolidWorks_running_and_ends_it_once_loaded()
     {
-        await using var bridge = await StartAsync(new StudyTimings());
+        await using var bridge = await StartAsync(Quick);
         using var cancel = new CancellationTokenSource();
         var request = Run(bridge, cancel.Token);
         using var solidWorks = await StandIn(bridge);
@@ -46,7 +50,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [Fact]
     public async Task A_start_past_its_deadline_says_the_SolidWorks_is_left_and_the_next_request_takes_it()
     {
-        var quick = new StudyTimings { Startup = TimeSpan.FromSeconds(2) };
+        var quick = Quick with { Startup = TimeSpan.FromSeconds(2) };
         await using var bridge = await StartAsync(quick, TimeSpan.FromMinutes(5));
 
         var first = await Run(bridge, Ct).WaitAsync(Wait, Ct);
@@ -68,7 +72,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [Fact]
     public async Task A_question_at_start_up_that_nobody_answers_does_not_end_the_SolidWorks_at_once()
     {
-        var timings = new StudyTimings { Loading = TimeSpan.FromSeconds(12) };
+        var timings = Quick with { Question = TimeSpan.FromSeconds(8) };
         await using var bridge = await StartAsync(timings, question: "Do you wish to continue loading this add-in?");
         var request = Run(bridge, Ct);
         using var solidWorks = await StandIn(bridge);
@@ -78,7 +82,9 @@ public sealed class StudySlotLifecycleTests : IDisposable
         Assert.Equal(ErrorCode.SwModalDialog, result.Error);
         Assert.Contains("SolidWorks 2026 may ask you the same", result.ToJsonString(), StringComparison.Ordinal);
         Assert.False(solidWorks.HasExited, "it was killed while it was still loading");
-        // Its time to load runs out: nothing else would ever end it.
+        Assert.Equal("SW-Agent's hidden SolidWorks is still starting; the update waits until it has finished. Quitting SW-Agent ends it.",
+            bridge.Host.TryReserveUpdate().Reason);
+        // The question's time runs out: nothing else would ever end it.
         await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
         await FakeWorkers.Until(() => _notices.Any(line => line.Contains("before it finished starting", StringComparison.Ordinal)),
             Wait, "the user to be told");
@@ -89,7 +95,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [InlineData(false)]
     public async Task A_quit_waits_a_limited_time_for_a_SolidWorks_still_loading(bool loads)
     {
-        var timings = new StudyTimings { Quit = loads ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(4) };
+        var timings = Quick with { Quit = loads ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(4) };
         await using var bridge = await StartAsync(timings);
         var request = Run(bridge, Ct);
         using var solidWorks = await StandIn(bridge);
@@ -105,10 +111,108 @@ public sealed class StudySlotLifecycleTests : IDisposable
 
         Assert.True(solidWorks.HasExited);
         Assert.Equal(ErrorCode.Cancelled, (await request.WaitAsync(Wait, Ct)).Error);
-        Assert.Equal(!loads, _notices.Any(line => line.Contains("before it finished starting", StringComparison.Ordinal)));
+        // Said at the next start, not as the tray closes.
+        Assert.DoesNotContain(_notices, line => line.Contains("before it finished starting", StringComparison.Ordinal));
+        var said = StudySlotLifecycle.TakeNotice(bridge.DataRoot.Root, bridge.Log);
+        Assert.Equal(!loads, said is not null);
+        Assert.Null(StudySlotLifecycle.TakeNotice(bridge.DataRoot.Root, bridge.Log));
     }
 
-    private Task<BridgeUnderTest> StartAsync(StudyTimings timings, TimeSpan? idleClose = null, string? question = null)
+    [Fact]
+    public async Task A_loading_SolidWorks_holds_off_an_update_until_it_has_finished()
+    {
+        await using var bridge = await StartAsync(Quick, TimeSpan.FromMinutes(5));
+        using var cancel = new CancellationTokenSource();
+        var request = Run(bridge, cancel.Token);
+        using var solidWorks = await StandIn(bridge);
+        await cancel.CancelAsync();
+        await request.WaitAsync(Wait, Ct);
+
+        Assert.Contains("still starting", bridge.Host.TryReserveUpdate().Reason, StringComparison.Ordinal);
+        Assert.Equal(StudySlotLifecycle.StartingLine, bridge.Host.StudyStartingLine);
+
+        Loaded(solidWorks);
+        await FakeWorkers.Until(() => bridge.Host.StudyStartingLine is null, Wait, "the SolidWorks to have settled");
+        Assert.DoesNotContain("still starting", bridge.Host.TryReserveUpdate().Reason ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_cancel_just_after_the_attach_waits_out_the_quiet_time_and_the_next_study_gets_a_new_one()
+    {
+        await using var bridge = await StartAsync(Quick with { Quiet = TimeSpan.FromSeconds(5) }, TimeSpan.FromSeconds(1));
+        using var cancel = new CancellationTokenSource();
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = bridge.Host.Study!.RunAsync(async (_, _, stop) =>
+        {
+            dispatched.SetResult();
+            await Task.Delay(Timeout.Infinite, stop);
+            return ToolResult.Success("never");
+        }, Wait, cancel.Token);
+        using var first = await StandIn(bridge);
+        Loaded(first);
+        await dispatched.Task.WaitAsync(Wait, Ct);
+
+        await cancel.CancelAsync();
+        await request.WaitAsync(Wait, Ct);
+        Assert.False(first.HasExited, "it was ended the moment it had attached");
+
+        File.Delete(Gate);
+        var next = Run(bridge, Ct);
+        await first.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
+        using var second = await StandIn(bridge, not: first.Id);
+        Loaded(second);
+        var result = await next.WaitAsync(Wait, Ct);
+        Assert.True(result.Ok, result.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_input_desktop_that_cannot_be_read_neither_strands_the_SolidWorks_nor_cuts_the_quit_short(bool quit)
+    {
+        var locked = false;
+        await using var bridge = await StartAsync(Quick with { Quit = TimeSpan.FromSeconds(30) },
+            inputDesktop: () => Volatile.Read(ref locked) ? throw new Win32Exception(5) : "Default");
+        using var cancel = new CancellationTokenSource();
+        var request = Run(bridge, cancel.Token);
+        using var solidWorks = await StandIn(bridge);
+        Volatile.Write(ref locked, true); // the lock screen, or a UAC prompt
+        await cancel.CancelAsync();
+        await request.WaitAsync(Wait, Ct);
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        Assert.False(solidWorks.HasExited);
+
+        var stopping = quit ? bridge.Host.StopAsync() : Task.CompletedTask;
+        Loaded(solidWorks);
+
+        await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
+        await stopping.WaitAsync(Wait, Ct);
+        Assert.False(bridge.Log.Has("study.waitFailed"));
+        if (quit)
+            Assert.True(bridge.Log.Has("bridge.stop"));
+    }
+
+    [Fact]
+    public async Task A_study_worker_that_gave_up_is_asked_again_while_its_SolidWorks_loads()
+    {
+        var broken = Path.Combine(_temp.Path, "broken");
+        File.WriteAllText(broken, "");
+        await using var bridge = await StartAsync(Quick, workerArgs: ["--fake-exit-while", broken]);
+        var request = Run(bridge, Ct);
+        using var solidWorks = await StandIn(bridge);
+        Assert.Equal(ErrorCode.SwNotRunning, (await request.WaitAsync(Wait, Ct)).Error);
+        Assert.False(solidWorks.HasExited);
+
+        File.Delete(broken);
+        Loaded(solidWorks);
+
+        await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
+        await FakeWorkers.Until(() => bridge.Log.Lines.Any(line => line.StartsWith("study.closed ", StringComparison.Ordinal) &&
+            line.EndsWith("idle timeout", StringComparison.Ordinal)), Wait, "the end of a SolidWorks that had loaded");
+    }
+
+    private Task<BridgeUnderTest> StartAsync(StudyTimings timings, TimeSpan? idleClose = null, string? question = null,
+        Func<string>? inputDesktop = null, string[]? workerArgs = null)
     {
         var folder = Directory.CreateDirectory(Path.Combine(_temp.Path, "solidworks")).FullName;
         foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(FakeWorkers.ExePath)!))
@@ -121,8 +225,10 @@ public sealed class StudySlotLifecycleTests : IDisposable
         {
             KillEnabled = true,
             BeforeHostStart = host => host.Notice += _notices.Enqueue,
-            StudyStandIn = (executable, ["--fake-attach-when", Gate, "--fake-revision", "34.1.1"], timings,
+            StudyStandIn = (executable, ["--fake-attach-when", Gate, "--fake-revision", "34.1.1", .. workerArgs ?? []], timings,
                 idleClose ?? TimeSpan.FromSeconds(1)),
+            StudyInputDesktop = inputDesktop,
+            Supervisor = options => options with { RestartBackoff = [TimeSpan.FromMilliseconds(100)] },
         });
     }
 
@@ -130,12 +236,19 @@ public sealed class StudySlotLifecycleTests : IDisposable
         bridge.Host.Study!.RunAsync((_, _, _) => Task.FromResult(ToolResult.Success("studied")), Wait, cancel);
 
     // The stand-in the slot has started, from the ownership record it writes before the process runs.
-    private static async Task<Process> StandIn(BridgeUnderTest bridge)
+    private static async Task<Process> StandIn(BridgeUnderTest bridge, int not = 0)
     {
         var record = Path.Combine(bridge.DataRoot.Root, "study-process.json");
-        await FakeWorkers.Until(() => File.Exists(record) && bridge.Host.Study!.ActiveSlot is not null, Wait, "the study SolidWorks");
-        using var owned = JsonDocument.Parse(File.ReadAllBytes(record));
-        var process = Process.GetProcessById(owned.RootElement.GetProperty("Instance").GetProperty("Pid").GetInt32());
+        var pid = 0;
+        await FakeWorkers.Until(() =>
+        {
+            if (!File.Exists(record) || bridge.Host.Study!.ActiveSlot is null)
+                return false;
+            using var owned = JsonDocument.Parse(File.ReadAllBytes(record));
+            pid = owned.RootElement.GetProperty("Instance").GetProperty("Pid").GetInt32();
+            return pid != not;
+        }, Wait, "the study SolidWorks");
+        var process = Process.GetProcessById(pid);
         _ = process.Handle;
         return process;
     }
