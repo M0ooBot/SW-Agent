@@ -1,0 +1,227 @@
+{
+  "status": "SUBSET COMPLETE",
+  "preset": null,
+  "meta": {
+    "runId": "20261226-162839-spike12-delivery-2024",
+    "command": "delivery",
+    "version": 2024,
+    "revision": "32.5.0",
+    "states": [
+      "clean",
+      "dirty"
+    ],
+    "modes": [
+      "plain",
+      "self-cip",
+      "cip",
+      "gfx",
+      "self"
+    ],
+    "checkFlag": false,
+    "settleMs": 1500,
+    "minutes": 8.5
+  },
+  "planned": [],
+  "verdicts": {},
+  "delivery": {
+    "verdicts": {
+      "property": {
+        "synchronous": "pass",
+        "allArrivedByReturn": "pass",
+        "noneLost": "pass",
+        "noReadAheadOfItsNotice": "pass",
+        "verdict": "pass"
+      },
+      "rename": {
+        "synchronous": "NO EVIDENCE",
+        "allArrivedByReturn": "NO EVIDENCE",
+        "noneLost": "NO EVIDENCE",
+        "noReadAheadOfItsNotice": "pass",
+        "verdict": "NO EVIDENCE"
+      },
+      "rebuild": {
+        "synchronous": "pass",
+        "allArrivedByReturn": "pass",
+        "noneLost": "pass",
+        "noReadAheadOfItsNotice": "FAIL",
+        "verdict": "FAIL"
+      },
+      "suppression": {
+        "synchronous": "pass",
+        "allArrivedByReturn": "pass",
+        "noneLost": "pass",
+        "noReadAheadOfItsNotice": "not counted",
+        "verdict": "pass"
+      },
+      "assembly": {
+        "synchronous": "pass",
+        "allArrivedByReturn": "pass",
+        "noneLost": "pass",
+        "noReadAheadOfItsNotice": "not counted",
+        "verdict": "pass"
+      },
+      "blockedSta": {
+        "verdict": "pass"
+      }
+    },
+    "property.slowHandler": {
+      "handlerSleepMs": 1500,
+      "handlerRan": 2,
+      "changeCallMs": 3029.1,
+      "reading": "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on"
+    },
+    "property.burst": {
+      "changes": 300,
+      "noticesPerChange": 2,
+      "noticesAtReturn": 600,
+      "noticesAfter3s": 600,
+      "lastNoticeAfterReturnMs": -0.4,
+      "pollsDuringTheBurst": 350,
+      "pollsWhereTheReadWasAheadOfTheNotices": 0,
+      "largestLead": 0
+    },
+    "property.burstCommandInProgress": {
+      "changes": 300,
+      "noticesPerChange": 2,
+      "noticesAtReturn": 600,
+      "noticesAfter3s": 600,
+      "lastNoticeAfterReturnMs": -1.1,
+      "pollsDuringTheBurst": 388,
+      "pollsWhereTheReadWasAheadOfTheNotices": 0,
+      "largestLead": 0
+    },
+    "rename.slowHandler": {
+      "handlerSleepMs": 1500,
+      "handlerRan": 0,
+      "changeCallMs": 473.4,
+      "reading": "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on"
+    },
+    "rename.burst": {
+      "changes": 200,
+      "noticesPerChange": 0,
+      "noticesAtReturn": 0,
+      "noticesAfter3s": 0,
+      "lastNoticeAfterReturnMs": null,
+      "pollsDuringTheBurst": 195,
+      "pollsWhereTheReadWasAheadOfTheNotices": 0,
+      "largestLead": 0
+    },
+    "rename.burstCommandInProgress": {
+      "changes": 200,
+      "noticesPerChange": 0,
+      "noticesAtReturn": 0,
+      "noticesAfter3s": 0,
+      "lastNoticeAfterReturnMs": null,
+      "pollsDuringTheBurst": 195,
+      "pollsWhereTheReadWasAheadOfTheNotices": 0,
+      "largestLead": 0
+    },
+    "rebuild.slowHandler": {
+      "handlerSleepMs": 1500,
+      "handlerRan": 1,
+      "changeCallMs": 1601.5,
+      "reading": "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on"
+    },
+    "rebuild.burst": {
+      "changes": 60,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 60,
+      "noticesAfter3s": 60,
+      "lastNoticeAfterReturnMs": -47.6,
+      "pollsDuringTheBurst": 352,
+      "pollsWhereTheReadWasAheadOfTheNotices": 37,
+      "largestLead": 1
+    },
+    "rebuild.burstCommandInProgress": {
+      "changes": 60,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 60,
+      "noticesAfter3s": 60,
+      "lastNoticeAfterReturnMs": -49.6,
+      "pollsDuringTheBurst": 347,
+      "pollsWhereTheReadWasAheadOfTheNotices": 26,
+      "largestLead": 1
+    },
+    "suppression.slowHandler": {
+      "handlerSleepMs": 1500,
+      "handlerRan": 1,
+      "changeCallMs": 1881.1,
+      "reading": "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on"
+    },
+    "suppression.burst": {
+      "changes": 60,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 60,
+      "noticesAfter3s": 60,
+      "lastNoticeAfterReturnMs": -5.7,
+      "pollsDuringTheBurst": 2888,
+      "pollsWhereTheReadWasAheadOfTheNotices": null,
+      "largestLead": null
+    },
+    "suppression.burstCommandInProgress": {
+      "changes": 60,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 60,
+      "noticesAfter3s": 60,
+      "lastNoticeAfterReturnMs": -9.2,
+      "pollsDuringTheBurst": 2936,
+      "pollsWhereTheReadWasAheadOfTheNotices": null,
+      "largestLead": null
+    },
+    "assembly.slowHandler": {
+      "handlerSleepMs": 1500,
+      "handlerRan": 1,
+      "changeCallMs": 1569,
+      "reading": "a change call at least as long as the sleep means SolidWorks waits for the handler before it goes on"
+    },
+    "assembly.burst": {
+      "changes": 100,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 100,
+      "noticesAfter3s": 100,
+      "lastNoticeAfterReturnMs": -5,
+      "pollsDuringTheBurst": 754,
+      "pollsWhereTheReadWasAheadOfTheNotices": null,
+      "largestLead": null
+    },
+    "assembly.burstCommandInProgress": {
+      "changes": 100,
+      "noticesPerChange": 1,
+      "noticesAtReturn": 100,
+      "noticesAfter3s": 100,
+      "lastNoticeAfterReturnMs": -10.4,
+      "pollsDuringTheBurst": 765,
+      "pollsWhereTheReadWasAheadOfTheNotices": null,
+      "largestLead": null
+    },
+    "blockedSta": {
+      "changes": 20,
+      "noticesWhileBlocked": 40,
+      "changeFinishedWhileBlocked": true,
+      "noticesAfter": 40
+    },
+    "reload": {
+      "noticesByTheReplacementItself": [
+        "FileReloadPreNotify",
+        "ClearSelectionsNotify",
+        "ConfigurationChangeNotify",
+        "FeatureManagerTreeRebuildNotify",
+        "FileReloadNotify",
+        "FeatureManagerTabActivatedPreNotify"
+      ],
+      "changesAfterwards": 3,
+      "noticesOnTheOldSubscription": 6
+    },
+    "close-reopen": {
+      "noticesByTheReplacementItself": [
+        "ClearSelectionsNotify",
+        "DestroyNotify",
+        "DestroyNotify2"
+      ],
+      "changesAfterwards": 3,
+      "noticesOnTheOldSubscription": 6
+    }
+  },
+  "cost": null,
+  "rows": []
+}

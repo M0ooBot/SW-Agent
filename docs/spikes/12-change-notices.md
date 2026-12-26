@@ -7,8 +7,8 @@ reading each one's full content again?
 
 **Yes for a document that was clean when the write started, under the rule below. No for a dirty one.**
 
-On clean documents no change that today's session read sees went untold, in any of the five modes (SW 2026), provided the two
-reload events are subscribed with the worker's list. On dirty documents the same notices miss renames and unrebuilt dimension
+On clean documents no change that today's session read sees went untold, in any of the five modes on SW 2026 and in the full
+plain run on SW 2024, provided the two reload events are subscribed with the worker's list. On dirty documents the same notices miss renames and unrebuilt dimension
 changes completely.
 
 ### The rule
@@ -84,13 +84,25 @@ generated and simple: no mates, in-context features or equations.
   the largest gap: every change here came through the API.
 - **A real add-in.** A text macro run by SolidWorks in its own process (`RunMacro2`) added a property, changed a dimension and
   renamed a sketch; the flag or a listed event told each. An add-in that holds its own event handlers is unproven.
-- **SolidWorks 2024, the whole matrix.** Only the cases under "Added cases" ran there. The full clean run, the flag-held and
-  self-cip `decide-clean` runs and the delivery test are still to do.
-- The delivery test with a reload SolidWorks accepts, on either version.
+- The cip, gfx and self modes on SW 2024.
 - Cost.
 
 SolidWorks 2026 (revision 34.0.0) unless said otherwise, 2026-12-25/26, on generated documents in the spike's own SolidWorks.
 Harness: `spikes/Spike12.ChangeNotices`; how to run it is in `spikes/README.md`.
+
+## SolidWorks 2024 (revision 32.5.0)
+
+2026-12-26, the same harness. Changed clean documents, classified against the worker's list plus the two reload events:
+
+| Run | Rows | Told by: flag / other cheap check / listed event only / nothing |
+|---|---|---|
+| whole matrix, plain (six parts and the 16-part run) | 214 (207 cases) | 130 / 31 / 28 / **0** |
+| `decide-clean`, CommandInProgress held over the check's reads | 85 | 36 / 6 / 21 / **0** |
+| `decide-clean`, self-cip | 85 | 36 / 6 / 21 / **0** |
+
+No flag, stamp, configuration or listed event moved on a clean document in any no-change control. The changes nobody sees are
+the same as on 2026. Some cases did nothing there, as on 2026 (rebuilds, the `ReloadOrReplace` of an unchanged file,
+`SetCoords` and `AddRelation` with no sketch open), so a whole run says `NO CONCLUSION`.
 
 ## Added cases (clean documents, plain mode, 2026 and 2024)
 
@@ -131,6 +143,16 @@ over all the spike's runs, and the part read itself raised none.
 - Every SolidWorks the spike harness starts now has a temporary folder of its own. Spikes 9 and 11 hold a SolidWorks for a
   separately started bridge, which then needs the same `TEMP`: the folder should be written to `ready.json` so their scripts
   can pass it on. Not done.
+
+## Delivery, run again with a reload SolidWorks accepts (2026 and 2024)
+
+The verdicts are those of the first delivery run on both versions: property, suppression, assembly and the blocked thread pass,
+rename is no evidence (nothing is raised), rebuild fails on the one point. All notices had arrived when each change call
+returned. A reader polling during the rebuilds saw the stamp ahead of `RegenPostNotify2` in 42 of about 335 polls on 2026 and
+in 26 to 37 of about 350 on 2024, never by more than one, with no CFD load this time.
+
+The reload was accepted (`FileReloadPreNotify` ... `FileReloadNotify`), and **the old subscription kept delivering afterwards**
+(6 notices for 3 later changes), on both versions.
 
 ## Reload: what the earlier runs proved
 
@@ -348,7 +370,8 @@ a lightweight load). It never attached to another SolidWorks.
 ## Evidence
 
 Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-clean-plain.jsonl`,
-`12-change-notices-clean-selfcip.jsonl`; delivery: `12-change-notices-delivery.json`; added cases:
+`12-change-notices-clean-selfcip.jsonl`; delivery: `12-change-notices-delivery.json` and, with the real reload, `12-change-notices-delivery-reload-2026.json` and
+`-2024.json`; SW 2024: `12-change-notices-clean-2024.jsonl`, `-clean-flag-2024.jsonl`, `-clean-selfcip-2024.jsonl`; added cases:
 `12-change-notices-added-2026.jsonl`, `12-change-notices-added-2024.jsonl`. Full reports are under
 `C:\SwAgentSpikesNotices\runs\`:
 
@@ -363,3 +386,8 @@ Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-cle
 | delivery | `20261226-023742-…` |
 | added cases, 2026 | `20261226-033256-…`, `20261226-042047-…`, `20261226-043019-…` |
 | added cases and protected parts, 2024 | `20261226-045258-…` |
+| protected parts, 2026; 16-part count, 2026 and 2024 | `20261226-111816-…`, `20261226-112849-…`, `20261226-113452-…` |
+| whole clean matrix, 2024 | `20261226-114540-…`, `-120824-…`, `-123229-…`, `-125856-…`, `-132241-…`, `-133821-…` |
+| decide-clean 2024, flag held | `20261226-135803-…`, `-141927-…`, `-143407-…` |
+| decide-clean 2024, self-cip | `20261226-150349-…`, `-151950-…`, `-155259-…` |
+| delivery with the real reload, 2026; 2024 | `20261226-161439-…`; `20261226-162839-…` |
