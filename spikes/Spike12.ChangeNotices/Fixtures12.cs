@@ -79,6 +79,10 @@ internal sealed class Fixtures12(string root)
         foreach (var name in new[] { "loose", "readonly", "lwpart", "inner", "vpart" })
             Part(p, app, name, 24, 18, 7);
         CloseAll(app, p.Log);
+        // The same documents as someone else saved them later: what a real reload brings in.
+        foreach (var name in new[] { "part", "readonly" })
+            Changed(app, name);
+        CloseAll(app, p.Log);
         Assembly(p, app, "lwasm", "lwpart.SLDPRT");
         Assembly(p, app, "sub", "inner.SLDPRT");
         Assembly(p, app, "vasm", "sub.SLDASM", "vpart.SLDPRT");
@@ -104,6 +108,20 @@ internal sealed class Fixtures12(string root)
                 _pristine.TryAdd(victim + "/" + row.Name, row);
             CloseAll(app, p.Log);
         }
+    }
+
+    /// <summary>The changed version of a part's file, for the reload cases.</summary>
+    public string ChangedCopyOf(string name) => Path.Combine(Work, name + "_changed.SLDPRT");
+
+    private void Changed(ISldWorks app, string name)
+    {
+        var doc = Probe.Open(app, PathOf(name));
+        doc.Extension.get_CustomPropertyManager("").Add3("Changed", 30, "elsewhere", 2);
+        ((Feature)doc.FirstFeature()).Name = "ChangedElsewhere";
+        int errors = 0, warnings = 0;
+        Probe.Require(doc.Extension.SaveAs3(ChangedCopyOf(name), (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+            (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy), null, null, ref errors, ref warnings),
+            $"save the changed copy of {name} (errors {errors})");
     }
 
     private void Assembly(Probe p, ISldWorks app, string name, params string[] files)

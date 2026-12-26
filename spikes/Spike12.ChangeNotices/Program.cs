@@ -84,7 +84,7 @@ if (preset is not null)
 }
 string[] states = chosenStates ?? ["clean", "dirty"], modes = chosenModes ?? ["plain", "self-cip", "cip", "gfx", "self"];
 if (states.Except(["clean", "dirty"]).Any() || modes.Except(["plain", "self-cip", "cip", "gfx", "self"]).Any() ||
-    (only ?? []).Except(Case.All.Select(c => c.Id)).Any() || (groups ?? []).Except(Case.All.Select(c => c.Group)).Any())
+    (only ?? []).Except(command == "hand" ? HandStep.All.Select(s => s.Victim + "." + s.Id) : Case.All.Select(c => c.Id)).Any() || (groups ?? []).Except(Case.All.Select(c => c.Group)).Any())
     throw new ArgumentException("Unknown state, mode, case or group.");
 if (command == "hand" && UserPrompt.NotInteractiveReason() is { } reason)
 {

@@ -51,6 +51,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         "part.save-as", "part.rename-and-save", "part.dim-and-save", "part.prop-and-save", "part.save-close-reopen",
         "other.rename-and-save", "other.dim-and-save", "asm.rename-and-save", "drw.view-move",
         "part.redo", "part.redo-after-save", "part.multi", "part.multi-save", "asm.asm-multi",
+        "part.real-reload", "readonly.real-reload", "part.macro-prop", "part.macro-dim", "part.macro-rename",
     ];
 
     private static IEnumerable<string> Ids(string victim, string ops) => ops.Split(' ').Select(op => victim + "." + op);
@@ -135,6 +136,9 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("transient", "other", "rename-and-save dim-and-save");
         Add("transient", "asm", "rename-and-save");
         Add("redo", "part", "redo redo-after-save");
+        Add("real-reload", "part", "real-reload");
+        Add("real-reload", "readonly", "real-reload");
+        Add("in-process", "part", "macro-prop macro-dim macro-rename");
         Add("several", "part", "multi multi-save");
         Add("several", "asm", "asm-multi");
 

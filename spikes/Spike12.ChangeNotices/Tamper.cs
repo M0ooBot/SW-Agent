@@ -171,6 +171,7 @@ internal static class Tamper
 
     internal sealed class Context(ISldWorks app, Fixtures12 fixtures, string victim)
     {
+        public string Victim => victim;
         public ISldWorks App { get; } = app;
         public Fixtures12 Fixtures { get; } = fixtures;
         public ModelDoc2 Doc => Fixtures.Find(App, victim);
@@ -317,6 +318,33 @@ internal static class Tamper
         doc.Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue);
         Rename(doc);
         SetDimension(doc, "D1@Boss-Extrude1", 1.1);
+    }
+
+    /// <summary>A text macro written beside the fixtures and run in SolidWorks' own process. Nothing is installed.</summary>
+    private static Mutation Macro(Context c, Func<string> read, string statement)
+    {
+        var file = Path.Combine(c.Fixtures.Work, "spike12-macro.swb");
+        return new(read, () =>
+        {
+            File.WriteAllLines(file,
+            [
+                "Sub main()",
+                "    Dim swApp As Object",
+                "    Set swApp = Application.SldWorks",
+                "    Dim doc As Object",
+                $"    Set doc = swApp.GetOpenDocumentByName(\"{c.Fixtures.PathOf(c.Victim)}\")",
+                "    " + statement,
+                "End Sub",
+            ]);
+            var errors = new List<string>();
+            foreach (var module in new[] { "", "spike12-macro1", "spike12-macro", "Macro1" })
+            {
+                if (c.App.RunMacro2(file, module, "main", (int)swRunMacroOption_e.swRunMacroUnloadAfterRun, out var error))
+                    return;
+                errors.Add($"'{module}': {error}");
+            }
+            throw new InvalidOperationException("RunMacro2 ran nothing: " + string.Join(", ", errors));
+        });
     }
 
     private static string Selection(ModelDoc2 doc) =>
@@ -821,5 +849,28 @@ internal static class Tamper
                 ((ModelDoc2)Component(c.Doc, "other").GetModelDoc2()).Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue);
                 Component(c.Doc, "other").Visible = (int)swComponentVisibilityState_e.swComponentHidden;
             }),
+
+        // ---- a reload SolidWorks accepts: the file under an open, unmodified document was saved by someone else ----
+        ["real-reload"] = c =>
+        {
+            var name = c.Victim;
+            return new(() => Properties(c.Doc) + "|" + Tree(c.Doc), () =>
+            {
+                var doc = c.Doc;
+                var readOnly = doc.IsOpenedReadOnly();
+                // A writable document holds its file; this is the call a PDM client makes to let go of it.
+                if (!readOnly)
+                    doc.ForceReleaseLocks();
+                File.Copy(c.Fixtures.ChangedCopyOf(name), c.Fixtures.PathOf(name), overwrite: true);
+                var status = doc.ReloadOrReplace(readOnly, null!, true);
+                Probe.Require(status == 0, $"reload (status {status})");
+            });
+        },
+
+        // ---- changes made from inside SolidWorks, as an add-in makes them: a macro, run by SolidWorks itself ----
+        ["macro-prop"] = c => Macro(c, () => Properties(c.Doc), "doc.Extension.CustomPropertyManager(\"\").Add3 \"Tamper\", 30, \"x\", 2"),
+        ["macro-dim"] = c => Macro(c, () => Dimension(c.Doc, "D1@Boss-Extrude1"),
+            "doc.Parameter(\"D1@Boss-Extrude1\").SystemValue = doc.Parameter(\"D1@Boss-Extrude1\").SystemValue * 1.1"),
+        ["macro-rename"] = c => Macro(c, () => Tree(c.Doc), "doc.FeatureByName(\"Sketch3\").Name = \"Renamed\""),
     };
 }

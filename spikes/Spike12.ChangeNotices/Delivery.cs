@@ -282,7 +282,13 @@ internal static class Delivery
             {
                 var part = fixtures.Find(app, "part");
                 if (how == "reload")
-                    part.ReloadOrReplace(false, part.GetPathName(), true);
+                {
+                    // An unchanged file makes SolidWorks cancel the reload (FileReloadCancelNotify), which proves nothing.
+                    part.ForceReleaseLocks();
+                    File.Copy(fixtures.ChangedCopyOf("part"), fixtures.PathOf("part"), overwrite: true);
+                    var status = part.ReloadOrReplace(false, null!, true);
+                    Probe.Require(status == 0, $"reload (status {status})");
+                }
                 else
                 {
                     app.QuitDoc(part.GetTitle());
