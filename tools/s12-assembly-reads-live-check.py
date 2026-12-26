@@ -21,7 +21,7 @@ Steps (each row is ok, FAIL, or unknown when its setup did not happen; unknown i
   rebuild   the same after a forced rebuild.
   elsewhere the same after an edit of an unrelated part.
   change    one change at a time (coordinate, radius, arc direction, entity deleted and added again, relation, construction flags,
-            a change without a rebuild on an unsaved part, a mate value): the cheaper readers see each, both readers still agree on
+            a change without a rebuild on an unsaved part): the cheaper readers see each, both readers still agree on
             the changed state, and the changed sketch was read the expected way before and after.
   suppress  a component suppressed and unsuppressed.
   copy      an unsaved part and a saved copy of it.
@@ -34,12 +34,14 @@ A reader with a FAIL in any step stays off.
 """
 
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
 import re
 import signal
 import sys
+from threading import Event, Thread
 from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("savings", Path(__file__).with_name("s12-read-savings-live-check.py"))
@@ -158,7 +160,7 @@ Sketch(d, () =>
 });
 ctx.SetResult(Done(d, "flags.SLDPRT"));
 ''',
-    # A flat pattern holds sketches of its own under its feature, the case a listed top level could count twice, as a drawing did.
+    # A flat pattern holds sketches of its own under its feature.
     "sheetmetal": r'''
 var d = Part();
 Sketch(d, () => _ = d.SketchManager.CreateCornerRectangle(0, 0, 0, 0.08, 0.05, 0));
@@ -301,238 +303,6 @@ ctx.SetResult(Done(d, "folders.SLDPRT"));
 # The unconsumed sketches, by fixture, that the arrays must cover, and that must be read object by object.
 BY_ARRAYS = {"covered": ("Sketch1", "Sketch2")}
 BY_OBJECT = {"flags": ("Sketch1", "Sketch2"), "geometry": ("Sketch1",), "spline": ("Sketch1",), "sketch3d": ("3DSketch1",)}
-# Documents the tree walk's replacement must have read, a rolled-back part, a sub-assembly and a drawing among them.
-TREES = ("geometry", "states", "folders", "mirror", "pattern", "derived", "sheetmetal", "mates", "nested", "cutfaces")
-
-# A flat assembly with plane, coincident origin, concentric, distance and angle mates, several occurrences of one part and a virtual
-# component; and an assembly holding it as a sub-assembly. Mates are made one by one, and each that fails is named.
-MATES = r'''
-var block = Part();
-Plate(block);
-var blockPath = Done(block, "block-part.SLDPRT");
-var pin = Part();
-Sketch(pin, () => _ = pin.SketchManager.CreateCircleByRadius(0, 0, 0, 0.005));
-_ = Boss(pin, 0.04);
-var pinPath = Done(pin, "pin.SLDPRT");
-int errors = 0, warnings = 0;
-// The part that becomes virtual has one occurrence: of a part placed several times every occurrence turns virtual.
-var inner = Part();
-Plate(inner);
-var innerPath = Done(inner, "embedded-part.SLDPRT");
-var asm = New(9);
-var path = Save(asm, "mates.SLDASM");
-foreach (var part in new[] { blockPath, pinPath, innerPath }) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
-Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
-    ?? throw new InvalidOperationException("No component."));
-var blocks = new[] { Add(blockPath, 0), Add(blockPath, 0.12), Add(blockPath, 0.24) };
-var hidden = Add(innerPath, 0.48);
-if (!hidden.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
-var virtualPart = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
-var pins = new[] { Add(pinPath, 0.36), Add(pinPath, 0.42) };
-var failed = new List<string>();
-void Mate(string label, int type, double distance, double angle, Func<bool> first, Func<bool> second)
-{
-    asm.ClearSelection2(true);
-    var status = 0;
-    Mate2? mate = null;
-    if (first() && second())
-        mate = assembly.AddMate5(type, 2, false, distance, distance, distance, 0, 0, angle, angle, angle, false, false, 0, out status);
-    if (mate is null) failed.Add(label + " (" + status + ")");
-    asm.ClearSelection2(true);
-    asm.EditRebuild3();
-}
-bool Named(string id, string type, bool append) => asm.Extension.SelectByID2(id, type, 0, 0, 0, append, 1, null, 0);
-bool Face(Component2 c, string plane, bool append) => Named(plane + "@" + c.Name2 + "@" + name, "PLANE", append);
-bool Cylinder(Component2 c, bool append)
-{
-    var bodies = (object[])c.GetBodies3((int)swBodyType_e.swSolidBody, out _);
-    var face = ((object[])((Body2)bodies[0]).GetFaces()).Cast<Face2>().First(f => ((Surface)f.GetSurface()).IsCylinder());
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    return ((Entity)face).Select4(append, data);
-}
-Mate("plane coincident", 0, 0, 0, () => Face(blocks[1], "Front Plane", false), () => Named("Front Plane", "PLANE", true));
-Mate("plane to plane", 0, 0, 0, () => Face(blocks[2], "Front Plane", false), () => Face(blocks[1], "Front Plane", true));
-Mate("distance", 5, 0.03, 0, () => Face(blocks[1], "Top Plane", false), () => Named("Top Plane", "PLANE", true));
-Mate("angle", 6, 0, 0.5, () => Face(blocks[2], "Right Plane", false), () => Named("Right Plane", "PLANE", true));
-Mate("concentric", 1, 0, 0, () => Cylinder(pins[0], false), () => Cylinder(pins[1], true));
-Mate("origin point", 0, 0, 0, () => Named("Point1@Origin@" + pins[0].Name2 + "@" + name, "EXTSKETCHPOINT", false),
-    () => Named("Right Plane", "PLANE", true));
-Mate("virtual component", 0, 0, 0, () => Face(virtualPart, "Front Plane", false), () => Named("Front Plane", "PLANE", true));
-var saved = 0; var warned = 0;
-asm.ForceRebuild3(false);
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-var sub = New(9);
-var subPath = Save(sub, "nested.SLDASM");
-sw.ActivateDoc3(sub.GetTitle(), false, 0, ref errors);
-_ = ((AssemblyDoc)sub).AddComponent5(path, 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No sub-assembly.");
-if (!sub.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The top assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { mates = path, nested = subPath, failed });
-'''
-
-# Face mates over mirrored, patterned and derived holes and faces: some of them SolidWorks does not translate from the assembly
-# to the part, which is what sends the reader to the part's face list. The job counts that.
-FACES = r'''
-int errors = 0, warnings = 0;
-var asm = New(9);
-var path = Save(asm, "faces.SLDASM");
-var parts = ctx.Params.GetString("parts").Split('|');
-foreach (var part in parts.Append(ctx.Params.GetString("embedded")))
-    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
-    ?? throw new InvalidOperationException("No component."));
-bool Pick(Face2 face, bool append)
-{
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    return ((Entity)face).Select4(append, data);
-}
-Face2[] Faces(Component2 c) => ((object[])((Body2)((object[])c.GetBodies3((int)swBodyType_e.swSolidBody, out _))[0]).GetFaces())
-    .Cast<Face2>().ToArray();
-var mates = 0;
-var x = 0.1;
-var pinPath = parts.Single(p => p.EndsWith("pin.SLDPRT", StringComparison.OrdinalIgnoreCase));
-// Every face on an occurrence of its own, so that no mate over-defines another: a cylinder concentric with a pin, a plane
-// coincident with whichever datum plane it can meet.
-void MateFaces(Component2 first, Func<Component2> another)
-{
-    var count = Math.Min(Faces(first).Length, 10);
-    for (var index = 0; index < count; index++)
-    {
-        var component = index == 0 ? first : another();
-        var face = Faces(component)[index];
-        var made = false;
-        if (((Surface)face.GetSurface()).IsCylinder())
-        {
-            var pin = Add(pinPath, x += 0.02);
-            var side = Faces(pin).First(f => ((Surface)f.GetSurface()).IsCylinder());
-            asm.ClearSelection2(true);
-            made = Pick(face, false) && Pick(side, true) &&
-                assembly.AddMate5(1, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
-        }
-        else if (((Surface)face.GetSurface()).IsPlane())
-        {
-            foreach (var plane in new[] { "Front Plane", "Top Plane", "Right Plane" })
-            {
-                asm.ClearSelection2(true);
-                made = Pick(face, false) && asm.Extension.SelectByID2(plane, "PLANE", 0, 0, 0, true, 1, null, 0) &&
-                    assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null;
-                if (made) break;
-            }
-        }
-        if (made) mates++;
-        asm.EditRebuild3();
-    }
-}
-foreach (var part in parts.Where(part => part != pinPath))
-{
-    MateFaces(Add(part, x += 0.12), () => Add(part, x += 0.12));
-}
-// And the faces of an embedded part.
-var inner = Add(ctx.Params.GetString("embedded"), x += 0.12);
-if (inner.MakeVirtual2(false))
-{
-    inner = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
-    var virtualName = inner.Name2;
-    var face = Faces(inner).First(f => ((Surface)f.GetSurface()).IsPlane());
-    asm.ClearSelection2(true);
-    if (Pick(face, false) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
-}
-asm.ClearSelection2(true);
-var saved = 0; var warned = 0;
-asm.ForceRebuild3(false);
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { path, mates });
-'''
-# An assembly-level cut through the blocks, then mates on the faces it trimmed: in the assembly those are not the part's faces,
-# which SolidWorks may not translate to the part, and then the reader searches the part's face list. The assembly's own sketch,
-# absorbed by the cut, is also what a listed top level has to count as the walk does.
-CUT_FACES = r'''
-int errors = 0, warnings = 0;
-var parts = ctx.Params.GetString("parts").Split('|');
-var asm = New(9);
-var path = Save(asm, "cutfaces.SLDASM");
-foreach (var part in parts)
-    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-Component2 Add(string part, double x, double y) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, y, 0)
-    ?? throw new InvalidOperationException("No component."));
-// The first component is fixed; the blocks that get mates come after it.
-_ = Add(parts[1], -0.1, 0);
-var blocks = new[] { Add(parts[0], 0.04, 0.025), Add(parts[0], 0.16, 0.025), Add(parts[0], 0.28, 0.025) };
-Sketch(asm, () =>
-{
-    foreach (var x in new[] { 0.04, 0.16, 0.28 }) _ = asm.SketchManager.CreateCircleByRadius(x, 0.025, 0, 0.006);
-});
-_ = Cut(asm);
-asm.ClearSelection2(true);
-var mates = 0;
-foreach (var block in blocks)
-{
-    var bodies = (object[])block.GetBodies3((int)swBodyType_e.swSolidBody, out _);
-    var trimmed = ((object[])((Body2)bodies[0]).GetFaces()).Cast<Face2>()
-        .First(f => ((Surface)f.GetSurface()).IsPlane() && f.GetLoopCount() > 1);
-    var data = ((SelectionMgr)asm.SelectionManager).CreateSelectData();
-    data.Mark = 1;
-    asm.ClearSelection2(true);
-    if (((Entity)trimmed).Select4(false, data) && asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) &&
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is not null) mates++;
-    asm.EditRebuild3();
-}
-asm.ClearSelection2(true);
-asm.ForceRebuild3(false);
-var saved = 0; var warned = 0;
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(new { path, mates });
-'''
-# Two occurrences of one part in two configurations, both mated: only one configuration can be the part's active one.
-TWO_CONFIGURATIONS = r'''
-int errors = 0, warnings = 0;
-var part = ctx.Params.GetString("part");
-var asm = New(9);
-var path = Save(asm, "twoconfig.SLDASM");
-_ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
-var x = 0.0;
-foreach (var configuration in new[] { "Default", "Default", "Second" })
-{
-    var component = (Component2)(assembly.AddComponent5(part, 0, "", true, configuration, x += 0.12, 0.02, 0.02)
-        ?? throw new InvalidOperationException("No component."));
-    if (component.ReferencedConfiguration != configuration) throw new InvalidOperationException("Wrong configuration.");
-    if (component.IsFixed()) continue;
-    asm.ClearSelection2(true);
-    if (!asm.Extension.SelectByID2("Front Plane@" + component.Name2 + "@" + name, "PLANE", 0, 0, 0, false, 1, null, 0) ||
-        !asm.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0) ||
-        assembly.AddMate5(0, 2, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out _) is null)
-        throw new InvalidOperationException("No mate.");
-}
-asm.ClearSelection2(true);
-var saved = 0; var warned = 0;
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(path);
-'''
-DRAWING = r'''
-var drawing = New(10);
-_ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(ctx.Params.GetString("part"), "*Front", 0.12, 0.12, 0)
-    ?? throw new InvalidOperationException("No view.");
-_ = drawing.InsertNote("read");
-var made = Save(drawing, "drawing.SLDDRW");
-sw.CloseAllDocuments(true);
-ctx.SetResult(made);
-'''
 # An assembly of the given parts, the first fixed and none mated.
 HOLDER = r'''
 int errors = 0, warnings = 0;
@@ -747,25 +517,7 @@ if (code != (int)swComponentReloadError_e.swReloadOkay) throw new InvalidOperati
 var again = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(path) ?? throw new InvalidOperationException("The part is gone.");
 ctx.SetResult(again.GetSaveFlag());
 '''
-MATE_CHANGE = r'''
-var d = ctx.Document!;
-for (var feature = (Feature)d.FirstFeature(); feature is not null; feature = (Feature)feature.GetNextFeature())
-{
-    if (feature.GetTypeName2() != "MateGroup") continue;
-    for (var mate = (Feature)feature.GetFirstSubFeature(); mate is not null; mate = (Feature)mate.GetNextSubFeature())
-    {
-        if (mate.GetTypeName2() != "MateDistanceDim") continue;
-        var dimension = (Dimension)((DisplayDimension)mate.GetFirstDisplayDimension()).GetDimension2(0);
-        dimension.SystemValue += 0.001;
-        d.EditRebuild3();
-        ctx.SetResult(dimension.SystemValue);
-        return;
-    }
-}
-throw new InvalidOperationException("No distance mate.");
-'''
-
-READERS = dict(featureList="feature-list", oneWalk="one-walk", sketchArrays="sketch-arrays", mateTable="mate-table")
+READERS = dict(oneWalk="one-walk", sketchArrays="sketch-arrays")
 
 
 READER_KEYS = tuple(READERS)
@@ -847,37 +599,31 @@ def judge_both(r, rows, broken, step="compare"):
                 broken.add(key)
 
 
-def judge_forced(r, rows, broken, step):
-    """The mate table with every face end sent to the face list. It shows the list search on real faces; it is not the natural
-    path, so it does not by itself cover the face list."""
-    for path, row in sorted(rows.items()):
-        result = row.get("mateTableFaces")
-        if not result or not result.get("faceListSearches"):
-            continue
-        name = f"face search forced {leaf(path)}: {result['faceListSearches']} searches"
-        if "error" in result or not result.get("oldStable"):
-            r.judge(step, name, "unknown", result)
-        elif result.get("same") and result.get("newStable"):
-            r.judge(step, name, "ok")
-            if result.get("refused"):
-                print(f"        (both refuse: {result['refused'][:200]})")
-        else:
-            r.judge(step, name, "FAIL", result)
-            broken.add("mateTable")
-
-
-def judge_same(r, step, before, after, broken):
-    """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not."""
+def judge_same(r, step, before, after, broken, unmoved_only=False):
+    """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not.
+    With `unmoved_only`, a document the reader in use itself reads differently afterwards is left to the next step."""
     for path, row in sorted(before.items()):
-        judge_row(r, step, path, row, after.get(path) or {}, broken)
+        judge_row(r, step, path, row, after.get(path) or {}, broken, unmoved_only=unmoved_only)
 
 
-def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS):
+def report_moved(r, step, rows):
+    """Names the value that moved, for a part the reader in use reads differently than at the last comparison."""
+    for path, row in sorted(rows.items()):
+        if moved := (row.get("oneWalk") or {}).get("movedSinceLast"):
+            r.record("moved", step=step, name=leaf(path), what=moved)
+            print(f"moved   {step:9} {leaf(path)}: {moved}", flush=True)
+
+
+def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS, unmoved_only=False):
     for key, result in readers(row):
         if key not in keys:
             continue
         name = f"{key} {leaf(path)}"
         later = later_row.get(key)
+        if unmoved_only and later and later.get("oldHash") != result.get("oldHash"):
+            r.record("not.judged", step=step, name=name, why="the reader in use read something else afterwards")
+            print(f"skipped {step:9} {name}: the reader in use read something else afterwards", flush=True)
+            continue
         if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
             r.judge(step, name, "unknown", dict(before=result.get("oldHash"), after=later))
         elif later.get("newHash") == result.get("newHash"):
@@ -904,12 +650,6 @@ def judge_coverage(r, rows, broken):
         found = result(stem, reader)
         return bool(found) and "error" not in found and not found.get("refused")
 
-    for stem in TREES:
-        covered(r, stem, ran(stem, "featureList") and result(stem, "featureList").get("listed") is True, "featureList", broken,
-                result(stem, "featureList"))
-    # A drawing keeps the tree walk, with the reader on as with it off.
-    covered(r, "drawing keeps the walk", result("drawing", "featureList").get("listed") is False, "featureList", broken,
-            result("drawing", "featureList"))
     covered(r, "covered", ran("covered", "oneWalk") and not result("covered", "oneWalk").get("fellBack"), "oneWalk", broken,
             result("covered", "oneWalk"))
     for stem, sketches in BY_ARRAYS.items():
@@ -919,16 +659,6 @@ def judge_coverage(r, rows, broken):
         taken = result(stem, "sketchArrays").get("sketchesByArray") or []
         covered(r, f"{stem} by object", bool(result(stem, "sketchArrays")) and not any(name in taken for name in sketches),
                 "sketchArrays", broken, result(stem, "sketchArrays"))
-    covered(r, "mates", ran("mates", "mateTable"), "mateTable", broken, result("mates", "mateTable"))
-    refusal = result("twoconfig", "mateTable")
-    covered(r, "two configurations", bool(refusal.get("refused")) and bool(refusal.get("same")), "mateTable", broken, refusal)
-    # The table's own reads must have searched a face list, on a document it read and did not refuse.
-    searches = {stem: (row.get("mateTable") or {}).get("faceListSearches") for stem, row in by_stem.items() if "mateTable" in row}
-    covered(r, "face list", any(found and ran(stem, "mateTable") and result(stem, "mateTable").get("same")
-                                for stem, found in searches.items()), "mateTable", broken, searches)
-    r.record("topLevel", differences={stem: row.get("topLevel") for stem, row in by_stem.items()})
-
-
 def read_as(row, sketch, way):
     taken = row.get("sketchesByArray") or []
     return sketch in taken if way == "array" else sketch not in taken and sketch in (row.get("sketchesByObject") or {})
@@ -996,31 +726,6 @@ def fixtures_and_comparisons(r, folder, broken):
 
     built = {name: path for name, code in PARTS.items() if (path := build(name, COMMON + code))}
     paths = list(built.values())
-    mates = build("mates", COMMON + MATES)
-    if mates:
-        if mates["failed"]:
-            r.judge("build", "mates", "unknown", mates["failed"])
-            broken.add("mateTable")
-        paths += [mates["mates"], mates["nested"]]
-    face_parts = [built[name] for name in ("mirror", "pattern", "derived") if name in built]
-    if mates and face_parts:
-        faces = build("faces", COMMON + FACES, params=dict(parts="|".join(face_parts + [folder + r"\pin.SLDPRT"]),
-                                                  embedded=folder + r"\embedded-part.SLDPRT"))
-        if faces:
-            r.record("faces", mates=faces["mates"])
-            paths.append(faces["path"])
-    if mates and (cut := build("cutfaces", COMMON + CUT_FACES,
-                               params=dict(parts=folder + r"\block-part.SLDPRT|" + folder + r"\pin.SLDPRT"))):
-        r.record("cutfaces", mates=cut["mates"])
-        if not cut["mates"]:
-            r.judge("build", "cutfaces", "unknown", "no mate on a trimmed face")
-            broken.add("mateTable")
-        paths.append(cut["path"])
-    if "configurations" in built and (two := build("twoconfig", COMMON + TWO_CONFIGURATIONS,
-                                                   params=dict(part=built["configurations"]))):
-        paths.append(two)
-    if "geometry" in built and (drawing := build("drawing", COMMON + DRAWING, params=dict(part=built["geometry"]))):
-        paths.append(drawing)
     if not paths:
         return
 
@@ -1029,7 +734,6 @@ def fixtures_and_comparisons(r, folder, broken):
         r.open(paths)
         first = r.compare()
         judge_both(r, first, broken)
-        judge_forced(r, first, broken, "compare")
         judge_coverage(r, first, broken)
         r.open(paths)
         reopened = r.compare()
@@ -1043,8 +747,11 @@ def fixtures_and_comparisons(r, folder, broken):
         r.ok("rebuild", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
         settled = r.compare()
         judge_both(r, settled, broken, step="rebuilt")
+        report_moved(r, "rebuild", settled)
+        judge_same(r, "first rebuild", reopened, settled, broken, unmoved_only=True)
         r.ok("rebuild again", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
         rebuilt = r.compare()
+        report_moved(r, "rebuild 2", rebuilt)
         # A part with an equation curve reads differently after every forced rebuild, also with the reader in use, so no reading
         # of it can be asked to stay. Its two readers are still compared on each rebuilt state.
         judge_both(r, rebuilt, broken, step="rebuilt again")
@@ -1075,20 +782,6 @@ def fixtures_and_comparisons(r, folder, broken):
         except Exception as error:  # noqa: BLE001
             r.judge("change", what, "unknown", repr(error)[:2000])
 
-    if mates:
-        try:
-            path = mates["mates"]
-            r.open([path])
-            before = r.compare()
-            r.ok("change: mate value", MATE_CHANGE, targets=[path])
-            after = r.compare()
-            judge_both(r, after, broken, step="changed: mate value")
-            judge_changed(r, "mate value", before, after, path.lower(), ("mateTable", "featureList"), broken)
-        except Exception as error:  # noqa: BLE001
-            r.judge("change", "mate value", "unknown", repr(error)[:2000])
-    else:
-        r.judge("change", "mate value", "unknown", "its fixture was not built")
-
     persistence(r, folder, built, build, broken)
     equation(r, folder, built, build, broken)
 
@@ -1116,7 +809,7 @@ def persistence(r, folder, built, build, broken):
         copy = folder + r"\covered-copy.SLDPRT"
         r.ok("save a copy", SAVE_COPY, targets=[part], params=dict(copy=copy), output=folder)
         r.open([copy])
-        # A capture's feature list names its dimensions with the document, which the copy does not share.
+        # A capture names its dimensions with the document, which the copy does not share.
         judge_row(r, "copy", part, live.get(part.lower()) or {}, r.compare().get(copy.lower()) or {}, broken,
                   keys=("sketchArrays", "oneWalk"))
     except Exception as error:  # noqa: BLE001
@@ -1191,6 +884,130 @@ def suppress_write(r, path, component, label):
     return result, seconds
 
 
+# SolidWorks' own sample files, copied into the run folder and never saved: real models of the kinds no fixture above has.
+# Imported bodies come from the neutral files, opened by import.
+SAMPLES = (
+    r"tutorial\weldments\weldment_box.sldprt", r"tutorial\weldments\weldment_box2.sldprt", r"tutorial\api\weldment_box3.sldprt",
+    r"Simulation Examples\vessel weldment.sldprt", r"Simulation Examples\3plates-surfaces.sldprt",
+    r"tutorial\api\surfacetrimfeature.sldprt", r"tutorial\surfaces\nozzle.sldprt", r"tutorial\multibody\multi_bridge.sldprt",
+    r"tutorial\multibody\multi_local.sldprt", r"tutorial\patterns\mhousing.sldprt", r"tutorial\molds\telephone.sldprt",
+    r"tutorial\featureworks\housing.x_b", r"tutorial\importexport\gasket.igs",
+    r"introsw\cabinet_bath.slddrw", r"introsw\door.sldasm", r"introsw\faucet.sldasm", r"introsw\can.sldasm",
+    # The larger sample assemblies are left out: comparing the 33 documents of one took more than five minutes.
+)
+# Opens one sample alone: a model file as it is, a neutral file as an imported body.
+OPEN_SAMPLE = GUARD + r'''
+ctx.Sw.CloseAllDocuments(true);
+int errors = 0, warnings = 0;
+var path = ctx.Params.GetString("path");
+var type = System.IO.Path.GetExtension(path).ToLowerInvariant() switch { ".sldasm" => 2, ".slddrw" => 3, ".sldprt" => 1, _ => 0 };
+var doc = type == 0 ? ctx.Sw.LoadFile4(path, "r", null, ref errors) as ModelDoc2 : ctx.Sw.OpenDoc6(path, type, 1, "", ref errors, ref warnings);
+if (doc is null) throw new InvalidOperationException("Did not open " + errors);
+ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
+if (doc is AssemblyDoc assembly) assembly.ResolveAllLightWeightComponents(false);
+ctx.SetResult(doc.GetTitle());
+'''
+# Some samples carry Simulation studies, whose prompts stop SolidWorks until answered. Answers them in the SolidWorks this
+# run started, and in no other: "No" to copying result files, "OK" to a study it cannot keep.
+ANSWER_PROMPTS = r'''
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Prompts {
+  public delegate bool Each(IntPtr window, IntPtr state);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(Each each, IntPtr state);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr state);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+  public static string Text(IntPtr window) { var text = new StringBuilder(256); GetWindowText(window, text, 256); return text.ToString(); }
+  public static void Answer(uint owner) {
+    EnumWindows((window, state) => {
+      uint process; GetWindowThreadProcessId(window, out process);
+      if (process != owner || !IsWindowVisible(window) || Text(window) != "Simulation Student Edition") return true;
+      var buttons = new System.Collections.Generic.Dictionary<string, IntPtr>();
+      EnumChildWindows(window, (child, s) => { buttons[Text(child)] = child; return true; }, IntPtr.Zero);
+      IntPtr button;
+      if (buttons.TryGetValue("&No", out button) || buttons.TryGetValue("OK", out button))
+        PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+      return true;
+    }, IntPtr.Zero);
+  }
+}
+"@
+[Prompts]::Answer(PID)
+'''
+
+
+@contextmanager
+def answering_prompts(r):
+    done = Event()
+
+    def watch():
+        while not done.wait(10):
+            try:
+                ps(ANSWER_PROMPTS.replace("PID", str(int(r.sw[0]))))
+            except Exception as error:  # noqa: BLE001
+                r.record("prompts.failed", error=repr(error)[:500])
+
+    thread = Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(60)
+
+
+# What the realistic files must have shown between them, each in a part both readers read.
+KINDS = dict(
+    weldment=lambda kinds: "WeldmentFeature" in kinds.get("featureTypes", []),
+    cut_list=lambda kinds: "CutListFolder" in kinds.get("featureTypes", []),
+    surface_body=lambda kinds: kinds.get("surfaceBodies", 0) > 0,
+    imported_body=lambda kinds: "BaseBody" in kinds.get("featureTypes", []),
+)
+# The readers on by default: the real files are judged for these.
+SAMPLE_READERS = ("oneWalk", "sketchArrays")
+
+
+def samples(r, broken):
+    """The default readers over real files and the parts their assemblies load: the same from both, and every kind required."""
+    source = rf"C:\Users\Public\Documents\SOLIDWORKS\SOLIDWORKS {r.args.year}\samples"
+    target = r.folder + r"\samples"
+    ps(f"New-Item -ItemType Directory -Force '{target}' | Out-Null; foreach ($d in 'tutorial','introsw','Simulation Examples') "
+       f"{{ Copy-Item -Recurse -LiteralPath (Join-Path '{source}' $d) -Destination '{target}' }}", timeout=900)
+    paths = [target + "\\" + name for name in SAMPLES]
+    seen = {}
+    for path in paths:
+        name = leaf(path)
+        if not Path(wsl(path)).exists():
+            r.judge("sample", name, "unknown", "the sample file is missing")
+            continue
+        try:
+            r.ok(f"open {name}", OPEN_SAMPLE, params=dict(path=path, pid=r.sw[0]))
+            rows = r.compare()
+            r.ok(f"rebuild {name}", REBUILD, params=dict(pid=r.sw[0]))
+            later = r.compare()
+        except Exception as error:  # noqa: BLE001 - a sample that cannot be opened or read says nothing
+            r.judge("sample", name, "unknown", repr(error)[:1000])
+            continue
+        rows = {document: {key: row[key] for key in (*SAMPLE_READERS, "kinds") if key in row} for document, row in rows.items()}
+        judge_both(r, rows, broken, step=f"sample {name}")
+        later = {document: {key: row[key] for key in SAMPLE_READERS if key in row} for document, row in later.items()}
+        judge_both(r, later, broken, step=f"sample rebuilt {name}")
+        judge_same(r, f"sample rebuild {name}", rows, later, broken, unmoved_only=True)
+        for document, row in rows.items():
+            read = row.get("oneWalk") or {}
+            if not read or "error" in read or read.get("refused"):
+                continue
+            for kind, holds in KINDS.items():
+                if holds(row.get("kinds") or {}):
+                    seen.setdefault(kind, set()).add(leaf(document))
+    r.record("kinds", seen={kind: sorted(names) for kind, names in seen.items()})
+    for kind in KINDS:
+        covered(r, f"real files {kind}", kind in seen, "oneWalk", broken, "no part of this kind was compared")
+
+
 def phase_lines(r):
     """The lines of the test instance's timing log that carry phases."""
     logs = Path(wsl(r.data)) / "logs"
@@ -1210,9 +1027,18 @@ def timing(r, folder, broken, rounds):
         r.judge("timing", "setup", "unknown", repr(error)[:2000])
         return
     part = folder + r"\bench-3.SLDPRT"
+    try:
+        small = r.ok("small assembly", COMMON + HOLDER, params=dict(folder=folder, pid=r.sw[0], parts="|".join(others[:2]),
+                     name="small.SLDASM", virtual=-1), output=folder)["result"]
+    except Exception as error:  # noqa: BLE001
+        r.judge("timing", "setup", "unknown", repr(error)[:2000])
+        return
 
     def suppress(label):
         return suppress_write(r, bench["path"], bench["free"], label)
+
+    def suppress_small(label):
+        return suppress_write(r, small["path"], small["names"][-1], label)
 
     def dimension(label):
         # The assembly with its nine parts and 23 others: 33 documents, the assembly active and the part it loads the target.
@@ -1226,31 +1052,43 @@ def timing(r, folder, broken, rounds):
         r.open(others[:7])
         title = r.ok("a new part", savings.NEW_PART, params=dict(pid=r.sw[0]))["result"]
         target = r.describe("doc:" + title)
-        output = r.folder + "\\out-" + label.replace(" ", "-")
+        output = r.folder + "\\out-" + label.replace(" ", "-").replace("+", "-")
         ps(f"New-Item -ItemType Directory '{output}' | Out-Null")
         started = monotonic()
         result = r.checked(label, savings.FIRST_SAVE, effects="writes-new-files", targets=[target],
                            params=dict(title=title, fileName="first.SLDPRT"), output=output)
         return result, round(monotonic() - started, 1)
 
-    writes = (("suppress", suppress), ("loaded-part dimension", dimension), ("first save", first_save))
-    times = {name: dict(off=[], on=[]) for name, _ in writes}
+    writes = (("suppress, 18 occurrences of 300-circle parts", suppress), ("suppress, 2 small parts", suppress_small),
+              ("loaded-part dimension, 33 documents", dimension), ("first save, 8 windows", first_save))
+    arms = (("off", []), ("default", None))
+    times = {name: {arm: [] for arm, _ in arms} for name, _ in writes}
     for round_number in range(rounds):
         for name, write in writes:
-            for arm, names in (("off", []), ("on", None)):
-                label = f"{name} {arm} {round_number}"
+            # Turned by one each round, so that no arm is always first.
+            for arm, names in arms[round_number % 2:] + arms[:round_number % 2]:
+                label = f"{name.split(',')[0]} {len(name)} {arm} {round_number}"
                 try:
                     setting(r, names)
+                    seen = len(phase_lines(r))
                     result, seconds = write(label)
                     require(result.get("ok"), "The write was not a success", result)
-                    times[name][arm].append(seconds)
-                    r.judge("timing", f"{label}: {seconds} s", "ok")
+                    lines = phase_lines(r)[seen:]
+                    # The script's own work is the snippet's phases; the rest of the call is SW-Agent's.
+                    script = sum(phase["ms"] for line in lines
+                                 if str(line.get("route", "")).startswith("agent-v1") for phase in line.get("phases", [])
+                                 if phase["name"].split("/")[0] == "snippet") / 1000
+                    repeated = "checkpointRepeated" in json.dumps(result)
+                    times[name][arm].append(dict(total=seconds, own=round(seconds - script, 1), repeated=repeated))
+                    r.judge("timing", f"{name}, {arm}, round {round_number}: total {seconds} s, SW-Agent {seconds - script:.1f} s"
+                            + (", checkpoint repeated" if repeated else ""), "ok")
                 except Exception as error:  # noqa: BLE001
-                    r.judge("timing", label, "unknown", repr(error)[:2000])
+                    r.judge("timing", f"{name}, {arm}, round {round_number}", "unknown", repr(error)[:2000])
     setting(r, [])
     r.record("timing", seconds=times)
-    for name, arms in times.items():
-        print(f"{name}, seconds beside other load: readers off {arms['off']}, default {arms['on']}")
+    for name, by_arm in times.items():
+        print(f"{name}, total/SW-Agent seconds beside other load: " + "; ".join(
+            f"{arm} {[(t['total'], t['own']) for t in values]}" for arm, values in by_arm.items()))
 
 
 OTHER_PARTS = COMMON + r'''
@@ -1289,6 +1127,7 @@ def main():
     parser.add_argument("--instance", default="s12asm")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--no-timing", action="store_true")
+    parser.add_argument("--only-samples", action="store_true", help="The real files alone")
     parser.add_argument("--only-timing", action="store_true", help="The timed writes alone, without the comparisons")
     parser.add_argument("--keep-solidworks", action="store_true")
     parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
@@ -1316,9 +1155,14 @@ def main():
             r.start_bridge("auto")
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
-            if not args.only_timing:
+            if args.only_samples:
+                with answering_prompts(r):
+                    samples(r, broken)
+            elif not args.only_timing:
                 fixtures_and_comparisons(r, folder, broken)
-            if not args.no_timing:
+                with answering_prompts(r):
+                    samples(r, broken)
+            if not args.no_timing and not args.only_samples:
                 timing(r, folder, broken, args.rounds)
             r.record("readers", failed=sorted(broken))
             print(f"readers that failed a step and stay off: {sorted(READERS[key] for key in broken) or 'none'}")

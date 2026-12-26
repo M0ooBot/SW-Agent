@@ -33,12 +33,14 @@ internal static class AgentAssemblyCheckpoint
         internal string Step { get; } = step;
         /// <summary>The folder of the copy this capture made and does not vouch for.</summary>
         internal string Directory { get; } = directory;
+        /// <summary>The capture ended right after the save-copy: the copy was not opened and is already discarded.</summary>
+        internal bool Unopened { get; init; }
     }
 
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
         bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false,
-        Action? turnedOnByCopy = null)
+        Action? turnedOnByCopy = null, bool mayRepeat = false, Action<string>? discard = null)
     {
         using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
@@ -89,6 +91,23 @@ internal static class AgentAssemblyCheckpoint
         // Told at once: the mark stays on the user's document however the capture ends.
         if (!source.Dirty && !dirtyBefore && dirtyAfter)
             turnedOnByCopy?.Invoke();
+        // SPEC/12: seen right here, a stamp moved by one by our own save-copy, the save flag at most turned on with it, ends the capture
+        // before the copy is opened. It is thrown away unvouched for: the caller repeats the preflight against the approval and
+        // captures again, which is what would show any other difference in the assembly. The other open documents are compared by
+        // the caller, and the virtual parts, which the preflight does not read, are compared here. Anything else goes on to the full
+        // verification, which names it.
+        if (mayRepeat && movedAt == "the save-copy" && stampBefore == source.Stamp && stampAfter == source.Stamp + 1 &&
+            dirtyBefore == source.Dirty && (dirtyAfter || !dirtyBefore) &&
+            AgentDocuments.Observe(app, live.Model) == source with { Stamp = stampAfter, Dirty = dirtyAfter })
+        {
+            // Before the checks, so that a refusal by them leaves no copy behind that looks like a backup.
+            discard?.Invoke(directory);
+            RequireEmbeddedUnchanged(baseline);
+            RequireSavedUnchanged();
+            throw new StampMovedException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {stampAfter}).",
+                source.Stamp, stampAfter, dirtyAfter && !dirtyBefore, movedAt, directory) { Unopened = true };
+        }
+
         using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
             file.Flush(flushToDisk: true);
 
@@ -191,16 +210,8 @@ internal static class AgentAssemblyCheckpoint
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
         if (!sourceDifference.IsEmpty)
             throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
-        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
-        if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
-            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
-                item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))
-            throw new IOException("The live embedded part content changed during checkpoint capture.");
-        var embeddedNames = embeddedSource.Parts.Keys.ToDictionary(name => name, StringComparer.Ordinal);
-        AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedAfter, embeddedNames,
-            independentCopy: false, allowBooleanProof: splines == SplineRecord.Exact);
-        if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
-            throw new IOException("The original saved assembly changed during checkpoint capture.");
+        RequireEmbeddedUnchanged(sourceAfter);
+        RequireSavedUnchanged();
         if (LivePartWritePreflight.ReadFile(path) != copy)
             throw new IOException("The checkpoint path no longer names the verified assembly copy.");
 
@@ -239,6 +250,25 @@ internal static class AgentAssemblyCheckpoint
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
+
+        // The loaded virtual parts, read again, are what they were before our save-copy.
+        void RequireEmbeddedUnchanged(AgentAssemblySnapshot read)
+        {
+            using var after = AssemblyVirtualCheckpoint.ReadParts(live.Model, read, embeddedIdentities, retainGeometry: false, splines, cancel);
+            if (after.Parts.Count != embeddedSource.Parts.Count ||
+                embeddedSource.Parts.Any(item => !after.Parts.TryGetValue(item.Key, out var verified) ||
+                    item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))
+                throw new IOException("The live embedded part content changed during checkpoint capture.");
+            var names = embeddedSource.Parts.Keys.ToDictionary(name => name, StringComparer.Ordinal);
+            AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, after, names,
+                independentCopy: false, allowBooleanProof: splines == SplineRecord.Exact);
+        }
+
+        void RequireSavedUnchanged()
+        {
+            if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
+                throw new IOException("The original saved assembly changed during checkpoint capture.");
+        }
     }
 
     /// <summary>

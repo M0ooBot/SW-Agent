@@ -103,7 +103,21 @@ public sealed partial class CheckedActRecheckTests
             Directory.CreateDirectory(Path.Combine(root, "snapshot"));
             Assert.Null(JobRunner.RetainedBackupFinding(root));
             File.WriteAllText(Path.Combine(root, "snapshot", "part.sldprt"), "copy");
+            const string Retained = "The folder and what it holds are retained for this change.";
             Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
+            // Other routes' verified backups carry manifests of their own names.
+            foreach (var manifest in new[] { "live-part-manifest.json", "manifest.json" })
+            {
+                File.WriteAllText(Path.Combine(root, "snapshot", manifest), "{}");
+                Assert.Equal(Retained, JobRunner.RetainedBackupFinding(root)!.Detail);
+            }
+
+            var checkpoint = Directory.CreateDirectory(Path.Combine(root, "work", "checkpoint-1")).FullName;
+            File.WriteAllText(Path.Combine(checkpoint, "checkpoint-1.sldasm"), "copy");
+            Assert.Equal(Retained + " checkpoint-1 holds no checkpoint manifest, so it is not a verified backup.",
+                JobRunner.RetainedBackupFinding(root)!.Detail);
+            File.WriteAllText(Path.Combine(checkpoint, "checkpoint.json"), "{}");
+            Assert.Equal(Retained, JobRunner.RetainedBackupFinding(root)!.Detail);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -346,8 +360,8 @@ public sealed partial class CheckedActRecheckTests
                     args[1] = "";
                     return "";
                 }), ("GetConfigurationNames", _ => Configurations),
+                ("GetActiveConfiguration", _ => StandIn.Create<Configuration>(("get_Name", _ => "Default"))),
                 ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
-                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ => Array.Empty<object>()))),
                 ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
                 ("FirstFeature", _ =>
                 {
@@ -389,6 +403,8 @@ public sealed partial class CheckedActRecheckTests
 
         /// <summary>The documents the copy refers to, which are open in their own windows.</summary>
         internal string[] Loaded { get; set; } = [];
+        /// <summary>What the copy is told when it is opened: its file.</summary>
+        internal Action<string>? Opened { get; set; }
 
         public bool GetDocumentVisible(int type) => true;
         public void SetDocumentVisible(bool visible, int type) { }
@@ -403,6 +419,7 @@ public sealed partial class CheckedActRecheckTests
             opening();
             errors = warnings = 0;
             _open = path;
+            Opened?.Invoke(path);
             return copy;
         }
 

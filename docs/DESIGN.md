@@ -1763,11 +1763,24 @@ check:
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
+- **Compute time before the snippet.** A job past its compute limit loses its worker, and after the
+  snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with this
+  much left, and otherwise refuses before `Acting`: 1.25 times twice its last capture, the protected
+  parts' pass and one comparison of the open documents, plus 5 s, plus 5 s for each declared part the
+  worker has still to open. The two 5 s are allowances, not measurements. With the default ten
+  minutes this begins with acts of about seven minutes. The estimates, and the time from the check to
+  the snippet, of the snippet and of the verification, are logged (`assembly.timeCheck`), for failed
+  writes too.
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
-  accepted as part of that capture. When the capture's checks otherwise all pass, and the session and
-  saved files are as before, the live assembly edit discards the copy, repeats the whole preflight and
-  captures once more, before `Acting`. What may differ is the target document's stamp, moved by one,
+  accepted as part of that capture. Where the stamp is first seen moved by exactly one right after
+  SW-Agent's save-copy, and the save flag is unchanged or went from off to on, the capture ends there:
+  the copy is not opened and the source is not read back from it, since nothing vouches for that copy.
+  The virtual parts, which the preflight does not read, and the saved assembly file are compared at
+  once. A stamp first seen moved elsewhere gets the full verification first. The live assembly edit
+  then requires the other open documents as before, discards the copy, repeats the whole preflight,
+  compares the loaded virtual parts with what it read when it began, and captures once more, before
+  `Acting`. What may differ is the target document's stamp, moved by one,
   and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
   must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
   adjusted. This is not a new permission: a second request from the agent approves exactly that state
@@ -1777,7 +1790,11 @@ check:
   refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
   receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
   request sent again would ask them again, and neither is one without compute time left for the
-  repeat and the verification (three times what the first preflight and capture took). The file
+  repeat (a preflight, a whole capture and the comparison of the open documents) and for what the
+  check before the snippet will then ask, so that a repeat that check would refuse is usually not
+  started (a hidden open slower than two preflights can still be refused there, which is safe). A
+  capture that ended at its save-copy counts as that plus two preflights for the hidden open and
+  read-back it left out. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are
   compared by the preflight, and every watched file's identity, length and modification time across
   the gap. The report names the repeat, the stamps and the step after which the new

@@ -43,6 +43,8 @@ public sealed partial class CheckedActRecheckTests
             }),
         };
 
+        // Off outside the job's own reads, so only its one-walk reads meet the failure.
+        using var off = CheaperReads.Use(CheaperRead.None);
         var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
 
         Assert.Equal(2, (int)row["oneWalk"]!["fellBack"]!);
@@ -54,6 +56,7 @@ public sealed partial class CheckedActRecheckTests
     {
         var part = new Part { Title = "Compared", Path = @"C:\fixture\compared.sldprt" };
 
+        part.Tree = SketchOnly(() => { });
         var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
 
         foreach (var reader in PartReaders)
@@ -84,7 +87,7 @@ public sealed partial class CheckedActRecheckTests
 
     private static readonly bool[] NotSuppressedState = [false];
     private static readonly double[] SketchFrame = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-    private static readonly string[] PartReaders = ["featureList", "oneWalk", "sketchArrays"];
+    private static readonly string[] PartReaders = ["oneWalk", "sketchArrays"];
     private static readonly string[] SectionEffects = ["open", "show", "close", "save", "snippet"];
 
     [Fact]

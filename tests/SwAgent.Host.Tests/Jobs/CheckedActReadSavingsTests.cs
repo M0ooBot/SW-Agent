@@ -541,6 +541,79 @@ public sealed partial class CheckedActRecheckTests
         Assert.Single(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
     });
 
+    // The copy of a capture that only our save-copy stopped is thrown away unopened; the one kept is opened and read back.
+    [Fact]
+    public Task The_discarded_copy_is_neither_opened_nor_read_back() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", bystanders: 1, realPreflight: true);
+        act.Assembly!.FreshlyOpened = true;
+        var steps = new List<string>();
+        act.Phase = steps.Add;
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Equal(["saveAs.begin", "saveAs.end", "repeat", "saveAs.begin", "saveAs.end", "reopen.begin", "reopen.end",
+            "source.verify.begin", "source.verify.end"], steps);
+    });
+
+    // Without the repeat there is no second capture to show what else differs, so the copy is verified and the refusal names it.
+    [Fact]
+    public Task A_copy_of_a_confirmed_plan_is_verified_before_its_refusal() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true,
+            parameters: new JsonObject { ["discardUnsaved"] = true });
+        act.Assembly!.FreshlyOpened = true;
+        var steps = new List<string>();
+        act.Phase = steps.Add;
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Contains("reopen.begin", steps);
+    });
+
+    // SPEC/12: a virtual part is in the assembly's own file, and neither the preflight nor the discarded copy reads it again.
+    [Theory]
+    [InlineData("never")]
+    [InlineData("in-the-save-copy")]
+    [InlineData("between-the-captures")]
+    public Task A_virtual_part_changed_across_the_repeat_is_refused_before_acting(string moment) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true, virtualComponent: true);
+        // A feature's type is in the part's content, and not in what the session comparison of open documents reads.
+        var type = "RefPlane";
+        act.Component!.Part.Tree = StandIn.Create<Feature>(("get_Name", _ => "Plane1"), ("GetTypeName2", _ => type),
+            ("IsSuppressed2", _ => NotSuppressedState), ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null),
+            ("GetNextSubFeature", _ => null), ("GetFirstDisplayDimension", _ => null), ("GetSpecificFeature2", _ => null));
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () =>
+        {
+            if (copies++ == 0 && moment == "in-the-save-copy")
+                type = "Tampered";
+        };
+        act.Phase = phase =>
+        {
+            if (phase == "repeat" && moment == "between-the-captures")
+                type = "Tampered";
+        };
+
+        var error = act.RunThrough();
+
+        if (moment == "never")
+        {
+            Assert.Null(error);
+            Assert.Equal(2, copies);
+            return;
+        }
+        Assert.Contains(moment == "in-the-save-copy"
+                ? "embedded part content changed during checkpoint capture"
+                : "changed while the capture was repeated",
+            Assert.IsAssignableFrom<IOException>(error).Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+        if (moment == "in-the-save-copy")
+            Assert.Empty(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
+    });
+
     [Fact]
     public Task A_second_movement_of_the_update_stamp_is_refused() => OnSta(() =>
     {
@@ -610,6 +683,135 @@ public sealed partial class CheckedActRecheckTests
         Assert.Equal(1, copies);
         Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acting", act.Events);
+        Assert.Empty(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
+    });
+
+    // The first capture ends at its save-copy, so its time says nothing of the hidden open; the preflight's time stands for it.
+    [Fact]
+    public Task The_time_for_a_repeat_counts_what_the_first_capture_left_out() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(8) };
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () => copies++;
+        // A preflight of one second: the repeat and the verification need about fifteen, and without the two preflights that stand
+        // for what the first capture left out about six.
+        act.Assembly.Reading = () => Thread.Sleep(1000);
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
+    public Task A_slow_hidden_open_in_the_repeat_refuses_before_the_snippet() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(8) };
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () => copies++;
+        act.Phase = phase =>
+        {
+            if (phase == "reopen.begin")
+                Thread.Sleep(2000);
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        Assert.Contains("The snippet was not run after the repeated capture", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    // The same check holds a write that needed no repeat: nothing else looks at the time before the snippet.
+    [Fact]
+    public Task An_edit_without_a_repeat_is_not_run_without_time_to_verify_it() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(3) };
+        var ran = false;
+        act.Snippet = () => ran = true;
+        act.Phase = phase =>
+        {
+            if (phase == "reopen.begin")
+                Thread.Sleep(2000);
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.StartsWith("The snippet was not run: too little time to verify it, which would need about", error.Message, StringComparison.Ordinal);
+        Assert.False(ran);
+        Assert.DoesNotContain("acting", act.Events);
+        Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
+    });
+
+    // The open of a declared part comes after the check and nothing has timed it, so it has an allowance of its own.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task A_part_the_worker_opens_has_time_allowed_for_it(bool withInput) => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: withInput) { ComputeLeft = TimeSpan.FromSeconds(8) };
+
+        var error = act.RunThrough();
+
+        if (!withInput)
+        {
+            Assert.Null(error);
+            return;
+        }
+        Assert.Contains("The snippet was not run", Assert.IsAssignableFrom<IOException>(error).Message, StringComparison.Ordinal);
+        Assert.Null(act.Input);
+    });
+
+    [Fact]
+    public Task An_edit_with_the_default_ten_minutes_logs_its_estimate_and_runs() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromMinutes(10) };
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
+        var took = Assert.Single(act.TimeChecks, line => line.Contains(" took checkToSnippetSeconds=", StringComparison.Ordinal));
+        Assert.Contains(" snippetSeconds=", took, StringComparison.Ordinal);
+        Assert.Contains(" verificationSeconds=", took, StringComparison.Ordinal);
+        Assert.EndsWith(" outcome=completed", took, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task The_time_of_a_failed_write_is_logged_as_failed() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromMinutes(10) };
+        act.Snippet = () => throw new InvalidOperationException("The snippet failed.");
+
+        Assert.NotNull(act.RunThrough());
+
+        var took = Assert.Single(act.TimeChecks, line => line.Contains(" took checkToSnippetSeconds=", StringComparison.Ordinal));
+        Assert.EndsWith(" outcome=failed", took, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task A_discarded_copy_that_cannot_be_removed_is_not_called_a_backup() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        act.Assembly!.FreshlyOpened = true;
+        FileStream? held = null;
+        act.Phase = phase =>
+        {
+            if (phase == "saveAs.end" && held is null)
+                held = new FileStream(Directory.GetFiles(act.BackupDirectory, "*.sldasm", SearchOption.AllDirectories).Single(),
+                    FileMode.Open, FileAccess.Read, FileShare.Read);
+        };
+        try
+        {
+            Assert.Null(act.RunThrough());
+
+            var finding = Assert.Single(act.Findings, finding => finding.Kind == "discardedCopyUnverified");
+            Assert.DoesNotContain(act.Findings, other => other.Kind is "backupRetained" or "checkpointRetained" &&
+                other.Path.StartsWith(finding.Path, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { held?.Dispose(); }
     });
 
     // With discardUnsaved the user confirmed this plan, and the same request sent again would ask them again.

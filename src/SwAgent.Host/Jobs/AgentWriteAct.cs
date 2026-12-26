@@ -37,6 +37,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     internal Func<string?>? BusyWith { get; init; }
     // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
     internal Func<TimeSpan>? ComputeLeft { get; init; }
+
+    /// <summary>Takes each estimate a compute-time check made, and the time the verification took.</summary>
+    internal Action<string>? TimeCheckLog { get; init; }
     // Where the clean-documents shadow writes its line (SPEC/12); without it, or with the setting off, there is no shadow.
     internal Action<string>? ShadowLog { get; init; }
     // How long the preflight a live assembly edit repeats at its start took.
