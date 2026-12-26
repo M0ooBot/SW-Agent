@@ -36,9 +36,10 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import signal
 import sys
-from time import monotonic, strftime
+from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("savings", Path(__file__).with_name("s12-read-savings-live-check.py"))
 savings = importlib.util.module_from_spec(_spec)
@@ -452,6 +453,15 @@ var x = 0.0;
 foreach (var part in parts)
     names.Add(((Component2)(((AssemblyDoc)asm).AddComponent5(part, 0, "", false, "", x += 0.12, 0, 0)
         ?? throw new InvalidOperationException("No component."))).Name2);
+// One component may be made virtual: an assembly checkpoint traces equation curves only in an embedded part.
+var embedded = ctx.Params.GetInt("virtual");
+if (embedded >= 0)
+{
+    var component = ((object[])((AssemblyDoc)asm).GetComponents(true)).Cast<Component2>().Single(c => c.Name2 == names[embedded]);
+    if (!component.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
+    component = ((object[])((AssemblyDoc)asm).GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
+    names[embedded] = component.Name2;
+}
 asm.ForceRebuild3(false);
 var saved = 0; var warned = 0;
 if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
@@ -664,6 +674,9 @@ throw new InvalidOperationException("No distance mate.");
 READERS = dict(featureList="feature-list", oneWalk="one-walk", sketchArrays="sketch-arrays", mateTable="mate-table")
 
 
+READER_KEYS = tuple(READERS)
+
+
 class Run(savings.Run):
     def __init__(self, args):
         super().__init__(args)
@@ -734,8 +747,10 @@ def judge_same(r, step, before, after, broken):
         judge_row(r, step, path, row, after.get(path) or {}, broken)
 
 
-def judge_row(r, step, path, row, later_row, broken):
+def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS):
     for key, result in readers(row):
+        if key not in keys:
+            continue
         name = f"{key} {leaf(path)}"
         later = later_row.get(key)
         if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
@@ -924,7 +939,7 @@ def fixtures_and_comparisons(r, folder, broken):
 def persistence(r, folder, built, build, broken):
     """The rows stay across a suppression, a saved copy of an unsaved part and a real reload."""
     part = built.get("covered")
-    holder = part and build("holder", COMMON + HOLDER, params=dict(parts=part, name="holder.SLDASM"))
+    holder = part and build("holder", COMMON + HOLDER, params=dict(parts=part, name="holder.SLDASM", virtual=-1))
     if not holder:
         for step in ("suppress", "copy", "reload"):
             r.judge(step, "setup", "unknown", "its fixtures were not built")
@@ -944,7 +959,9 @@ def persistence(r, folder, built, build, broken):
         copy = folder + r"\covered-copy.SLDPRT"
         r.ok("save a copy", SAVE_COPY, targets=[part], params=dict(copy=copy), output=folder)
         r.open([copy])
-        judge_row(r, "copy", part, live.get(part.lower()) or {}, r.compare().get(copy.lower()) or {}, broken)
+        # A capture's feature list names its dimensions with the document, which the copy does not share.
+        judge_row(r, "copy", part, live.get(part.lower()) or {}, r.compare().get(copy.lower()) or {}, broken,
+                  keys=("sketchArrays", "oneWalk"))
     except Exception as error:  # noqa: BLE001
         r.judge("copy", "setup", "unknown", repr(error)[:2000])
     try:
@@ -959,14 +976,17 @@ def persistence(r, folder, built, build, broken):
 def equation(r, folder, built, build, broken):
     """One real checkpoint over a part with an equation curve: with the readers off, then all on."""
     parts = [built.get(name) for name in ("covered", "equation", "slot")]
-    curved = all(parts) and build("curved", COMMON + HOLDER, params=dict(parts="|".join(parts), name="curved.SLDASM"))
+    curved = all(parts) and build("curved", COMMON + HOLDER, params=dict(parts="|".join(parts), name="curved.SLDASM", virtual=1))
     if not curved:
         r.judge("equation", "setup", "unknown", "its fixtures were not built")
         return
     for arm, names in (("off", []), ("on", sorted(READERS.values()))):
         try:
             setting(r, names)
+            seen = len(walk_lines(r))
             result, seconds = suppress_write(r, curved["path"], curved["names"][-1], f"equation {arm}")
+            if names:
+                judge_walks(r, f"equation checkpoint, readers {arm}", walk_lines(r)[seen:], broken)
             ok = bool(result.get("ok") and result.get("checkpointId"))
             # A failure with the readers off says nothing about them.
             r.judge("equation", f"checkpoint, readers {arm}", "ok" if ok else "unknown" if arm == "off" else "FAIL",
@@ -978,6 +998,23 @@ def equation(r, folder, built, build, broken):
         except Exception as error:  # noqa: BLE001
             r.judge("equation", f"checkpoint, readers {arm}", "unknown", repr(error)[:2000])
     setting(r, [])
+
+
+def walk_lines(r):
+    """The worker's counts, per write job with the one walk on, of the times it gave way to the two walks."""
+    logs = Path(wsl(r.data)) / "logs"
+    return [line for log in sorted(logs.rglob("*.log*"))
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if "job.oneWalkFallbacks" in line]
+
+
+def judge_walks(r, name, lines, broken):
+    """A write whose one walk gave way ran on the two walks, so it shows nothing for the one walk."""
+    # The count is the last number of the line.
+    counts = [int(re.findall(r"\d+", line)[-1]) for line in lines]
+    holds = bool(counts) and not any(counts)
+    r.judge("walks", name, "ok" if holds else "FAIL", None if holds else lines[-10:] or "no count was logged")
+    if not holds:
+        broken.add("oneWalk")
 
 
 def suppress_write(r, path, component, label):
@@ -1054,11 +1091,21 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--no-timing", action="store_true")
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
     args = parser.parse_args()
     # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
-    release = savings.take_lock()
+    deadline = monotonic() + 60 * args.wait_lock
+    while True:
+        try:
+            release = savings.take_lock()
+            break
+        except SystemExit:
+            if monotonic() > deadline:
+                raise
+            sleep(1)
+    print(f"{strftime('%H:%M:%S')} took the measuring lock", flush=True)
     try:
         r = Run(args)
         broken = set()

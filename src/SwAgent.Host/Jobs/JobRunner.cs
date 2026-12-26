@@ -2283,6 +2283,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool or AgentWriteRequest.Tool or AgentWriteActRequest.Tool
             or AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct or AgentDocumentTools.Checkpoint;
 
+#if DEBUG
+    // SPEC/12: a test instance's log says, for each write job with the one walk on, how often it gave way to the two walks.
+    private OneWalkCount? OneWalkLog(RunMessage run) =>
+        services.DataRoot.Instance is not null && IsWriteTool(run.Tool) && Verification.CheaperReads.Uses(Verification.CheaperRead.OneWalk)
+            ? new($"{run.JobId}", run.Tool, services.Log.Event)
+            : null;
+
+    private sealed class OneWalkCount(string jobId, string? tool, Action<string, string> log) : IDisposable
+    {
+        private readonly int _before = AgentDocuments.OneWalkFallbacks;
+
+        public void Dispose() => log("job.oneWalkFallbacks", $"{jobId} {tool} {AgentDocuments.OneWalkFallbacks - _before}");
+    }
+#endif
+
     // On the STA, around one job's work. Every job first retries a flag restore that did not take.
     private JobCommandScope? CommandScope(RunMessage run)
     {
@@ -2416,6 +2431,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     using var command = CommandScope(run);
+#if DEBUG
+                    using var walks = OneWalkLog(run);
+#endif
                     var optionNotes = new List<JobFinding>();
                     using var options = WatchOptions(run, optionNotes.Add);
                     var flagBefore = ReadCommandFlag(run);
