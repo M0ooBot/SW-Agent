@@ -79,8 +79,13 @@ internal static class AgentAssemblyReferences
                 Dimensions = state.Content.Dimensions.Select(dimension => dimension with
                 {
                     Name = RemoveDocumentSuffix(dimension.Name),
+                    Value = LivePartStructure.Unsigned(dimension.Value),
                 }).OrderBy(dimension => dimension.Name, StringComparer.Ordinal).ThenBy(dimension => dimension.Value),
-                Occurrences = occurrences,
+                // A transform entry at zero can come back as "-0" (LivePartStructure.Unsigned).
+                Occurrences = occurrences.Select(occurrence => occurrence with
+                {
+                    Transform = occurrence.Transform?.Select(LivePartStructure.Unsigned).ToArray(),
+                }),
                 Equations = Enumerable.Range(0, equations.GetCount()).Select(i => equations.get_Equation(i)).ToArray(),
             });
         }

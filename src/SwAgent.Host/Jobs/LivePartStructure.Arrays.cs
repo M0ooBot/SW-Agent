@@ -96,7 +96,9 @@ internal sealed partial record LivePartStructure
 #endif
         return [.. positions, .. lineRows.Order(StringComparer.Ordinal), .. arcRows.Order(StringComparer.Ordinal)];
 
-        static string Triple(double[] values, int at) => $"{Number(values[at])}|{Number(values[at + 1])}|{Number(values[at + 2])}";
+        // The rows are compared only between two reads of the live part and are never stored, and they are counted against the
+        // sketch's points: a "-0" here would make two places of one shared point.
+        static string Triple(double[] values, int at) => $"{Signless(values[at])}|{Signless(values[at + 1])}|{Signless(values[at + 2])}";
 
         static double[]? Values(object? value, int expected) => value switch
         {
@@ -113,6 +115,8 @@ internal sealed partial record LivePartStructure
             return null;
         }
     }
+
+    private static string Signless(double value) => Number(Unsigned(Math.Round(value, 12)));
 
 #if DEBUG
     /// <summary>Debug only, set by the comparison job: what the array reading of each sketch on this thread met.</summary>
@@ -142,7 +146,7 @@ internal sealed partial record LivePartStructure
             var points = sketch.GetSketchPoints2();
             try
             {
-                var read = ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal).ToArray();
+                var read = ComObjects.AsArray(points).Select(point => SignlessRow(Point(point))).Order(StringComparer.Ordinal).ToArray();
                 if (!read.SequenceEqual(positions, StringComparer.Ordinal))
                     Differ($"sketch '{name}': points by object [{string.Join(", ", read.Except(positions).Take(3))}], " +
                         $"by array [{string.Join(", ", positions.Except(read).Take(3))}], {read.Length} and {positions.Count}");
@@ -155,16 +159,17 @@ internal sealed partial record LivePartStructure
             {
                 if (segment is SketchLine straight)
                 {
-                    var (start, end) = (ReadPoint(straight.GetStartPoint2()), ReadPoint(straight.GetEndPoint2()));
+                    var (start, end) = (SignlessRow(ReadPoint(straight.GetStartPoint2())), SignlessRow(ReadPoint(straight.GetEndPoint2())));
                     Take(lineRows, at => At(lines, at + 6) == start && At(lines, at + 9) == end, $"line {start} to {end}");
                 }
                 else if (segment is SketchArc curved)
                 {
-                    var center = ReadPoint(curved.GetCenterPoint2());
+                    var center = SignlessRow(ReadPoint(curved.GetCenterPoint2()));
                     var radius = curved.GetRadius();
                     var circle = curved.IsCircle() != 0;
                     var (start, end, direction) = circle ? ("", "", 0)
-                        : (ReadPoint(curved.GetStartPoint2()), ReadPoint(curved.GetEndPoint2()), curved.GetRotationDir());
+                        : (SignlessRow(ReadPoint(curved.GetStartPoint2())), SignlessRow(ReadPoint(curved.GetEndPoint2())),
+                            curved.GetRotationDir());
                     Take(arcRows, at => At(arcs, at + 12) == center &&
                         Math.Abs(radius - Math.Sqrt(Math.Pow(arcs[at + 6] - arcs[at + 12], 2) +
                             Math.Pow(arcs[at + 7] - arcs[at + 13], 2) + Math.Pow(arcs[at + 8] - arcs[at + 14], 2))) <= 1e-9 &&
@@ -183,7 +188,8 @@ internal sealed partial record LivePartStructure
             foreach (var at in arcRows)
                 Differ($"sketch '{name}': only the arrays hold an arc at {At(arcs, at + 12)}");
 
-            static string At(double[] values, int at) => $"{Number(values[at])}|{Number(values[at + 1])}|{Number(values[at + 2])}";
+            static string At(double[] values, int at) => $"{Signless(values[at])}|{Signless(values[at + 1])}|{Signless(values[at + 2])}";
+            static string SignlessRow(string row) => Unsigned([row])[0];
 
             void Take(List<int> rows, Predicate<int> matches, string what)
             {
