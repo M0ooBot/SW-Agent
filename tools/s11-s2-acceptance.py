@@ -39,59 +39,6 @@ KEEP_AWAKE = """Add-Type -Namespace W -Name P -MemberDefinition '[DllImport("ker
 while ($true) { [void][W.P]::SetThreadExecutionState(0x80000003); Start-Sleep -Seconds 30 }
 """
 
-# Ends the SolidWorks a run started (the user's settings are at stake: a SolidWorks ended while it loads leaves its add-in
-# question behind for the next start). It is closed normally once it has finished loading, however long that takes within the
-# wait, and forced only if it has finished loading and then does not exit. One still starting is left running.
-# Answers: gone, exited, forced, or starting.
-CLOSE_SOLIDWORKS = r"""
-$ErrorActionPreference = 'Stop'
-$process = Get-Process -Id PID -ErrorAction SilentlyContinue
-if (-not $process -or $process.StartTime.ToUniversalTime().Ticks -ne TICKS) { 'gone'; exit 0 }
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
-public static class OwnSolidWorks {
-  [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
-  [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx context);
-  public static object Find(string name) {
-    IRunningObjectTable table; GetRunningObjectTable(0, out table);
-    IBindCtx context; CreateBindCtx(0, out context);
-    IEnumMoniker monikers; table.EnumRunning(out monikers);
-    var one = new IMoniker[1];
-    while (monikers.Next(1, one, IntPtr.Zero) == 0) {
-      string found; one[0].GetDisplayName(context, null, out found);
-      if (found == name) { object instance; table.GetObject(one[0], out instance); return instance; }
-    }
-    return null;
-  }
-}
-'@
-$deadline = (Get-Date).AddSeconds(LOAD_WAIT)
-$sw = $null
-while ($true) {
-  if ($process.HasExited) { 'gone'; exit 0 }
-  # A SolidWorks that is busy rejects calls; that is waited out like a slow start.
-  try { $sw = [OwnSolidWorks]::Find('SolidWorks_PID_PID'); if ($sw -and $sw.StartupProcessCompleted) { break } } catch { }
-  if ((Get-Date) -gt $deadline) { 'starting'; exit 0 }
-  Start-Sleep -Seconds 2
-}
-# The documents are the run's own disposable ones; closing them first leaves ExitApp nothing to ask about.
-try { [void]$sw.CloseAllDocuments($true) } catch { }
-try { $sw.ExitApp() } catch { }
-[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($sw)
-[GC]::Collect(); [GC]::WaitForPendingFinalizers()
-if ($process.WaitForExit(1000 * EXIT_WAIT)) { 'exited'; exit 0 }
-Stop-Process -InputObject $process -Force
-'forced'
-"""
-
-
-def close_solidworks(pid, ticks, load_wait=600, exit_wait=300):
-    """Ends a SolidWorks this run started, as CLOSE_SOLIDWORKS says, and answers how."""
-    script = (CLOSE_SOLIDWORKS.replace("PID", str(pid)).replace("TICKS", str(ticks))
-              .replace("LOAD_WAIT", str(load_wait)).replace("EXIT_WAIT", str(exit_wait)))
-    return ps(script, timeout=load_wait + exit_wait + 300)
-
-
 class Failed(Exception):
     pass
 
@@ -276,12 +223,6 @@ class Run:
         self.client = Shim(self.shim, self.instance)
 
     def call(self, name, timeout=300, **arguments):
-        # Before the bridge is up, on a loaded PC, the shim answers sw_status in plain text.
-        for _ in range(60 if name == "sw_status" else 0):
-            try:
-                return self.client.call(name, timeout=timeout, **arguments)
-            except json.JSONDecodeError:
-                sleep(2)
         return self.client.call(name, timeout=timeout, **arguments)
 
     def snippet(self, label, code, targets=(), params=None, output=None, timeout=600):
@@ -326,22 +267,14 @@ class Run:
         return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
 
     def close(self):
+        self.stopping = True
         try:
             self.stop_bridge()
         except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
             self.record("cleanup.bridgeStopFailed", error=str(error))
         if self.sw and not self.args.keep_solidworks:
-            # The start-up boxes go on being answered while it closes, as a slow start may still ask.
-            try:
-                how = close_solidworks(*self.sw)
-            except Exception as error:  # noqa: BLE001 - it is then left running, and said so
-                how = f"not closed: {error}"
-            if how in ("gone", "exited", "forced"):
-                self.record("solidworks.stopped", pid=self.sw[0], how=how)
-            else:
-                self.record("solidworks.leftRunning", pid=self.sw[0], why=how,
-                            advice="Close it by hand after it has finished loading. Never end it while it starts.")
-        self.stopping = True
+            ps(f"Stop-Process -Id {self.sw[0]} -Force -ErrorAction SilentlyContinue")
+            self.record("solidworks.stopped", pid=self.sw[0])
         if self.awake:
             ps(f"Stop-Process -Id {self.awake} -Force -ErrorAction SilentlyContinue")
             self.record("keepAwake.stopped")
@@ -410,10 +343,6 @@ foreach ($box in $boxes) {
   # 2026's CAM add-in asks before a dirty document closes; the user's answer here is No (the live copy keeps the state).
   $no = @($buttons | Where-Object { (Text $_) -eq '&No' })
   if ((Text $box) -eq 'SOLIDWORKS CAM Warning' -and $message -match '^Save changes to ' -and $no.Count -eq 1) { [void][WA.D]::SendMessage($no[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
-  # SolidWorks asks this at a start that follows one ended during its CAM add-in's load. Only ever "Yes": "No" would disable the
-  # user's add-in.
-  $cam = @($buttons | Where-Object { (Text $_) -like '&Yes, continue to load SOLIDWORKS CAM*' })
-  if ($cam.Count -eq 1) { [void][WA.D]::SendMessage($cam[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
   [void]$out.Add(@{ caption = (Text $box); text = $message; buttons = @($buttons | ForEach-Object { Text $_ }); acknowledged = $acknowledged })
 }
 if ($out.Count -gt 0) { ConvertTo-Json -InputObject @($out) -Compress -Depth 4 }
