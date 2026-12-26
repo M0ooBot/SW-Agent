@@ -130,17 +130,20 @@ def run_case(r, case, folder, expect):
         if "assembly.timeCheck " in line:
             words = line.split("assembly.timeCheck ", 1)[1].split()
             checks[words[1]] = (stamp(line), dict(word.split("=") for word in words[2:]))
-    expect("both estimates and the verification's time are logged",
-           set(checks) == {"before-repeat", "before-snippet", "verified"}, list(checks))
-    if "verified" in checks:
-        for name in ("before-repeat", "before-snippet"):
+    expect("both estimates and the time used are logged", set(checks) == {"before-repeat", "before-snippet", "took"},
+           list(checks))
+    if "took" in checks:
+        at, values = checks["took"]
+        parts = [float(values[key]) for key in ("checkToSnippetSeconds", "snippetSeconds", "verificationSeconds")]
+        # Only a completed write counts: each estimate is at least 1.25 times the time used from its check to the end.
+        expect("the write whose time is judged completed", values["outcome"] == "completed", values)
+        for name, used in (("before-repeat", None), ("before-snippet", sum(parts))):
             if name in checks:
-                at, values = checks[name]
-                took = round((checks["verified"][0] - at).total_seconds(), 1)
-                need = float(values["needSeconds"])
-                expect(f"{name}: estimate {need} s covers the {took} s that followed", need >= took, values)
-                print(f"        {name}: need {need} s, followed by {took} s ({need / max(took, 0.1):.2f}x)")
-        print(f"        snippet to end of verification: {checks['verified'][1]['snippetToEndSeconds']} s")
+                used = used if used is not None else (at - checks[name][0]).total_seconds()
+                need = float(checks[name][1]["needSeconds"])
+                expect(f"{name}: estimate {need} s is at least 1.25 times the {used:.1f} s used", need >= 1.25 * used, values)
+                print(f"        {name}: need {need} s, used {used:.1f} s ({need / max(used, 0.1):.2f}x)")
+        print(f"        check to snippet {parts[0]} s, snippet {parts[1]} s, verification {parts[2]} s")
     print(f"        total {total} s")
     for row in reads.phase_lines(r):
         if row.get("changeId") == result.get("changeId") and str(row.get("route", "")).startswith("agent-v1"):

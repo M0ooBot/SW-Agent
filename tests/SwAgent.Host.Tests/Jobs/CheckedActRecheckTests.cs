@@ -103,11 +103,21 @@ public sealed partial class CheckedActRecheckTests
             Directory.CreateDirectory(Path.Combine(root, "snapshot"));
             Assert.Null(JobRunner.RetainedBackupFinding(root));
             File.WriteAllText(Path.Combine(root, "snapshot", "part.sldprt"), "copy");
-            var copyOnly = JobRunner.RetainedBackupFinding(root)!;
-            Assert.Equal("backupRetained", copyOnly.Kind);
-            Assert.Contains("not a verified backup", copyOnly.Detail, StringComparison.Ordinal);
-            File.WriteAllText(Path.Combine(root, "snapshot", "checkpoint.json"), "{}");
-            Assert.Equal("The work and manifest are retained for this change.", JobRunner.RetainedBackupFinding(root)!.Detail);
+            const string Retained = "The folder and what it holds are retained for this change.";
+            Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
+            // Other routes' verified backups carry manifests of their own names.
+            foreach (var manifest in new[] { "live-part-manifest.json", "manifest.json" })
+            {
+                File.WriteAllText(Path.Combine(root, "snapshot", manifest), "{}");
+                Assert.Equal(Retained, JobRunner.RetainedBackupFinding(root)!.Detail);
+            }
+
+            var checkpoint = Directory.CreateDirectory(Path.Combine(root, "work", "checkpoint-1")).FullName;
+            File.WriteAllText(Path.Combine(checkpoint, "checkpoint-1.sldasm"), "copy");
+            Assert.Equal(Retained + " checkpoint-1 holds no checkpoint manifest, so it is not a verified backup.",
+                JobRunner.RetainedBackupFinding(root)!.Detail);
+            File.WriteAllText(Path.Combine(checkpoint, "checkpoint.json"), "{}");
+            Assert.Equal(Retained, JobRunner.RetainedBackupFinding(root)!.Detail);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

@@ -1728,12 +1728,13 @@ check:
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
 - **Compute time before the snippet.** A job past its compute limit loses its worker, and after the
-  snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with 1.25
-  times twice its last capture plus the protected parts' pass left, and otherwise refuses before
-  `Acting`. Both this check and the one before a repeated capture add 3 s for what does not scale
-  with the assembly and 2 s for each declared part the worker opens. With the default ten minutes
-  this begins with acts of about eight minutes. The estimates
-  and the verification's real time are logged (`assembly.timeCheck`).
+  snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with this
+  much left, and otherwise refuses before `Acting`: 1.25 times twice its last capture, the protected
+  parts' pass and one comparison of the open documents, plus 5 s, plus 5 s for each declared part the
+  worker has still to open. The two 5 s are allowances, not measurements. With the default ten
+  minutes this begins with acts of about seven minutes. The estimates, and the time from the check to
+  the snippet, of the snippet and of the verification, are logged (`assembly.timeCheck`), for failed
+  writes too.
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
   accepted as part of that capture. Where the stamp is first seen moved by exactly one right after
@@ -1753,9 +1754,10 @@ check:
   refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
   receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
   request sent again would ask them again, and neither is one without compute time left for the
-  repeat and the verification: three times a whole preflight and capture, plus the protected parts'
-  second pass, where a capture that ended at its save-copy counts as that plus two preflights for the
-  hidden open and read-back it left out. The file
+  repeat (a preflight, a whole capture and the comparison of the open documents) and for what the
+  check before the snippet will then ask, so that no repeat starts which that check must refuse. A
+  capture that ended at its save-copy counts as that plus two preflights for the hidden open and
+  read-back it left out. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are
   compared by the preflight, and every watched file's identity, length and modification time across
   the gap. The report names the repeat, the stamps and the step after which the new

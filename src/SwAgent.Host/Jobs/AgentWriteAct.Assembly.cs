@@ -162,7 +162,7 @@ internal sealed partial class AgentWriteAct
             // repeated: the same request sent again would ask them again.
             catch (AgentAssemblyCheckpoint.StampMovedException moved) when (!_plan.RequiresApproval)
             {
-                checkpoint = CaptureAgain(moved, _preflightTook + capturing.Elapsed);
+                checkpoint = CaptureAgain(moved, capturing.Elapsed);
             }
         }
         catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
@@ -174,17 +174,29 @@ internal sealed partial class AgentWriteAct
             throw;
         }
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
+        var comparing = Stopwatch.StartNew();
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
+        var sessionCompare = comparing.Elapsed;
         VerifyDisk();
         _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
         _result["checkpointId"] = checkpoint.CheckpointId;
         report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
-        // A job over its compute limit loses its worker, which after the snippet leaves the edit unverified. The verification reads
-        // about twice what a capture does, and the protected parts once more, with a quarter to spare.
-        if (TimeShortfall("before-snippet", (captureTook * 2 + protectedPass) * 1.25 + UnscaledTime()) is { } tooLittle)
+        if (TimeShortfall("before-snippet", VerificationNeed(captureTook, sessionCompare)) is { } tooLittle)
             throw new IOException($"The snippet was not run{(repeated ? " after the repeated capture" : "")}: too little time to verify it, which would " +
                 $"{tooLittle}");
-        var verifying = Stopwatch.StartNew();
+        // What the check was for, measured: up to the snippet, the snippet, and what follows it, however the write ends.
+        var sinceCheck = Stopwatch.StartNew();
+        TimeSpan? snippetStarted = null, snippetEnded = null;
+        var completed = false;
+        using var measured = new Deferred(() =>
+        {
+            var end = sinceCheck.Elapsed;
+            var started = snippetStarted ?? end;
+            var ended = snippetEnded ?? started;
+            TimeCheckLog?.Invoke(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{request.ChangeId} took checkToSnippetSeconds={started.TotalSeconds:F1} snippetSeconds={(ended - started).TotalSeconds:F1} " +
+                $"verificationSeconds={(end - ended).TotalSeconds:F1} outcome={(completed ? "completed" : "failed")}"));
+        });
 
         var opened = new List<UiDocument>();
         ClosedStepAct.SessionState? openedState = null;
@@ -225,6 +237,7 @@ internal sealed partial class AgentWriteAct
             CaptureProtectedPartContent();
             Exception? bodyFailure = null;
 #pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.
+            snippetStarted = sinceCheck.Elapsed;
             try
             {
                 using (options.ExpectNoNetChange ? scopes.Begin() : null)
@@ -232,6 +245,7 @@ internal sealed partial class AgentWriteAct
             }
             catch (Exception error) when (CaptureAssemblyUnwinding(runtime)) { bodyFailure = error; }
 #pragma warning restore CA1031
+            snippetEnded = sinceCheck.Elapsed;
             scopes.VerifyCompleted(bodyFailure);
             if (runtime.Denied)
                 throw new IOException("The snippet attempted a Kit operation outside the live assembly edit.");
@@ -344,8 +358,7 @@ internal sealed partial class AgentWriteAct
                 if (dirtiedInContext.Count != 0)
                     receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
                 ForgetUnneededCopies(lost);
-                TimeCheckLog?.Invoke(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{request.ChangeId} verified snippetToEndSeconds={verifying.Elapsed.TotalSeconds:F1}"));
+                completed = true;
                 return receipt;
             }
             catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
@@ -428,9 +441,12 @@ internal sealed partial class AgentWriteAct
         // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
         // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
         // are refused under that name by the checkpoint itself (SourceDrift).
-        // What the reads timed so far do not stand for: the command flag, activations and the receipt, which cost about the same
-        // whatever the assembly's size, and each declared part the worker opens before the snippet, which nothing has timed yet.
-        TimeSpan UnscaledTime() => UnscaledAllowance + InputOpenAllowance * inputs.Count(input => input.Live is null);
+        // A job over its compute limit loses its worker, which after the snippet leaves the edit unverified. The verification reads
+        // about twice what a capture does, the protected parts once more and the open documents against their state before, with a
+        // quarter to spare. To that come allowances for what no read stands for: a fixed one, and one for each declared part the
+        // worker has still to open.
+        TimeSpan VerificationNeed(TimeSpan capture, TimeSpan session) => (capture * 2 + protectedPass + session) * 1.25 +
+            UnscaledAllowance + InputOpenAllowance * inputs.Count(input => input.Live is null);
 
         // Why the job has not the compute time needed, or null when it has; the estimate and what was left are logged either way.
         string? TimeShortfall(string check, TimeSpan need)
@@ -479,31 +495,32 @@ internal sealed partial class AgentWriteAct
         // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
         // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
         // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
-        // took: the first preflight and capture, as far as that one ran.
+        // took: the first capture, as far as it ran.
         AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
         {
             if (!moved.Unopened)
                 DiscardCopy(moved.Directory);
             RequireHolding();
-            // A job over its compute limit loses its worker, which after the edit leaves it unverified. The repeat is run only with
-            // room for itself and for the verification that follows the snippet: three times a whole preflight and capture, and the
-            // protected parts' second pass. A capture that ended at its save-copy left out the hidden open of the copy and the
-            // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
-            var whole = moved.Unopened ? took + _preflightTook * 2 : took;
-            if (TimeShortfall("before-repeat", whole * 3 + protectedPass + UnscaledTime()) is { } shortfall)
-                throw new IOException($"{moved.Message} The capture was not repeated: the repeat and the verification {shortfall}");
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
             var entry = models[target.Identity];
             var dirty = source.Dirty || moved.FlagTurnedOn;
             models[target.Identity] = entry with { State = entry.State with { Stamp = moved.To, Dirty = dirty } };
             var restamped = beforeSession with { Models = models };
+            var session = Stopwatch.StartNew();
             try { ClosedStepAct.RequireSession(_app, ui, restamped, cancel, journal); }
             catch (ClosedStepAct.SessionChangedException changed)
             {
                 throw new IOException($"{moved.Message} The open document '{changed.Model}' changed as well, so the capture was not repeated.",
                     changed);
             }
+            // The repeat is run only with room for itself and for what the check before the snippet will ask after it, so it never
+            // starts one that check must refuse. A capture that ended at its save-copy left out the hidden open of the copy and the
+            // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
+            var whole = moved.Unopened ? took + _preflightTook * 2 : took;
+            var repeat = _preflightTook + whole + session.Elapsed;
+            if (TimeShortfall("before-repeat", repeat + VerificationNeed(whole, session.Elapsed)) is { } shortfall)
+                throw new IOException($"{moved.Message} The capture was not repeated: the repeat and the verification {shortfall}");
             beforeSession = restamped;
             var why = $"{moved.Message} The new stamp was first read after {moved.Step}. " +
                 (moved.FlagTurnedOn ? "The save flag, off before SW-Agent's save-copy, was first seen on after it. " : "") +
@@ -1315,10 +1332,9 @@ internal sealed partial class AgentWriteAct
     // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
     internal const string ChangedAfterApproval = "The live assembly state changed after approval";
 
-    // SPEC/12: the allowances of the compute-time checks, set from a live run whose estimates were 1.0 and 1.5 s short, 1.6 s
-    // of it the open of a declared part.
-    private static readonly TimeSpan UnscaledAllowance = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan InputOpenAllowance = TimeSpan.FromSeconds(2);
+    // SPEC/12: the allowances of the compute-time checks. They are allowances, not measurements.
+    private static readonly TimeSpan UnscaledAllowance = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan InputOpenAllowance = TimeSpan.FromSeconds(5);
 
     private sealed class Deferred(Action dispose) : IDisposable
     {

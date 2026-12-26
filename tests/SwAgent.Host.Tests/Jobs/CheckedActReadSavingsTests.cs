@@ -694,8 +694,8 @@ public sealed partial class CheckedActRecheckTests
         var copies = 0;
         act.Assembly!.FreshlyOpened = true;
         act.Assembly.Saving = () => copies++;
-        // A preflight of one second: the repeat needs about twelve, and without the two preflights that stand for what the first
-        // capture left out it would be six.
+        // A preflight of one second: the repeat and the verification need about fifteen, and without the two preflights that stand
+        // for what the first capture left out about six.
         act.Assembly.Reading = () => Thread.Sleep(1000);
 
         var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
@@ -708,7 +708,7 @@ public sealed partial class CheckedActRecheckTests
     [Fact]
     public Task A_slow_hidden_open_in_the_repeat_refuses_before_the_snippet() => OnSta(() =>
     {
-        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(6) };
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(8) };
         var copies = 0;
         act.Assembly!.FreshlyOpened = true;
         act.Assembly.Saving = () => copies++;
@@ -752,7 +752,7 @@ public sealed partial class CheckedActRecheckTests
     [InlineData(false)]
     public Task A_part_the_worker_opens_has_time_allowed_for_it(bool withInput) => OnSta(() =>
     {
-        using var act = new ActHarness("empty-assembly", withInput: withInput) { ComputeLeft = TimeSpan.FromSeconds(4.5) };
+        using var act = new ActHarness("empty-assembly", withInput: withInput) { ComputeLeft = TimeSpan.FromSeconds(8) };
 
         var error = act.RunThrough();
 
@@ -773,7 +773,22 @@ public sealed partial class CheckedActRecheckTests
         Assert.Null(act.RunThrough());
 
         Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
-        Assert.Single(act.TimeChecks, line => line.Contains(" verified snippetToEndSeconds=", StringComparison.Ordinal));
+        var took = Assert.Single(act.TimeChecks, line => line.Contains(" took checkToSnippetSeconds=", StringComparison.Ordinal));
+        Assert.Contains(" snippetSeconds=", took, StringComparison.Ordinal);
+        Assert.Contains(" verificationSeconds=", took, StringComparison.Ordinal);
+        Assert.EndsWith(" outcome=completed", took, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task The_time_of_a_failed_write_is_logged_as_failed() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromMinutes(10) };
+        act.Snippet = () => throw new InvalidOperationException("The snippet failed.");
+
+        Assert.NotNull(act.RunThrough());
+
+        var took = Assert.Single(act.TimeChecks, line => line.Contains(" took checkToSnippetSeconds=", StringComparison.Ordinal));
+        Assert.EndsWith(" outcome=failed", took, StringComparison.Ordinal);
     });
 
     [Fact]
