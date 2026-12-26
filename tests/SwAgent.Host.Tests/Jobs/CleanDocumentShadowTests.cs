@@ -131,6 +131,117 @@ public sealed class CleanDocumentShadowTests : IDisposable
         Assert.Contains("disagreements=1(content=1)", line, StringComparison.Ordinal);
     });
 
+    [Fact]
+    public Task A_disagreement_already_found_survives_a_later_failure_of_the_shadow() => OnSta(() =>
+    {
+        var session = new Session();
+        using var shadow = session.Enter();
+        session.Capture();
+        session.Parts[0].Property = "changed";
+        session.Capture();
+        // A document seen for the first time whose flag the shadow cannot read.
+        session.Add("Third").FailSaveFlagOnce = true;
+        session.Capture();
+        shadow.Dispose();
+
+        var line = Assert.Single(session.Lines);
+        Assert.StartsWith("DISAGREEMENT ", line, StringComparison.Ordinal);
+        Assert.Contains("disagreements=1(content=1)", line, StringComparison.Ordinal);
+        Assert.EndsWith(" failed=InvalidOperationException", line, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task A_full_read_that_fails_where_the_rule_would_have_skipped_it_is_a_disagreement() => OnSta(() =>
+    {
+        var session = new Session();
+        using var shadow = session.Enter();
+        session.Capture();
+        session.Parts[0].OnContentRead = () => throw new InvalidOperationException("unreadable");
+        Assert.ThrowsAny<Exception>(() => session.Capture());
+        shadow.Dispose();
+
+        Assert.Contains("would_skip=1 fell_back=0 disagreements=1(read-failed=1)", Assert.Single(session.Lines),
+            StringComparison.Ordinal);
+    });
+
+    // The session read itself looks at both again after the last document, and refuses.
+    [Theory]
+    [InlineData("active-document", "active-document")]
+    [InlineData("opened", "open-set")]
+    public Task A_change_of_window_or_documents_while_they_are_read_means_the_full_read(string change, string reason) => OnSta(() =>
+    {
+        var session = new Session();
+        using var shadow = session.Enter();
+        session.Capture();
+        session.Parts[0].OnContentRead = () =>
+        {
+            session.Parts[0].OnContentRead = null;
+            if (change == "opened")
+                session.Add("Third");
+            else
+                session.Active = 1;
+        };
+        Assert.ThrowsAny<IOException>(() => session.Capture());
+        shadow.Dispose();
+
+        var line = Assert.Single(session.Lines);
+        Assert.Contains(" would_skip=0 ", line, StringComparison.Ordinal);
+        Assert.Contains(reason + "=", line, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task Each_subscribed_document_is_held_until_its_subscriptions_have_ended() => OnSta(() =>
+    {
+        var session = new Session();
+        var held = new List<object>();
+        var subscribedAtRelease = new List<int>();
+        using var shadow = session.Enter(model =>
+        {
+            held.Add(model);
+            return new Releasing(() => subscribedAtRelease.Add(session.Subscriptions));
+        });
+        session.Capture();
+
+        Assert.Equal([session.Parts[0].Model], held);
+        Assert.Empty(subscribedAtRelease);
+        shadow.Dispose();
+        Assert.Equal([0], subscribedAtRelease);
+    });
+
+    // A real COM object: the session read releases its own reference right after the read.
+    [Fact]
+    public Task A_held_wrapper_outlives_the_release_by_the_read() => OnSta(() =>
+    {
+        var model = Activator.CreateInstance(Type.GetTypeFromProgID("Scripting.Dictionary", throwOnError: true)!)!;
+        var held = CleanDocumentShadow.Retain(model);
+
+        System.Runtime.InteropServices.Marshal.ReleaseComObject(model);
+        Assert.Equal(0, Count());
+
+        held.Dispose();
+        Assert.Throws<System.Runtime.InteropServices.InvalidComObjectException>(() => Count());
+
+        object? Count() => model.GetType().InvokeMember("Count", System.Reflection.BindingFlags.GetProperty, null, model, null,
+            CultureInfo.InvariantCulture);
+    });
+
+    [Fact]
+    public Task A_log_that_throws_fails_nothing() => OnSta(() =>
+    {
+        var session = new Session();
+        using var shadow = CleanDocumentShadow.Enter(session.App, session.Hold, _ => throw new IOException("The log is full."));
+        session.Capture();
+
+        shadow.Dispose();
+
+        Assert.Equal(0, session.Subscriptions);
+    });
+
+    private sealed class Releasing(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
+
     [Theory]
     [InlineData("unsaved", "unsaved-at-start")]
     [InlineData("input", "input-not-held-at-start")]
@@ -165,7 +276,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
         Assert.Equal(2, session.Capture().Count);
         shadow.Dispose();
 
-        Assert.StartsWith("shadow failed: ", Assert.Single(session.Lines), StringComparison.Ordinal);
+        Assert.Contains(" failed=", Assert.Single(session.Lines), StringComparison.Ordinal);
     });
 
     [Fact]
@@ -255,7 +366,8 @@ public sealed class CleanDocumentShadowTests : IDisposable
         internal CleanDocumentShadow? Shadow { get; private set; }
         internal int Subscriptions => _handlers.Values.Sum(list => list.Count) + Parts.Sum(part => part.Subscriptions);
 
-        internal CleanDocumentShadow Enter() => Shadow = CleanDocumentShadow.Enter(App, Hold, Lines.Add);
+        internal CleanDocumentShadow Enter(Func<object, IDisposable>? retain = null) =>
+            Shadow = CleanDocumentShadow.Enter(App, Hold, Lines.Add, retain);
 
         internal ClosedStepAct.SessionState Capture() => ClosedStepAct.CaptureSession(App, Ui, CancellationToken.None);
 
@@ -273,7 +385,7 @@ public sealed class CleanDocumentShadowTests : IDisposable
         }
     }
 
-    private static (string, Func<object?[], object?>)[] Events<T>(Dictionary<string, List<Delegate>> handlers, Func<bool> fail) =>
+    internal static (string, Func<object?[], object?>)[] Events<T>(Dictionary<string, List<Delegate>> handlers, Func<bool> fail) =>
         [.. typeof(T).GetEvents().SelectMany(item => new (string, Func<object?[], object?>)[]
         {
             ("add_" + item.Name, args =>

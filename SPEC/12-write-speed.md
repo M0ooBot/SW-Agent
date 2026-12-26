@@ -240,7 +240,8 @@ skipped, and no setting skips.** The rule is built to run beside the full reads,
 real writes how often it would skip, what that would save, and whether it would ever have been wrong.
 
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file) or `shadow`;
-anything else is `off`. With `off` nothing is subscribed, computed or logged. The worker reads it once.
+anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line; a value that is neither, or a file
+that cannot be read, is logged once by each worker. The worker reads it once.
 
 A document would be taken as untouched at a later read only when all of these hold; otherwise it counts as read in full:
 
@@ -263,4 +264,6 @@ One worker log line per write (`job.cleanShadow`, or `job.cleanShadow.DISAGREEME
 clean, the later reads, how many the rule would have skipped, why the others fell back, every disagreement (the rule said
 untouched and the full read differs, by kind), the time of the later full reads and of those that could be skipped, and the
 time the cheap checks and the subscriptions took. It names no document and no path. A shadow that cannot work says so in its
-line; it never changes or fails a write.
+line, after whatever it had found by then; it never changes or fails a write. A document the rule would have skipped whose full
+read then failed is a disagreement of kind `read-failed`. The active document and the open set are checked again after the
+documents are read. Each subscribed document's COM reference is kept until the subscriptions have ended.

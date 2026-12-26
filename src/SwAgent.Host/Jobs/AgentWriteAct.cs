@@ -191,7 +191,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         foreach (var parent in parents.Keys)
             CleanDocumentShadow.Current?.Exclude(parent);
         foreach (var dependent in loadedPart?.Dependents ?? [])
-            CleanDocumentShadow.Current?.Exclude(dependent.Path);
+            CleanDocumentShadow.Current?.Exclude(dependent.Path, dependent.Title);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;

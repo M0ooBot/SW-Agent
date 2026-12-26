@@ -25,6 +25,7 @@ public sealed partial class CheckedActRecheckTests
     private static readonly bool[] AllSuppressed = [true];
 
     public interface IPartModel : ModelDoc2, PartDoc;
+    public interface IEventPart : IPartModel, DPartDocEvents_Event;
 
     [Theory]
     [InlineData("none")]
@@ -286,6 +287,14 @@ public sealed partial class CheckedActRecheckTests
         internal Action? Showing { get; set; }
         internal IPartModel Model { get; }
 
+        /// <summary>Parts made on this thread while this is set raise events, as SolidWorks' documents do.</summary>
+        [ThreadStatic]
+        internal static bool RaiseEvents;
+
+        private static IPartModel StandInModel(params (string, Func<object?[], object?>)[] answers) => RaiseEvents
+            ? StandIn.Create<IEventPart>([.. answers, .. CleanDocumentShadowTests.Events<DPartDocEvents_Event>([], static () => false)])
+            : StandIn.Create<IPartModel>(answers);
+
         internal Part()
         {
             var manager = StandIn.Create<CustomPropertyManager>(("GetNames", _ => Properties),
@@ -320,8 +329,8 @@ public sealed partial class CheckedActRecheckTests
                 }));
             var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
             var configurations = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
-            Model = StandIn.Create<IPartModel>(
-                ("GetType", _ => (int)swDocumentTypes_e.swDocPART),
+            Model = StandInModel(
+                ("GetType", _ => (int)swDocumentTypes_e.swDocPART), ("FeatureByPositionReverse", _ => null),
                 ("GetUpdateStamp", _ => _stamp), ("get_ConfigurationManager", _ => configurations),
                 ("GetPathName", _ => Path), ("GetTitle", _ => Title), ("GetSaveFlag", _ => _dirty),
                 ("get_Visible", _ => Visible), ("IsOpenedReadOnly", _ => ReadOnly),

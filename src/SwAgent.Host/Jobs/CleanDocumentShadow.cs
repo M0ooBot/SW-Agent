@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
@@ -30,7 +31,8 @@ internal static class CleanDocumentSetting
 
     private static readonly ConditionalWeakTable<DataRoot, StrongBox<CleanDocumentMode>> Modes = [];
 
-    internal static CleanDocumentMode For(DataRoot data, Action<string> log) => Modes.GetValue(data, root => new(Read(root, log))).Value;
+    internal static CleanDocumentMode For(DataRoot data, Action<string> log) =>
+        Modes.GetValue(data, root => new(Read(root, CleanDocumentShadow.Safely(log)))).Value;
 
     private static CleanDocumentMode Read(DataRoot data, Action<string> log)
     {
@@ -85,26 +87,70 @@ internal sealed class CleanDocumentShadow : IDisposable
     private string? _broken;
     private bool _disposed;
 
-    private CleanDocumentShadow(ISldWorks app, IWriteInputHold hold, Action<string> log)
+    private readonly Func<object, IDisposable> _retain;
+    private readonly List<IDisposable> _held = [];
+    private double _unsubscribeMs;
+    private string? _unsubscribeFailed;
+
+    private CleanDocumentShadow(ISldWorks app, IWriteInputHold hold, Action<string> log, Func<object, IDisposable> retain)
     {
         _app = app;
         _hold = hold;
-        _log = log;
+        _log = Safely(log);
+        _retain = retain;
+    }
+
+    /// <summary>A log that cannot fail its caller.</summary>
+    internal static Action<string> Safely(Action<string> log) => line =>
+    {
+#pragma warning disable CA1031 // A line that cannot be written must not fail a write.
+        try { log(line); }
+        catch (Exception) { }
+#pragma warning restore CA1031
+    };
+
+    /// <summary>
+    /// One more reference to the document's COM wrapper, given back by disposing. The session read releases its own right after the
+    /// read, while our event subscription lasts to the end of the write, and a wrapper released before its subscription is
+    /// disposed gets a second one (<see cref="Interop.SolidWorksEvents"/>).
+    /// </summary>
+    internal static IDisposable Retain(object model)
+    {
+        if (!Marshal.IsComObject(model))
+            return new Reference(null);
+        var pointer = Marshal.GetIUnknownForObject(model);
+        try { return new Reference(Marshal.GetObjectForIUnknown(pointer)); }
+        finally { Marshal.Release(pointer); }
+    }
+
+    private sealed class Reference(object? wrapper) : IDisposable
+    {
+        private object? _wrapper = wrapper;
+
+        public void Dispose()
+        {
+            ComObjects.Release(_wrapper);
+            _wrapper = null;
+        }
     }
 
     /// <summary>The subscriptions, from the first session read on.</summary>
     internal ReadSessionNotices? Notices { get; private set; }
 
-    internal static CleanDocumentShadow Enter(ISldWorks app, IWriteInputHold hold, Action<string> log) =>
-        _current = new(app, hold, log);
+    // retain: tests stand in for the COM reference taken for each subscribed document.
+    internal static CleanDocumentShadow Enter(ISldWorks app, IWriteInputHold hold, Action<string> log,
+        Func<object, IDisposable>? retain = null) => _current = new(app, hold, log, retain ?? Retain);
 
     /// <summary>A document the write is expected to change: it keeps today's comparison.</summary>
     internal void Exclude(Guid identity) => _excluded.Add(identity);
-    internal void Exclude(string path)
+    /// <summary>The same, by the document's path, or its title while it has none.</summary>
+    internal void Exclude(string path, string title = "")
     {
-        if (path.Length != 0)
-            _excludedPaths.Add(path);
+        if (path.Length != 0 || title.Length != 0)
+            _excludedPaths.Add(Key(path, title));
     }
+
+    private static string Key(string path, string title) => path.Length != 0 ? path : "doc:" + title;
 
     /// <summary>A document the write itself opened or created.</summary>
     internal void Opened(Guid identity) => _opened.Add(identity);
@@ -167,28 +213,38 @@ internal sealed class CleanDocumentShadow : IDisposable
     {
         if (_disposed)
             return;
+        _disposed = true;
         if (ReferenceEquals(_current, this))
             _current = null;
 #pragma warning disable CA1031 // As above: neither the report nor the unsubscribing may fail a write.
+        var clock = Stopwatch.StartNew();
+        try { Notices?.Dispose(); }
+        catch (Exception error) { _unsubscribeFailed = error.GetType().Name; }
+        // Only now that nothing is subscribed through them.
+        foreach (var held in _held)
+        {
+            try { held.Dispose(); }
+            catch (Exception error) { _unsubscribeFailed ??= error.GetType().Name; }
+        }
+        _held.Clear();
+        _unsubscribeMs = clock.Elapsed.TotalMilliseconds;
         try
         {
             if (Line() is { } line)
                 _log(line);
         }
         catch (Exception error) { _log("shadow failed while reporting: " + error.GetType().Name); }
-        _disposed = true;
-        try { Notices?.Dispose(); }
-        catch (Exception error) { _log("shadow failed while unsubscribing: " + error.GetType().Name); }
 #pragma warning restore CA1031
     }
 
-    /// <summary>The write's line, or null when it read no session.</summary>
+    /// <summary>
+    /// The write's line, or null when it read no session. A shadow that failed part way says so after what it had found by then:
+    /// a disagreement already seen is never dropped.
+    /// </summary>
     internal string? Line()
     {
-        if (_broken is not null)
-            return "shadow failed: " + _broken;
         if (_firstOpen is not { } firstOpen)
-            return null;
+            return _broken is null ? null : "shadow failed: " + _broken;
         var reads = 0;
         var skip = 0;
         var fell = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -196,13 +252,14 @@ internal sealed class CleanDocumentShadow : IDisposable
         double rereadMs = 0, skippableMs = 0;
         foreach (var capture in _captures)
         {
-            var unexplained = firstOpen.Except(capture.Open).Except(_closed).Except(_opened).Any() ||
-                capture.Open.Except(firstOpen).Except(_opened).Any();
+            var unexplained = Unexplained(capture.Open) || capture.OpenAtEnd is { } atEnd && Unexplained(atEnd);
+            bool Unexplained(HashSet<Guid> open) => firstOpen.Except(open).Except(_closed).Except(_opened).Any() ||
+                open.Except(firstOpen).Except(_opened).Any();
             foreach (var verdict in capture.Verdicts)
             {
                 reads++;
                 rereadMs += verdict.ReadMs;
-                var reason = _excluded.Contains(verdict.Identity) || _excludedPaths.Contains(verdict.Path) ? "expected-to-change"
+                var reason = _excluded.Contains(verdict.Identity) || _excludedPaths.Contains(verdict.Key) ? "expected-to-change"
                     : verdict.Reason ?? capture.Everyone ?? (unexplained ? "open-set" : null);
                 if (reason is not null)
                 {
@@ -216,13 +273,17 @@ internal sealed class CleanDocumentShadow : IDisposable
             }
         }
         var clean = _documents.Count(item => item.Value.Ineligible is null && !_excluded.Contains(item.Key) &&
-            !_excludedPaths.Contains(item.Value.Path));
+            !_excludedPaths.Contains(item.Value.Key));
         static string Counts(SortedDictionary<string, int> counts) =>
             counts.Count == 0 ? "" : "(" + string.Join(",", counts.Select(item => $"{item.Key}={item.Value}")) + ")";
         var line = string.Create(CultureInfo.InvariantCulture,
             $"documents={_documents.Count} clean={clean} later_reads={reads} would_skip={skip} fell_back={reads - skip}{Counts(fell)} " +
             $"disagreements={disagreed.Values.Sum()}{Counts(disagreed)} reread_ms={rereadMs:F0} skippable_ms={skippableMs:F0} " +
-            $"cheap_ms={_cheapMs:F0} subscribe_ms={_subscribeMs:F0}");
+            $"cheap_ms={_cheapMs:F0} subscribe_ms={_subscribeMs:F0} unsubscribe_ms={_unsubscribeMs:F0}");
+        if (_broken is not null)
+            line += " failed=" + _broken;
+        if (_unsubscribeFailed is not null)
+            line += " unsubscribe_failed=" + _unsubscribeFailed;
         return disagreed.Count == 0 ? line : "DISAGREEMENT " + line;
     }
 
@@ -230,20 +291,25 @@ internal sealed class CleanDocumentShadow : IDisposable
     private sealed class Watched
     {
         internal string Path = "";
+        internal string Key = "";
         internal string? Ineligible;
         internal long Notices;
         internal long PartSelections;
         internal ClosedStepAct.SessionModel? First;
     }
 
-    internal readonly record struct Verdict(Guid Identity, string Path, string? Reason, string? Differs, double ReadMs);
+    internal readonly record struct Verdict(Guid Identity, string Key, string? Reason, string? Differs, double ReadMs);
 
     internal sealed record Probe(Guid Identity, ModelDoc2 Model, bool First, string? Reason);
 
     /// <summary>One session read.</summary>
     internal sealed class Capture(CleanDocumentShadow shadow, UiDocumentScope ui, bool first, HashSet<Guid> open)
     {
+        // Asked about, and not yet told what the full read found.
+        private readonly Dictionary<Guid, Probe> _pending = [];
         internal HashSet<Guid> Open => open;
+        /// <summary>The open documents after the last one was read.</summary>
+        internal HashSet<Guid>? OpenAtEnd { get; private set; }
         internal string? Everyone { get; set; }
         internal List<Verdict> Verdicts { get; } = [];
 
@@ -256,12 +322,14 @@ internal sealed class CleanDocumentShadow : IDisposable
                 var identity = ui.Identify(model);
                 if (!shadow._documents.TryGetValue(identity.Identity, out var watched))
                 {
-                    shadow._documents.Add(identity.Identity, watched = new() { Path = identity.Path });
+                    shadow._documents.Add(identity.Identity, watched = new() { Path = identity.Path, Key = Key(identity.Path, identity.Title) });
                     shadow.Watch(model, identity, watched);
                     probe = new(identity.Identity, model, First: true, null);
                     return;
                 }
                 probe = new(identity.Identity, model, First: false, shadow.Ask(ui, model, identity, watched));
+                if (!first)
+                    _pending[identity.Identity] = probe;
             });
             return probe;
         }
@@ -288,13 +356,41 @@ internal sealed class CleanDocumentShadow : IDisposable
                         : earlier.Visible != read.Visible ? "visibility"
                         : !earlier.Selection.SameAs(read.Selection) && !earlier.Selection.Matches(ui, read.Selection, probe.Model)
                             ? "selection" : null;
-                if (!first)
-                    Verdicts.Add(new(probe.Identity, watched.Path, probe.Reason, differs, readMs));
+                if (first)
+                    return;
+                Verdicts.Add(new(probe.Identity, watched.Key, probe.Reason, differs, readMs));
+                _pending.Remove(probe.Identity);
             });
         }
 
-        /// <summary>After the last document: input or delivery may have gone while the documents were read.</summary>
-        internal void End() => shadow.Guard(() => Everyone ??= first ? null : shadow.Lapsed());
+        /// <summary>
+        /// After the last document, or after the read that failed: input, delivery, the active window and the open set may all
+        /// have changed while the documents were read, and today's read checks the last two again here. A document that was asked
+        /// about and never read counts too: where the rule would have skipped it, the full read it would have saved failed.
+        /// </summary>
+        internal void End()
+        {
+            // Kept whatever else has failed, since these are answers already given.
+            foreach (var probe in _pending.Values)
+                Verdicts.Add(new(probe.Identity, shadow._documents[probe.Identity].Key, probe.Reason,
+                    probe.Reason is null ? "read-failed" : null, 0));
+            _pending.Clear();
+            if (first)
+                return;
+            shadow.Guard(() => Everyone ??= shadow.Lapsed());
+            var clock = Stopwatch.StartNew();
+#pragma warning disable CA1031 // As every cheap read: one that fails means the full read.
+            try
+            {
+                var active = ui.Active(shadow._app)?.Identity;
+                OpenAtEnd = ui.Inventory(shadow._app).Select(document => document.Identity).ToHashSet();
+                if (active != shadow._firstActive)
+                    Everyone ??= "active-document";
+            }
+            catch (Exception) { Everyone ??= "cheap-read-failed"; }
+#pragma warning restore CA1031
+            shadow._cheapMs += clock.Elapsed.TotalMilliseconds;
+        }
     }
 
     // The order the rule needs: subscribe, take the notice count, then the first full read.
@@ -311,6 +407,7 @@ internal sealed class CleanDocumentShadow : IDisposable
 #pragma warning disable CA1031 // A document that cannot be subscribed is read in full; the others are still asked about.
             try
             {
+                _held.Add(_retain(model));
                 Subscribing(() => notices.Track(_app, model, identity, allModelItems: true, reloads: true));
                 watched.Notices = notices.ModelEpoch(identity.Identity);
                 watched.PartSelections = notices.PartSample(identity.Identity)?.UserSelectionNotices ?? 0;
