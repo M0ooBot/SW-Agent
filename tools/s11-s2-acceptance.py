@@ -142,6 +142,18 @@ public static class OwnSolidWorks {
   }
 }
 '@
+# Every call on SolidWorks goes through here. PowerShell's own COM adapter cannot read SolidWorks' type information: a property
+# then reads as nothing, without any error, and a loaded SolidWorks looks like one still starting. IDispatch needs none.
+function Ask($target, [string]$name, [object[]]$arguments = @()) {
+  if ($target -is [__ComObject]) {
+    return [__ComObject].InvokeMember($name, [Reflection.BindingFlags]'InvokeMethod, GetProperty', $null, $target, $arguments)
+  }
+  # A stand-in of the tests.
+  $member = $target.PSObject.Members[$name]
+  if ($null -eq $member) { throw "No member $name" }
+  if ($member -is [Management.Automation.PSMethodInfo]) { return $member.Invoke($arguments) }
+  return $member.Value
+}
 """
 
 # Ends a disposable SolidWorks as docs/DESIGN.md says ("Ending a disposable SolidWorks"): killed while it is idle, never with
@@ -163,7 +175,7 @@ $titles = @(__TITLES__)
 $deadline = (Get-Date).AddSeconds(__WAIT__)
 function Idle {
   $sw = __LOOKUP__
-  if (-not $sw -or -not $sw.StartupProcessCompleted) { $script:why = 'still starting'; return $null }
+  if ($null -eq $sw -or -not (Ask $sw 'StartupProcessCompleted')) { $script:why = 'still starting'; return $null }
   $process.Refresh()
   if (-not (__IDLE_WINDOW__) -or [OwnSolidWorks]::Asking($process.Id)) { $script:why = 'a dialog is open or its main window is not there'; return $null }
   return $sw
@@ -178,23 +190,23 @@ while ($true) {
     $sw = Idle
     $process.Refresh()
     $total = $process.TotalProcessorTime.TotalSeconds
-    if (-not $sw) { $since = $null }
+    if ($null -eq $sw) { $since = $null }
     elseif (-not $since) { $why = 'it has not been idle for long enough'; $since = Get-Date; $before = $total }
     elseif ($total - $before -gt __BUDGET__) { $why = 'it is using the processor'; $since = Get-Date; $before = $total }
     elseif ($why -ne 'it is using the processor') { $why = 'it has not been idle for long enough' }
     if ($since -and ((Get-Date) - $since).TotalSeconds -ge __SETTLE__) {
       'idle: {0:0.00} s of processor time over {1:0} s' -f ($total - $before), ((Get-Date) - $since).TotalSeconds
       $why = 'its documents could not be read'
-      $foreign = @($sw.GetDocuments() | Where-Object { $_ } | Where-Object {
-        $path = [string]$_.GetPathName()
-        if (-not $path) { $titles -notcontains [string]$_.GetTitle() }
+      $foreign = @(Ask $sw 'GetDocuments' | Where-Object { $null -ne $_ } | Where-Object {
+        $path = [string](Ask $_ 'GetPathName')
+        if (-not $path) { $titles -notcontains [string](Ask $_ 'GetTitle') }
         else { $path -notmatch '\^' -and -not ($roots | Where-Object { $path.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) }) } })
       if ($foreign.Count -gt 0) { "left: it holds $($foreign.Count) document(s) the run did not make"; exit 0 }
       $why = 'its documents did not close'
-      [void]$sw.CloseAllDocuments($true)
+      $null = Ask $sw 'CloseAllDocuments' @($true)
       $sw = Idle
-      if ($sw) {
-        if (@($sw.GetDocuments() | Where-Object { $_ }).Count -gt 0) { $why = 'its documents did not close' }
+      if ($null -ne $sw) {
+        if (@(Ask $sw 'GetDocuments' | Where-Object { $null -ne $_ }).Count -gt 0) { $why = 'its documents did not close' }
         elseif ((Get-Date) -le $deadline) { $process.Kill(); break }
       }
       $since = $null
@@ -216,7 +228,8 @@ LOAD_SECONDS = 1800
 # The titles of the documents that have no file yet.
 UNTITLED = WINDOWS + r"""
 $sw = __LOOKUP__
-ConvertTo-Json -Compress -InputObject @($sw.GetDocuments() | Where-Object { $_ -and -not $_.GetPathName() } | ForEach-Object { [string]$_.GetTitle() })
+ConvertTo-Json -Compress -InputObject @(Ask $sw 'GetDocuments' | Where-Object { $null -ne $_ -and -not (Ask $_ 'GetPathName') } |
+  ForEach-Object { [string](Ask $_ 'GetTitle') })
 """
 
 # One file per disposable SolidWorks, named <pid>-<start ticks>: it tells one a run left behind from the user's own.

@@ -316,6 +316,18 @@ class TemporaryFolders(unittest.TestCase):
         self.assertIn(r"SOLIDWORKS 2026\Setup", asked[0])
 
 
+class Asking(unittest.TestCase):
+    def test_a_real_com_object_answers_its_properties_and_methods(self):
+        told = s2.ps(s2.WINDOWS + "$d = New-Object -ComObject Scripting.Dictionary; $null = Ask $d 'Add' @('a', 1); "
+                     "$d -is [__ComObject]; Ask $d 'Count'; @(Ask $d 'Keys')")
+        self.assertEqual(["True", "1", "a"], told.splitlines())
+
+    def test_a_member_that_is_not_there_is_an_error_and_not_nothing(self):
+        for script in ("Ask (New-Object -ComObject Scripting.Dictionary) 'NoSuch'", "Ask ([pscustomobject]@{ A = 1 }) 'NoSuch'"):
+            with self.subTest(script), self.assertRaises(s2.Failed):
+                s2.ps(s2.WINDOWS + script)
+
+
 class Blocked(unittest.TestCase):
     def test_a_powershell_that_may_block_ends_itself(self):
         started = monotonic()

@@ -46,13 +46,13 @@ ConvertTo-Json -Compress @{ running = $true; cpu = [int]$process.CPU
 # Its PowerShell ends itself when the call does not return.
 COMPLETED_SECONDS = 30
 COMPLETED = s2.ends_itself(COMPLETED_SECONDS) + s2.WINDOWS + r"""
-try { $sw = __LOOKUP__; if ($sw) { [string]$sw.StartupProcessCompleted } else { 'not registered' } } catch { 'rejected the call' }
+try { $sw = __LOOKUP__; if ($null -ne $sw) { [string](Ask $sw 'StartupProcessCompleted') } else { 'not registered' } } catch { 'rejected the call' }
 """
 CAM = "continue to load SOLIDWORKS CAM"
 MAKE_PART = s2.WINDOWS + r"""
 $sw = __LOOKUP__
-$part = $sw.NewDocument($sw.GetUserPreferenceStringValue(8), 0, 0, 0)
-$part.GetTitle()
+$part = Ask $sw 'NewDocument' @((Ask $sw 'GetUserPreferenceStringValue' @(8)), 0, 0, 0)
+Ask $part 'GetTitle'
 """
 
 
