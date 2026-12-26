@@ -303,16 +303,20 @@ Sketch(pin, () => _ = pin.SketchManager.CreateCircleByRadius(0, 0, 0, 0.005));
 _ = Boss(pin, 0.04);
 var pinPath = Done(pin, "pin.SLDPRT");
 int errors = 0, warnings = 0;
+// The part that becomes virtual has one occurrence: of a part placed several times every occurrence turns virtual.
+var inner = Part();
+Plate(inner);
+var innerPath = Done(inner, "embedded-part.SLDPRT");
 var asm = New(9);
 var path = Save(asm, "mates.SLDASM");
-foreach (var part in new[] { blockPath, pinPath }) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
+foreach (var part in new[] { blockPath, pinPath, innerPath }) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
 sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
 var assembly = (AssemblyDoc)asm;
 var name = System.IO.Path.GetFileNameWithoutExtension(asm.GetTitle());
 Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
     ?? throw new InvalidOperationException("No component."));
 var blocks = new[] { Add(blockPath, 0), Add(blockPath, 0.12), Add(blockPath, 0.24) };
-_ = Add(blockPath, 0.48);
+_ = Add(innerPath, 0.48);
 var hidden = ((object[])assembly.GetComponents(true)).Cast<Component2>().Last();
 if (!hidden.MakeVirtual2(false)) throw new InvalidOperationException("No virtual component.");
 var virtualPart = ((object[])assembly.GetComponents(true)).Cast<Component2>().Single(c => c.IsVirtual);
@@ -525,7 +529,8 @@ ctx.Sw.CloseAllDocuments(true);
 int errors = 0, warnings = 0;
 foreach (var path in ctx.Params.GetString("paths").Split('|'))
 {
-    var type = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+    var type = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase) ? 2
+        : path.EndsWith(".SLDDRW", StringComparison.OrdinalIgnoreCase) ? 3 : 1;
     var doc = ctx.Sw.OpenDoc6(path, type, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(path + " did not open " + errors);
     ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 }
