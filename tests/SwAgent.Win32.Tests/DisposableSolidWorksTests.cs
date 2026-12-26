@@ -114,6 +114,42 @@ public sealed class DisposableSolidWorksTests : IDisposable
         Assert.True(File.Exists(Path.Combine(outside, "kept.txt")));
     }
 
+    [Fact]
+    public void Text_that_is_not_plainly_a_run_s_folder_is_refused()
+    {
+        var temp = DisposableSolidWorks.NewTempFolder();
+        try
+        {
+            var root = DisposableSolidWorks.TempRoot;
+            foreach (var text in new[]
+                     {
+                         root, root + @"\", root + @"\.", root + @"\..", temp + @"\", temp + @"\.", temp + @"\..",
+                         root + @"\.\" + Path.GetFileName(temp), root + @"\notes",
+                     })
+                Assert.EndsWith(": left", DisposableSolidWorks.RemoveTempFolder(text), StringComparison.Ordinal);
+            Assert.True(Directory.Exists(temp));
+        }
+        finally { DisposableSolidWorks.RemoveTempFolder(temp); }
+    }
+
+    [Fact]
+    public void A_run_s_folder_that_is_a_link_is_left()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_folder, "target")).FullName;
+        File.WriteAllText(Path.Combine(outside, "kept.txt"), "kept");
+        var temp = DisposableSolidWorks.NewTempFolder();
+        Directory.Delete(temp);
+        using (var link = System.Diagnostics.Process.Start(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                   $"/d /c mklink /J \"{temp}\" \"{outside}\""))
+            link.WaitForExit();
+        try
+        {
+            Assert.EndsWith("is a link: left", DisposableSolidWorks.RemoveTempFolder(temp), StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(outside, "kept.txt")));
+        }
+        finally { Directory.Delete(temp); }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Startup
     {

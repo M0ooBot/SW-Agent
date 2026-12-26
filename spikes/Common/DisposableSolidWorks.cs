@@ -222,10 +222,17 @@ internal static partial class DisposableSolidWorks
     /// </summary>
     public static string RemoveTempFolder(string folder)
     {
-        if (!string.Equals(Path.GetDirectoryName(folder), TempRoot, StringComparison.OrdinalIgnoreCase))
+        // The text must already be the plain full path of one folder of NewTempFolder's naming: no "..", "." or trailing
+        // backslash, which would name the root or something above it.
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (!string.Equals(full, folder, StringComparison.Ordinal) ||
+            !string.Equals(Path.GetDirectoryName(full), TempRoot, StringComparison.OrdinalIgnoreCase) ||
+            !RunFolderName().IsMatch(Path.GetFileName(full)))
             return $"{folder} is not a run's folder under {TempRoot}: left";
         try
         {
+            if (new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return $"{folder} is a link: left";
             RemoveOwn(new DirectoryInfo(folder));
             return $"{folder} removed";
         }
@@ -234,6 +241,9 @@ internal static partial class DisposableSolidWorks
             return $"{folder} left: {ex.Message}";
         }
     }
+
+    [GeneratedRegex(@"^\d{8}-\d{6}-\d+-[0-9a-f]{6}$", RegexOptions.CultureInvariant)]
+    private static partial Regex RunFolderName();
 
     private static void RemoveOwn(DirectoryInfo folder)
     {

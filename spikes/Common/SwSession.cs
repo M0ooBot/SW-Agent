@@ -304,8 +304,9 @@ public sealed class SwSession
             if (process.HasExited)
             {
                 OwnedInstances.Remove(pid);
-                EndTemp(log, pid);
+                // Looked at before the folder goes: one that appeared meanwhile may be using it.
                 var appeared = ProcessInfo.SolidWorksProcesses().Where(p => !before.Contains(p.Pid)).ToList();
+                EndTemp(log, pid, keep: appeared.Count > 0);
                 log.Event("start.exitedEarly", new { pid, exitCode = process.ExitCode, appeared });
                 throw new SolidWorksStartException(
                     $"SLDWORKS.exe (PID {pid}) exited with code {process.ExitCode} before registering. " +
@@ -668,14 +669,16 @@ public sealed class SwSession
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, OwnTemp> Temps = new();
 
     /// <summary>Once that SolidWorks has ended: this process gets its temporary folder back and the run's one is removed.</summary>
-    private static void EndTemp(JsonLog log, int pid)
+    private static void EndTemp(JsonLog log, int pid, bool keep = false)
     {
         DisposableSolidWorks.Unwatch(pid);
         if (!Temps.TryRemove(pid, out var own))
             return;
         System.Environment.SetEnvironmentVariable("TEMP", own.Temp);
         System.Environment.SetEnvironmentVariable("TMP", own.Tmp);
-        log.Event("stop.temporaryFiles", new { pid, what = DisposableSolidWorks.RemoveTempFolder(own.Folder) });
+        log.Event("stop.temporaryFiles", new { pid, what = keep
+            ? $"{own.Folder} left: another SolidWorks appeared and may be using it"
+            : DisposableSolidWorks.RemoveTempFolder(own.Folder) });
     }
 
     /// <summary>On the STA: finished loading, its windows idle, and both without a break for the settling time.</summary>
