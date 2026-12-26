@@ -240,3 +240,60 @@ already. The choice: reuse the last copy when stamp and notices show no change a
 **Method notes.** The copy costs come from a weighted fit over the 110 unrestricted writes that list their copied files: 0.36 s, plus 0.21 per
 open document, 0.42 per unsaved document, 37 ms per unsaved MB and 3.3 ms per saved MB; it explains 96 % of the spread, with a median error of 0.6 s.
 Benchmark cells that were not run were filled from the nearest level. Batches were picked by hand from scripts that name or report five or more files.
+
+## 8. The floor: what the scripts alone take (added 2026-12-26, no new measurement)
+
+The same real everyday writes, split from their own change records into the stretch in which the script runs and everything else. The
+filter used here keeps 303 writes where section 1 has 301 (total 17.4 / 68.0 against 16.8 / 65.9). Seconds; medians do not add.
+
+| | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| (a) Total | 17.4 | 68.0 | 9 % | 33 % |
+| (b) Script stage, acting to verifying | 6.1 | 29.4 | 33 % | 65 % |
+| (b') Script stage less SW-Agent's own work in it (estimate) | 5.8 | 28.8 | 34 % | 66 % |
+| (c) SW-Agent, total less script stage | 8.8 | 43.7 | 32 % | 55 % |
+
+**With these scripts as written and run as they were, neither target is reachable for this work:** the script alone is over 3 s at the
+median and over 10 s at p90. This holds for the installed build's way of running a script. The test-only mode `reads+snippet`
+(SPEC/12 "CommandInProgress") holds that flag while the agent's script runs and could lower the floor; it is to be measured, and any
+figure that uses it is a projection.
+
+By route, (b'): checked (68 writes) 6.0 / 23.3; unrestricted (235) 5.4 / 32.6.
+
+### What the scripts do
+
+Text matches on each script; the groups overlap. (b') seconds.
+
+| Scripts | Writes | Median | p90 | At most 3 s | At most 10 s | Share of all script time |
+|---|---|---|---|---|---|---|
+| All | 303 | 5.8 | 28.8 | 34 % | 66 % | 100 % |
+| Open files | 124 | 10.0 | 50.0 | 9 % | 50 % | 57 % |
+| Force a rebuild | 77 | 10.0 | 49.8 | 6 % | 48 % | 37 % |
+| Both | 69 | 10.1 | 50.3 | 4 % | 46 % | 35 % |
+| Neither open files nor force a rebuild | 171 | 2.5 | 21.4 | 53 % | 77 % | 40 % |
+| Walk features, bodies or components | 132 | 7.7 | 50.4 | 32 % | 60 % | 58 % |
+| None of the three | 98 | 1.7 | 20.6 | 56 % | 79 % | 17 % |
+| Unrestricted that open, walk or rebuild | 181 | 8.5 | 46.9 | 18 % | 56 % | 80 % |
+
+Scripts that neither open files nor force a rebuild are under 3 s at the median. Their p90 is still about 21 s, so lighter scripts alone
+would not bring the slow end under 10 s. This compares different writes with each other, not one write before and after a change, so it
+does not say how much any one script would gain by being rewritten.
+
+### Method
+
+- Records: change records of `sw_run_snippet` that reached Acting and finished, 2026-12-07 to 2026-12-23, everyday writes as in section 2
+  (batches and extension jobs left out). `tools/classify-real-writes.py` reads them.
+- (b) is the time from the `acting` stage to the next of `verifying`, `needs_recovery`, `restore_pending` or `done`. (c) is the rest.
+- (b') subtracts, for checked writes only, the SW-Agent work inside that stretch as measured on a newer build with a phase log (export
+  1.2 s, new part 1.7 s, save 0.6 s, other kinds 0.8 s), and 0.3 s for checked drawings.
+
+### How certain, and limits
+
+- **Unrestricted writes (78 %) are clean.** In the installed source the session capture and the copies run before `acting` begins and the
+  capture afterwards follows `verifying`, so the stretch is the script itself, with the handlers that veto saves.
+- **Checked writes (22 %) are less certain.** The stretch holds SW-Agent's own saves and their checks; the installed build logs no
+  phases, so (b') is an estimate.
+- `CommandInProgress`: no real script set it. The default `reads` mode sets it around SW-Agent's own reads only, not around the script.
+- Waiting is not the cause: queueing is 0 at the median.
+- The PC's load on those days was not recorded. 118 of the 303 ran on SolidWorks 2024, which is not split out here.
+- The groups are text matches, so a call inside a helper or a branch that did not run is counted too, and some are missed.
