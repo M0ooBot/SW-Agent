@@ -104,6 +104,7 @@ public sealed partial class CheckedActRecheckTests
                 {
                     // Only a full structure read asks for the lights.
                     SnapshotReads++;
+                    Reading?.Invoke();
                     return 0;
                 }), ("GetEquationMgr", _ => equations),
                 ("GetLightWeightComponentCount", _ => 0), ("GetComponentCount", _ => Components.Count),
@@ -113,6 +114,8 @@ public sealed partial class CheckedActRecheckTests
 
         internal IAssemblyModel Model { get; }
         internal List<AssemblyComponent> Components { get; }
+        /// <summary>What happens during each full structure read.</summary>
+        internal Action? Reading { get; set; }
         /// <summary>What happens during a save-copy.</summary>
         internal Action? Saving { get; set; }
         /// <summary>Empty, or for a reopened copy the file it was opened from.</summary>

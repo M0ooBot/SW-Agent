@@ -101,7 +101,10 @@ internal sealed partial class AgentWriteAct
         var protectedContent = new Dictionary<Guid, ProtectedPart>();
         // The protected parts' content as the verification read it after the snippet, so the restore pass reads each part once.
         var postContent = new Dictionary<Guid, PartRead>();
+        var reading = Stopwatch.StartNew();
         CaptureProtectedPartContent();
+        // What the same pass costs again after the snippet, for the compute-time checks of a repeated capture.
+        var protectedPass = reading.Elapsed;
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
             throw new IOException(ChangedAfterApproval + ".");
         // SPEC/11 §6.4 item 6 (#64 reviews): every loaded part with unsaved changes and no window, and with a snippet the broad scan finds
@@ -421,23 +424,45 @@ internal sealed partial class AgentWriteAct
                     from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
                     "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
                     "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
-                    "this change is refused or undone.")), mayRepeat: mayRepeat);
+                    "this change is refused or undone.")), mayRepeat: mayRepeat, discard: DiscardCopy);
+
+        // A copy no capture vouches for is removed, and one that cannot be is never offered as a backup.
+        void DiscardCopy(string directory)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                report(new("discardedCopyUnverified", directory,
+                    "A discarded checkpoint copy could not be removed. It was compared with nothing and is not a backup of anything: " +
+                    error.Message));
+            }
+        }
 
         // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting: at once
         // after the save-copy, or after the full verification where the stamp was first seen moved elsewhere. The copy is
         // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
         // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
         // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
-        // took: the first preflight and capture, which is what the repeat costs again.
+        // took: the first preflight and capture, as far as that one ran.
         AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
         {
+            if (!moved.Unopened)
+                DiscardCopy(moved.Directory);
             RequireHolding();
-            // A job over its compute limit loses its worker. The repeat is run only with room for itself and for the verification
-            // that follows the snippet, which reads about twice what a capture does.
-            if (ComputeLeft?.Invoke() is { } left && left < took * 3)
+            // A job over its compute limit loses its worker, which after the edit leaves it unverified. The repeat is run only with
+            // room for itself and for the verification that follows the snippet: three times a whole preflight and capture, and the
+            // protected parts' second pass. A capture that ended at its save-copy left out the hidden open of the copy and the
+            // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
+            var whole = moved.Unopened ? took + _preflightTook * 2 : took;
+            if (ComputeLeft?.Invoke() is { } left && left < whole * 3 + protectedPass)
                 throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{moved.Message} The capture was not repeated: the preflight and capture took {took.TotalSeconds:F1} s and " +
-                    $"{left.TotalSeconds:F1} s of the job's compute time were left. Send the request again, with a larger timeoutMinutes."));
+                    $"{moved.Message} The capture was not repeated: the repeat and the verification need about " +
+                    $"{(whole * 3 + protectedPass).TotalSeconds:F1} s and {left.TotalSeconds:F1} s of the job's compute time were " +
+                    $"left. Send the request again, with a larger timeoutMinutes."));
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
             var entry = models[target.Identity];
@@ -453,8 +478,11 @@ internal sealed partial class AgentWriteAct
             beforeSession = restamped;
             var why = $"{moved.Message} The new stamp was first read after {moved.Step}. " +
                 (moved.FlagTurnedOn ? "The save flag, off before SW-Agent's save-copy, was first seen on after it. " : "") +
-                "The comparisons found nothing else different, so the copy was discarded, the preflight repeated and the capture run " +
-                "once more.";
+                (moved.Unopened
+                    ? "The copy was discarded unopened; the preflight is repeated and the capture run once more, and those make the " +
+                        "comparisons."
+                    : "The comparisons found nothing else different, so the copy was discarded, the preflight repeated and the capture " +
+                        "run once more.");
             report(new("checkpointRepeated", source.Path.Length != 0 ? source.Path : source.Title, why));
             _result["checkpointRepeated"] = new JsonObject
             {
@@ -465,11 +493,6 @@ internal sealed partial class AgentWriteAct
                 ["saveFlagBefore"] = source.Dirty,
                 ["saveFlagAfter"] = dirty,
             };
-            try { Directory.Delete(moved.Directory, recursive: true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                report(new("backupRetained", moved.Directory, $"The discarded checkpoint copy could not be removed: {error.Message}"));
-            }
             // The preflight probes and hashes the saved files, which would break these observations. What it reads is compared with
             // the approved files, and they are observed again from there. The other open documents' files are not among those, so
             // all that are watched are compared across the gap here.
@@ -500,7 +523,16 @@ internal sealed partial class AgentWriteAct
             if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
                 throw ScopeDrift();
             source = again.State;
+            var capture = Stopwatch.StartNew();
             var captured = CaptureFrom(again, mayRepeat: false);
+            // The repeat's own time is now known, hidden open and all. The verification reads about twice what a capture does, and the
+            // protected parts once more; without room for that the snippet is not run.
+            var verification = capture.Elapsed * 2 + protectedPass;
+            if (ComputeLeft?.Invoke() is { } remaining && remaining < verification)
+                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{moved.Message} The snippet was not run after the repeated capture: the verification needs about " +
+                    $"{verification.TotalSeconds:F1} s and {remaining.TotalSeconds:F1} s of the job's compute time were left. Send " +
+                    $"the request again, with a larger timeoutMinutes."));
             foreach (var (path, state) in unlisted)
                 if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
                     throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");

@@ -1746,7 +1746,10 @@ check:
   refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
   receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
   request sent again would ask them again, and neither is one without compute time left for the
-  repeat and the verification (three times what the first preflight and capture took). The file
+  repeat and the verification: three times a whole preflight and capture, plus the protected parts'
+  second pass, where a capture that ended at its save-copy counts as that plus two preflights for the
+  hidden open and read-back it left out. After the second capture, whose real time is then known, the
+  snippet runs only with twice that time and the protected pass left. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are
   compared by the preflight, and every watched file's identity, length and modification time across
   the gap. The report names the repeat, the stamps and the step after which the new

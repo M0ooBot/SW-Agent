@@ -610,6 +610,8 @@ public sealed partial class CheckedActRecheckTests
                 : "changed while the capture was repeated",
             Assert.IsAssignableFrom<IOException>(error).Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acting", act.Events);
+        if (moment == "in-the-save-copy")
+            Assert.Empty(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
     });
 
     [Fact]
@@ -681,6 +683,68 @@ public sealed partial class CheckedActRecheckTests
         Assert.Equal(1, copies);
         Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acting", act.Events);
+        Assert.Empty(Directory.GetDirectories(act.BackupDirectory, "checkpoint-*", SearchOption.AllDirectories));
+    });
+
+    // The first capture ends at its save-copy, so its time says nothing of the hidden open; the preflight's time stands for it.
+    [Fact]
+    public Task The_time_for_a_repeat_counts_what_the_first_capture_left_out() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(5) };
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () => copies++;
+        // A preflight of one second: the repeat needs about nine, and three times the first capture alone would be three.
+        act.Assembly.Reading = () => Thread.Sleep(1000);
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(1, copies);
+        Assert.Contains("The capture was not repeated", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
+    public Task A_slow_hidden_open_in_the_repeat_refuses_before_the_snippet() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(3) };
+        var copies = 0;
+        act.Assembly!.FreshlyOpened = true;
+        act.Assembly.Saving = () => copies++;
+        act.Phase = phase =>
+        {
+            if (phase == "reopen.begin")
+                Thread.Sleep(2000);
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.Equal(2, copies);
+        Assert.Contains("The snippet was not run after the repeated capture", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("acting", act.Events);
+    });
+
+    [Fact]
+    public Task A_discarded_copy_that_cannot_be_removed_is_not_called_a_backup() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true);
+        act.Assembly!.FreshlyOpened = true;
+        FileStream? held = null;
+        act.Phase = phase =>
+        {
+            if (phase == "saveAs.end" && held is null)
+                held = new FileStream(Directory.GetFiles(act.BackupDirectory, "*.sldasm", SearchOption.AllDirectories).Single(),
+                    FileMode.Open, FileAccess.Read, FileShare.Read);
+        };
+        try
+        {
+            Assert.Null(act.RunThrough());
+
+            var finding = Assert.Single(act.Findings, finding => finding.Kind == "discardedCopyUnverified");
+            Assert.DoesNotContain(act.Findings, other => other.Kind is "backupRetained" or "checkpointRetained" &&
+                other.Path.StartsWith(finding.Path, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { held?.Dispose(); }
     });
 
     // With discardUnsaved the user confirmed this plan, and the same request sent again would ask them again.

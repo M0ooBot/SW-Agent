@@ -33,12 +33,14 @@ internal static class AgentAssemblyCheckpoint
         internal string Step { get; } = step;
         /// <summary>The folder of the copy this capture made and does not vouch for.</summary>
         internal string Directory { get; } = directory;
+        /// <summary>The capture ended right after the save-copy: the copy was not opened and is already discarded.</summary>
+        internal bool Unopened { get; init; }
     }
 
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
         bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false,
-        Action? turnedOnByCopy = null, bool mayRepeat = false)
+        Action? turnedOnByCopy = null, bool mayRepeat = false, Action<string>? discard = null)
     {
         using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
@@ -98,10 +100,12 @@ internal static class AgentAssemblyCheckpoint
             dirtyBefore == source.Dirty && (dirtyAfter || !dirtyBefore) &&
             AgentDocuments.Observe(app, live.Model) == source with { Stamp = stampAfter, Dirty = dirtyAfter })
         {
+            // Before the checks, so that a refusal by them leaves no copy behind that looks like a backup.
+            discard?.Invoke(directory);
             RequireEmbeddedUnchanged(baseline);
             RequireSavedUnchanged();
             throw new StampMovedException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {stampAfter}).",
-                source.Stamp, stampAfter, dirtyAfter && !dirtyBefore, movedAt, directory);
+                source.Stamp, stampAfter, dirtyAfter && !dirtyBefore, movedAt, directory) { Unopened = true };
         }
 
         using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
