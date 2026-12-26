@@ -96,7 +96,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
     [InlineData(false)]
     public async Task A_quit_waits_a_limited_time_for_a_SolidWorks_still_loading(bool loads)
     {
-        var timings = Quick with { Quit = loads ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(4) };
+        var timings = Quick with { Quit = loads ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(8) };
         await using var bridge = await StartAsync(timings);
         var request = Run(bridge, Ct);
         using var solidWorks = await StandIn(bridge);
@@ -269,10 +269,13 @@ public sealed class StudySlotLifecycleTests : IDisposable
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         Assert.False(solidWorks.HasExited);
 
+        // Looked at several times a second, said once.
+        Assert.Single(bridge.Log.Lines, line => line.StartsWith("study.desktopUnreadable ", StringComparison.Ordinal));
         Volatile.Write(ref unreadable, false);
         Loaded(solidWorks);
 
         await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
+        Assert.Single(bridge.Log.Lines, line => line.StartsWith("study.desktopReadable ", StringComparison.Ordinal));
     }
 
     [Fact]

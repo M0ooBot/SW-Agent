@@ -356,12 +356,20 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         try
         {
             var windows = _desktopWindows(generation.Desktop);
+            if (generation.Unreadable)
+            {
+                generation.Unreadable = false;
+                _log.Event("study.desktopReadable", Endpoints.FormatInstance(generation.Instance.Pid, generation.Instance.Start));
+            }
             return DialogRule.FindStartupDialog(windows, generation.Instance.Pid, WindowSnapshot.Caption) is not null ||
                 DialogRule.FindHold(windows, generation.Instance.Pid) is not null;
         }
         catch (Win32Exception error)
         {
-            _log.Event("study.desktopUnreadable", error.Message);
+            // Asked several times a second: the log says when this starts and ends.
+            if (!generation.Unreadable)
+                _log.Event("study.desktopUnreadable", error.Message);
+            generation.Unreadable = true;
             return null;
         }
     }
@@ -696,6 +704,9 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
         public long? QuietSince { get; set; }
 
         public bool Settled { get; set; }
+
+        /// <summary>Its desktop's windows could not be read at the last look.</summary>
+        public bool Unreadable { get; set; }
 
         /// <summary>A study was dispatched to it and has not ended well.</summary>
         public bool Spent { get; set; }

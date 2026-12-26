@@ -665,6 +665,8 @@ enough: the user waits for it, and 60 s would make a quit soon after a start not
   prevent this would have to hold the job open, which is not worth it.
 
 The study slot answers no add-in question: no evidence says an answer changes no file (SPEC/11 §14).
+What only a real SolidWorks can show is listed in
+[the study slot's start checks](spikes/study-slot-start-checks.md).
 
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
