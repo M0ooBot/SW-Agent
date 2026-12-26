@@ -46,7 +46,7 @@ ANSWER_CAM = (reads.ANSWER_PROMPTS
 
 
 def answer_cam(r, done):
-    while not done.wait(3):
+    while not done.wait(1):
         if getattr(r, "sw", None):
             try:
                 ps(ANSWER_CAM.replace("PID", str(int(r.sw[0]))))
@@ -76,6 +76,18 @@ ctx.SetResult(new { count = all.Length, suppressed = all.Count(c => c.GetSuppres
 
 FIRST = ["saveAs.begin", "saveAs.end", "repeat"]
 SECOND = ["saveAs.begin", "saveAs.end", "reopen.begin", "reopen.end", "source.verify.begin", "source.verify.end"]
+
+
+class Run(reads.Run):
+    def call(self, name, timeout=300, **arguments):
+        # While a prompt holds the start of SolidWorks, the status is not yet an answer that can be read.
+        for attempt in range(60):
+            try:
+                return super().call(name, timeout=timeout, **arguments)
+            except json.JSONDecodeError:
+                if name != "sw_status" or attempt == 59:
+                    raise
+                sleep(2)
 
 
 def log_lines(r, change):
@@ -191,7 +203,7 @@ def main():
     print(f"{strftime('%H:%M:%S')} took the measuring lock", flush=True)
     failed = []
     try:
-        r = reads.Run(args)
+        r = Run(args)
 
         def expect(name, ok, evidence):
             r.record("case", name=name, passed=bool(ok))
