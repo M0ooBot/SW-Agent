@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Sta;
+using SwAgent.Spikes;
 
 namespace SwAgent.Smoke;
 
@@ -16,7 +17,10 @@ namespace SwAgent.Smoke;
 /// </summary>
 internal sealed class OwnSolidWorks : IDisposable
 {
-    private static readonly TimeSpan StartTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan StartTimeout = DisposableSolidWorks.LoadWait;
+    private static readonly TimeSpan IdleWait = TimeSpan.FromMinutes(10);
+    private static readonly HashSet<int> Own = [];
+    private static readonly HashSet<(int Pid, string Title)> Made = [];
     private readonly Process _process;
     private ISldWorks? _app;
 
@@ -87,9 +91,21 @@ internal sealed class OwnSolidWorks : IDisposable
     /// <returns>The instance.</returns>
     public static async Task<OwnSolidWorks> StartAsync(StaRunner sta, SolidWorksInstall install, Action<string> say)
     {
+        // Nothing is started beside a SolidWorks this process did not start: one an earlier run left, or the user's.
+        var others = Running().Where(p => !Own.Contains(p.Pid)).Select(p => p.Pid).ToList();
+        if (others.Count > 0)
+        {
+            var left = others.Where(DisposableSolidWorks.IsMarked).ToList();
+            throw new InvalidOperationException(
+                $"SolidWorks is already running (PID {string.Join(", ", others)}), "
+                + (left.Count > 0 ? "at least one of them left by an earlier run: close it by hand once it has finished loading. " : "possibly yours: no run touches it. ")
+                + "Nothing is started beside it.");
+        }
         var before = ForegroundWatch.DescribeCurrent();
         var clock = Stopwatch.StartNew();
         var process = Launch(install.Exe);
+        Own.Add(process.Id);
+        DisposableSolidWorks.MarkStarted(process.Id, process.StartTime.ToUniversalTime().Ticks);
         var foreground = new ForegroundWatch(process.Id, clock, before);
         try
         {
@@ -178,30 +194,47 @@ internal sealed class OwnSolidWorks : IDisposable
     public Task<T> RunAsync<T>(Func<ISldWorks, T> work) =>
         Sta.RunAsync(() => work(_app ?? throw new ObjectDisposedException(nameof(OwnSolidWorks))));
 
+    /// <summary>Records an untitled document Smoke itself made, so that it is told from one a person made.</summary>
+    public static void Claim(int pid, string title) => Made.Add((pid, title));
+
     /// <summary>
-    /// Closes the instance: if only <paramref name="isOwn"/> documents are open, closes them without saving and then ends
-    /// the idle process; otherwise leaves it running and says so. Never <c>ExitApp</c> (DESIGN.md §7.3, process cleanup): a
-    /// SolidWorks that exits saves its toolbar layout into the user's profile, and one killed while it saves leaves the
-    /// layout inconsistent (the toolbar message at every later start), so a disposable SolidWorks is ended by killing it
-    /// while idle, before it starts to save anything.
+    /// Closes the instance: once it has been idle for the settling time, and only Smoke's own documents are open (saved ones
+    /// by <paramref name="isOwn"/>, untitled ones by <see cref="Claim"/>), closes them without saving and ends the idle
+    /// process. Never <c>ExitApp</c> (DESIGN.md §7.3, process cleanup): a SolidWorks that exits saves its toolbar layout into
+    /// the user's profile, and one killed while it saves leaves the layout inconsistent (the toolbar message at every later
+    /// start), so a disposable SolidWorks is ended by killing it while idle, before it starts to save anything. One that
+    /// holds another document, or does not become idle, is left running and the run fails naming it.
     /// </summary>
     public async Task StopAsync(Func<string, bool> isOwn, Action<string> say)
     {
-        var foreign = await RunAsync(app =>
+        var waited = Stopwatch.StartNew();
+        DateTime? since = null;
+        while (true)
         {
-            var titles = Documents(app);
-            var others = titles.Where(d => !isOwn(d.Path)).Select(d => d.Title).ToList();
-            if (others.Count > 0)
-                return others;
-            foreach (var d in titles)
-                app.QuitDoc(d.Title);
-            return others;
-        }).ConfigureAwait(false);
-
-        if (foreign.Count > 0)
-        {
-            say($"SolidWorks PID {Pid} has documents open that Smoke did not make ({string.Join(", ", foreign)}); it is left running. Please save them and close it yourself.");
-            return;
+            bool idle = await RunAsync(IsIdle).ConfigureAwait(false);
+            since = idle ? since ?? DateTime.UtcNow : null;
+            if (since is { } from && DateTime.UtcNow - from >= DisposableSolidWorks.Settle)
+            {
+                var foreign = await RunAsync(app =>
+                {
+                    var titles = Documents(app);
+                    var others = titles.Where(d => d.Path.Length == 0 ? !Made.Contains((Pid, d.Title)) : !isOwn(d.Path)).Select(d => d.Title).ToList();
+                    if (others.Count > 0)
+                        return others;
+                    foreach (var d in titles)
+                        app.QuitDoc(d.Title);
+                    return others;
+                }).ConfigureAwait(false);
+                if (foreign.Count > 0)
+                    throw LeftRunning($"it has documents open that Smoke did not make ({string.Join(", ", foreign)})");
+                // Looked at again right before the kill: closing may have raised a question.
+                if (await RunAsync(app => IsIdle(app) && Documents(app).Count == 0).ConfigureAwait(false))
+                    break;
+                since = null;
+            }
+            if (waited.Elapsed > IdleWait)
+                throw LeftRunning("it is not idle");
+            await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         }
 
         await Sta.RunAsync(ReleaseApp).ConfigureAwait(false);
@@ -209,6 +242,21 @@ internal sealed class OwnSolidWorks : IDisposable
         await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp)");
     }
+
+    private bool IsIdle(ISldWorks app)
+    {
+        try
+        {
+            return app.StartupProcessCompleted && DisposableSolidWorks.WindowsIdle(_process);
+        }
+        catch (COMException)
+        {
+            return false;
+        }
+    }
+
+    private InvalidOperationException LeftRunning(string why) =>
+        new($"SolidWorks PID {Pid} is left running: {why}. Close it by hand once it has finished loading.");
 
     /// <summary>The open documents' paths and titles (every wrapper released).</summary>
     public static IReadOnlyList<(string Path, string Title)> Documents(ISldWorks app)
