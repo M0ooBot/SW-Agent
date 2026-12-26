@@ -183,15 +183,11 @@ class Dialogs(StandIn):
 
 
 class Starting(StandIn):
-    def temp(self):
-        """A folder of the test's own in place of the user's temporary one, so that the real one is not even counted."""
-        s2.ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
-        return f"'{self.folder}'"
-
     def start(self, name):
         return s2.start_disposable(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", 10,
+                                   s2.new_temp_folder(self.folder),
                                    command="powershell.exe -NoProfile -WindowStyle Hidden -Command Start-Sleep 60", name=name,
-                                   folder=self.folder, temp=self.temp())
+                                   folder=self.folder)
 
     def test_a_start_is_recorded_in_the_call_that_makes_it(self):
         pid, ticks = self.start("no-such-process")
@@ -210,54 +206,98 @@ class Starting(StandIn):
 
 
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-BMP, PNG = "66,77,0,0", "137,80,78,71,13,10,26,10,0"
+# What a process started as SolidWorks is started writes about the environment it got.
+TELL = ("powershell.exe -NoProfile -WindowStyle Hidden -Command \"Set-Content -LiteralPath (Join-Path $env:TEMP 'told') "
+        "-Value @($env:TEMP, $env:TMP, $env:USERPROFILE, $env:APPDATA, $env:PATH); Start-Sleep 30\"")
 
 
-class TemporaryFiles(unittest.TestCase):
-    """SolidWorks CAM's swt*.tmp files, in a folder standing in for the user's temporary one, which is never touched."""
+class TemporaryFolders(unittest.TestCase):
+    """Each disposable SolidWorks' own temporary folder, under a root of the test's own."""
 
     def setUp(self):
-        self.folder = r"C:\SwAgentSpikes\test-live-harness-temp-" + str(os.getpid())
-        s2.ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
-        self.addCleanup(lambda: s2.ps(f"Remove-Item -Recurse -Force '{self.folder}' -ErrorAction SilentlyContinue; exit 0"))
-        self.temp = f"'{self.folder}'"
+        self.root = r"C:\SwAgentSpikes\test-live-harness-temp-" + str(os.getpid())
+        s2.ps(f"New-Item -ItemType Directory -Force '{self.root}' | Out-Null")
+        self.addCleanup(lambda: s2.ps(f"Remove-Item -Recurse -Force '{self.root}' -ErrorAction SilentlyContinue; exit 0"))
+        self.temp = s2.new_temp_folder(self.root)
 
-    def make(self, name, head):
-        s2.ps(f"[IO.File]::WriteAllBytes('{self.folder}\\{name}', [byte[]]({head}))")
+    def start(self, **named):
+        pid, ticks = s2.start_disposable(POWERSHELL, 10, self.temp, name="no-such-process", folder=self.root + r"\started",
+                                         **named)
+        self.addCleanup(lambda: s2.ps(f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue; exit 0"))
+        return pid, ticks
 
-    def names(self):
-        return sorted(s2.ps(f"(Get-ChildItem -LiteralPath '{self.folder}').Name").split())
+    def make(self, folder, name):
+        s2.ps(f"New-Item -ItemType File -Force -Path '{folder}\\{name}' | Out-Null")
 
-    def test_only_the_images_this_run_made_are_deleted(self):
-        self.make("swt0.tmp", BMP)
-        s2.ps(f"(Get-Item '{self.folder}\\swt0.tmp').CreationTimeUtc = [DateTime]::UtcNow.AddHours(-1)")
-        ticks = int(s2.ps("[DateTime]::UtcNow.Ticks"))
-        for name, head in (("swt1.tmp", BMP), ("swt2.tmp", PNG), ("swt3.tmp", "137,80,0,0,0,0,0,0"), ("swt4.tmp", "1,2,3"),
-                           ("swt5.tmp", "66"), ("other.tmp", BMP)):
-            self.make(name, head)
-        for name in ("swt-notes.tmp", "swt12345.tmp", "swtG.tmp"):
-            self.make(name, BMP)
-        self.make("SWTAB.TMP", PNG)
-        self.assertEqual({"deleted": 3, "kept": 3}, s2.sweep_temp(ticks, self.temp, name="no-such-process"))
-        self.assertEqual(sorted(["other.tmp", "swt-notes.tmp", "swt0.tmp", "swt12345.tmp", "swt3.tmp", "swt4.tmp", "swt5.tmp", "swtG.tmp"]),
-                         self.names())
+    def there(self, path):
+        return s2.ps(f"Test-Path -LiteralPath '{path}'") == "True"
 
-    def test_nothing_is_deleted_while_a_solidworks_runs(self):
-        ticks = int(s2.ps("[DateTime]::UtcNow.Ticks"))
-        self.make("swt1.tmp", BMP)
-        self.assertIn("left", s2.sweep_temp(ticks, self.temp, name="powershell"))
-        self.assertEqual(["swt1.tmp"], self.names())
+    def test_a_start_gets_the_users_environment_with_only_the_temporary_folder_replaced(self):
+        pid, ticks = self.start(command=TELL)
+        deadline = monotonic() + 60
+        while not self.there(self.temp + r"\told"):
+            self.assertLess(monotonic(), deadline)
+            sleep(1)
+        sleep(1)
+        told = s2.ps(f"Get-Content -LiteralPath '{self.temp}\\told'").splitlines()
+        self.assertEqual([self.temp, self.temp], told[:2])
+        usual = s2.ps("[Environment]::GetEnvironmentVariable('USERPROFILE'); [Environment]::GetEnvironmentVariable('APPDATA')")
+        self.assertEqual(usual.splitlines(), told[2:4])
+        self.assertIn(r"system32", told[4].lower())
+        # The record says which folder is this process's.
+        self.assertEqual(self.temp, s2.ps(f"Get-Content -LiteralPath '{self.root}\\started\\{pid}-{ticks}' -Encoding UTF8"))
+        # The user's and the machine's own settings are as they were.
+        for scope in ("User", "Machine"):
+            self.assertNotIn(self.root, s2.ps(f"[Environment]::GetEnvironmentVariable('TEMP', '{scope}')"))
+
+    def test_every_run_gets_a_folder_of_its_own(self):
+        names = {s2.new_temp_folder() for _ in range(3)}
+        self.assertEqual(3, len(names))
+        self.assertTrue(all(name.startswith(s2.TEMP_ROOT + "\\") for name in names))
+
+    def test_no_start_on_a_folder_that_holds_anything(self):
+        self.make(self.temp, "something")
+        with self.assertRaisesRegex(s2.Failed, "is not empty"):
+            self.start()
 
     def test_no_start_when_the_names_are_running_out(self):
         for index in range(3):
-            self.make(f"swt{index}.tmp", BMP)
-        with self.assertRaisesRegex(s2.Failed, "3 swt.*loops for ever"):
-            s2.start_disposable(POWERSHELL, 10, name="no-such-process", folder=self.folder, temp=self.temp, limit=2)
+            self.make(self.temp, f"swt{index}.tmp")
+        with self.assertRaisesRegex(s2.Failed, "already holds 3 .*loops for ever"):
+            self.start(limit=2)
         self.assertEqual(50000, s2.TEMP_LIMIT)
 
     def test_no_start_of_an_executable_of_another_version(self):
         with self.assertRaisesRegex(s2.Failed, "is file version 10, not the 34 asked for"):
-            s2.start_disposable(POWERSHELL, 34, name="no-such-process", folder=self.folder, temp=self.temp)
+            s2.start_disposable(POWERSHELL, 34, self.temp, name="no-such-process", folder=self.root)
+
+    def test_only_cams_names_are_counted(self):
+        for name in ("swt0.tmp", "SWTAB.TMP", "swt12345.tmp", "swtG.tmp", "swt-notes.tmp", "other.tmp"):
+            self.make(self.temp, name)
+        self.assertEqual(2, s2.count_icons(self.temp))
+
+    def test_the_folder_goes_with_what_it_holds_and_a_link_in_it_is_not_followed(self):
+        outside = self.root + r"\outside"
+        self.make(outside, "swt1.tmp")
+        self.make(self.temp, "swt2.tmp")
+        self.make(self.temp + r"\swx1\VC~~", "a^b.sldprt")
+        s2.ps(f"New-Item -ItemType Junction -Path '{self.temp}\\link' -Target '{outside}' | Out-Null")
+        self.assertEqual(1, s2.remove_temp(self.temp, self.root))
+        self.assertFalse(self.there(self.temp))
+        self.assertTrue(self.there(outside + r"\swt1.tmp"))
+
+    def test_only_a_folder_directly_under_the_root_is_removed(self):
+        for folder in (self.root, self.root + r"\a\b", r"C:\Users\someone\AppData\Local\Temp"):
+            with self.subTest(folder), self.assertRaisesRegex(s2.Failed, "is left"):
+                s2.remove_temp(folder, self.root)
+
+    def test_a_windows_process_started_from_here_sees_the_folder(self):
+        from subprocess import run
+        script = "$env:TEMP; $env:TMP; [IO.Path]::GetTempPath(); $env:USERPROFILE"
+        told = run([*s2.POWERSHELL, script], capture_output=True, text=True, timeout=120,
+                   env=s2.temp_environment(self.temp)).stdout.split("\n")
+        self.assertEqual([self.temp, self.temp, self.temp + "\\"], [line.strip() for line in told[:3]])
+        self.assertEqual(s2.ps("$env:USERPROFILE"), told[3].strip())
 
     def test_each_year_comes_from_the_folder_it_registered(self):
         self.assertEqual((32, 34), (s2.major_of("2024"), s2.major_of("2026")))
@@ -274,16 +314,6 @@ class TemporaryFiles(unittest.TestCase):
             s2.ps = before
         self.assertEqual(2, len(asked))
         self.assertIn(r"SOLIDWORKS 2026\Setup", asked[0])
-
-    def test_the_real_folder_cannot_be_reached_from_a_test(self):
-        with self.assertRaisesRegex(AssertionError, "real temporary folder"):
-            s2.sweep_temp(1, s2.TEMP_FOLDER)
-
-    def test_another_solidworks_seen_at_any_time_leaves_the_files(self):
-        watch = s2.OtherSolidWorks(0, name="no-such-process", pause=0.1)
-        self.assertFalse(watch.end())
-        watch = s2.OtherSolidWorks(0, name="powershell", pause=0.1)
-        self.assertTrue(watch.end())
 
 
 class Blocked(unittest.TestCase):
@@ -312,15 +342,26 @@ class CleanUp(unittest.TestCase):
         setattr(s2, name, value)
         self.addCleanup(setattr, s2, name, before)
 
-    def test_the_temporary_files_are_taken_back_only_after_a_solidworks_seen_to_end_alone(self):
-        for how, another, swept in (("ended", False, True), ("ended", True, False), ("gone", False, False)):
+    def test_the_runs_temporary_folder_goes_only_once_its_solidworks_has_ended(self):
+        for how, removed in (("ended", True), ("gone", True), ("left: still starting", False)):
             run = self.run_with(how)
-            run.others = SimpleNamespace(end=lambda: another)
+            run.temp = r"C:\SwAgentBuild\temp\one"
             asked = []
-            self.patch("sweep_temp", lambda ticks, temp: asked.append(ticks) or {"deleted": 1, "kept": 0})
-            run.close()
-            self.assertEqual([1] if swept else [], asked, (how, another))
-            self.assertIn("temporary.swept" if swept else "temporary.left", run.events)
+            self.patch("remove_temp", lambda folder: asked.append(folder) or 3)
+            try:
+                run.close()
+            except s2.Failed:
+                pass
+            self.assertEqual([run.temp] if removed else [], asked, how)
+            self.assertIn("temporary.removed" if removed else "temporary.left", run.events)
+
+    def test_the_bridge_and_the_shim_get_the_temporary_folder_of_the_solidworks(self):
+        run = self.run_with("ended")
+        self.assertIsNone(run.environment())
+        run.temp = r"C:\SwAgentBuild\temp\one"
+        environment = run.environment()
+        self.assertEqual((run.temp, run.temp), (environment["TEMP"], environment["TMP"]))
+        self.assertEqual(["TEMP", "TMP"], environment["WSLENV"].split(":")[-2:])
 
     def test_a_solidworks_left_running_fails_the_run_and_names_it(self):
         run = self.run_with("left: still starting")
@@ -357,7 +398,7 @@ class CleanUp(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGTERM, before)
         run.stop_bridge = lambda: os.kill(os.getpid(), signal.SIGTERM)
         run.close()
-        self.assertEqual([["solidworks.stopped", "temporary.left"]], heard)
+        self.assertEqual([["solidworks.stopped"]], heard)
 
 
 if __name__ == "__main__":

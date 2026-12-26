@@ -15,10 +15,12 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import os
 from queue import Empty, Queue
+from secrets import token_hex
 import signal
 from subprocess import PIPE, Popen, run
-from threading import Event, Thread, current_thread, main_thread
+from threading import Thread, current_thread, main_thread
 from time import monotonic, sleep, strftime
 
 # Loaded by path: other scripts load this module from their own folders.
@@ -230,82 +232,102 @@ $running = @(Get-Process -Name '__NAME__' -ErrorAction SilentlyContinue | ForEac
 if ($running.Count -gt 0) { ConvertTo-Json -Compress -InputObject @{ running = $running }; exit 0 }
 $major = (Get-Item -LiteralPath '__EXE__').VersionInfo.FileMajorPart
 if ($major -ne __MAJOR__) { ConvertTo-Json -Compress @{ major = $major }; exit 0 }
-$count = 0
-foreach ($file in [IO.Directory]::EnumerateFiles(__TEMP__, 'swt*')) { if ([IO.Path]::GetFileName($file) -match '__PATTERN__') { $count++ } }
-if ($count -gt __LIMIT__) { ConvertTo-Json -Compress @{ temporary = $count; folder = [string](__TEMP__) }; exit 0 }
+$temp = '__TEMP__'
+New-Item -ItemType Directory -Force $temp | Out-Null
+$count = @([IO.Directory]::EnumerateFiles($temp, 'swt*') | Where-Object { [IO.Path]::GetFileName($_) -match '__PATTERN__' }).Count
+if ($count -gt __LIMIT__) { ConvertTo-Json -Compress @{ temporary = $count; folder = $temp }; exit 0 }
+if (@([IO.Directory]::EnumerateFileSystemEntries($temp)).Count -gt 0) { ConvertTo-Json -Compress @{ used = $temp }; exit 0 }
+# The user's environment as a normal start gets it, with only the temporary folder replaced. Nothing of it is changed: it is
+# handed to the one process.
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Security.Principal;
+public static class UserEnvironment {
+  [DllImport("userenv.dll", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr block, IntPtr token, bool inherit);
+  [DllImport("userenv.dll")] static extern bool DestroyEnvironmentBlock(IntPtr block);
+  public static string[] Read() {
+    IntPtr block;
+    using (var user = WindowsIdentity.GetCurrent())
+      if (!CreateEnvironmentBlock(out block, user.Token, false)) throw new System.ComponentModel.Win32Exception();
+    try {
+      var entries = new List<string>();
+      for (var at = block; ; ) {
+        var entry = Marshal.PtrToStringUni(at);
+        if (string.IsNullOrEmpty(entry)) return entries.ToArray();
+        entries.Add(entry);
+        at = IntPtr.Add(at, (entry.Length + 1) * 2);
+      }
+    } finally { DestroyEnvironmentBlock(block); }
+  }
+}
+'@
+$environment = @([UserEnvironment]::Read() | Where-Object { -not $_.StartsWith('=') -and $_ -notmatch '^(TEMP|TMP)=' }) + "TEMP=$temp" + "TMP=$temp"
+$startup = New-CimInstance -CimClass (Get-CimClass -ClassName Win32_ProcessStartup) -ClientOnly -Property @{ EnvironmentVariables = [string[]]$environment }
 New-Item -ItemType Directory -Force '__FOLDER__' | Out-Null
-$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '__COMMAND__'; CurrentDirectory = '__WORKING__' }
+$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '__COMMAND__'; CurrentDirectory = '__WORKING__'
+  ProcessStartupInformation = $startup }
+if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }
 $p = Get-Process -Id $r.ProcessId
 $ticks = $p.StartTime.ToUniversalTime().Ticks
-New-Item -ItemType File -Force -Path "__FOLDER__\$($r.ProcessId)-$ticks" | Out-Null
+# The record says where its temporary folder is, for whoever closes it later.
+Set-Content -LiteralPath "__FOLDER__\$($r.ProcessId)-$ticks" -Value $temp -Encoding UTF8
 ConvertTo-Json -Compress @{ pid = $r.ProcessId; ticks = $ticks }
 """
 
 
-# SOLIDWORKS CAM writes each toolbar icon to a new swt*.tmp (a bitmap or a PNG) in the user's temporary folder and leaves it
-# there. There are 65,535 such names; with all of them taken, SolidWorks never finishes starting. So no start is made near
-# that, and a run takes back what its own SolidWorks wrote: files made between its start and its end, while no other
-# SolidWorks ran, that begin as a BMP or a PNG does. Anything else is left.
-TEMP_FOLDER = "[IO.Path]::GetTempPath()"
+# SOLIDWORKS CAM writes each toolbar icon to a new swt*.tmp in the temporary folder and never deletes it. There are 65,535
+# such names; with all of them taken, SolidWorks never finishes starting. So a disposable SolidWorks does not use the user's
+# temporary folder: each gets a new empty one of the run's own, which goes once that SolidWorks has ended. The user's folder
+# is never written to or cleaned by a run.
+TEMP_ROOT = r"C:\SwAgentBuild\temp"
 # The names that are CAM's: "swt" and up to four hexadecimal digits (PowerShell's -match ignores case).
 TEMP_NAME = r"^swt[0-9A-F]{1,4}\.tmp$"
 TEMP_LIMIT = 50000
-SWEEP_TEMP = r"""
-$ErrorActionPreference = 'Stop'
-if (Get-Process -Name '__NAME__' -ErrorAction SilentlyContinue) { ConvertTo-Json -Compress @{ left = 'a SolidWorks is running' }; exit 0 }
-$from = [DateTime]::new(__TICKS__, 'Utc')
-$to = [DateTime]::UtcNow
-$deleted = 0
-$kept = 0
-foreach ($path in @([IO.Directory]::EnumerateFiles(__TEMP__, 'swt*'))) {
-  try {
-    if ([IO.Path]::GetFileName($path) -notmatch '__PATTERN__') { continue }
-    $created = [IO.File]::GetCreationTimeUtc($path)
-    if ($created -lt $from -or $created -gt $to) { continue }
-    $head = New-Object byte[] 8
-    $stream = [IO.File]::OpenRead($path)
-    try { $read = $stream.Read($head, 0, 8) } finally { $stream.Dispose() }
-    $bitmap = $read -ge 2 -and $head[0] -eq 0x42 -and $head[1] -eq 0x4D
-    $png = $read -eq 8 -and [BitConverter]::ToString($head) -eq '89-50-4E-47-0D-0A-1A-0A'
-    if ($bitmap -or $png) { [IO.File]::Delete($path); $deleted++ } else { $kept++ }
-  } catch { $kept++ }
-}
-ConvertTo-Json -Compress @{ deleted = $deleted; kept = $kept }
+COUNT_ICONS = r"""
+@([IO.Directory]::EnumerateFiles('__FOLDER__', 'swt*') | Where-Object { [IO.Path]::GetFileName($_) -match '__PATTERN__' }).Count
 """
 
 
-def sweep_temp(ticks, temp, name="SLDWORKS"):
-    """Deletes what a run's own SolidWorks, started at these ticks and now ended, left in the temporary folder. Only call it
-    when no other SolidWorks ran meanwhile (OtherSolidWorks)."""
-    return json.loads(ps(SWEEP_TEMP.replace("__NAME__", name).replace("__TEMP__", temp).replace("__TICKS__", str(ticks))
-                         .replace("__PATTERN__", TEMP_NAME)))
+# A link to a folder is removed as itself, never walked into (Windows PowerShell's own recursive removal walks into one).
+REMOVE_TEMP = r"""
+$ErrorActionPreference = 'Stop'
+function Remove-Own([string]$folder) {
+  foreach ($inner in [IO.Directory]::GetDirectories($folder)) {
+    if ([IO.File]::GetAttributes($inner) -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($inner) } else { Remove-Own $inner }
+  }
+  foreach ($file in [IO.Directory]::GetFiles($folder)) {
+    [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+    [IO.File]::Delete($file)
+  }
+  [IO.Directory]::Delete($folder)
+}
+if (Test-Path -LiteralPath '__FOLDER__') { Remove-Own '__FOLDER__' }
+"""
 
 
-class OtherSolidWorks:
-    """Whether any SolidWorks but the run's own has been seen since this began to look."""
+def new_temp_folder(root=TEMP_ROOT):
+    """The name of a folder no run has had: a start creates it, and refuses one that holds anything."""
+    return f"{root}\\{strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{token_hex(3)}"
 
-    def __init__(self, pid, name="SLDWORKS", pause=5):
-        self.seen, self.done = False, Event()
-        self.script = f"@(Get-Process -Name '{name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {pid} }}).Count"
-        self.pause = pause
-        self.thread = Thread(target=self.watch, daemon=True)
-        self.thread.start()
 
-    def look(self):
-        try:
-            self.seen = ps(self.script) != "0" or self.seen
-        except Exception:  # noqa: BLE001 - what could not be looked at counts as seen
-            self.seen = True
+def count_icons(folder):
+    return int(ps(COUNT_ICONS.replace("__FOLDER__", folder.replace("'", "''")).replace("__PATTERN__", TEMP_NAME)))
 
-    def watch(self):
-        while not self.done.wait(self.pause):
-            self.look()
 
-    def end(self):
-        self.done.set()
-        self.thread.join(timeout=320)
-        self.look()
-        return self.seen
+def remove_temp(folder, root=TEMP_ROOT):
+    """Removes a run's own temporary folder, only ever one directly under the root, and says how many icons it held. Only
+    call it once the SolidWorks that used it has ended. A link inside it is removed, not followed."""
+    require(folder.rsplit("\\", 1)[0].lower() == root.lower(), f"{folder} is not a run's folder under {root}: it is left")
+    icons = count_icons(folder)
+    ps(REMOVE_TEMP.replace("__FOLDER__", folder.replace("'", "''")))
+    return icons
+
+
+def temp_environment(folder):
+    """This process's environment for a Windows process started from WSL, with TEMP and TMP the given Windows folder: the
+    bridge and the worker it starts must see the temporary folder their SolidWorks sees (virtual parts are looked for in
+    it). WSLENV is what carries a variable over."""
+    shared = [entry for entry in os.environ.get("WSLENV", "").split(":") if entry and entry.split("/")[0] not in ("TEMP", "TMP")]
+    return dict(os.environ, TEMP=folder, TMP=folder, WSLENV=":".join([*shared, "TEMP", "TMP"]))
 
 
 def ends_itself(seconds):
@@ -326,11 +348,11 @@ def major_of(year):
     return int(year) - 1992
 
 
-def start_disposable(exe, major, command=None, name="SLDWORKS", folder=STARTED, temp=TEMP_FOLDER, limit=TEMP_LIMIT):
-    """Starts a SolidWorks of the run's own and records it, or fails saying why not. The executable's file version must be
-    the asked one. Tests replace all but the first two."""
+def start_disposable(exe, major, temp, command=None, name="SLDWORKS", folder=STARTED, limit=TEMP_LIMIT):
+    """Starts a SolidWorks of the run's own, with "temp" (new_temp_folder) as its temporary folder, and records it, or fails
+    saying why not. The executable's file version must be the asked one. Tests replace all but the first three."""
     script = (START_SOLIDWORKS.replace("__COMMAND__", (command or f'"{exe}"').replace("'", "''"))
-              .replace("__WORKING__", exe.rsplit("\\", 1)[0]).replace("__NAME__", name).replace("__FOLDER__", folder).replace("__TEMP__", temp).replace("__LIMIT__", str(limit))
+              .replace("__WORKING__", exe.rsplit("\\", 1)[0]).replace("__NAME__", name).replace("__FOLDER__", folder).replace("__TEMP__", temp.replace("'", "''")).replace("__LIMIT__", str(limit))
               .replace("__EXE__", exe.replace("'", "''")).replace("__MAJOR__", str(major)).replace("__PATTERN__", TEMP_NAME))
     answer = json.loads(ps(script))
     running = answer.get("running")
@@ -348,9 +370,10 @@ def start_disposable(exe, major, command=None, name="SLDWORKS", folder=STARTED, 
     if answer.get("major") is not None:
         raise Failed(f"{exe} is file version {answer['major']}, not the {major} asked for. Nothing is started.")
     if answer.get("temporary"):
-        raise Failed(f"{answer['temporary']} swt*.tmp files are in {answer['folder']}. SOLIDWORKS CAM writes its toolbar icons there at "
-                     "every start and never deletes them; once all 65,535 names are used, every start loops for ever. Nothing is "
-                     "started: the old files have to be deleted first, which is the owner's decision.")
+        raise Failed(f"The run's own temporary folder {answer['folder']} already holds {answer['temporary']} of CAM's swt*.tmp files; "
+                     "once all 65,535 names are used, every start loops for ever. Nothing is started: a run takes a new folder.")
+    if answer.get("used"):
+        raise Failed(f"The run's temporary folder {answer['used']} is not empty. Nothing is started: a run takes a new folder.")
     return answer["pid"], answer["ticks"]
 
 
@@ -416,9 +439,9 @@ def require(condition, message, evidence=None):
 class Shim:
     """One MCP session through the installed shim."""
 
-    def __init__(self, shim, instance):
+    def __init__(self, shim, instance, environment=None):
         self.shim_process = Popen([shim, "--instance", instance, "--caller", "windows"],
-                                  stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8")
+                                  stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8", env=environment)
         self.output = Queue()
         self.sequence = 0
 
@@ -482,7 +505,7 @@ class Run:
         self.stopping = True
         self.answered = []
         self.awake = None
-        self.attached, self.created = False, set()
+        self.attached, self.created, self.temp = False, set(), None
         self.results = {}
 
     def record(self, event, **fields):
@@ -503,12 +526,12 @@ class Run:
         # Per-user options outlive the disposable SolidWorks: compared again in close().
         self.user_options = sw_user_options.read(ps)
         exe = SOLIDWORKS[self.args.year]
+        temp = new_temp_folder()
         with signals_held():
-            pid, ticks = start_disposable(exe, major_of(self.args.year))
-            self.sw = (pid, ticks)
+            pid, ticks = start_disposable(exe, major_of(self.args.year), temp)
+            self.sw, self.temp = (pid, ticks), temp
             self.attached, self.created = False, set()
-        self.others = OtherSolidWorks(pid)
-        self.record("solidworks.started", year=self.args.year, pid=pid, ticks=ticks, exe=exe)
+        self.record("solidworks.started", year=self.args.year, pid=pid, ticks=ticks, exe=exe, temp=temp)
         self.watch_boxes()
 
     def set_mode(self, mode):
@@ -522,7 +545,7 @@ class Run:
     def start_bridge(self, mode):
         pid, ticks = self.sw
         self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
-                             "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app)
+                             "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app, env=self.environment())
         sleep(1.5)
         self.open_shim()
         deadline = monotonic() + LOAD_SECONDS
@@ -572,8 +595,13 @@ class Run:
             self.bridge.wait(timeout=60)
             self.bridge = None
 
+    def environment(self):
+        """For the bridge and the shim: the temporary folder of this run's SolidWorks, or none of this run's making."""
+        temp = getattr(self, "temp", None)
+        return temp_environment(temp) if temp else None
+
     def open_shim(self):
-        self.client = Shim(self.shim, self.instance)
+        self.client = Shim(self.shim, self.instance, self.environment())
 
     def call(self, name, timeout=300, **arguments):
         # A document the run makes that has no file yet is told from one a person made: by what is there before and after.
@@ -640,18 +668,18 @@ class Run:
     def sha(self, windows_path):
         return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
 
-    def take_back_temp(self, how):
-        """After the run's SolidWorks: its swt*.tmp files, or why they stay."""
-        others = getattr(self, "others", None)
+    def remove_temp(self, how):
+        """The run's temporary folder, once its SolidWorks is known to have ended; else it stays, and is named."""
+        temp = getattr(self, "temp", None)
+        if not temp:
+            return
         try:
-            if others is None or others.end():
-                self.record("temporary.left", why="another SolidWorks ran meanwhile, so whose the swt*.tmp files are is not known")
-            elif how != "ended":
-                self.record("temporary.left", why="the run did not see its SolidWorks end, so its swt*.tmp files stay")
+            if how in ("gone", "ended"):
+                self.record("temporary.removed", folder=temp, icons=remove_temp(temp))
             else:
-                self.record("temporary.swept", **sweep_temp(self.sw[1], TEMP_FOLDER))
-        except Exception as error:  # noqa: BLE001 - they stay, and said so
-            self.record("temporary.left", why=str(error))
+                self.record("temporary.left", folder=temp, why="its SolidWorks has not ended")
+        except Exception as error:  # noqa: BLE001 - it stays, and said so
+            self.record("temporary.left", folder=temp, why=str(error))
 
     def close(self):
         """Cleans up, every step whatever the others do; fails, naming the process, if its SolidWorks is left running."""
@@ -679,7 +707,7 @@ class Run:
                     left = f"SolidWorks PID {pid} is left running ({how.removeprefix('left: ')}). Close it by hand once it has " \
                            "finished loading; never end it while it starts."
                     self.record("solidworks.leftRunning", pid=pid, why=how, measured=measured)
-                self.take_back_temp(how)
+                self.remove_temp(how)
             self.stopping = True
             try:
                 if self.awake:

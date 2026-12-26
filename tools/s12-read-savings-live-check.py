@@ -185,7 +185,8 @@ class Run(drawing_check.Run):
     def start_bridge(self, mode):
         pid, ticks = self.sw
         self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
-                             "--test-jobs", "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app)
+                             "--test-jobs", "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app,
+                            env=self.environment())
         sleep(1.5)
         self.open_shim()
         deadline = monotonic() + drawing_check.s2.LOAD_SECONDS
