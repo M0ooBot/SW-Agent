@@ -118,6 +118,11 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
+- **A SolidWorks user option (`swUserPreference...`) you need changed for a moment:** use
+  `Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { })` around the calls that need it,
+  with the option declared in `params.preferences`.
+  Never call `SetUserPreference...` for a temporary change: the option belongs to the user, and a throw or a crash leaves it
+  changed. A raw change is reported in the result; tell the user the old value and where to set it back.
 - **Edit an open part with agent-v1** (`effects: "edits-open-document"`, the part as the target): change
   `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. Never set `CommandInProgress` yourself; that batch does it:
   SolidWorks counts the flag, and a `true` without its own `false` stays on in the user's session. `Kit.Docs.EditOpenPart` belongs to the legacy live

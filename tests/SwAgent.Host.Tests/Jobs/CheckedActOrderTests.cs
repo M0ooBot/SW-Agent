@@ -470,7 +470,9 @@ public sealed partial class CheckedActRecheckTests
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
             var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
-            var reopened = new ReopenedCopy(copy, () => { }) { Loaded = Component is null ? [] : [Component.Part.Path] };
+            // A part missing from the document list is not seen to be loaded by the copy either.
+            var reopened = new ReopenedCopy(copy, () => { })
+            { Loaded = Component is null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path] };
             var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);

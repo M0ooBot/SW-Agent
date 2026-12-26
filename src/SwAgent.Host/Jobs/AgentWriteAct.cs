@@ -720,7 +720,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 {
                     runtime.Deny();
                     report(new("preferenceUnrestored", AgentWriteRequest.InputDimensionToggle,
-                        "The original application preference is retained in the worker journal for replay."));
+                        "The original application preference is retained in the worker journal for replay, and SW-Agent goes on trying to set it back."));
                 }
             }
         };
@@ -762,7 +762,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             throw;
         }
 
-        bool HasPendingToggle() => journal.Entries.OfType<PreferenceEntry>()
+        // The snippet watch's own entry is not a pending scope.
+        bool HasPendingToggle() => journal.Entries.OfType<PreferenceEntry>().Where(entry => !entry.Watch)
             .Any(entry => entry.ValueType == PreferenceType.Toggle && entry.Preference == inputDimensionToggle);
 
         void RequireOwned()

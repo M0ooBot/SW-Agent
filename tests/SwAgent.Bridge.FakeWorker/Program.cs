@@ -952,7 +952,7 @@ internal static class Program
                             new JsonObject { ["template"] = @"C:\ProgramData\SOLIDWORKS\templates\Part.prtdot" }).ToJson(),
                     });
                 var isAssembly = _agentWriteMode is "live-assembly-features" or "assembly-loaded-part" or "assembly-copy-failed" ||
-                    _agentWriteMode?.StartsWith("assembly-restamped", StringComparison.Ordinal) == true;
+                    _agentWriteMode.StartsWith("assembly-restamped", StringComparison.Ordinal);
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
                     "", "Fixture", "Default", true, 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();

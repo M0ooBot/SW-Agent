@@ -640,7 +640,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = act.RunThrough();
 
-        Assert.Equal(2, copies);
+        Assert.True(copies == 2, $"{copies} captures: {error}");
         if (changed)
         {
             Assert.Contains("changed while the capture was repeated", Assert.IsAssignableFrom<IOException>(error).Message,
@@ -744,7 +744,7 @@ public sealed partial class CheckedActRecheckTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => null),
             ("GetSketchBlockInstances", _ => new object[] { new() }), ("GetSketchTextSegments", _ => null));
         return StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetTypeName2", _ => "ProfileFeature"),
-            ("IsSuppressed2", _ => new[] { false }), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
+            ("IsSuppressed2", _ => new bool[1]), ("IsSuppressed", _ => false), ("GetSpecificFeature2", _ => sketch),
             ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null), ("GetNextSubFeature", _ => null),
             ("GetFirstDisplayDimension", _ => null));
     }

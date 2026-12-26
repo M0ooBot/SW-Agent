@@ -83,6 +83,34 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task An_idle_worker_sets_back_an_option_that_did_not_take()
+    {
+        var prompt = false;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("GetUserPreferenceToggle", _ => Volatile.Read(ref prompt)),
+            ("SetUserPreferenceToggle", args =>
+            {
+                Volatile.Write(ref prompt, (bool)args[1]!);
+                return null;
+            }));
+        var instance = FakeFinder.Instance() with { App = app };
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        _finder.Next(instance);
+        await StartAsync(states: states, configure: services => services with { ReadStatus = _ => new StatusMessage(0, DateTimeOffset.UtcNow) });
+        Assert.Equal(instance.Pid, (await AttachedReadyAsync()).SwPid);
+
+        await _sta.RunAsync(() =>
+        {
+            var journal = states.For(instance).Journal;
+            var entry = journal.BeforePreference(PreferenceType.Toggle, 10, PreferenceEntry.ToJson(true));
+            PreferenceRestore.Owe(journal, [entry.Id]);
+        }).WaitAsync(Generous, Ct);
+
+        await Until(() => Volatile.Read(ref prompt), "the idle retry");
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task Ready_comes_first_and_carries_the_kit_version_and_state()
     {
         await StartAsync();

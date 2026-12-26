@@ -64,3 +64,15 @@ Replace the row with:
 | Member | Purpose | Status |
 |---|---|---|
 | `CommandInProgress` | A speed hint for out-of-process callers around a batch; features made under it came out right after one rebuild. **Counted**: every `True` needs its own `False` and it reads `True` until the last one, also after the setting process ends. Set it only while it reads `False`, give back exactly that one in a `finally`, never write back a value read earlier. Under SW-Agent do not set it: use `Kit.Batch` | Verified, SW 2026 and 2024 (counting confirmed 2026-12-25) |
+
+## `entries/sketches/04-dimensions.md`, the value dialog
+
+A separate correction, for user options. Replace the paragraph that starts "**Turn off the value dialog first.**" with:
+
+> **Turn off the value dialog first, and give the user's setting back.** `swInputDimValOnCreate` ("Input dimension value",
+> Tools > Options > System Options > General) is the user's own option, kept in the registry for each SolidWorks version.
+> With it on, `AddDimension2` opens a modal box that blocks every COM call. Inside SW-Agent, declare
+> `params.preferences: ["swInputDimValOnCreate"]` and add the dimensions inside
+> `Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { ... });`, which restores it, also after a
+> crash. Never call `SetUserPreferenceToggle` for this inside SW-Agent. Outside SW-Agent, read the value first and set it
+> back in a `finally`; a process or SolidWorks that dies between the two can leave it off.

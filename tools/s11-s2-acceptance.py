@@ -10,12 +10,18 @@ Writes every answer to evidence.jsonl in the run folder. Never touches the produ
 
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 from queue import Empty, Queue
 from subprocess import PIPE, Popen, run
 from threading import Thread
 from time import monotonic, sleep, strftime
+
+# Loaded by path: other scripts load this module from their own folders.
+_options = importlib.util.spec_from_file_location("sw_user_options", Path(__file__).with_name("sw_user_options.py"))
+sw_user_options = importlib.util.module_from_spec(_options)
+_options.loader.exec_module(sw_user_options)
 
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
 SOLIDWORKS = {
@@ -139,6 +145,8 @@ class Run:
         self.record("keepAwake.started", pid=self.awake)
 
     def start_solidworks(self):
+        # Per-user options outlive the disposable SolidWorks: compared again in close().
+        self.user_options = sw_user_options.read(ps)
         exe = SOLIDWORKS[self.args.year]
         # Created through WMI with the install folder as working directory, as the S1c tooling does: a process started from a
         # WSL-launched PowerShell stays in the interop job and its SolidWorks never finishes starting.
@@ -270,7 +278,12 @@ class Run:
         if self.awake:
             ps(f"Stop-Process -Id {self.awake} -Force -ErrorAction SilentlyContinue")
             self.record("keepAwake.stopped")
+        before = getattr(self, "user_options", None)
+        lines = sw_user_options.changed(before, sw_user_options.read(ps)) if before is not None else []
+        for line in lines:
+            self.record("userOptions.changed", change=line)
         self.evidence.close()
+        require(not lines, "The run left a per-user SolidWorks option changed; set it back in SolidWorks", lines)
 
 
 DIALOGS = r"""
