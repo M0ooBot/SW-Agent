@@ -124,7 +124,8 @@ public sealed class SketchArrayReadTests
     [InlineData(false, true, false)]
     public void Only_a_saved_part_without_in_context_references_is_read_from_the_arrays(bool dirty, bool inContext, bool arrays)
     {
-        Assert.False(AgentWriteAct.ReadsSketchArrays(dirty, inContext));
+        using (CheaperReads.Use(CheaperRead.None))
+            Assert.False(AgentWriteAct.ReadsSketchArrays(dirty, inContext));
         using var use = CheaperReads.Use(CheaperRead.SketchArrays);
 
         Assert.Equal(arrays, AgentWriteAct.ReadsSketchArrays(dirty, inContext));

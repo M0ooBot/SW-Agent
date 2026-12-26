@@ -24,20 +24,23 @@ internal enum CheaperRead
 }
 
 /// <summary>
-/// Which cheaper readers are in use. None is by default: each goes on only after the <c>cheapReads</c> comparison has passed
-/// live. A Debug test instance switches them on with <see cref="FileName"/> in its data root.
+/// Which cheaper readers are in use: by default those of <see cref="Passed"/>. A Debug test instance names another set, or
+/// none, with <see cref="FileName"/> in its data root.
 /// </summary>
 internal static class CheaperReads
 {
     internal const string FileName = "cheaper-reads.txt";
 
+    /// <summary>The readers whose <c>cheapReads</c> comparison passed live on SolidWorks 2024 and 2026 (SPEC/12).</summary>
+    internal const CheaperRead Passed = CheaperRead.OneWalk | CheaperRead.SketchArrays;
+
 #if DEBUG
-    private static volatile int _configured;
+    private static volatile int _configured = (int)Passed;
 
     private static CheaperRead Configured => (CheaperRead)_configured;
 #else
-    // Only a Debug test instance can switch one on.
-    private static CheaperRead Configured => CheaperRead.None;
+    // Only a Debug test instance can choose another set.
+    private static CheaperRead Configured => Passed;
 #endif
 
     [ThreadStatic] private static CheaperRead? _forced;
@@ -49,12 +52,13 @@ internal static class CheaperReads
 
 #if DEBUG
     /// <summary>
-    /// Takes the setting of a test instance: names separated by commas or spaces (<c>mate-table</c>, <c>sketch-arrays</c>,
-    /// <c>feature-list</c>, <c>one-walk</c>). No file, an unreadable one or a normal install switches nothing on.
+    /// Takes the setting of a test instance: the readers to use, exactly, separated by commas or spaces (<c>mate-table</c>,
+    /// <c>sketch-arrays</c>, <c>feature-list</c>, <c>one-walk</c>), or <c>none</c>. No file or a normal install is
+    /// <see cref="Passed"/>; a file that cannot be read is none, since someone set out to change the default.
     /// </summary>
     internal static void Load(DataRoot data, Action<string, string> log)
     {
-        var chosen = CheaperRead.None;
+        var chosen = Passed;
         var path = Path.Combine(data.Root, FileName);
         try
         {
@@ -63,6 +67,7 @@ internal static class CheaperReads
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            chosen = CheaperRead.None;
             log("job.cheaperReads", $"{path} could not be read, so nothing is on: {error.Message}");
         }
         if (_configured != (int)chosen)
@@ -83,7 +88,7 @@ internal static class CheaperReads
                 "ONE-WALK" => CheaperRead.OneWalk,
                 _ => CheaperRead.None,
             };
-            if (read == CheaperRead.None)
+            if (read == CheaperRead.None && !name.Equals("none", StringComparison.OrdinalIgnoreCase))
                 unknown(name);
             chosen |= read;
         }

@@ -429,8 +429,8 @@ public sealed partial class CheckedActRecheckTests
         Assert.False(AgentWritePreflight.ProbeCheckpointContent(resolved, new WaiverCollector(["backup"]), checkpointed,
             CancellationToken.None));
 
-        // The probe is one content read, which walks the features twice.
-        Assert.Equal(reads * 2, part.ContentReads - before);
+        // The probe is one content read, which walks the features once.
+        Assert.Equal(reads, part.ContentReads - before);
     });
 
     [Theory]
@@ -697,9 +697,9 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Null(act.RunThrough());
 
-        // The input: its starting state, and the protected read (features walked twice). The bystander: the baseline and the check
+        // The input: its starting state, and the protected read (features walked once). The bystander: the baseline and the check
         // after the checkpoint, as without an input.
-        Assert.Equal((3, 2), atSnippet);
+        Assert.Equal((2, 2), atSnippet);
         Assert.DoesNotContain(act.Input!, act.Open);
     });
 

@@ -162,8 +162,11 @@ ctx.SetResult(Done(d, "flags.SLDPRT"));
     "sheetmetal": r'''
 var d = Part();
 Sketch(d, () => _ = d.SketchManager.CreateCornerRectangle(0, 0, 0, 0.08, 0.05, 0));
-_ = d.FeatureManager.InsertSheetMetalBaseFlange2(0.001, false, 0.001, 0.02, 0.01, false, 0, 0, 1, null, true, 0, 0.001, 0.001, 0.5,
-    false, true, false, true) ?? throw new InvalidOperationException("No base flange.");
+// As in the API help's example: a K-factor allowance and no default relief.
+var allowance = d.FeatureManager.CreateCustomBendAllowance();
+allowance.KFactor = 0.5;
+_ = d.FeatureManager.InsertSheetMetalBaseFlange2(0.001, false, 0.001, 0.02, 0.01, false, 0, 0, 1, allowance, false, 0, 0.0001, 0.0001,
+    0.5, true, false, true, true) ?? throw new InvalidOperationException("No base flange.");
 ctx.SetResult(Done(d, "sheetmetal.SLDPRT"));
 ''',
     "equation": r'''

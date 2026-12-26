@@ -200,14 +200,15 @@ Run it for SolidWorks 2024 too if installed.
 ## Cheaper reads with the same proof
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
-same two effects. Four readers replace one each, and **all are off** until the comparison below has passed live on 2024 and 2026.
-Until then the reader in use is unchanged.
+same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
+**On by default: `one-walk` and `sketch-arrays`** (passed 2026-12-25/26). Off: `feature-list`, which counted a drawing's sheet
+sketches twice and has not passed since, and `mate-table`, whose search of a part's face list no live fixture has reached.
 
 | Name | What it replaces | With it |
 |---|---|---|
 | `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
 | `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
-| `feature-list` | One `GetNextFeature` per top-level feature in a capture | `GetFeatures(true)`; sub-features walked as before. A sketch the list leaves out of the top level is counted there all the same |
+| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk |
 | `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
 
 The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only
@@ -223,6 +224,6 @@ curve.
 The read sections of a protected pass, of the session comparison after the active window is restored, and of a part binding
 each cover the whole step. None spans an open, close, save, rebuild, activation, visibility change or snippet.
 
-A Debug test instance switches readers on with `cheaper-reads.txt` in its data root (the names above); it is read as each write
-job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
+A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` in its data root (the names above); it is read
+as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
 `tools/s12-assembly-reads-live-check.py` runs it on generated files.
