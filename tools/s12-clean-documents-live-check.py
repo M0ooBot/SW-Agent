@@ -155,6 +155,8 @@ if (!other.Extension.FinishRecordingUndoObject2("tamper", false)) throw new Inva
 other.EditUndo2(1);'''),
     "replaced-file": ("part", '''other.ForceReleaseLocks();
 System.IO.File.Copy(ctx.Params.GetString("changed"), ctx.Params.GetString("other"), true);
+// A copy keeps its source's write time, which is older than what was loaded: 2024 then answers "not changed" (status 14).
+System.IO.File.SetLastWriteTimeUtc(ctx.Params.GetString("other"), DateTime.UtcNow);
 var status = other.ReloadOrReplace(false, null, true);
 if (status != 0) throw new InvalidOperationException($"Not reloaded ({status}).");'''),
     "assembly-property": ("assembly", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
