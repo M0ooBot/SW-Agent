@@ -203,6 +203,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             ExtensionRouter = Router,
             ExtensionCatalog = _extensionCatalog,
             Sessions = () => Sessions.ConnectedAgents,
+            UnrestoredOptions = UnrestoredOptions,
             BridgeElevated = config.BridgeElevated,
             Observations = Observations,
             ObserveCompletion = _monitorFlags.OnCall,
@@ -425,6 +426,9 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>What the last Quit may have left in SolidWorks when it had to kill the worker (<see cref="QuitReport"/>), read at <see cref="Start"/>; null when nothing.</summary>
     public QuitReportFound? QuitReportAtStart { get; private set; }
 
+    /// <summary>The SolidWorks options SW-Agent changed and has not set back, for sw_status and the tray.</summary>
+    public IReadOnlyList<string> UnrestoredOptions() => OptionNotices.Read(_dataRoot);
+
     /// <summary>Starts the worker, the pipe server, and (in the background) the knowledge package.</summary>
     /// <param name="updateTrial">Bind the pipe but leave connections and startup work on hold for a candidate release.</param>
     /// <returns>The pipe server's task: it faults when the pipe name cannot be taken.</returns>
@@ -566,7 +570,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             try
             {
-                if (new JournalStore(_dataRoot.JournalPath(slot)).Load()?.Instances.Count > 0 ||
+                if (new JournalStore(_dataRoot.JournalPath(slot)).Load() is { } journal &&
+                    UnfinishedRecovery(journal, ProcessIdentity.IsRunning) ||
                     File.Exists(_dataRoot.InflightPath(slot)))
                     return $"{slot.Value} slot has unfinished recovery.";
             }
@@ -577,6 +582,14 @@ internal sealed class BridgeHost : IAsyncDisposable
         }
         return null;
     }
+
+    /// <summary>
+    /// Whether the journal holds anything an update must wait for. A preference entry of a SolidWorks that is gone is not: it
+    /// waits, maybe for long, for the next SolidWorks of its version, which any build replays.
+    /// </summary>
+    internal static bool UnfinishedRecovery(JournalDocument journal, Func<int, DateTimeOffset, bool?> isRunning) =>
+        journal.Instances.Any(instance => isRunning(instance.SwPid, instance.SwStart) != false ||
+            instance.Entries.Any(entry => entry is not PreferenceEntry));
 
     /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
     /// <param name="why">What asked.</param>
@@ -629,6 +642,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         await serviceOutcomes.ConfigureAwait(false);
         if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop || slot.Supervisor.LostJobAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
+        // At every quit, forced or not: an option that did not go back outlives the worker and SolidWorks.
+        OptionNotices.ReportAtQuit(_dataRoot, _log);
         await Knowledge.StopAsync().ConfigureAwait(false); // its operation under way is cancelled and waited for (10 s)
         _status.WriteStopped(); // the last state (SPEC/02 §12.2)
     }
