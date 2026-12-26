@@ -10,7 +10,7 @@ namespace SwAgent.Spikes.Spike12;
 /// </summary>
 internal sealed class MeasuringLock(string path, JsonLog log) : IDisposable
 {
-    private static readonly TimeSpan Longest = TimeSpan.FromMinutes(22), Free = TimeSpan.FromMinutes(2.5), Poll = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Longest = TimeSpan.FromMinutes(22), Free = TimeSpan.FromMinutes(3), Poll = TimeSpan.FromSeconds(10);
     private readonly Stopwatch _held = new();
     private string? _mine;
 

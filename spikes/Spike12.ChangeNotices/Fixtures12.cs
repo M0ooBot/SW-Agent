@@ -15,7 +15,10 @@ internal sealed class Fixtures12(string root)
 
     /// <summary>Every name a case may use. <c>untitled</c> and <c>virtual</c> have no file of their own.</summary>
     public static readonly string[] Names =
-        ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual"];
+        ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual", "bigasm"];
+
+    /// <summary>The parts of the assembly that stands for an ordinary session: how many untouched parts hear a normal edit.</summary>
+    public static readonly string[] BigParts = [.. Enumerable.Range(1, 16).Select(i => $"b{i:00}")];
 
     private readonly Dictionary<string, DocRead> _pristine = [];
     private int _serial;
@@ -23,7 +26,7 @@ internal sealed class Fixtures12(string root)
     /// <summary>A number no file of this run has had yet, for names a case invents.</summary>
     public int Next() => ++_serial + System.Environment.ProcessId * 1000;
 
-    public static string FileName(string name) => name + name switch { "asm" or "lwasm" or "vasm" or "sub" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
+    public static string FileName(string name) => name + name switch { "asm" or "lwasm" or "vasm" or "sub" or "bigasm" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
 
     public string PathOf(string name) => Path.Combine(Work, FileName(name));
 
@@ -83,6 +86,13 @@ internal sealed class Fixtures12(string root)
         foreach (var name in new[] { "part", "readonly" })
             Changed(app, name);
         CloseAll(app, p.Log);
+        if (victims.Contains("bigasm"))
+        {
+            foreach (var name in BigParts)
+                Part(p, app, name, 20, 16, 5);
+            CloseAll(app, p.Log);
+            Assembly(p, app, "bigasm", [.. BigParts.Select(FileName)]);
+        }
         Assembly(p, app, "lwasm", "lwpart.SLDPRT");
         Assembly(p, app, "sub", "inner.SLDPRT");
         Assembly(p, app, "vasm", "sub.SLDASM", "vpart.SLDPRT");
@@ -206,6 +216,9 @@ internal sealed class Fixtures12(string root)
             Probe.Open(app, PathOf(name));
         switch (victim)
         {
+            case "bigasm":
+                Probe.Open(app, PathOf("bigasm"));
+                break;
             case "loose": // hidden, and not as anyone's component
                 app.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
                 try { Probe.Open(app, PathOf("loose")); }

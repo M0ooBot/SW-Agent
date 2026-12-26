@@ -412,6 +412,12 @@ internal static class Tamper
         doc.ClearSelection2(true);
     }
 
+    private static void SuppressAndRebuild(ModelDoc2 asm, Func<bool> rebuild)
+    {
+        Component(asm, "b01").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed);
+        Probe.Require(rebuild(), "rebuild the assembly");
+    }
+
     private static string Selection(ModelDoc2 doc) =>
         ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
 
@@ -961,5 +967,9 @@ internal static class Tamper
         })),
         ["sk-rel-add-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", AddFix)),
         ["sk-rel-delete-edit"] = c => new(() => Relations(c.Doc, "Sketch1"), () => Edited(c.Doc, "Sketch1", DeleteOne)),
+
+        // ---- an ordinary assembly edit over many parts: which untouched ones hear it ----
+        ["big-suppress"] = c => new(() => ComponentRows(c.Doc), () => SuppressAndRebuild(c.Doc, () => c.Doc.EditRebuild3())),
+        ["big-force"] = c => new(() => ComponentRows(c.Doc), () => SuppressAndRebuild(c.Doc, () => c.Doc.ForceRebuild3(false))),
     };
 }

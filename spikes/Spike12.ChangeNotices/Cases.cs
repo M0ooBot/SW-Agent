@@ -139,6 +139,7 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("transient", "other", "rename-and-save dim-and-save");
         Add("transient", "asm", "rename-and-save");
         // Redo acts on the active document only (inactive, it did nothing).
+        Add("big", "bigasm", "big-suppress big-force", active: true);
         Add("redo", "part", "redo redo-after-save", active: true);
         Add("real-reload", "part", "real-reload");
         Add("real-reload", "readonly", "real-reload");
