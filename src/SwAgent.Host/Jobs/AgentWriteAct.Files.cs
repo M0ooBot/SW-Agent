@@ -509,7 +509,7 @@ internal sealed partial class AgentWriteAct
             CheckSiblings();
             if (observed.State != current || current.DocumentRef != live.State.DocumentRef || current.Dirty ||
                 !PathIdentity.Comparer.Equals(current.Path, destination) || output.Find(leaf) != original || savedDisk.Length <= 0 ||
-                !reopened || !NativeMatches(live.Model) || LivePartWritePreflight.ReadFile(verifiedCopy) != verifyState ||
+                !reopened || !LiveMatches() || LivePartWritePreflight.ReadFile(verifiedCopy) != verifyState ||
                 LivePartWritePreflight.ReadFile(destination) != savedDisk ||
                 archived is not null && archived != FileFingerprint.Read(priorArchivePath))
                 throw new IOException("The saved native file or live identity remap could not be verified.");
@@ -552,6 +552,13 @@ internal sealed partial class AgentWriteAct
             }
             StepOutputBackup.Check(siblings, folder, leaf, present: witness.Entered, requireApproved: true,
                 report, CancellationToken.None, verifiedNativeLock: nativeLock is null ? null : lockLeaf);
+        }
+
+        bool LiveMatches()
+        {
+            // The last read of the live part after the save, apart in the timing log.
+            using var phase = JobMeasurements.Phase("nativeMatches");
+            return NativeMatches(live.Model);
         }
 
         bool NativeMatches(ModelDoc2 model) => model is PartDoc part &&

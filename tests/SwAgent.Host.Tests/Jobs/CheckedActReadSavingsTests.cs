@@ -261,6 +261,34 @@ public sealed partial class CheckedActRecheckTests
     });
 
     [Fact]
+    public Task The_second_pass_over_the_protected_parts_is_not_counted_as_restoring_the_session() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", component: true);
+        // Measured from the snippet on, so the first pass, before it, is not in these figures.
+        JobMeasurements? measured = null;
+        act.Snippet = () => measured = JobMeasurements.Start();
+
+        Assert.Null(act.RunThrough());
+
+        using var after = Assert.IsType<JobMeasurements>(measured);
+        var phases = after.Phases().Select(phase => phase.Name.Split('/')[^1]).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("protectedParts", phases);
+        Assert.Contains("restoreSession", phases);
+    });
+
+    [Fact]
+    public Task A_first_save_times_its_last_read_of_the_live_part() => OnSta(() =>
+    {
+        using var act = new ActHarness("first-save-run");
+        act.Snippet = () => act.Runtime!.FirstSaveOpenPart(act.Part.Title, SwPath.From(act.NativeDestination!, CallerContext.Windows));
+        using var measured = JobMeasurements.Start();
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Contains(measured.Phases(), phase => phase.Name.Split('/')[^1] == "nativeMatches");
+    });
+
+    [Fact]
     public Task Reading_the_dependencies_has_its_own_time() => OnSta(() =>
     {
         var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => Array.Empty<object>()));

@@ -740,7 +740,8 @@ internal sealed partial class AgentWriteAct
 
         static PartRead ReadProtectedPart(AgentDocument document)
         {
-            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
+            // Its own name in every pass: the second one runs inside restoreSession and would otherwise be counted there.
+            using var phase = JobMeasurements.Phase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
             return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
