@@ -6,6 +6,7 @@ using System.Text.Json;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
+using SwAgent.Win32.Windows;
 using SwAgent.Core.Errors;
 using Xunit;
 
@@ -22,8 +23,8 @@ public sealed class StudySlotLifecycleTests : IDisposable
     private readonly ConcurrentQueue<string> _notices = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    // A short quiet time: the tests wait it out.
-    private static readonly StudyTimings Quick = new() { Quiet = TimeSpan.FromSeconds(1) };
+    // Short quiet times: the tests wait them out.
+    private static readonly StudyTimings Quick = new() { Quiet = TimeSpan.FromSeconds(1), QuitQuiet = TimeSpan.FromSeconds(1) };
 
     private string Gate => Path.Combine(_temp.Path, "loaded.txt");
 
@@ -102,6 +103,8 @@ public sealed class StudySlotLifecycleTests : IDisposable
 
         var stopping = bridge.Host.StopAsync();
         await FakeWorkers.Until(() => bridge.Log.Has("study.quitWaitsForLoading"), Wait, "the quit to wait");
+        await FakeWorkers.Until(() => bridge.Log.Has("worker.supervisorStopped"), TimeSpan.FromSeconds(3),
+            "the user slot to stop while the study slot is still waited for");
         await Task.Delay(TimeSpan.FromSeconds(2), Ct);
         Assert.False(solidWorks.HasExited);
         Assert.False(stopping.IsCompleted);
@@ -211,8 +214,87 @@ public sealed class StudySlotLifecycleTests : IDisposable
             line.EndsWith("idle timeout", StringComparison.Ordinal)), Wait, "the end of a SolidWorks that had loaded");
     }
 
+    [Theory]
+    [InlineData(0)] // before it has settled
+    [InlineData(3)] // long after
+    public async Task A_failed_study_ends_its_SolidWorks_once_settled_without_idling_it(int seconds)
+    {
+        await using var bridge = await StartAsync(Quick, TimeSpan.FromMinutes(5));
+        var request = bridge.Host.Study!.RunAsync(async (_, _, stop) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(seconds), stop);
+            return ToolResult.Failure(ErrorCode.VerifyIncomplete, "no");
+        }, Wait, Ct);
+        using var solidWorks = await StandIn(bridge);
+        Loaded(solidWorks);
+
+        Assert.Equal(ErrorCode.VerifyIncomplete, (await request.WaitAsync(Wait, Ct)).Error);
+
+        await solidWorks.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        if (seconds > 0)
+            Assert.DoesNotContain(_notices, line => line.Contains("still starting", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_question_over_a_shown_window_after_the_attach_is_not_quiet()
+    {
+        var timings = Quick with { Quiet = TimeSpan.FromSeconds(4), Question = TimeSpan.FromSeconds(12) };
+        await using var bridge = await StartAsync(timings);
+        using var cancel = new CancellationTokenSource();
+        var request = Run(bridge, cancel.Token);
+        using var solidWorks = await StandIn(bridge);
+        await cancel.CancelAsync();
+        await request.WaitAsync(Wait, Ct);
+
+        Loaded(solidWorks);
+        File.WriteAllText(Path.Combine(_temp.Path, "solidworks", "question-later.txt"), "");
+
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        Assert.False(solidWorks.HasExited, "it was ended with a question open");
+        await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct); // the question's own limit
+    }
+
+    [Fact]
+    public async Task A_private_desktop_that_cannot_be_read_still_leaves_something_to_end_the_SolidWorks()
+    {
+        var unreadable = false;
+        await using var bridge = await StartAsync(Quick,
+            desktopWindows: desktop => Volatile.Read(ref unreadable) ? throw new Win32Exception(5) : desktop.Windows());
+        using var cancel = new CancellationTokenSource();
+        var request = Run(bridge, cancel.Token);
+        using var solidWorks = await StandIn(bridge);
+        Volatile.Write(ref unreadable, true);
+        await cancel.CancelAsync();
+        Assert.Equal(ErrorCode.Cancelled, (await request.WaitAsync(Wait, Ct)).Error);
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.False(solidWorks.HasExited);
+
+        Volatile.Write(ref unreadable, false);
+        Loaded(solidWorks);
+
+        await solidWorks.WaitForExitAsync(Ct).WaitAsync(Wait, Ct);
+    }
+
+    [Fact]
+    public async Task A_quit_whose_wait_fails_still_says_so_at_the_next_start()
+    {
+        var broken = false;
+        await using var bridge = await StartAsync(Quick,
+            inputDesktop: () => Volatile.Read(ref broken) ? throw new InvalidOperationException("broken") : "Default");
+        var request = Run(bridge, Ct);
+        using var solidWorks = await StandIn(bridge);
+        Volatile.Write(ref broken, true);
+
+        await bridge.Host.StopAsync().WaitAsync(Wait, Ct);
+
+        await request.WaitAsync(Wait, Ct);
+        Assert.True(solidWorks.HasExited);
+        Assert.NotNull(StudySlotLifecycle.TakeNotice(bridge.DataRoot.Root, bridge.Log));
+    }
+
     private Task<BridgeUnderTest> StartAsync(StudyTimings timings, TimeSpan? idleClose = null, string? question = null,
-        Func<string>? inputDesktop = null, string[]? workerArgs = null)
+        Func<string>? inputDesktop = null, string[]? workerArgs = null,
+        Func<PrivateDesktop, IReadOnlyList<TopWindow>>? desktopWindows = null)
     {
         var folder = Directory.CreateDirectory(Path.Combine(_temp.Path, "solidworks")).FullName;
         foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(FakeWorkers.ExePath)!))
@@ -228,6 +310,7 @@ public sealed class StudySlotLifecycleTests : IDisposable
             StudyStandIn = (executable, ["--fake-attach-when", Gate, "--fake-revision", "34.1.1", .. workerArgs ?? []], timings,
                 idleClose ?? TimeSpan.FromSeconds(1)),
             StudyInputDesktop = inputDesktop,
+            StudyDesktopWindows = desktopWindows,
             Supervisor = options => options with { RestartBackoff = [TimeSpan.FromMilliseconds(100)] },
         });
     }

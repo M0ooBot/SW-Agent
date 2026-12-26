@@ -181,6 +181,15 @@ internal static class Program
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int MessageBoxW(nint owner, string text, string caption, uint type);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int ShowWindow(nint window, int command);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern nint CreateWindowExW(uint extended, string className, string title, uint style, int x, int y,
+        int width, int height, nint parent, nint menu, nint instance, nint parameter);
+
     private static int Main(string[] args)
     {
         if (args is ["/b"])
@@ -190,6 +199,14 @@ internal static class Program
             var question = Path.Combine(AppContext.BaseDirectory, "question.txt");
             if (File.Exists(question))
                 _ = MessageBoxW(0, File.ReadAllText(question), "SOLIDWORKS", 4 /* Yes, No */);
+            // question-later.txt: once it appears, a main window is shown and asks it, as a started SolidWorks would.
+            var later = Path.Combine(AppContext.BaseDirectory, "question-later.txt");
+            while (!File.Exists(later))
+                Thread.Sleep(50);
+            var frame = CreateWindowExW(0, "STATIC", "SOLIDWORKS", 0x10CF0000 /* overlapped, visible */, 0, 0, 400, 300, 0, 0, 0, 0);
+            _ = ShowWindow(frame, 5); // the first such call follows the start-up's "hidden"
+            _ = ShowWindow(frame, 5);
+            _ = MessageBoxW(frame, "Save the changes?", "SOLIDWORKS", 4);
             Thread.Sleep(Timeout.Infinite);
             return 0;
         }

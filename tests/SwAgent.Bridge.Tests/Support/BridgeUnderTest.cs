@@ -60,6 +60,8 @@ internal sealed record BridgeSetup
 
     public Func<string>? StudyInputDesktop { get; init; }
 
+    public Func<SwAgent.Win32.Windows.PrivateDesktop, IReadOnlyList<SwAgent.Win32.Windows.TopWindow>>? StudyDesktopWindows { get; init; }
+
     public Func<DataRoot, ToolResult, ToolResult>? StudyOutcome { get; init; }
 
     /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
@@ -181,6 +183,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             StudyTimings = setup.StudyStandIn?.Timings,
             StudyIdleClose = setup.StudyStandIn?.IdleClose,
             StudyInputDesktop = setup.StudyInputDesktop,
+            StudyDesktopWindows = setup.StudyDesktopWindows,
             StudyExecutableCheck = setup.StudyStandIn is null ? null : static _ => true,
             StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>
             {

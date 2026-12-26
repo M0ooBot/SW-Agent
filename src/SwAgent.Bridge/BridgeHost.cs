@@ -112,7 +112,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                     slot.Scheduler.Changed += ObserveChanged;
                     JobEnds.Watch(slot.Scheduler, ObserveStudyCompletion); // as long as the slot lives
                     return slot;
-                }, _log, config.Time, config.StudyIdleClose, config.StudyTimings, config.StudyExecutableCheck, config.StudyInputDesktop);
+                }, _log, config.Time, config.StudyIdleClose, config.StudyTimings, config.StudyExecutableCheck, config.StudyInputDesktop, config.StudyDesktopWindows);
         }
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
@@ -1136,6 +1136,9 @@ internal sealed record BridgeConfig(
 
     /// <summary>Tests only: reads the input desktop's name.</summary>
     public Func<string>? StudyInputDesktop { get; init; }
+
+    /// <summary>Tests only: reads the study desktop's windows.</summary>
+    public Func<Win32.Windows.PrivateDesktop, IReadOnlyList<Win32.Windows.TopWindow>>? StudyDesktopWindows { get; init; }
 
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);

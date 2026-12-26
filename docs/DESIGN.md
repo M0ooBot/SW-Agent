@@ -637,14 +637,15 @@ are never changed by SW-Agent.
 year, the user's own included, whether to continue loading the add-in it was loading (SolidWorks CAM,
 seen with 2024 and 2026 on 2026-12-26; the study slot starts only 2026). The study slot therefore
 closes its job only once SolidWorks has **settled**: its worker has attached (the worker never
-attaches before `StartupProcessCompleted`), no start-up question is open, and both have held for
-15 s.
+attaches before `StartupProcessCompleted`), no question is open (a start-up one, or a box holding a
+shown window), and both have held for 60 s, as the test harnesses wait. For a quit alone 15 s is
+enough: the user waits for it, and 60 s would make a quit soon after a start noticeably slow.
 
 - **Left to finish.** A start that fails, passes its 45 s deadline, is cancelled or stops at a
   question, and a study that fails or is cancelled before SolidWorks has settled, leave the process
   running; the caller and the tray are told. A later study request takes up a start that is still in
-  progress. A process whose study did not end well is not used again: it is ended once settled, and a
-  new one started.
+  progress. A process whose study did not end well is not used again: it is ended as soon as it has
+  settled, and the next study starts a new one.
 - **Then ended.** Once settled it is ended after the idle time (10 minutes). One that never settles is
   ended 45 minutes after its launch, or 10 minutes after a question nobody can answer appeared:
   nothing else would end it. The long limit is measured need: with SOLIDWORKS CAM's temporary icon
