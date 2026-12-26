@@ -955,7 +955,7 @@ internal static class Program
                     _agentWriteMode.StartsWith("assembly-restamped", StringComparison.Ordinal);
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
-                    "", "Fixture", "Default", _agentWriteMode?.StartsWith("assembly-restamped-flag", StringComparison.Ordinal) != true ||
+                    "", "Fixture", "Default", !_agentWriteMode.StartsWith("assembly-restamped-flag", StringComparison.Ordinal) ||
                         _agentWriteMode == "assembly-restamped-flagoff", 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
                 var agentPlan = new AgentWritePlan(agent, isAssembly ? AgentWritePlan.LiveAssemblyEdit : AgentWritePlan.LiveEdit, _revision,
                     RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift",
