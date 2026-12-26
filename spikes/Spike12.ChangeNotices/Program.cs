@@ -13,6 +13,7 @@ const string Usage = """
       --preset pilot       16 runs, dirty, plain: does the full read report "content" on each changed document?
       --preset decide      38 cases, dirty, one mode (--modes plain or self-cip); a miss is run again by itself
       --preset decide-clean  decide's cases on clean documents and the saved-again ones, for the narrower rule
+      --check-flag         the check's cheap reads are made with CommandInProgress held
       --stop-on-miss       a clean change that nothing tells of is run again at once; a repeat ends the run
       --cases id,id        only these cases (ids as part.prop-add)        --groups g,g     only these groups
       --states clean,dirty  the documents' save flag before the change     --modes plain,self-cip,cip,gfx,self
@@ -45,6 +46,7 @@ var command = args[1];
 string[]? only = null, groups = null;
 string? preset = null;
 var stopOnMiss = false;
+var checkFlag = false;
 string[]? chosenStates = null, chosenModes = null;
 var counts = new[] { 1, 15, 50 };
 int settleMs = 1500, repeats = 2;
@@ -59,6 +61,7 @@ for (var i = 2; i < args.Length; i++)
         case "--groups": groups = List(); break;
         case "--preset": preset = Value(); break;
         case "--stop-on-miss": stopOnMiss = true; break;
+        case "--check-flag": checkFlag = true; break;
         case "--states": chosenStates = List(); break;
         case "--modes": chosenModes = List(); break;
         case "--counts": counts = List().Select(int.Parse).ToArray(); break;
@@ -135,7 +138,7 @@ void WritePlan() => File.WriteAllText(Path.Combine(runFolder, "plan.json"),
     System.Text.Json.JsonSerializer.Serialize(new Plan(preset, [.. planned]), Report.Line));
 WritePlan();
 string Save() => Report.Write(runFolder,
-    new { runId, command, version = (int)version, revision, states, modes, settleMs, minutes = Math.Round(total.Elapsed.TotalMinutes, 1) },
+    new { runId, command, version = (int)version, revision, states, modes, checkFlag, settleMs, minutes = Math.Round(total.Elapsed.TotalMinutes, 1) },
     rows, planned, delivery, cost, preset);
 try
 {
@@ -167,7 +170,7 @@ try
             delivery = await Delivery.Run(probe, fixtures, child, () => turn.YieldIfDue(cancelled.Token));
             Save();
         }
-        var matrix = new Matrix(probe, fixtures, child, rowsPath);
+        var matrix = new Matrix(probe, fixtures, child, rowsPath, checkFlag);
         rows = matrix.Rows;
         if (command == "hand")
         {

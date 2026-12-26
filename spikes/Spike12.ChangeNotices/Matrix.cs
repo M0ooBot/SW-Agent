@@ -12,8 +12,19 @@ namespace SwAgent.Spikes.Spike12;
 internal sealed record Times(long OwnStart, long OwnEnd, long Start, long End, long FirstCheck, long Restore, long LastCheck, long ReadBack);
 
 /// <summary>Runs the cases: fresh documents, subscribe, baseline read, change, check, restore, check, settle, read back, full read.</summary>
-internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, string rowsPath)
+internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, string rowsPath, bool checkFlag = false)
 {
+    /// <summary>The check's cheap reads, as the worker would make them: with CommandInProgress held when asked for.</summary>
+    private T Held<T>(ISldWorks app, Func<T> read)
+    {
+        if (!checkFlag)
+            return read();
+        var before = app.CommandInProgress;
+        app.CommandInProgress = true;
+        try { return read(); }
+        finally { app.CommandInProgress = before; }
+    }
+
     private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(3);
     private Tamper.Pending? _pending;
 
@@ -71,7 +82,7 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 ownStart = Stopwatch.GetTimestamp();
                 var rows = Observer.Full(app);
                 ownEnd = Stopwatch.GetTimestamp();
-                return (rows, Observer.Cheap(app), Observer.Active(app));
+                return (rows, Held(app, () => Observer.Cheap(app)), Observer.Active(app));
             });
 
             var changed = byHand is not null ? await byHand()
@@ -83,7 +94,7 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 : (await Request("change", new { test = test.Id, mode }))["result"].Deserialize<Tamper.Changed>(Report.Line)!;
 
             // The check: the first calls after the change returned. The change is read back only later.
-            var (first, firstActive) = await p.Run("case.check", app => (Observer.Cheap(app), Observer.Active(app)));
+            var (first, firstActive) = await p.Run("case.check", app => Held(app, () => (Observer.Cheap(app), Observer.Active(app))));
             var firstCheck = Stopwatch.GetTimestamp();
             long restore = long.MaxValue, lastCheck = firstCheck;
             var (cheap, activeAfter) = (first, firstActive);
@@ -92,7 +103,7 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
                 restore = self
                     ? await p.Run("case.restore", _ => _pending!.Restore())
                     : (await Request("restore", new { }))["result"]!["at"]!.GetValue<long>();
-                (cheap, activeAfter) = await p.Run("case.check2", app => (Observer.Cheap(app), Observer.Active(app)));
+                (cheap, activeAfter) = await p.Run("case.check2", app => Held(app, () => (Observer.Cheap(app), Observer.Active(app))));
                 lastCheck = Stopwatch.GetTimestamp();
             }
             await Task.Delay(settleMs, p.Cancel);
