@@ -29,9 +29,8 @@ Cases (each runs even when an earlier one fails):
 
 A case whose write fails for another reason, or that writes no line, ends FAIL.
 
-The reload case changes the part, discards the change with a reload and requires the change gone, so the reload is a real one;
-a reload of an unchanged document is cancelled by SolidWorks. "replaced-file" is the reload SolidWorks accepts for a clean
-document: its file is replaced by a changed copy first.
+"replaced-file" is the reload case: the document's file is replaced by a changed copy and reloaded. SolidWorks cancels a reload
+of an unchanged document, and on 2026 refused one that only discards an unsaved change (status 14), so neither is a case.
 """
 
 import argparse
@@ -154,11 +153,6 @@ other.EditRebuild3();
 if (!other.Extension.FinishRecordingUndoObject2("tamper", false)) throw new InvalidOperationException("Not recorded.");
 ''' + SAVE_OTHER + '''
 other.EditUndo2(1);'''),
-    "reload": ("part", '''_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);
-var status = other.ReloadOrReplace(false, null, true);
-if (status != 0) throw new InvalidOperationException($"Not reloaded ({status}).");
-var reloaded = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));
-if (reloaded.Extension.get_CustomPropertyManager("").Count != 1) throw new InvalidOperationException("The reload was not a real one.");'''),
     "replaced-file": ("part", '''other.ForceReleaseLocks();
 System.IO.File.Copy(ctx.Params.GetString("changed"), ctx.Params.GetString("other"), true);
 var status = other.ReloadOrReplace(false, null, true);
@@ -387,7 +381,10 @@ def check(args, chosen, chosen_sizes):
                     line = lines[0] if len(lines) == 1 else ""
                     why = reasons(line)
                     # A tamper the write was never checked against (refused before any later read) shows nothing.
-                    good = counted(line, "disagreements") == 0 and any(reason in CAUGHT for reason in why)
+                    # A snippet that failed by itself did not make the change it stands for.
+                    error = str((result.get("error") or {}).get("message"))
+                    good = (not error.startswith("InvalidOperationException") and counted(line, "disagreements") == 0
+                            and any(reason in CAUGHT for reason in why))
                     expect(f"tamper {name}", good, dict(result=result, shadow=lines))
                     print(f"        refused by the full read: {not result.get('ok')}; fallbacks {why}")
                 except Exception as error:  # noqa: BLE001
