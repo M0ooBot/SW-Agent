@@ -17,7 +17,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import signal
 from subprocess import PIPE, Popen, run
-from threading import Thread, current_thread, main_thread
+from threading import Event, Thread, current_thread, main_thread
 from time import monotonic, sleep, strftime
 
 # Loaded by path: other scripts load this module from their own folders.
@@ -26,8 +26,9 @@ sw_user_options = importlib.util.module_from_spec(_options)
 _options.loader.exec_module(sw_user_options)
 
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+# Each version went into its own folder, named in installation order; the folder without a number is 2025.
 SOLIDWORKS = {
-    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
+    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe",
     "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
 }
 CASES = ["auto_unrestricted_basic", "auto_unrestricted_component_veto", "auto_unrestricted_saveas_veto", "auto_unrestricted_floor",
@@ -42,7 +43,8 @@ while ($true) { [void][W.P]::SetThreadExecutionState(0x80000003); Start-Sleep -S
 """
 
 # What the scripts below ask Windows about a SolidWorks: the object it registers, and whether it shows a dialog that asks
-# something (a visible #32770 window of its process with a button, owned or not; the "Components Updating" panel is progress).
+# something (a visible #32770 window of its process with a button, owned or not). SolidWorks' panels about an assembly being
+# updated are progress, not questions: one reading "Components Updating", or "Components" or "Components Update" with a Close button.
 WINDOWS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -64,15 +66,17 @@ public static class OwnSolidWorks {
     EnumWindows(delegate (IntPtr window, IntPtr state) {
       uint owner; GetWindowThreadProcessId(window, out owner);
       if (owner != id || !IsWindowVisible(window) || Class(window) != "#32770") return true;
-      bool button = false, progress = false;
+      bool button = false, close = false, updating = false, components = false;
       EnumChildWindows(window, delegate (IntPtr child, IntPtr other) {
         if (!IsWindowVisible(child)) return true;
-        if (Class(child) == "Button") button = true;
         var text = new StringBuilder(2048); GetWindowText(child, text, 2048);
-        if (text.ToString().Contains("Components Updating")) progress = true;
+        if (Class(child) == "Button") { button = true; if (text.ToString().Replace("&", "") == "Close") close = true; }
+        if (text.ToString().Contains("Components Updating")) updating = true;
+        foreach (var line in text.ToString().Split('\n'))
+          if (line.Trim() == "Components" || line.Trim() == "Components Update") components = true;
         return true;
       }, IntPtr.Zero);
-      if (button && !progress) asking = true;
+      if (button && !updating && !(components && close)) asking = true;
       return true;
     }, IntPtr.Zero);
     return asking;
@@ -115,7 +119,8 @@ public static class OwnSolidWorks {
 
 # Ends a disposable SolidWorks as docs/DESIGN.md says ("Ending a disposable SolidWorks"): killed while it is idle, never with
 # ExitApp or a window close, which save the toolbar layout into the user's profile. Idle means: it has finished loading, its
-# main window is there and takes input, it asks nothing, and all of that has held without a break for the settling time. Its
+# main window is there and takes input, it asks nothing, it uses little processor time over the whole settling time (at most a
+# fifth of it: one still loading in a loop takes a whole core), and all of that has held without a break for the settling time. Its
 # documents must all be the run's own (a saved or virtual one under one of the run's folders or in a "^" file; an untitled
 # one only if the run saw itself make it, so that what a person typed into it is never discarded); they are closed without
 # saving. All of it is looked at again right before the kill, and nothing is killed after the deadline, so that this script
@@ -139,16 +144,19 @@ function Idle {
 # A SolidWorks that is loading, busy or asking something is waited out; calls it rejects meanwhile are not failures.
 $why = 'still starting'
 $since = $null
+$before = 0
 while ($true) {
   if ($process.HasExited) { 'gone'; exit 0 }
   try {
     $sw = Idle
+    $process.Refresh()
+    $total = $process.TotalProcessorTime.TotalSeconds
     if (-not $sw) { $since = $null }
-    else {
-      $why = 'it has not been idle for long enough'
-      if (-not $since) { $since = Get-Date }
-    }
+    elseif (-not $since) { $why = 'it has not been idle for long enough'; $since = Get-Date; $before = $total }
+    elseif ($total - $before -gt __BUDGET__) { $why = 'it is using the processor'; $since = Get-Date; $before = $total }
+    elseif ($why -ne 'it is using the processor') { $why = 'it has not been idle for long enough' }
     if ($since -and ((Get-Date) - $since).TotalSeconds -ge __SETTLE__) {
+      'idle: {0:0.00} s of processor time over {1:0} s' -f ($total - $before), ((Get-Date) - $since).TotalSeconds
       $why = 'its documents could not be read'
       $foreign = @($sw.GetDocuments() | Where-Object { $_ } | Where-Object {
         $path = [string]$_.GetPathName()
@@ -174,6 +182,8 @@ if (-not $process.WaitForExit(30000)) { 'left: it did not end'; exit 0 }
 LOOKUP = "[OwnSolidWorks]::Find('SolidWorks_PID___PID__')"
 IDLE_WINDOW = "$process.MainWindowHandle -ne 0 -and [OwnSolidWorks]::IsWindowEnabled($process.MainWindowHandle)"
 SETTLE_SECONDS = 60
+# The processor time it may take over the settling time, as a share of one core: 12 s over 60 s.
+IDLE_CPU = 0.2
 # How long a start is waited for, and how long the end of one that never attached: a loaded PC and a slow add-in are waited out.
 LOAD_SECONDS = 1800
 # The titles of the documents that have no file yet.
@@ -193,6 +203,11 @@ $ErrorActionPreference = 'Stop'
 $running = @(Get-Process -Name '__NAME__' -ErrorAction SilentlyContinue | ForEach-Object {
   @{ pid = $_.Id; ours = [bool](Test-Path -LiteralPath "__FOLDER__\$($_.Id)-$($_.StartTime.ToUniversalTime().Ticks)") } })
 if ($running.Count -gt 0) { ConvertTo-Json -Compress -InputObject @{ running = $running }; exit 0 }
+$major = (Get-Item -LiteralPath '__EXE__').VersionInfo.FileMajorPart
+if ($major -ne __MAJOR__) { ConvertTo-Json -Compress @{ major = $major }; exit 0 }
+$count = 0
+foreach ($file in [IO.Directory]::EnumerateFiles(__TEMP__, 'swt*')) { if ([IO.Path]::GetFileName($file) -match '__PATTERN__') { $count++ } }
+if ($count -gt __LIMIT__) { ConvertTo-Json -Compress @{ temporary = $count; folder = [string](__TEMP__) }; exit 0 }
 New-Item -ItemType Directory -Force '__FOLDER__' | Out-Null
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '__COMMAND__'; CurrentDirectory = '__WORKING__' }
 $p = Get-Process -Id $r.ProcessId
@@ -202,14 +217,96 @@ ConvertTo-Json -Compress @{ pid = $r.ProcessId; ticks = $ticks }
 """
 
 
+# SOLIDWORKS CAM writes each toolbar icon to a new swt*.tmp (a bitmap or a PNG) in the user's temporary folder and leaves it
+# there. There are 65,535 such names; with all of them taken, SolidWorks never finishes starting. So no start is made near
+# that, and a run takes back what its own SolidWorks wrote: files made between its start and its end, while no other
+# SolidWorks ran, that begin as a BMP or a PNG does. Anything else is left.
+TEMP_FOLDER = "[IO.Path]::GetTempPath()"
+# The names that are CAM's: "swt" and up to four hexadecimal digits (PowerShell's -match ignores case).
+TEMP_NAME = r"^swt[0-9A-F]{1,4}\.tmp$"
+TEMP_LIMIT = 50000
+SWEEP_TEMP = r"""
+$ErrorActionPreference = 'Stop'
+if (Get-Process -Name '__NAME__' -ErrorAction SilentlyContinue) { ConvertTo-Json -Compress @{ left = 'a SolidWorks is running' }; exit 0 }
+$from = [DateTime]::new(__TICKS__, 'Utc')
+$to = [DateTime]::UtcNow
+$deleted = 0
+$kept = 0
+foreach ($path in @([IO.Directory]::EnumerateFiles(__TEMP__, 'swt*'))) {
+  try {
+    if ([IO.Path]::GetFileName($path) -notmatch '__PATTERN__') { continue }
+    $created = [IO.File]::GetCreationTimeUtc($path)
+    if ($created -lt $from -or $created -gt $to) { continue }
+    $head = New-Object byte[] 8
+    $stream = [IO.File]::OpenRead($path)
+    try { $read = $stream.Read($head, 0, 8) } finally { $stream.Dispose() }
+    $bitmap = $read -ge 2 -and $head[0] -eq 0x42 -and $head[1] -eq 0x4D
+    $png = $read -eq 8 -and [BitConverter]::ToString($head) -eq '89-50-4E-47-0D-0A-1A-0A'
+    if ($bitmap -or $png) { [IO.File]::Delete($path); $deleted++ } else { $kept++ }
+  } catch { $kept++ }
+}
+ConvertTo-Json -Compress @{ deleted = $deleted; kept = $kept }
+"""
+
+
+def sweep_temp(ticks, temp, name="SLDWORKS"):
+    """Deletes what a run's own SolidWorks, started at these ticks and now ended, left in the temporary folder. Only call it
+    when no other SolidWorks ran meanwhile (OtherSolidWorks)."""
+    return json.loads(ps(SWEEP_TEMP.replace("__NAME__", name).replace("__TEMP__", temp).replace("__TICKS__", str(ticks))
+                         .replace("__PATTERN__", TEMP_NAME)))
+
+
+class OtherSolidWorks:
+    """Whether any SolidWorks but the run's own has been seen since this began to look."""
+
+    def __init__(self, pid, name="SLDWORKS", pause=5):
+        self.seen, self.done = False, Event()
+        self.script = f"@(Get-Process -Name '{name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {pid} }}).Count"
+        self.pause = pause
+        self.thread = Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def look(self):
+        try:
+            self.seen = ps(self.script) != "0" or self.seen
+        except Exception:  # noqa: BLE001 - what could not be looked at counts as seen
+            self.seen = True
+
+    def watch(self):
+        while not self.done.wait(self.pause):
+            self.look()
+
+    def end(self):
+        self.done.set()
+        self.thread.join(timeout=320)
+        self.look()
+        return self.seen
+
+
+def ends_itself(seconds):
+    """Put before a script whose call may block for ever: its PowerShell then ends itself, as a timeout here only ends the
+    WSL side of it."""
+    return ("Add-Type -TypeDefinition 'public static class Fuse { public static void Light(int ms) { var t = "
+            "new System.Threading.Thread(() => { System.Threading.Thread.Sleep(ms); "
+            "System.Diagnostics.Process.GetCurrentProcess().Kill(); }); t.IsBackground = true; t.Start(); } }'\n"
+            f"[Fuse]::Light({int(seconds * 1000)})\n")
+
+
 def quoted(values):
     return ",".join("'" + value.replace("'", "''") + "'" for value in values)
 
 
-def start_disposable(exe, command=None, name="SLDWORKS", folder=STARTED):
-    """Starts a SolidWorks of the run's own and records it, or fails saying why not. Tests replace the last three."""
+def major_of(year):
+    """The first part of the file version of that year's SLDWORKS.exe: 34 for 2026."""
+    return int(year) - 1992
+
+
+def start_disposable(exe, major, command=None, name="SLDWORKS", folder=STARTED, temp=TEMP_FOLDER, limit=TEMP_LIMIT):
+    """Starts a SolidWorks of the run's own and records it, or fails saying why not. The executable's file version must be
+    the asked one. Tests replace all but the first two."""
     script = (START_SOLIDWORKS.replace("__COMMAND__", (command or f'"{exe}"').replace("'", "''"))
-              .replace("__WORKING__", exe.rsplit("\\", 1)[0]).replace("__NAME__", name).replace("__FOLDER__", folder))
+              .replace("__WORKING__", exe.rsplit("\\", 1)[0]).replace("__NAME__", name).replace("__FOLDER__", folder).replace("__TEMP__", temp).replace("__LIMIT__", str(limit))
+              .replace("__EXE__", exe.replace("'", "''")).replace("__MAJOR__", str(major)).replace("__PATTERN__", TEMP_NAME))
     answer = json.loads(ps(script))
     running = answer.get("running")
     if running:
@@ -223,17 +320,26 @@ def start_disposable(exe, command=None, name="SLDWORKS", folder=STARTED):
             reasons.append(f"A SolidWorks no run started is running (PID {', '.join(others)}), possibly yours. No run touches it; "
                            "close it yourself when you are done with it.")
         raise Failed(" ".join(reasons) + " Nothing is started beside it.")
+    if answer.get("major") is not None:
+        raise Failed(f"{exe} is file version {answer['major']}, not the {major} asked for. Nothing is started.")
+    if answer.get("temporary"):
+        raise Failed(f"{answer['temporary']} swt*.tmp files are in {answer['folder']}. SOLIDWORKS CAM writes its toolbar icons there at "
+                     "every start and never deletes them; once all 65,535 names are used, every start loops for ever. Nothing is "
+                     "started: the old files have to be deleted first, which is the owner's decision.")
     return answer["pid"], answer["ticks"]
 
 
 def close_solidworks(pid, ticks, roots, titles=(), wait=600, settle=SETTLE_SECONDS, pause=2, lookup=LOOKUP,
-                     idle_window=IDLE_WINDOW, folder=STARTED):
-    """Ends a SolidWorks a run started, as CLOSE_SOLIDWORKS says, and answers how. Tests replace the last five."""
+                     idle_window=IDLE_WINDOW, folder=STARTED, measured=None):
+    """Ends a SolidWorks a run started, as CLOSE_SOLIDWORKS says, and answers how. What was measured of its idle time is
+    added to "measured". Tests replace all but the first four."""
     script = (CLOSE_SOLIDWORKS.replace("__LOOKUP__", lookup).replace("__IDLE_WINDOW__", idle_window)
               .replace("__ROOTS__", quoted(root.rstrip("\\") for root in roots)).replace("__TITLES__", quoted(titles))
               .replace("__WAIT__", str(wait)).replace("__SETTLE__", str(settle)).replace("__PAUSE__", str(pause))
-              .replace("__TICKS__", str(ticks)).replace("__PID__", str(pid)))
-    how = ps(script, timeout=wait + 300)
+              .replace("__TICKS__", str(ticks)).replace("__PID__", str(pid)).replace("__BUDGET__", str(round(settle * IDLE_CPU, 2))))
+    *lines, how = ps(script, timeout=wait + 300).splitlines()
+    if measured is not None:
+        measured.extend(lines)
     if how in ("gone", "ended"):
         ps(f"Remove-Item -LiteralPath '{folder}\\{pid}-{ticks}' -ErrorAction SilentlyContinue; exit 0")
     return how
@@ -373,9 +479,10 @@ class Run:
         self.user_options = sw_user_options.read(ps)
         exe = SOLIDWORKS[self.args.year]
         with signals_held():
-            pid, ticks = start_disposable(exe)
+            pid, ticks = start_disposable(exe, major_of(self.args.year))
             self.sw = (pid, ticks)
             self.attached, self.created = False, set()
+        self.others = OtherSolidWorks(pid)
         self.record("solidworks.started", year=self.args.year, pid=pid, ticks=ticks, exe=exe)
         self.watch_boxes()
 
@@ -508,6 +615,19 @@ class Run:
     def sha(self, windows_path):
         return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
 
+    def take_back_temp(self, how):
+        """After the run's SolidWorks: its swt*.tmp files, or why they stay."""
+        others = getattr(self, "others", None)
+        try:
+            if others is None or others.end():
+                self.record("temporary.left", why="another SolidWorks ran meanwhile, so whose the swt*.tmp files are is not known")
+            elif how != "ended":
+                self.record("temporary.left", why="the run did not see its SolidWorks end, so its swt*.tmp files stay")
+            else:
+                self.record("temporary.swept", **sweep_temp(self.sw[1], TEMP_FOLDER))
+        except Exception as error:  # noqa: BLE001 - they stay, and said so
+            self.record("temporary.left", why=str(error))
+
     def close(self):
         """Cleans up, every step whatever the others do; fails, naming the process, if its SolidWorks is left running."""
         with signals_held():
@@ -519,17 +639,22 @@ class Run:
             if self.sw and not self.args.keep_solidworks:
                 # The start-up boxes go on being answered meanwhile: a slow start may still ask.
                 pid = self.sw[0]
+                wait = 600 if self.attached else LOAD_SECONDS
+                print(f"Ending SolidWorks PID {pid}: it is waited for, up to {wait // 60} min, until it has loaded and is idle. It is "
+                      "not ended before that; do not end it while it starts.", flush=True)
+                measured = []
                 try:
                     roots = [self.folder, self.data] + ([self.args.fixtures] if getattr(self.args, "fixtures", None) else [])
-                    how = close_solidworks(*self.sw, roots, self.created, wait=600 if self.attached else LOAD_SECONDS)
+                    how = close_solidworks(*self.sw, roots, self.created, wait=wait, measured=measured)
                 except Exception as error:  # noqa: BLE001 - it is then left running, and said so
                     how = f"left: {error}"
                 if how in ("gone", "ended"):
-                    self.record("solidworks.stopped", pid=pid, how=how)
+                    self.record("solidworks.stopped", pid=pid, how=how, measured=measured)
                 else:
                     left = f"SolidWorks PID {pid} is left running ({how.removeprefix('left: ')}). Close it by hand once it has " \
                            "finished loading; never end it while it starts."
-                    self.record("solidworks.leftRunning", pid=pid, why=how)
+                    self.record("solidworks.leftRunning", pid=pid, why=how, measured=measured)
+                self.take_back_temp(how)
             self.stopping = True
             try:
                 if self.awake:
