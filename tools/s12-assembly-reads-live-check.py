@@ -158,7 +158,7 @@ Sketch(d, () =>
 });
 ctx.SetResult(Done(d, "flags.SLDPRT"));
 ''',
-    # A flat pattern holds sketches of its own under its feature, the case a listed top level could count twice, as a drawing did.
+    # A flat pattern holds sketches of its own under its feature.
     "sheetmetal": r'''
 var d = Part();
 Sketch(d, () => _ = d.SketchManager.CreateCornerRectangle(0, 0, 0, 0.08, 0.05, 0));
@@ -301,9 +301,6 @@ ctx.SetResult(Done(d, "folders.SLDPRT"));
 # The unconsumed sketches, by fixture, that the arrays must cover, and that must be read object by object.
 BY_ARRAYS = {"covered": ("Sketch1", "Sketch2")}
 BY_OBJECT = {"flags": ("Sketch1", "Sketch2"), "geometry": ("Sketch1",), "spline": ("Sketch1",), "sketch3d": ("3DSketch1",)}
-# Documents the tree walk's replacement must have read, a rolled-back part, a sub-assembly and a drawing among them.
-TREES = ("geometry", "states", "folders", "mirror", "pattern", "derived", "sheetmetal", "mates", "nested", "cutfaces")
-
 # A flat assembly with plane, coincident origin, concentric, distance and angle mates, several occurrences of one part and a virtual
 # component; and an assembly holding it as a sub-assembly. Mates are made one by one, and each that fails is named.
 MATES = r'''
@@ -453,8 +450,7 @@ sw.CloseAllDocuments(true);
 ctx.SetResult(new { path, mates });
 '''
 # An assembly-level cut through the blocks, then mates on the faces it trimmed: in the assembly those are not the part's faces,
-# which SolidWorks may not translate to the part, and then the reader searches the part's face list. The assembly's own sketch,
-# absorbed by the cut, is also what a listed top level has to count as the walk does.
+# which SolidWorks may not translate to the part, and then the reader searches the part's face list.
 CUT_FACES = r'''
 int errors = 0, warnings = 0;
 var parts = ctx.Params.GetString("parts").Split('|');
@@ -523,15 +519,6 @@ var saved = 0; var warned = 0;
 if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
 sw.CloseAllDocuments(true);
 ctx.SetResult(path);
-'''
-DRAWING = r'''
-var drawing = New(10);
-_ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(ctx.Params.GetString("part"), "*Front", 0.12, 0.12, 0)
-    ?? throw new InvalidOperationException("No view.");
-_ = drawing.InsertNote("read");
-var made = Save(drawing, "drawing.SLDDRW");
-sw.CloseAllDocuments(true);
-ctx.SetResult(made);
 '''
 # An assembly of the given parts, the first fixed and none mated.
 HOLDER = r'''
@@ -765,7 +752,7 @@ for (var feature = (Feature)d.FirstFeature(); feature is not null; feature = (Fe
 throw new InvalidOperationException("No distance mate.");
 '''
 
-READERS = dict(featureList="feature-list", oneWalk="one-walk", sketchArrays="sketch-arrays", mateTable="mate-table")
+READERS = dict(oneWalk="one-walk", sketchArrays="sketch-arrays", mateTable="mate-table")
 
 
 READER_KEYS = tuple(READERS)
@@ -915,12 +902,6 @@ def judge_coverage(r, rows, broken):
         found = result(stem, reader)
         return bool(found) and "error" not in found and not found.get("refused")
 
-    for stem in TREES:
-        covered(r, stem, ran(stem, "featureList") and result(stem, "featureList").get("listed") is True, "featureList", broken,
-                result(stem, "featureList"))
-    # A drawing keeps the tree walk, with the reader on as with it off.
-    covered(r, "drawing keeps the walk", result("drawing", "featureList").get("listed") is False, "featureList", broken,
-            result("drawing", "featureList"))
     covered(r, "covered", ran("covered", "oneWalk") and not result("covered", "oneWalk").get("fellBack"), "oneWalk", broken,
             result("covered", "oneWalk"))
     for stem, sketches in BY_ARRAYS.items():
@@ -937,7 +918,6 @@ def judge_coverage(r, rows, broken):
     searches = {stem: (row.get("mateTable") or {}).get("faceListSearches") for stem, row in by_stem.items() if "mateTable" in row}
     covered(r, "face list", any(found and ran(stem, "mateTable") and result(stem, "mateTable").get("same")
                                 for stem, found in searches.items()), "mateTable", broken, searches)
-    r.record("topLevel", differences={stem: row.get("topLevel") for stem, row in by_stem.items()})
 
 
 def read_as(row, sketch, way):
@@ -1030,8 +1010,6 @@ def fixtures_and_comparisons(r, folder, broken):
     if "configurations" in built and (two := build("twoconfig", COMMON + TWO_CONFIGURATIONS,
                                                    params=dict(part=built["configurations"]))):
         paths.append(two)
-    if "geometry" in built and (drawing := build("drawing", COMMON + DRAWING, params=dict(part=built["geometry"]))):
-        paths.append(drawing)
     if not paths:
         return
 
@@ -1097,7 +1075,7 @@ def fixtures_and_comparisons(r, folder, broken):
             r.ok("change: mate value", MATE_CHANGE, targets=[path])
             after = r.compare()
             judge_both(r, after, broken, step="changed: mate value")
-            judge_changed(r, "mate value", before, after, path.lower(), ("mateTable", "featureList"), broken)
+            judge_changed(r, "mate value", before, after, path.lower(), ("mateTable",), broken)
         except Exception as error:  # noqa: BLE001
             r.judge("change", "mate value", "unknown", repr(error)[:2000])
     else:
@@ -1130,7 +1108,7 @@ def persistence(r, folder, built, build, broken):
         copy = folder + r"\covered-copy.SLDPRT"
         r.ok("save a copy", SAVE_COPY, targets=[part], params=dict(copy=copy), output=folder)
         r.open([copy])
-        # A capture's feature list names its dimensions with the document, which the copy does not share.
+        # A capture names its dimensions with the document, which the copy does not share.
         judge_row(r, "copy", part, live.get(part.lower()) or {}, r.compare().get(copy.lower()) or {}, broken,
                   keys=("sketchArrays", "oneWalk"))
     except Exception as error:  # noqa: BLE001
@@ -1232,59 +1210,24 @@ ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 if (doc is AssemblyDoc assembly) assembly.ResolveAllLightWeightComponents(false);
 ctx.SetResult(doc.GetTitle());
 '''
-# A component folder and a suppressed component, which no sample is sure to have.
-FOLDERED = r'''
-int errors = 0, warnings = 0;
-var part = Part();
-Plate(part);
-var partPath = Done(part, "foldered-part.SLDPRT");
-var asm = New(9);
-var path = Save(asm, "foldered.SLDASM");
-_ = sw.OpenDoc6(partPath, 1, 1, "", ref errors, ref warnings);
-sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
-var assembly = (AssemblyDoc)asm;
-var parts = Enumerable.Range(0, 4).Select(i => (Component2)(assembly.AddComponent5(partPath, 0, "", false, "", 0.12 * i, 0, 0)
-    ?? throw new InvalidOperationException("No component."))).ToArray();
-asm.ClearSelection2(true);
-parts[1].Select4(false, null, false);
-parts[2].Select4(true, null, false);
-_ = asm.FeatureManager.InsertFeatureTreeFolder2((int)swFeatureTreeFolderType_e.swFeatureTreeFolder_Containing)
-    ?? throw new InvalidOperationException("No folder.");
-asm.ClearSelection2(true);
-parts[3].Select4(false, null, false);
-_ = parts[3].SetSuppression2(0);
-if (parts[3].GetSuppression2() != 0) throw new InvalidOperationException("Not suppressed.");
-asm.ClearSelection2(true);
-asm.ForceRebuild3(false);
-var saved = 0; var warned = 0;
-if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
-sw.CloseAllDocuments(true);
-ctx.SetResult(path);
-'''
-# What the realistic files must have shown between them, each in a document both readers read.
+# What the realistic files must have shown between them, each in a part both readers read.
 KINDS = dict(
     weldment=lambda kinds: "WeldmentFeature" in kinds.get("featureTypes", []),
     cut_list=lambda kinds: "CutListFolder" in kinds.get("featureTypes", []),
     surface_body=lambda kinds: kinds.get("surfaceBodies", 0) > 0,
     imported_body=lambda kinds: any("import" in t.lower() for t in kinds.get("featureTypes", [])),
-    component_folder=lambda kinds: "suppressedComponents" in kinds and "FtrFolder" in kinds.get("featureTypes", []),
-    component_pattern=lambda kinds: "suppressedComponents" in kinds and any(
-        t.startswith(("Local", "DerivedCir", "DerivedLP")) and "Pattern" in t for t in kinds.get("featureTypes", [])),
-    suppressed_component=lambda kinds: kinds.get("suppressedComponents", 0) > 0,
 )
+# The readers on by default: the real files are judged for these.
+SAMPLE_READERS = ("oneWalk", "sketchArrays")
 
 
-def samples(r, folder, broken):
-    """The readers over real files and a foldered assembly: the same from both, and every kind required was among them."""
+def samples(r, broken):
+    """The default readers over real files and the parts their assemblies load: the same from both, and every kind required."""
     source = rf"C:\Users\Public\Documents\SOLIDWORKS\SOLIDWORKS {r.args.year}\samples"
     target = r.folder + r"\samples"
     ps(f"New-Item -ItemType Directory -Force '{target}' | Out-Null; foreach ($d in 'tutorial','introsw','Simulation Examples') "
        f"{{ Copy-Item -Recurse -LiteralPath (Join-Path '{source}' $d) -Destination '{target}' }}", timeout=900)
     paths = [target + "\\" + name for name in SAMPLES]
-    try:
-        paths.append(r.ok("foldered", COMMON + FOLDERED, params=dict(folder=folder, pid=r.sw[0]), output=folder)["result"])
-    except Exception as error:  # noqa: BLE001
-        r.judge("build", "foldered", "unknown", repr(error)[:2000])
     seen = {}
     for path in paths:
         name = leaf(path)
@@ -1301,19 +1244,19 @@ def samples(r, folder, broken):
             r.record("sample.skipped", name=name, error=repr(error)[:1000])
             print(f"skipped sample {name}: {repr(error)[:300]}", flush=True)
             continue
+        rows = {document: {key: row[key] for key in (*SAMPLE_READERS, "kinds") if key in row} for document, row in rows.items()}
         judge_both(r, rows, broken, step=f"sample {name}")
         judge_same(r, f"sample rebuild {name}", rows, later, broken, unmoved_only=True)
         for document, row in rows.items():
-            kinds = row.get("kinds") or {}
-            listed = row.get("featureList") or {}
-            if "error" in listed or not listed or listed.get("refused") or not listed.get("listed"):
+            read = row.get("oneWalk") or {}
+            if not read or "error" in read or read.get("refused"):
                 continue
             for kind, holds in KINDS.items():
-                if holds(kinds):
+                if holds(row.get("kinds") or {}):
                     seen.setdefault(kind, set()).add(leaf(document))
     r.record("kinds", seen={kind: sorted(names) for kind, names in seen.items()})
     for kind in KINDS:
-        covered(r, f"real files {kind}", kind in seen, "featureList", broken, "no document of this kind was compared")
+        covered(r, f"real files {kind}", kind in seen, "oneWalk", broken, "no part of this kind was compared")
 
 
 def phase_lines(r):
@@ -1369,12 +1312,12 @@ def timing(r, folder, broken, rounds):
 
     writes = (("suppress, 18 occurrences of 300-circle parts", suppress), ("suppress, 2 small parts", suppress_small),
               ("loaded-part dimension, 33 documents", dimension), ("first save, 8 windows", first_save))
-    arms = (("off", []), ("default", None), ("default+list", ["one-walk", "sketch-arrays", "feature-list"]))
+    arms = (("off", []), ("default", None))
     times = {name: {arm: [] for arm, _ in arms} for name, _ in writes}
     for round_number in range(rounds):
         for name, write in writes:
             # Turned by one each round, so that no arm is always first.
-            for arm, names in arms[round_number % 3:] + arms[:round_number % 3]:
+            for arm, names in arms[round_number % 2:] + arms[:round_number % 2]:
                 label = f"{name.split(',')[0]} {len(name)} {arm} {round_number}"
                 try:
                     setting(r, names)
@@ -1464,10 +1407,10 @@ def main():
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
             if args.only_samples:
-                samples(r, folder, broken)
+                samples(r, broken)
             elif not args.only_timing:
                 fixtures_and_comparisons(r, folder, broken)
-                samples(r, folder, broken)
+                samples(r, broken)
             if not args.no_timing and not args.only_samples:
                 timing(r, folder, broken, args.rounds)
             r.record("readers", failed=sorted(broken))

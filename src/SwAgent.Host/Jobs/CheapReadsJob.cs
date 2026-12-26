@@ -49,12 +49,6 @@ internal static class CheapReadsJob
             ["title"] = model.GetTitle(), ["path"] = model.GetPathName(), ["type"] = type.ToString(),
         };
 
-        // The capture's content: the tree walk, and the listed top level.
-        // As a write's capture decides it: a drawing keeps the tree walk.
-        var listed = ReadModelContent.ListsTopLevel(type);
-        row["featureList"] = Attempt(FeatureList);
-        row["featureList"]!["listed"] = listed;
-        row["topLevel"] = Attempt(() => TopLevel(model));
         row["kinds"] = Attempt(() => Kinds(model, cancel));
         if (type == DocType.Part && configuration is not null)
         {
@@ -73,24 +67,6 @@ internal static class CheapReadsJob
 
         return row;
 
-        // A listed read that got no list walked the tree instead, and read nothing of its own.
-        JsonObject FeatureList()
-        {
-            var before = ReadModelContent.ListFallbacks;
-            var result = Both(
-                () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
-                () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: listed)));
-            return FailFallbacks(result, ReadModelContent.ListFallbacks - before);
-        }
-
-        static JsonObject FailFallbacks(JsonObject result, int fellBack)
-        {
-            result["fellBack"] = fellBack;
-            if (fellBack != 0 && result["refused"] is null)
-                result["same"] = false;
-            return result;
-        }
-
         // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
         JsonObject OneWalk()
         {
@@ -98,7 +74,11 @@ internal static class CheapReadsJob
             var old = "";
             var result = Both(() => old = Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
             result["movedSinceLast"] = MovedSinceLast(model.GetPathName(), old);
-            return FailFallbacks(result, AgentDocuments.OneWalkFallbacks - before);
+            var fellBack = AgentDocuments.OneWalkFallbacks - before;
+            result["fellBack"] = fellBack;
+            if (fellBack != 0 && result["refused"] is null)
+                result["same"] = false;
+            return result;
         }
 
         JsonObject MateTable()
@@ -199,14 +179,6 @@ internal static class CheapReadsJob
                 ComObjects.Release(body);
         }
 
-        if (model is AssemblyDoc assembly)
-        {
-            var components = ComObjects.AsArray(assembly.GetComponents(false));
-            row["suppressedComponents"] = components.OfType<Component2>().Count(component => component.GetSuppression2() == 0);
-            foreach (var component in components)
-                ComObjects.Release(component);
-        }
-
         return row;
 
         void Walk(object? current, bool sub, int depth)
@@ -222,38 +194,6 @@ internal static class CheapReadsJob
         }
     }
 
-    // Where the listed top level and the walk's own differ, by name: what explains a difference of the two readings.
-    private static JsonObject TopLevel(ModelDoc2 model)
-    {
-        var walked = new List<string>();
-        for (var item = model.FirstFeature() as Feature; item is not null;)
-        {
-            walked.Add(item.Name);
-            var next = item.GetNextFeature() as Feature;
-            ComObjects.Release(item);
-            item = next;
-        }
-
-        var manager = model.FeatureManager;
-        object?[] listed = [];
-        try
-        {
-            listed = ComObjects.AsArray(manager.GetFeatures(true));
-            var names = listed.OfType<Feature>().Select(feature => feature.Name).ToList();
-            return new JsonObject
-            {
-                ["walkOnly"] = new JsonArray([.. walked.Except(names, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
-                ["listOnly"] = new JsonArray([.. names.Except(walked, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
-            };
-        }
-        finally
-        {
-            foreach (var item in listed)
-                ComObjects.Release(item);
-            ComObjects.Release(manager);
-        }
-    }
-
     private static JsonObject Attempt(Func<JsonObject> read)
     {
         try { return read(); }
@@ -262,8 +202,6 @@ internal static class CheapReadsJob
             return new JsonObject { ["error"] = error.Message };
         }
     }
-
-    private static string Serialized(ReadModelContent content) => JsonSerializer.Serialize(content);
 
     // Old and new in turn, twice; the best time of each, so what SolidWorks does once on a first read is not counted.
     private static JsonObject Both(Func<string> old, Func<string> cheaper)

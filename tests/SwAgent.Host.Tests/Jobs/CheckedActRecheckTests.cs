@@ -338,9 +338,6 @@ public sealed partial class CheckedActRecheckTests
                     return "";
                 }), ("GetConfigurationNames", _ => Configurations),
                 ("get_Extension", _ => extension), ("ClearSelection2", _ => null),
-                // Its top level as listed: the one feature a test gives it, or nothing.
-                ("get_FeatureManager", _ => StandIn.Create<FeatureManager>(("GetFeatures", _ =>
-                    Tree is null ? Array.Empty<object>() : new object[] { Tree }))),
                 ("GetBodies2", args => Faces == 0 || (int)args[0]! == (int)swBodyType_e.swSheetBody ? null : new object[] { Body(Faces) }),
                 ("FirstFeature", _ =>
                 {

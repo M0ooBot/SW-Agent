@@ -20,10 +20,7 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
         if (type != DocType.Drawing && string.IsNullOrEmpty(configuration))
             throw new InvalidOperationException("The model did not report its active configuration.");
 
-        var read = content && (full || dirty)
-            ? ReadModelContent.Capture(model, configuration, cancel,
-                CheaperReads.Uses(CheaperRead.FeatureList) && ReadModelContent.ListsTopLevel(type))
-            : null;
+        var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
@@ -54,18 +51,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
 
     /// <summary>Debug only: how many feature visits of the last capture on this thread took an earlier visit's read.</summary>
     [ThreadStatic] internal static int LastReused;
-
-    /// <summary>Debug only, for the comparison job: how often a listed read on this thread got no list and walked instead.</summary>
-    [ThreadStatic] internal static int ListFallbacks;
 #endif
 
-    /// <remarks>With <c>topLevelList</c> the top level of the tree comes from <c>IFeatureManager.GetFeatures(true)</c>, one call,
-    /// instead of one <c>GetNextFeature</c> per feature. The sub-features are walked as before, and the content is the same.</remarks>
-    /// <summary>Whether a document of this type may have its top level listed. Not a drawing: its sheets' sketches are reached
-    /// only under other features by the walk, and the listed reading counted each of them a second time (live, 2026-12-25).</summary>
-    internal static bool ListsTopLevel(DocType type) => type is DocType.Part or DocType.Assembly;
-
-    internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel, bool topLevelList = false)
+    internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel)
     {
         using var collected = new Collector(cancel);
         var features = collected.Features;
@@ -75,9 +63,6 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
             ReadFeatureList();
         else
 #endif
-        if (topLevelList)
-            ReadListedTree();
-        else
             WalkFeatures(model.FirstFeature(), subfeatures: false);
 #if DEBUG
         LastReused = collected.Reused;
@@ -110,43 +95,6 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
             }
         }
 #endif
-
-        // The walk's visits, from the listed top level: each listed feature, then what is under it. The listed top level is the
-        // walk's own: an absorbed sketch is in both, and so met twice, and a sketch the walk reaches only under another feature,
-        // as a drawing's sheet sketches are, is in neither (compared live on 25 documents, 2024, 2026-12-25).
-        void ReadListedTree()
-        {
-            var manager = model.FeatureManager;
-            object?[] listed = [];
-            try
-            {
-                listed = ComObjects.AsArray(manager.GetFeatures(true));
-                // No answer is not an empty tree: every document has its default folders and planes.
-                if (listed.Length == 0)
-                {
-#if DEBUG
-                    ListFallbacks++;
-#endif
-                    WalkFeatures(model.FirstFeature(), subfeatures: false);
-                    return;
-                }
-
-                foreach (var item in listed)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    if (item is not Feature feature || features.Count >= 1_000_000)
-                        throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
-                    Visit(feature);
-                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth: 1);
-                }
-            }
-            finally
-            {
-                foreach (var item in listed)
-                    ComObjects.Release(item);
-                ComObjects.Release(manager);
-            }
-        }
 
         void WalkFeatures(object? first, bool subfeatures, int depth = 0)
         {

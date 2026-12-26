@@ -200,18 +200,24 @@ Run it for SolidWorks 2024 too if installed.
 ## Cheaper reads with the same proof
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
-same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
-**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26). Off: `feature-list`, which matched on the
-generated documents of both but is not yet compared on weldments and cut lists, surface and imported bodies, component
-folders and patterns, suppressed components or a realistic file, and has no measured gain of its own; and `mate-table`, which
-agreed with the old reader on every document, also with every face end sent to the part's face list by the comparison job,
-but no live fixture has made SolidWorks refuse a face translation, so its face list has not run on its natural path.
+same two effects. Three readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
+**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26). Off: `mate-table`, which agreed with the old
+reader on every document, also with every face end sent to the part's face list by the comparison job, but no live fixture has
+made SolidWorks refuse a face translation, so its face list has not run on its natural path. It would save little: in the
+comparison job's paired reads of one assembly, about 0.05 s of 0.6 to 0.8 s with 16 plane mates, about 0.2 s of 1.3 to 1.6 s
+with mates on faces, nothing measurable on the smaller ones. A suppression reads the assembly 6 times, 9 with the checkpoint
+repeat: about 0.3 to 2 s a write, derived, not timed inside a write.
+
+**Removed: a feature-list reader for the captures** (`GetFeatures(true)` for the top level of the tree). It matched the walk on
+the generated documents of 2024 and 2026 and gave no measurable gain (2026-12-26, 2026, two rounds beside other load, default
+readers without it and with it): large suppression 54.6 and 55.1 s against 57.9 and 55.2 s; suppression in a two-part assembly
+6.6 and 6.3 against 6.3 and 6.5; loaded-part dimension with 33 documents 19.1 and 19.1 against 18.5 and 19.1; first save with
+8 windows 7.6 and 5.6 against 7.9 and 7.2.
 
 | Name | What it replaces | With it |
 |---|---|---|
 | `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
 | `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
-| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk, and so does a document the list answers nothing for |
 | `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
 
 The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only

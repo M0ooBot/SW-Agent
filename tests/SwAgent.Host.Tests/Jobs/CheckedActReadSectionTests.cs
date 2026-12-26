@@ -51,19 +51,6 @@ public sealed partial class CheckedActRecheckTests
         Assert.False((bool)row["oneWalk"]!["same"]!, row["oneWalk"]!.ToJsonString());
     });
 
-    // A list that answers nothing is read by the walk, so both readings are the walk's: that shows nothing for the list.
-    [Fact]
-    public Task The_comparison_fails_a_feature_list_that_answered_nothing() => OnSta(() =>
-    {
-        // The part stand-in lists no features.
-        var part = new Part { Title = "Compared", Path = @"C:\fixture\compared.sldprt" };
-
-        var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
-
-        Assert.Equal(2, (int)row["featureList"]!["fellBack"]!);
-        Assert.False((bool)row["featureList"]!["same"]!, row["featureList"]!.ToJsonString());
-    });
-
     [Fact]
     public Task The_comparison_job_reports_each_reader_of_a_part() => OnSta(() =>
     {
@@ -100,7 +87,7 @@ public sealed partial class CheckedActRecheckTests
 
     private static readonly bool[] NotSuppressedState = [false];
     private static readonly double[] SketchFrame = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-    private static readonly string[] PartReaders = ["featureList", "oneWalk", "sketchArrays"];
+    private static readonly string[] PartReaders = ["oneWalk", "sketchArrays"];
     private static readonly string[] SectionEffects = ["open", "show", "close", "save", "snippet"];
 
     [Fact]
