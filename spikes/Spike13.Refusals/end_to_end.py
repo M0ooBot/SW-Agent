@@ -214,16 +214,6 @@ class Run(s2.Run):
         self.answered, self.results = [], {}
         self.verdicts = []
 
-    def close(self):
-        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
-        if self.sw and not self.args.keep_solidworks:
-            pid, ticks = self.sw
-            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
-            if started != str(ticks):
-                self.record("solidworks.alreadyGone", pid=pid, found=started)
-                self.stopping, self.sw = True, None
-        super().close()
-
     def verdict(self, experiment, question, answer, evidence):
         """answer: True, False, or None when the run could not ask the question."""
         row = dict(experiment=experiment, question=question,
