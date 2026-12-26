@@ -85,6 +85,38 @@ public sealed class SignedZeroTests
             LivePartStructure.Unsigned(rows));
     }
 
+    public interface IAssemblyModel : ModelDoc2, AssemblyDoc;
+
+    // One component whose transform holds the value in an entry that is otherwise zero.
+    private static ModelDoc2 Assembly(double entry)
+    {
+        var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+        var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
+        var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
+        var manager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
+        var transform = StandIn.Create<MathTransform>(("get_ArrayData",
+            _ => new double[] { 1, entry, 0, 0, 1, 0, 0, 0, 1, 0.01, 0, 0, 1, 0, 0, 0 }));
+        var component = StandIn.Create<Component2>(("GetModelDoc2", _ => null), ("get_Transform2", _ => transform),
+            ("get_Name2", _ => "pin-1"), ("get_ReferencedConfiguration", _ => "Default"), ("GetPathName", _ => @"C:\parts\pin.SLDPRT"),
+            ("GetSuppression2", _ => 2), ("get_IsVirtual", _ => false));
+        var equations = StandIn.Create<EquationMgr>(("GetCount", _ => 0));
+        return StandIn.Create<IAssemblyModel>(("GetType", _ => (int)swDocumentTypes_e.swDocASSEMBLY), ("GetUpdateStamp", _ => 1),
+            ("GetSaveFlag", _ => false), ("get_ConfigurationManager", _ => manager), ("FirstFeature", _ => null),
+            ("get_Extension", _ => extension), ("GetComponents", _ => new object[] { component }), ("GetComponentCount", _ => 1),
+            ("GetEquationMgr", _ => equations));
+    }
+
+    // This content holds the values unrounded, so only the exact negative zero is the same number as zero.
+    [Fact]
+    public void Assembly_reference_content_reads_a_negative_zero_as_zero() =>
+        Assert.Equal(AgentAssemblyReferences.Content(Assembly(0), CancellationToken.None),
+            AgentAssemblyReferences.Content(Assembly(-0.0), CancellationToken.None));
+
+    [Fact]
+    public void Assembly_reference_content_still_reads_a_moved_component() =>
+        Assert.NotEqual(AgentAssemblyReferences.Content(Assembly(0), CancellationToken.None),
+            AgentAssemblyReferences.Content(Assembly(-1e-12), CancellationToken.None));
+
     private static LivePartState State(ModelDoc2 model, double dimension) => new(
         new ReadModelState(1, false, "Default", new ReadModelContent(["Sketch1"], [new("D1@Sketch1@Box.SLDPRT", dimension)], [])),
         "", 0.02, null, Structure(model), "");

@@ -253,24 +253,31 @@ outside the declared component inputs. A user can hit this. Seen 2026-12-25 on S
 (SPEC/11 §6.4 item 6).
 
 **Fixed** 2026-12-26: a negative zero no longer reads as a change. A value a hair below zero rounds to "-0", which is other text
-than "0", so two readings of an unchanged sketch could differ ("sketch plane transform differs by 0"). Sketch rows, dimension
-values and the assembly snapshot's numbers are now compared with "-0" read as "0". The hashes that backup manifests keep
-(`LivePartState.NativeContentSha256`) are written as before, so changes made by the installed version can still be undone.
-SolidWorks does report exact negative zeros in ordinary sketch plane transforms (a sheet metal part's bend lines and bounding
-box, a sketch on the Right Plane); in the live check below they kept their sign across rebuilds, so the flip itself was not
-reproduced live.
+than "0", so two readings of an unchanged sketch could differ ("sketch plane transform differs by 0"). Sketch rows, the sketch
+array reader, dimension values, the assembly snapshot's numbers and the assembly reference content are now read with "-0" as "0".
+- `LivePartState.NativeContentSha256`, which backup manifests keep, is computed as before, so changes made by the installed
+  version can still be undone. Checkpoint content hashes do change for a part that has a "-0"; they are compared only within the
+  worker that made them.
+- Still open: the paired standalone evidence and the loaded parent's content hash keep the sign, so they can still refuse falsely.
 
 **Open: a part with an equation curve reads differently after every forced rebuild.** Seen 2026-12-26 on SolidWorks 2024 and
-2026. This is not the negative zero. `tools/signed-zero-live-check.py` reads every sketch value around two forced rebuilds:
-
-- The control points of the curve's native B-spline move in their last digits (about 1e-19 to 1e-20 m) at every rebuild, on a
-  Front Plane and on a Top Plane. The reader hashes them bit for bit (`controls|hash`), so the part's content changes. The
-  sketch points move by the same amounts, but their rows are rounded to 12 decimals and stay.
-- The first rebuild also changes the reported range, from `[0, kN - k0]` to `[k0, kN]`. SPEC/10 R1 reads the two as one only
-  in an identity sketch plane.
+2026 (`tools/s12-assembly-reads-live-check.py` and `tools/signed-zero-live-check.py`, a part with a 2D Equation Driven Curve).
+The content the reader in use records (`ReadCheckpointContent`: features, dimensions, properties, sketch geometry and relations)
+changes after each `ForceRebuild3`, with nothing edited. It can cause a false refusal: a snippet that force-rebuilds an assembly
+holding such a part can be reported as having changed that protected part. It cannot hide a change, since a difference only ever
+refuses. This is not the negative zero:
+- The control points of the curve's native B-spline move by up to 6.9e-18 m per rebuild, in the same direction on the second
+  rebuild as on the first, so the shift may add up. The reader hashes them bit for bit (`controls|hash`). The knots do not move.
+  The sketch points move by the same amounts, but their rows are rounded to 12 decimals and stay.
+- The first rebuild also changes the reported range, from `[0, kN - k0]` to `[k0, kN]`, on a Front Plane and on a Top Plane.
+  SPEC/10 R1 reads the two as one only in an identity sketch plane. A tolerance on the control points alone would therefore not
+  end the refusal on a Top Plane.
 - A sheet metal part and a two-body part with no equation curve read the same after both rebuilds.
 
-It can cause a false refusal: a snippet that force-rebuilds an assembly holding such a part can be reported as having changed
-that protected part. It cannot hide a change, since a difference only ever refuses. Comparing the control points to a
-tolerance instead of bit for bit would end it; that changes a stated promise (exact control points and knots), so it has not
-been done.
+**Proposal for the owner, not built** (it changes the stated promise of exact control points):
+- Compare control points to 1e-12 m per coordinate. The counts, the order and the knots stay exact.
+- Compare always against the reading taken before the edit, never against the previous reading, so that small shifts cannot add
+  up unseen.
+- For a sketch whose plane is not the identity, also read the two forms of a full-support range as one. That needs
+  `FullSupportOrigin`'s test to hold there: its sketch end points are compared directly with model-space control points, so they
+  must first be carried into model space by the sketch transform, and a live check on tilted planes must show the two forms.
