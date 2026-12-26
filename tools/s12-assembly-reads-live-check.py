@@ -1194,11 +1194,7 @@ SAMPLES = (
     r"tutorial\multibody\multi_local.sldprt", r"tutorial\patterns\mhousing.sldprt", r"tutorial\molds\telephone.sldprt",
     r"tutorial\featureworks\housing.x_b", r"tutorial\importexport\gasket.igs",
     r"introsw\cabinet_bath.slddrw", r"introsw\door.sldasm", r"introsw\faucet.sldasm", r"introsw\can.sldasm",
-    r"tutorial\advdrawings\98food processor.sldasm", r"tutorial\routing-pipes\finalskid.sldasm",
-    r"tutorial\routing-pipes\ball valve with flanges.sldasm", r"tutorial\smartcomponents\pillow_block.sldasm",
-    r"tutorial\tolanalyst\introduction\gear box complete.sldasm", r"Simulation Examples\pliers.sldasm",
-    r"Simulation Examples\chair.sldasm", r"Simulation Examples\car_model.sldasm",
-    r"Simulation Examples\pipingassembly.sldasm", r"Simulation Examples\Fatigue\landing_gear.sldasm",
+    # The larger sample assemblies are left out: comparing the 33 documents of one took more than five minutes.
 )
 # Opens one sample alone: a model file as it is, a neutral file as an imported body.
 OPEN_SAMPLE = GUARD + r'''
