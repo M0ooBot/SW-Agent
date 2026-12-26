@@ -245,6 +245,7 @@ public sealed partial class CheckedActRecheckTests
                 ("set_CommandInProgress", args =>
                 {
                     commandInProgress = (bool)args[0]!;
+                    Holds += commandInProgress ? 1 : 0;
                     return null;
                 }));
 
@@ -419,6 +420,8 @@ public sealed partial class CheckedActRecheckTests
         internal int Listings { get; private set; }
         /// <summary>The component input the act opened.</summary>
         internal Part? Input { get; private set; }
+        /// <summary>How often <c>CommandInProgress</c> was set.</summary>
+        internal int Holds { get; private set; }
         /// <summary>What happens while SolidWorks opens the input.</summary>
         internal Action? Opening { get; set; }
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>

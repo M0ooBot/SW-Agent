@@ -280,6 +280,10 @@ public sealed partial class CheckedActRecheckTests
         internal Feature? Tree { get; set; }
         internal string[] Properties { get; set; } = [];
         internal Action<string>? Saving { get; set; }
+        /// <summary>What happens as its content or its unit settings are read.</summary>
+        internal Action<string>? Reading { get; set; }
+        /// <summary>What happens as it is shown or hidden.</summary>
+        internal Action? Showing { get; set; }
         internal IPartModel Model { get; }
 
         internal Part()
@@ -301,7 +305,11 @@ public sealed partial class CheckedActRecheckTests
                     return first == second || SameEntities.Contains((first, second))
                         ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame;
                 }),
-                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ => 0), ("GetModelViewCount", _ => Visible ? 1 : 0),
+                ("HasDesignTable", _ => false), ("GetUserPreferenceInteger", _ =>
+                {
+                    Reading?.Invoke("settings");
+                    return 0;
+                }), ("GetModelViewCount", _ => Visible ? 1 : 0),
                 ("get_NeedsRebuild2", _ => (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt),
                 ("GetWhatsWrongCount", _ => 0), ("ListExternalFileReferencesCount", _ => 0),
                 ("GetDependencies", _ => null), ("get_CustomPropertyManager", _ => manager),
@@ -319,6 +327,7 @@ public sealed partial class CheckedActRecheckTests
                 ("get_Visible", _ => Visible), ("IsOpenedReadOnly", _ => ReadOnly),
                 ("set_Visible", args =>
                 {
+                    Showing?.Invoke();
                     Visible = (bool)args[0]!;
                     return null;
                 }),
@@ -333,6 +342,7 @@ public sealed partial class CheckedActRecheckTests
                 ("FirstFeature", _ =>
                 {
                     ContentReads++;
+                    Reading?.Invoke("content");
                     return Tree;
                 }),
                 ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => Picks.Count),

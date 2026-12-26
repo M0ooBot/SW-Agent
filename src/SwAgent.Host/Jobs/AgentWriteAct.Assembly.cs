@@ -9,6 +9,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -415,6 +416,8 @@ internal sealed partial class AgentWriteAct
         void CaptureProtectedPartContent()
         {
             using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
+            // One read section over the whole pass instead of two or three per part (SPEC/12): it only reads.
+            using var flag = JobCommandScope.Reads();
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
                 // A part already held is not looked up again.
@@ -771,6 +774,7 @@ internal sealed partial class AgentWriteAct
         (UiDocument Document, string? EmbeddedContent) BindPart(AssemblyOccurrence occurrence, bool captureEmbeddedContent,
             bool verifyIndependent = false)
         {
+            using var flag = JobCommandScope.Reads();
             using var reads = new AssemblyReads();
             var extension = reads.Keep(model.Extension);
             var native = AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads);
@@ -831,6 +835,8 @@ internal sealed partial class AgentWriteAct
                 if (beforeSession.Active is { } active)
                     Activate(active);
             }
+            // From here to the end nothing closes, activates, shows, saves or rebuilds: one read section (SPEC/12).
+            using var flag = JobCommandScope.Reads();
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
             using var compared = JobMeasurements.PhaseUnlessInPhase("restoreSession");
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
