@@ -152,6 +152,9 @@ internal sealed partial class AgentWriteAct
             _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
         AgentDocumentCheckpoint checkpoint;
         var capturing = Stopwatch.StartNew();
+        // How long the last capture took, hidden open and all, and whether it was a repeat.
+        var captureTook = TimeSpan.Zero;
+        var repeated = false;
         try
         {
             try { checkpoint = CaptureFrom(live, mayRepeat: !_plan.RequiresApproval); }
@@ -176,6 +179,12 @@ internal sealed partial class AgentWriteAct
         _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
         _result["checkpointId"] = checkpoint.CheckpointId;
         report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
+        // A job over its compute limit loses its worker, which after the snippet leaves the edit unverified. The verification reads
+        // about twice what a capture does, and the protected parts once more, with a quarter to spare.
+        if (TimeShortfall("before-snippet", (captureTook * 2 + protectedPass) * 1.25) is { } tooLittle)
+            throw new IOException($"The snippet was not run{(repeated ? " after the repeated capture" : "")}: too little time to verify it, which would " +
+                $"{tooLittle}");
+        var verifying = Stopwatch.StartNew();
 
         var opened = new List<UiDocument>();
         ClosedStepAct.SessionState? openedState = null;
@@ -335,6 +344,8 @@ internal sealed partial class AgentWriteAct
                 if (dirtiedInContext.Count != 0)
                     receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
                 ForgetUnneededCopies(lost);
+                TimeCheckLog?.Invoke(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{request.ChangeId} verified snippetToEndSeconds={verifying.Elapsed.TotalSeconds:F1}"));
                 return receipt;
             }
             catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
@@ -417,14 +428,31 @@ internal sealed partial class AgentWriteAct
         // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
         // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
         // are refused under that name by the checkpoint itself (SourceDrift).
-        AgentDocumentCheckpoint CaptureFrom(AgentDocument from, bool mayRepeat) =>
-            AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
+        // Why the job has not the compute time needed, or null when it has; the estimate and what was left are logged either way.
+        string? TimeShortfall(string check, TimeSpan need)
+        {
+            if (ComputeLeft?.Invoke() is not { } left)
+                return null;
+            TimeCheckLog?.Invoke(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{request.ChangeId} {check} needSeconds={need.TotalSeconds:F1} leftSeconds={left.TotalSeconds:F1}"));
+            return left >= need ? null : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"need about {need.TotalSeconds:F1} s and {left.TotalSeconds:F1} s of the job's compute time were left. Send the " +
+                $"request again, with a larger timeoutMinutes.");
+        }
+
+        AgentDocumentCheckpoint CaptureFrom(AgentDocument from, bool mayRepeat)
+        {
+            var clock = Stopwatch.StartNew();
+            var captured = AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
                 options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
                 unchangedSince: true, turnedOnByCopy: () => report(new("assemblyMarkedUnsaved",
                     from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
                     "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
                     "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
                     "this change is refused or undone.")), mayRepeat: mayRepeat, discard: DiscardCopy);
+            captureTook = clock.Elapsed;
+            return captured;
+        }
 
         // A copy no capture vouches for is removed, and one that cannot be is never offered as a backup.
         void DiscardCopy(string directory)
@@ -437,7 +465,7 @@ internal sealed partial class AgentWriteAct
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 report(new("discardedCopyUnverified", directory,
-                    "A discarded checkpoint copy could not be removed. It was compared with nothing and is not a backup of anything: " +
+                    "A discarded checkpoint copy could not be removed. It is not vouched for and is not a backup of anything: " +
                     error.Message));
             }
         }
@@ -458,11 +486,8 @@ internal sealed partial class AgentWriteAct
             // protected parts' second pass. A capture that ended at its save-copy left out the hidden open of the copy and the
             // read-back of the source, each about one assembly read, as the preflight is, so twice the preflight stands for them.
             var whole = moved.Unopened ? took + _preflightTook * 2 : took;
-            if (ComputeLeft?.Invoke() is { } left && left < whole * 3 + protectedPass)
-                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{moved.Message} The capture was not repeated: the repeat and the verification need about " +
-                    $"{(whole * 3 + protectedPass).TotalSeconds:F1} s and {left.TotalSeconds:F1} s of the job's compute time were " +
-                    $"left. Send the request again, with a larger timeoutMinutes."));
+            if (TimeShortfall("before-repeat", whole * 3 + protectedPass) is { } shortfall)
+                throw new IOException($"{moved.Message} The capture was not repeated: the repeat and the verification {shortfall}");
             VerifyFiles();
             var models = beforeSession.Models.ToDictionary();
             var entry = models[target.Identity];
@@ -523,16 +548,8 @@ internal sealed partial class AgentWriteAct
             if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
                 throw ScopeDrift();
             source = again.State;
-            var capture = Stopwatch.StartNew();
             var captured = CaptureFrom(again, mayRepeat: false);
-            // The repeat's own time is now known, hidden open and all. The verification reads about twice what a capture does, and the
-            // protected parts once more; without room for that the snippet is not run.
-            var verification = capture.Elapsed * 2 + protectedPass;
-            if (ComputeLeft?.Invoke() is { } remaining && remaining < verification)
-                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{moved.Message} The snippet was not run after the repeated capture: the verification needs about " +
-                    $"{verification.TotalSeconds:F1} s and {remaining.TotalSeconds:F1} s of the job's compute time were left. Send " +
-                    $"the request again, with a larger timeoutMinutes."));
+            repeated = true;
             foreach (var (path, state) in unlisted)
                 if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
                     throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");

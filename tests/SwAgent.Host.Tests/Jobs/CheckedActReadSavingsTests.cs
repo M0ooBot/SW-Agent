@@ -724,6 +724,38 @@ public sealed partial class CheckedActRecheckTests
         Assert.DoesNotContain("acting", act.Events);
     });
 
+    // The same check holds a write that needed no repeat: nothing else looks at the time before the snippet.
+    [Fact]
+    public Task An_edit_without_a_repeat_is_not_run_without_time_to_verify_it() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromSeconds(3) };
+        var ran = false;
+        act.Snippet = () => ran = true;
+        act.Phase = phase =>
+        {
+            if (phase == "reopen.begin")
+                Thread.Sleep(2000);
+        };
+
+        var error = Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.StartsWith("The snippet was not run: too little time to verify it, which would need about", error.Message, StringComparison.Ordinal);
+        Assert.False(ran);
+        Assert.DoesNotContain("acting", act.Events);
+        Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
+    });
+
+    [Fact]
+    public Task An_edit_with_the_default_ten_minutes_logs_its_estimate_and_runs() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true) { ComputeLeft = TimeSpan.FromMinutes(10) };
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Single(act.TimeChecks, line => line.Contains(" before-snippet needSeconds=", StringComparison.Ordinal));
+        Assert.Single(act.TimeChecks, line => line.Contains(" verified snippetToEndSeconds=", StringComparison.Ordinal));
+    });
+
     [Fact]
     public Task A_discarded_copy_that_cannot_be_removed_is_not_called_a_backup() => OnSta(() =>
     {

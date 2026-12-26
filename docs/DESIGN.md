@@ -1727,6 +1727,11 @@ check:
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
+- **Compute time before the snippet.** A job past its compute limit loses its worker, and after the
+  snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with 1.25
+  times twice its last capture plus the protected parts' pass left, and otherwise refuses before
+  `Acting`. With the default ten minutes this begins with acts of about eight minutes. The estimates
+  and the verification's real time are logged (`assembly.timeCheck`).
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
   accepted as part of that capture. Where the stamp is first seen moved by exactly one right after
@@ -1748,8 +1753,7 @@ check:
   request sent again would ask them again, and neither is one without compute time left for the
   repeat and the verification: three times a whole preflight and capture, plus the protected parts'
   second pass, where a capture that ended at its save-copy counts as that plus two preflights for the
-  hidden open and read-back it left out. After the second capture, whose real time is then known, the
-  snippet runs only with twice that time and the protected pass left. The file
+  hidden open and read-back it left out. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are
   compared by the preflight, and every watched file's identity, length and modification time across
   the gap. The report names the repeat, the stamps and the step after which the new

@@ -103,7 +103,11 @@ public sealed partial class CheckedActRecheckTests
             Directory.CreateDirectory(Path.Combine(root, "snapshot"));
             Assert.Null(JobRunner.RetainedBackupFinding(root));
             File.WriteAllText(Path.Combine(root, "snapshot", "part.sldprt"), "copy");
-            Assert.Equal("backupRetained", JobRunner.RetainedBackupFinding(root)!.Kind);
+            var copyOnly = JobRunner.RetainedBackupFinding(root)!;
+            Assert.Equal("backupRetained", copyOnly.Kind);
+            Assert.Contains("not a verified backup", copyOnly.Detail, StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(root, "snapshot", "checkpoint.json"), "{}");
+            Assert.Equal("The work and manifest are retained for this change.", JobRunner.RetainedBackupFinding(root)!.Detail);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

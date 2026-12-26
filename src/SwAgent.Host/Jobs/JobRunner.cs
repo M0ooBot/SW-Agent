@@ -1044,7 +1044,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return new("backupRetained", backup, "The folder could not be read, so it is treated as retaining the work for this change.");
         }
-        return new("backupRetained", backup, "The work and manifest are retained for this change.");
+        bool vouched;
+        try
+        {
+            vouched = Directory.EnumerateFiles(backup, "checkpoint.json", SearchOption.AllDirectories).Any();
+        }
+        catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException)
+        {
+            vouched = false;
+        }
+        return new("backupRetained", backup, vouched ? "The work and manifest are retained for this change."
+            : "The folder is retained for this change. It holds no checkpoint manifest, so it is not a verified backup of the " +
+              "document; a verified copy of a file is reported on its own.");
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,

@@ -456,6 +456,8 @@ public sealed partial class CheckedActRecheckTests
         }
         /// <summary>The lines the clean-documents shadow wrote.</summary>
         internal List<string> ShadowLines { get; } = [];
+        /// <summary>The lines the compute-time checks wrote.</summary>
+        internal List<string> TimeChecks { get; } = [];
         /// <summary>The job's unused compute time, as the act is told it.</summary>
         internal TimeSpan? ComputeLeft { get; set; }
         /// <summary>Each step the act names while it captures a checkpoint.</summary>
@@ -520,6 +522,7 @@ public sealed partial class CheckedActRecheckTests
                 BusyWith = () => null,
                 ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
                 ShadowLog = ShadowLines.Add,
+                TimeCheckLog = TimeChecks.Add,
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {
