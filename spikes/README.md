@@ -27,6 +27,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
 
 ## Safety rules the harness enforces
 
+- **Every SolidWorks it starts has a temporary folder of its own**, a new one under `C:\SwAgentBuild\temp`, in the user's
+  environment with only `TEMP` and `TMP` replaced; the spike's own processes use it too while that SolidWorks runs. It is
+  removed once that SolidWorks has ended, and left (and named in the log) otherwise. The user's temporary folder is not touched.
 - **It never touches a SolidWorks it did not start.** `SwSession.Start` records the PID it launched, with the
   process's start time and image path, under `C:\SwAgentSpikes\state\owned\`. Attach, stop, and both dialog
   calls check that record first and refuse any other PID (also a reused one).

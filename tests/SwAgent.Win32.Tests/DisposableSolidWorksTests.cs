@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SwAgent.Spikes;
 using Xunit;
 
@@ -64,6 +65,80 @@ public sealed class DisposableSolidWorksTests : IDisposable
         DisposableSolidWorks.RefuseWrongVersion(executable, major);
         Assert.Throws<InvalidOperationException>(() => DisposableSolidWorks.RefuseWrongVersion(executable, major + 1));
     }
+
+    [Fact]
+    public void A_process_started_with_the_block_gets_the_given_temporary_folder()
+    {
+        var temp = DisposableSolidWorks.NewTempFolder();
+        try
+        {
+            var said = Path.Combine(temp, "said.txt");
+            var user = Environment.GetEnvironmentVariable("TEMP");
+            var shell = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            var command = $"\"{shell}\" /d /c (echo %TEMP%& echo %TMP%& echo %USERPROFILE%)>\"{said}\"\0".ToCharArray();
+            var start = new Startup { Size = Marshal.SizeOf<Startup>() };
+            var block = GCHandle.Alloc(DisposableSolidWorks.EnvironmentWithTemp(temp), GCHandleType.Pinned);
+            try
+            {
+                Assert.True(CreateProcess(shell, command, 0, 0, false, 0x400 | 0x08000000, block.AddrOfPinnedObject(), null, ref start, out var made));
+                using var process = System.Diagnostics.Process.GetProcessById(made.ProcessId);
+                Assert.True(process.WaitForExit(30_000));
+                CloseHandle(made.Process);
+                CloseHandle(made.Thread);
+            }
+            finally { block.Free(); }
+
+            Assert.Equal([temp, temp, Environment.GetEnvironmentVariable("USERPROFILE")!], File.ReadAllLines(said));
+            Assert.Equal(user, Environment.GetEnvironmentVariable("TEMP"));
+        }
+        finally { DisposableSolidWorks.RemoveTempFolder(temp); }
+    }
+
+    [Fact]
+    public void Only_a_run_s_own_folder_is_removed_and_a_link_in_it_is_not_followed()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_folder, "outside")).FullName;
+        File.WriteAllText(Path.Combine(outside, "kept.txt"), "kept");
+        var temp = DisposableSolidWorks.NewTempFolder();
+        var inner = Directory.CreateDirectory(Path.Combine(temp, "swx1")).FullName;
+        File.WriteAllText(Path.Combine(inner, "read-only.tmp"), "x");
+        File.SetAttributes(Path.Combine(inner, "read-only.tmp"), FileAttributes.ReadOnly);
+        using (var link = System.Diagnostics.Process.Start(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                   $"/d /c mklink /J \"{Path.Combine(temp, "link")}\" \"{outside}\""))
+            link.WaitForExit();
+
+        Assert.EndsWith(": left", DisposableSolidWorks.RemoveTempFolder(outside), StringComparison.Ordinal);
+        Assert.EndsWith(" removed", DisposableSolidWorks.RemoveTempFolder(temp), StringComparison.Ordinal);
+
+        Assert.False(Directory.Exists(temp));
+        Assert.True(File.Exists(Path.Combine(outside, "kept.txt")));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Startup
+    {
+        public int Size;
+        public nint Reserved, Desktop, Title;
+        public int X, Y, XSize, YSize, XChars, YChars, Fill, Flags;
+        public short Show, Reserved2Size;
+        public nint Reserved2, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Made
+    {
+        public nint Process, Thread;
+        public int ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcess(string application, [In, Out] char[] command, nint process, nint thread,
+        [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, nint environment, string? folder, ref Startup startup, out Made made);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint handle);
 
     private static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 

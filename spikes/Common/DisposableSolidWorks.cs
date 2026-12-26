@@ -171,6 +171,100 @@ internal static partial class DisposableSolidWorks
         public void Dispose() => _timer.Dispose();
     }
 
+    // ---- a temporary folder of the run's own ---------------------------------------------------
+    // As the live scripts do (tools/s11-s2-acceptance.py): a disposable SolidWorks does not use the user's temporary folder,
+    // whose swt*.tmp names may all be taken. It gets a new empty folder, which goes once that SolidWorks has ended. The
+    // user's folder is never written to or cleaned on its behalf.
+
+    public const string TempRoot = @"C:\SwAgentBuild\temp";
+
+    /// <summary>A new empty folder no run has had.</summary>
+    public static string NewTempFolder()
+    {
+        var folder = Path.Combine(TempRoot, string.Create(CultureInfo.InvariantCulture,
+            $"{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..6]}"));
+        Directory.CreateDirectory(folder);
+        if (Directory.EnumerateFileSystemEntries(folder).Any())
+            throw new InvalidOperationException($"The run's temporary folder {folder} is not empty. Nothing is started.");
+        return folder;
+    }
+
+    /// <summary>
+    /// The environment block of a normal start of the current user, with only TEMP and TMP replaced, for CreateProcess with
+    /// CREATE_UNICODE_ENVIRONMENT. Nothing of the user's environment is changed.
+    /// </summary>
+    public static char[] EnvironmentWithTemp(string temp)
+    {
+        using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
+        if (!CreateEnvironmentBlock(out var block, user.Token, false))
+            throw new System.ComponentModel.Win32Exception();
+        try
+        {
+            var entries = new List<string>();
+            for (var at = block; Marshal.PtrToStringUni(at) is { Length: > 0 } entry; at += (entry.Length + 1) * 2)
+            {
+                if (entry.StartsWith('=') || entry.StartsWith("TEMP=", StringComparison.OrdinalIgnoreCase) ||
+                    entry.StartsWith("TMP=", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                entries.Add(entry);
+            }
+            entries.Add("TEMP=" + temp);
+            entries.Add("TMP=" + temp);
+            entries.Sort(StringComparer.OrdinalIgnoreCase);
+            return (string.Join('\0', entries) + "\0\0").ToCharArray();
+        }
+        finally { _ = DestroyEnvironmentBlock(block); }
+    }
+
+    /// <summary>
+    /// Removes a run's own temporary folder, only ever one directly under <see cref="TempRoot"/>; a link inside it is removed,
+    /// not followed. Only for a folder whose SolidWorks has ended. Says what was done.
+    /// </summary>
+    public static string RemoveTempFolder(string folder)
+    {
+        if (!string.Equals(Path.GetDirectoryName(folder), TempRoot, StringComparison.OrdinalIgnoreCase))
+            return $"{folder} is not a run's folder under {TempRoot}: left";
+        try
+        {
+            RemoveOwn(new DirectoryInfo(folder));
+            return $"{folder} removed";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"{folder} left: {ex.Message}";
+        }
+    }
+
+    private static void RemoveOwn(DirectoryInfo folder)
+    {
+        if (!folder.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            foreach (var inner in folder.GetDirectories())
+                RemoveOwn(inner);
+            foreach (var file in folder.GetFiles())
+            {
+                file.Attributes = FileAttributes.Normal;
+                file.Delete();
+            }
+        }
+        folder.Delete();
+    }
+
+    /// <summary>Stops watching a started SolidWorks without sweeping anything.</summary>
+    public static void Unwatch(int pid)
+    {
+        if (Watched.TryRemove(pid, out var watch))
+            watch.Dispose();
+    }
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateEnvironmentBlock(out nint block, nint token, [MarshalAs(UnmanagedType.Bool)] bool inherit);
+
+    [DllImport("userenv.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyEnvironmentBlock(nint block);
+
     /// <summary>Whether the running process is one a run started and has not seen end.</summary>
     public static bool IsMarked(int pid)
     {
