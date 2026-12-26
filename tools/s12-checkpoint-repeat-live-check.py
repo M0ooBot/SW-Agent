@@ -136,7 +136,8 @@ class Run(flag_check.Run):
         return result, seconds
 
     def checkpoint_folders(self, result):
-        return list((Path(wsl(self.data)) / "backups" / str(result.get("changeId"))).rglob("checkpoint-*.sldasm"))
+        folder = Path(wsl(self.data)) / "backups" / str(result.get("changeId"))
+        return [found for found in folder.rglob("checkpoint-*") if found.is_dir()]
 
 
 def main():
