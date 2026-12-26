@@ -108,9 +108,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
         }
 #endif
 
-        // The walk's visits, from the listed top level: each listed feature once, then what is under each. The walk meets an
-        // absorbed sketch both at the top level and under its feature; should the list leave such a sketch out of the top level,
-        // its top-level visit is added from what was read under its feature.
+        // The walk's visits, from the listed top level: each listed feature, then what is under it. The listed top level is the
+        // walk's own: an absorbed sketch is in both, and so met twice, and a sketch the walk reaches only under another feature,
+        // as a drawing's sheet sketches are, is in neither (compared live on 25 documents, 2024, 2026-12-25).
         void ReadListedTree()
         {
             var manager = model.FeatureManager;
@@ -118,23 +118,13 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
             try
             {
                 listed = ComObjects.AsArray(manager.GetFeatures(true));
-                var top = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in listed)
                 {
                     cancel.ThrowIfCancellationRequested();
                     if (item is not Feature feature || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
                     Visit(feature);
-                    top.Add(features[^1]);
-                }
-
-                var absorbed = new Dictionary<string, (string[] Features, ReadDimension[] Dimensions)>(StringComparer.Ordinal);
-                foreach (var feature in listed.Cast<Feature>())
-                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth: 1, top, absorbed);
-                foreach (var visit in absorbed.Values)
-                {
-                    features.AddRange(visit.Features);
-                    dimensions.AddRange(visit.Dimensions);
+                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth: 1);
                 }
             }
             finally
@@ -145,8 +135,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
             }
         }
 
-        void WalkFeatures(object? first, bool subfeatures, int depth = 0, HashSet<string>? top = null,
-            Dictionary<string, (string[] Features, ReadDimension[] Dimensions)>? absorbed = null)
+        void WalkFeatures(object? first, bool subfeatures, int depth = 0)
         {
             var current = first;
             while (current is not null)
@@ -158,14 +147,8 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                     if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 
-                    var (from, dimensionsFrom) = (features.Count, dimensions.Count);
                     Visit(feature);
-                    var name = features[^1];
-                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth + 1, top, absorbed);
-                    if (top is not null && !top.Contains(name) && !absorbed!.ContainsKey(name) &&
-                        feature.GetTypeName2() is "ProfileFeature" or "3DProfileFeature")
-                        absorbed.Add(name, ([.. features.Skip(from)],
-                            [.. dimensions.Skip(dimensionsFrom)]));
+                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth + 1);
                     next = subfeatures ? feature.GetNextSubFeature() : feature.GetNextFeature();
                 }
                 finally { ComObjects.Release(current); }

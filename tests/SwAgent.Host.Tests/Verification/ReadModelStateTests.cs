@@ -52,20 +52,21 @@ public sealed class ReadModelStateTests
         Assert.Equal((2, 2), (distinct.Lookups, distinct.Names));
     }
 
-    // SPEC/12: the listed top level, with the sub-features still walked, records what the walk records, whether or not the list
-    // holds the sketch its feature absorbed.
+    // SPEC/12: the listed top level, with the sub-features still walked, records what the walk records: for a sketch the walk
+    // meets at the top and under its feature, and for one it reaches only under its feature.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void The_listed_top_level_records_the_walks_content_without_walking_it(bool listsAbsorbedSketch)
+    public void The_listed_top_level_records_the_walks_content_without_walking_it(bool atTopLevel)
     {
-        var walked = new ConsumedSketch(sameObject: true);
-        var listed = new ConsumedSketch(sameObject: true) { ListsAbsorbedSketch = listsAbsorbedSketch };
+        var walked = new ConsumedSketch(sameObject: true) { AtTopLevel = atTopLevel };
+        var listed = new ConsumedSketch(sameObject: true) { AtTopLevel = atTopLevel };
 
         var before = ReadModelContent.Capture(walked.Model, null, CancellationToken.None);
         var after = ReadModelContent.Capture(listed.Model, null, CancellationToken.None, topLevelList: true);
 
         Assert.True(before.SameAs(after));
+        Assert.Equal(atTopLevel ? 2 : 1, before.Features.Count(name => name == "Sketch1"));
         Assert.Equal(0, listed.Steps);
         Assert.NotEqual(0, walked.Steps);
 
@@ -152,16 +153,16 @@ public sealed class ReadModelStateTests
             var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
             var manager = StandIn.Create<FeatureManager>(("GetFeatures", args =>
                 !(bool)args[0]! ? [consumed, boss, sameObject ? consumed : Sketch()]
-                : ListsAbsorbedSketch ? new object[] { boss, consumed } : new object[] { boss }));
-            Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => consumed), ("get_Extension", _ => extension),
-                ("get_FeatureManager", _ => manager));
+                : AtTopLevel ? new object[] { boss, consumed } : new object[] { boss }));
+            Model = StandIn.Create<ModelDoc2>(("FirstFeature", _ => AtTopLevel ? consumed : boss),
+                ("get_Extension", _ => extension), ("get_FeatureManager", _ => manager));
         }
 
         internal ModelDoc2 Model { get; }
         internal int Lookups { get; private set; }
         internal int Names { get; private set; }
         internal int Steps { get; private set; }
-        internal bool ListsAbsorbedSketch { get; init; } = true;
+        internal bool AtTopLevel { get; init; } = true;
         internal double Depth { get; set; } = 0.01;
     }
 

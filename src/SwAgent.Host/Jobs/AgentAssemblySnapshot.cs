@@ -85,6 +85,10 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 #if DEBUG
     /// <summary>Debug only, for the comparison job: how often a mate end on this thread had to be found among its part's faces.</summary>
     [ThreadStatic] internal static int FaceListSearches;
+
+    /// <summary>Debug only, for the comparison job: a face end skips the direct translation to its part, so it is searched for
+    /// among the part's faces. No live fixture has made SolidWorks refuse a translation.</summary>
+    [ThreadStatic] internal static bool SearchFaceLists;
 #endif
 
     internal bool HasLightweightOccurrences() => Components.Any(component =>
@@ -252,7 +256,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             var endpointToken = Token(extension, reference);
             var nativeToken = TryToken(childExtension, underlying ?? reference);
             string? originFailure = null;
-            if (nativeToken.Length != 0 && Resolve(childExtension, nativeToken, reads) is { } native)
+            var direct = nativeToken.Length != 0;
+#if DEBUG
+            direct &= !(SearchFaceLists && reference is Face2);
+#endif
+            if (direct && Resolve(childExtension, nativeToken, reads) is { } native)
             {
                 if (MatchesOccurrence(native))
                     return "component-entity:" + nativeToken;

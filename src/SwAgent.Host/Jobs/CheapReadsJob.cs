@@ -64,7 +64,14 @@ internal static class CheapReadsJob
         }
 
         if (type == DocType.Assembly)
+        {
             row["mateTable"] = Attempt(MateTable);
+            // Again with every face end sent to the part's face list, both readers alike.
+            AgentAssemblySnapshot.SearchFaceLists = true;
+            try { row["mateTableFaces"] = Attempt(MateTable); }
+            finally { AgentAssemblySnapshot.SearchFaceLists = false; }
+        }
+
         return row;
 
         // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.

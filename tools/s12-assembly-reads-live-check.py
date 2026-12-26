@@ -847,6 +847,25 @@ def judge_both(r, rows, broken, step="compare"):
                 broken.add(key)
 
 
+def judge_forced(r, rows, broken, step):
+    """The mate table with every face end sent to the face list. It shows the list search on real faces; it is not the natural
+    path, so it does not by itself cover the face list."""
+    for path, row in sorted(rows.items()):
+        result = row.get("mateTableFaces")
+        if not result or not result.get("faceListSearches"):
+            continue
+        name = f"face search forced {leaf(path)}: {result['faceListSearches']} searches"
+        if "error" in result or not result.get("oldStable"):
+            r.judge(step, name, "unknown", result)
+        elif result.get("same") and result.get("newStable"):
+            r.judge(step, name, "ok")
+            if result.get("refused"):
+                print(f"        (both refuse: {result['refused'][:200]})")
+        else:
+            r.judge(step, name, "FAIL", result)
+            broken.add("mateTable")
+
+
 def judge_same(r, step, before, after, broken):
     """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not."""
     for path, row in sorted(before.items()):
@@ -1010,6 +1029,7 @@ def fixtures_and_comparisons(r, folder, broken):
         r.open(paths)
         first = r.compare()
         judge_both(r, first, broken)
+        judge_forced(r, first, broken, "compare")
         judge_coverage(r, first, broken)
         r.open(paths)
         reopened = r.compare()
