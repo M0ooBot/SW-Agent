@@ -1383,7 +1383,8 @@ def timing(r, folder, broken, rounds):
                     require(result.get("ok"), "The write was not a success", result)
                     lines = phase_lines(r)[seen:]
                     # The script's own work is the snippet's phases; the rest of the call is SW-Agent's.
-                    script = sum(phase["ms"] for line in lines for phase in line.get("phases", [])
+                    script = sum(phase["ms"] for line in lines
+                                 if str(line.get("route", "")).startswith("agent-v1") for phase in line.get("phases", [])
                                  if phase["name"].split("/")[0] == "snippet") / 1000
                     repeated = "checkpointRepeated" in json.dumps(result)
                     times[name][arm].append(dict(total=seconds, own=round(seconds - script, 1), repeated=repeated))
