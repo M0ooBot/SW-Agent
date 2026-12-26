@@ -370,7 +370,8 @@ int errors = 0, warnings = 0;
 var asm = New(9);
 var path = Save(asm, "faces.SLDASM");
 var parts = ctx.Params.GetString("parts").Split('|');
-foreach (var part in parts) _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings);
+foreach (var part in parts.Append(ctx.Params.GetString("embedded")))
+    _ = sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException(part + " did not open.");
 sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
 var assembly = (AssemblyDoc)asm;
 Component2 Add(string part, double x) => (Component2)(assembly.AddComponent5(part, 0, "", false, "", x, 0.02, 0.02)
@@ -956,7 +957,10 @@ def fixtures_and_comparisons(r, folder, broken):
         judge_both(r, settled, broken, step="rebuilt")
         r.ok("rebuild again", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
         rebuilt = r.compare()
-        judge_same(r, "rebuild", settled, rebuilt, broken)
+        # A part with an equation curve reads differently after every forced rebuild, also with the reader in use, so no reading
+        # of it can be asked to stay. Its two readers are still compared on each rebuilt state.
+        judge_both(r, rebuilt, broken, step="rebuilt again")
+        judge_same(r, "rebuild", {path: row for path, row in settled.items() if leaf(path) != "equation.sldprt"}, rebuilt, broken)
         r.ok("elsewhere", ELSEWHERE, params=dict(pid=r.sw[0]))
         judge_same(r, "elsewhere", rebuilt, r.compare(), broken)
     except Exception as error:  # noqa: BLE001
