@@ -67,7 +67,7 @@ internal sealed partial class AgentWriteAct
                         SaveAs(model, staged, copy: true);
                         stage = FileFingerprint.Read(staged);
                     };
-                    _result["result"] = execute(runtime, model, parameters);
+                    _result["result"] = RunSnippet(runtime, model, parameters);
                     if (stage is null)
                         throw new IOException("The snippet did not call Kit.Docs.SaveNativePart(ctx.Document).");
                     if (ReadContent(model, cancel).Content is not { } liveContent)
@@ -125,17 +125,23 @@ internal sealed partial class AgentWriteAct
                         return FileFingerprint.Read(staged);
                     }, allowDependencies: _plan.Waives(SafetyRules.ScopeStepExternalReferences));
                 };
-                _result["result"] = execute(runtime, live?.Model, parameters);
+                _result["result"] = RunSnippet(runtime, live?.Model, parameters);
             }
             if (runtime.Denied || stage is not { } saved || saved.Length <= 0 || FileFingerprint.Read(staged) != saved)
                 throw new IOException("The snippet did not produce a verified stage through the checked Kit boundary.");
-            CheckProtected();
+            // SPEC/12: an export is not checked here. The check inside the publication below repeats all of this, the checkpoint
+            // validation included, and nothing in between leaves anything on the user's files or session.
+            if (native)
+                CheckProtected();
             if (namespaceWatch is not null)
                 ClosedStepAct.RequireCompleteScriptObservation(namespaceWatch.Verify(cancel), report);
             RequireHolding();
             // Full preflight needs an exclusive filesystem probe. Run it before Publish acquires
             // the exact original for rename. The callbacks recheck the scope with that handle held.
-            Recheck();
+            if (native)
+                Recheck();
+            else
+                RecheckBeforePublishing(CheckProtected);
             manifest = transaction.Publish(manifest, () =>
             {
                 RequireHolding();
@@ -143,11 +149,9 @@ internal sealed partial class AgentWriteAct
                 // inspect do not stop the publication; a new one does, and a document that visibly holds the destination or the
                 // closed source still does.
                 var uninspected = AgentWritePreflight.WaivedOwnershipGaps(_plan, _plan.Evidence);
-                WritePreflight.RequireSplitOutputClosed(Path.Combine(files.OutputFolder, files.FileName), instance, cancel,
-                    observeUntitledParts: true, allowedGaps: uninspected);
+                RequireOutputClosed(Path.Combine(files.OutputFolder, files.FileName), uninspected);
                 if (!native && live is null)
-                    WritePreflight.RequireSplitOutputClosed(files.Source, instance, cancel, observeUntitledParts: true,
-                        allowedGaps: uninspected);
+                    RequireOutputClosed(files.Source, uninspected);
                 CheckProtected();
             }, () =>
             {
@@ -365,8 +369,8 @@ internal sealed partial class AgentWriteAct
     // SPEC/11 §6.5: a first save starts from the verified checkpoint, or, at recovery level unverified-copy, from the unverified copy;
     // then the reduced verification compares the copy and the saved file by body count and solid only, since the content reader is
     // what could not cover this part.
-    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, AgentUnverifiedCopy? unverified,
-        Runtime runtime, ScriptParams parameters, Action verifyBystanders)
+    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, CheckpointBaseline held,
+        AgentUnverifiedCopy? unverified, Runtime runtime, ScriptParams parameters, Action verifyBystanders)
     {
         var reduced = _plan.VerificationReduced;
         var source = (checkpoint, unverified) switch
@@ -402,9 +406,12 @@ internal sealed partial class AgentWriteAct
         ClosedPartSnapshot.Copy(source.Copy, staged);
         var configuration = live.State.Configuration
             ?? throw new IOException("The live native configuration could not be established.");
-        var expectedContent = reduced ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
-        var bodyCount = AgentDocuments.BodyCount((PartDoc)live.Model);
-        using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        // SPEC/12: with a checkpoint, the saved file is compared with what the capture read, as in a first-save set; the check just
+        // before the save compares the live part with that checkpoint again. Without one, the part is read here.
+        var expectedContent = reduced ? null : held.Content ?? throw new IOException("The checkpoint kept no content to compare.");
+        var bodyCount = checkpoint is null ? AgentDocuments.BodyCount((PartDoc)live.Model) : held.BodyCount;
+        using var read = checkpoint is not null || bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
+        var geometry = checkpoint is null ? read : held.Geometry;
         using var reservation = work.Open(reservationLeaf);
         if (!string.Equals(reservation.State.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The native recovery copy and first-save reservation differ.");
@@ -431,6 +438,7 @@ internal sealed partial class AgentWriteAct
         using var outputWatch = FileWriteObservation.ArmDirectories(outputTree.Where(item => item.IsDirectory)
             .Select(item => Path.Combine(folder, item.RelativePath)).Prepend(folder), cancel);
         outputWatch.CaptureBaseline(cancel);
+        FirstSaveDestinationResult? checkedDestination = null;
         runtime.FirstSavePart = (title, path) =>
         {
             RequireHolding();
@@ -440,7 +448,7 @@ internal sealed partial class AgentWriteAct
                 AgentDocuments.ValidateCheckpoint(_app, checkpoint);
             else if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException("The live part changed after its unverified copy was saved.");
-            WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+            checkedDestination = RequireFirstSaveClosed(destination, live.Model);
             siblings.RequireCoverage(report, cancel);
             StepOutputBackup.Check(siblings, folder, leaf, present: prior is not null, requireApproved: true, report, cancel);
             ClosedStepAct.RequireCompleteScriptObservation(outputWatch.Verify(cancel), report);
@@ -483,7 +491,7 @@ internal sealed partial class AgentWriteAct
         JsonObject ExecuteAndVerify()
         {
             Start();
-            _result["result"] = execute(runtime, live.Model, parameters);
+            _result["result"] = RunSnippet(runtime, live.Model, parameters);
             Verify();
             if (runtime.Denied || witness.SealedSave is not { } savedDisk)
                 throw new IOException("The snippet did not complete a checked first native save.");
@@ -501,7 +509,7 @@ internal sealed partial class AgentWriteAct
             CheckSiblings();
             if (observed.State != current || current.DocumentRef != live.State.DocumentRef || current.Dirty ||
                 !PathIdentity.Comparer.Equals(current.Path, destination) || output.Find(leaf) != original || savedDisk.Length <= 0 ||
-                !reopened || !NativeMatches(live.Model) || LivePartWritePreflight.ReadFile(verifiedCopy) != verifyState ||
+                !reopened || !LiveMatches() || LivePartWritePreflight.ReadFile(verifiedCopy) != verifyState ||
                 LivePartWritePreflight.ReadFile(destination) != savedDisk ||
                 archived is not null && archived != FileFingerprint.Read(priorArchivePath))
                 throw new IOException("The saved native file or live identity remap could not be verified.");
@@ -514,6 +522,10 @@ internal sealed partial class AgentWriteAct
                 ["previousDocumentRef"] = live.State.DocumentRef,
                 ["nativePath"] = destination,
                 ["nativeSha256"] = savedDisk.Sha256,
+                ["destinationWasVacant"] = checkedDestination!.Vacant,
+                ["unreadDocuments"] = new JsonArray([.. checkedDestination.Unread.Select(name => (JsonNode?)JsonValue.Create(name))]),
+                ["unreadRisk"] = checkedDestination.Unread.Length != 0 ? WritePreflight.UnreadRisk : null,
+                ["destinationNotes"] = new JsonArray([.. checkedDestination.Notes.Select(note => (JsonNode?)JsonValue.Create(note))]),
                 ["previousDestinationBackup"] = archived is null ? null : priorArchivePath,
                 ["savedVerificationCopy"] = verifiedCopy,
                 ["verification"] = new JsonObject
@@ -540,6 +552,13 @@ internal sealed partial class AgentWriteAct
             }
             StepOutputBackup.Check(siblings, folder, leaf, present: witness.Entered, requireApproved: true,
                 report, CancellationToken.None, verifiedNativeLock: nativeLock is null ? null : lockLeaf);
+        }
+
+        bool LiveMatches()
+        {
+            // The last read of the live part after the save, apart in the timing log.
+            using var phase = JobMeasurements.Phase("nativeMatches");
+            return NativeMatches(live.Model);
         }
 
         bool NativeMatches(ModelDoc2 model) => model is PartDoc part &&
@@ -615,7 +634,7 @@ internal sealed partial class AgentWriteAct
                 witness.Record(live, ClosedStepAct.Identity(expected.Identity), []);
             };
             Start();
-            _result["result"] = execute(runtime, live.Model, parameters);
+            _result["result"] = RunSnippet(runtime, live.Model, parameters);
             Verify();
             if (runtime.Denied || witness.SealedSave is not { } saved || saved.Identity != expected.Identity)
                 throw new IOException("The exact live native save did not produce a verified saved identity.");

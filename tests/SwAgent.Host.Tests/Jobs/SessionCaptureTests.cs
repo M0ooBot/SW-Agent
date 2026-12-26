@@ -113,7 +113,7 @@ public sealed class SessionCaptureTests : IDisposable
         var events = new List<string>();
         var settings = new FakeSettings(events) { Snapshot = () => store.Load()!.EntriesFor(42, DateTimeOffset.UnixEpoch).Count.ToString(System.Globalization.CultureInfo.InvariantCulture) };
 
-        var scope = ReadBatchScope.Enter(settings, journal);
+        var scope = CommandInProgressScope.Enter(settings, journal);
         Assert.NotNull(scope);
         Assert.True(settings.CommandInProgress);
         Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
@@ -130,12 +130,12 @@ public sealed class SessionCaptureTests : IDisposable
     {
         var journal = OpenJournal();
         var sticky = new FakeSettings([]) { StickyCommand = true };
-        Assert.Null(ReadBatchScope.Enter(sticky, journal));
+        Assert.Null(CommandInProgressScope.Enter(sticky, journal));
         Assert.False(sticky.CommandInProgress);
         Assert.Empty(journal.Entries);
 
         var settings = new FakeSettings([]);
-        var scope = ReadBatchScope.Enter(settings, journal)!;
+        var scope = CommandInProgressScope.Enter(settings, journal)!;
         settings.ThrowNext = new System.Runtime.InteropServices.InvalidComObjectException("SolidWorks was busy.");
         scope.Dispose();
         Assert.False(settings.CommandInProgress);
@@ -150,7 +150,7 @@ public sealed class SessionCaptureTests : IDisposable
             var log = new TestLog();
             var journal = OpenJournal(log: log);
             var settings = new FakeSettings([]);
-            var stuck = ReadBatchScope.Enter(settings, journal)!;
+            var stuck = CommandInProgressScope.Enter(settings, journal)!;
             // Both restore attempts fail on the call: the flag stays as this worker set it, so it is ours and stale.
             settings.ThrowNext = new System.Runtime.InteropServices.InvalidComObjectException("SolidWorks stopped answering.");
             settings.FailCalls = 2;
@@ -161,7 +161,7 @@ public sealed class SessionCaptureTests : IDisposable
 
             if (next == "scope")
             {
-                using (var scope = ReadBatchScope.Enter(settings, journal))
+                using (var scope = CommandInProgressScope.Enter(settings, journal))
                 {
                     Assert.NotNull(scope);
                     Assert.True(settings.CommandInProgress);
@@ -182,33 +182,22 @@ public sealed class SessionCaptureTests : IDisposable
     }
 
     [Fact]
-    public void A_leftover_flag_that_read_back_true_and_still_does_is_released_without_touching_it()
+    public void A_flag_another_holder_set_meanwhile_is_left_with_exactly_their_hold()
     {
         var log = new TestLog();
         var journal = OpenJournal(log: log);
         var events = new List<string>();
         var settings = new FakeSettings(events);
-        var stuck = ReadBatchScope.Enter(settings, journal)!;
-        // The setter runs but the flag reads back true: something else (an add-in, a macro) may hold it now.
-        settings.StickyCommand = true;
-        stuck.Dispose();
-        Assert.True(log.Has("journal.commandInProgressLeft"));
-        Assert.Single(journal.Entries);
-        settings.StickyCommand = false;
+        var scope = CommandInProgressScope.Enter(settings, journal)!;
+        settings.CommandInProgress = true; // an add-in's own
         events.Clear();
 
-        var rebuilt = false;
-        using (JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => rebuilt = true, () => { }, _ => { },
-            TestContext.Current.CancellationToken, suppressGraphics: false))
-        {
-        }
+        scope.Dispose();
 
-        // Neither the recovery nor the batch (which leaves a flag that is already true alone) set it.
-        Assert.True(rebuilt);
-        Assert.Empty(events);
-        Assert.True(settings.CommandInProgress);
+        Assert.Equal(["commandInProgress False"], events); // one, never a second
+        Assert.Equal(1, settings.Holds);
         Assert.Empty(journal.Entries);
-        Assert.True(log.Has("journal.commandInProgressReleased"));
+        Assert.True(log.Has("journal.commandInProgressStillOn"));
     }
 
     [Fact]
@@ -218,7 +207,7 @@ public sealed class SessionCaptureTests : IDisposable
         var settings = new FakeSettings([]);
         var foreign = journal.BeforeCommandInProgress(false);
 
-        Assert.Null(ReadBatchScope.Enter(settings, journal));
+        Assert.Null(CommandInProgressScope.Enter(settings, journal));
         Assert.False(settings.CommandInProgress);
         Assert.Same(foreign, Assert.Single(journal.Entries));
         Assert.Throws<IOException>(() => JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => true, () => { }, _ => { },

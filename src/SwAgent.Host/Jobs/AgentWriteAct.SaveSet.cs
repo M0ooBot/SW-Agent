@@ -156,7 +156,7 @@ internal sealed partial class AgentWriteAct
                 }
             };
             ownedStages?.Start("snippet");
-            _result["result"] = execute(runtime, null, Parameters(_plan));
+            _result["result"] = RunSnippet(runtime, null, Parameters(_plan));
             ownedStages?.Start("verifyingBoundary");
             Verify();
             if (runtime.Denied || next != order.Length)
@@ -374,7 +374,13 @@ internal sealed partial class AgentWriteAct
             {
                 if (parent is not null)
                     _ = AgentFirstSaveSet.ReadComponents(_app, (AssemblyDoc)parent.Model, scope, privateRoot, cancel);
-                AgentFirstSaveSet.RequireDestinationClosed(path, instance, parent?.State, cancel);
+                var checkedDestination = AgentFirstSaveSet.RequireDestinationClosed(path, instance, new(live.Model, parent?.Model),
+                    parent?.State, cancel);
+                file["destinationWasVacant"] = checkedDestination.Vacant;
+                file["unreadDocuments"] = new JsonArray([.. checkedDestination.Unread.Select(name => (JsonNode?)JsonValue.Create(name))]);
+                if (checkedDestination.Unread.Length != 0)
+                    file["unreadRisk"] = WritePreflight.UnreadRisk;
+                file["destinationNotes"] = new JsonArray([.. checkedDestination.Notes.Select(note => (JsonNode?)JsonValue.Create(note))]);
             }
             ownedStages?.Start("workspaceBeforeSave");
             timing.Time("treeBeforeSave", RequireTree);

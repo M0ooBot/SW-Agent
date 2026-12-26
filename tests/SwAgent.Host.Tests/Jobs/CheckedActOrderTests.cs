@@ -10,7 +10,9 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Tests.Journal;
 using SwAgent.Host.Tests.Support;
+using SwAgent.Win32.Files;
 using Xunit;
 using Environment = System.Environment;
 
@@ -132,28 +134,130 @@ public sealed partial class CheckedActRecheckTests
         private readonly string _root = Directory.CreateTempSubdirectory().FullName;
         private readonly ISldWorks _app;
         private readonly AgentWritePlan _plan;
+        private readonly bool _real;
+        private readonly WriteCommandFlagTests.Frame? _frame;
+        private Part? _activated;
         private readonly DataRoot _data;
 
-        internal ActHarness(string name)
+        /// <param name="name">The route and its setup.</param>
+        /// <param name="bystanders">Other open parts.</param>
+        /// <param name="realPreflight">Plan with the real preflight and repeat it in the act.</param>
+        /// <param name="component">The "empty-assembly" route with one loaded component.</param>
+        /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
+        /// <param name="parameters">The request's parameters.</param>
+        /// <param name="events">The application and the parts raise events.</param>
+        /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
+        /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
+        internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false)
         {
+            CheckedActRecheckTests.Part.RaiseEvents = events;
+            var assembly = name == "empty-assembly";
+            var batch = name == "export-batch-run";
+            var exporting = name == "export-run" || batch;
+            var saving = name == "first-save-run";
+            var creationInput = name == "create-assembly-input";
             _data = new DataRoot(Path.Combine(_root, "data"));
             Directory.CreateDirectory(_data.Root);
             Source = Path.Combine(_root, "source.sldprt");
             File.WriteAllText(Source, "saved part");
 
-            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified";
-            var open = name is not ("export-batch" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or "heavy-fixture");
-            Part = new Part { Path = untitled ? "" : Source, Saving = path => File.WriteAllText(path, "native copy") };
+            var untitled = name is "live-edit-untitled" or "first-save" or "first-save-unverified" or "first-save-run" or "empty-assembly";
+            var open = name is not ("export-batch" or "export-batch-run" or "export-closed" or "closed-edit" or "create-part" or "create-assembly" or
+                "create-assembly-input" or "heavy-fixture");
+            Part = new Part { Path = untitled ? "" : Source };
+            Part.Saving = path =>
+            {
+                File.WriteAllText(path, "native copy");
+                if (path == NativeDestination)
+                    Part.Path = path;
+            };
             // The document an open referenced part has: a part derived from it, which the live edit leaves as it is.
             var derived = name == "live-edit-referenced" ? new Part() : null;
             var commandInProgress = false;
-            _app = StandIn.Create<ISldWorks>(
-                ("GetDocuments", _ => derived is not null ? [Part.Model, derived.Model] : open ? new object[] { Part.Model } : []),
-                ("get_ActiveDoc", _ => open ? Part.Model : null),
+            for (var index = 0; index < bystanders; index++)
+                Open.Add(new Part { Title = "Bystander" + index });
+            if (assembly)
+            {
+                Assembly = new Assembly();
+                Target = Assembly.Model;
+                if (component)
+                {
+                    var path = Path.Combine(_root, "component.sldprt");
+                    File.WriteAllText(path, "saved component");
+                    Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
+                    if (unsavedComponent)
+                        Component.Part.Drift("dirty");
+                    Assembly.Components.Add(Component);
+                    if (unlisted)
+                    {
+                        Component.Part.Drift("dirty");
+                        Component.Part.Saving = copy => File.WriteAllText(copy, "unlisted copy");
+                    }
+                    else
+                        Open.Add(Component.Part);
+                }
+            }
+            else if (open)
+                Target = Part.Model;
+            if (derived is not null)
+                Open.Add(derived);
+            _app = AppStandIn(events,
+                ("GetDocuments", _ =>
+                {
+                    Listings++;
+                    var parts = Open.Select(part => (object)part.Model);
+                    return Target is null ? parts.ToArray() : parts.Prepend(Target).ToArray();
+                }),
+                ("get_ActiveDoc", _ => _activated?.Model ?? Target),
+                ("ActivateDoc3", args =>
+                {
+                    _activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
+                    return _activated.Model;
+                }),
+                ("GetCurrentWorkingDirectory", _ => _root),
+                ("RevisionNumber", _ => "34.0.0"),
+                ("GetRunningCommandInfo", args =>
+                {
+                    (args[0], args[1], args[2]) = (NoCommand, "", false);
+                    return true;
+                }),
+                ("SetCurrentWorkingDirectory", _ => true),
+                ("OpenDoc6", args =>
+                {
+                    var path = (string)args[0]!;
+                    var opened = new Part { Path = path, Title = Path.GetFileName(path), ReadOnly = true,
+                        Saving = staged => File.WriteAllText(staged, "ISO-10303-21;") };
+                    if (exporting)
+                        PrivateCopy = opened;
+                    else
+                        Input = opened;
+                    Open.Add(opened);
+                    Opening?.Invoke();
+                    return opened.Model;
+                }),
+                ("NewDocument", _ =>
+                {
+                    Events.Add("newDocument");
+                    return Creating?.Invoke() ?? throw new Reached();
+                }),
+                ("CloseDoc", args =>
+                {
+                    if (PrivateCopy is { } copy && copy.Title == (string)args[0]!)
+                    {
+                        Open.Remove(copy);
+                        _activated = null;
+                    }
+                    if (Input is { } input && input.Title == (string)args[0]!)
+                        Open.Remove(input);
+                    Closing?.Invoke();
+                    return null;
+                }),
                 ("get_CommandInProgress", _ => commandInProgress),
                 ("set_CommandInProgress", args =>
                 {
                     commandInProgress = (bool)args[0]!;
+                    Holds += commandInProgress ? 1 : 0;
                     return null;
                 }));
 
@@ -161,14 +265,15 @@ public sealed partial class CheckedActRecheckTests
             {
                 "live-edit" or "live-edit-untitled" or "live-edit-referenced" or "live-edit-disk-backup" => AgentWritePlan.LiveEdit,
                 "live-save" or "live-save-disk-backup" => AgentWritePlan.LiveSave,
-                "first-save" or "first-save-unverified" => AgentWritePlan.FirstSave,
-                "export-live" or "export-closed" or "export-batch" or "export-loaded" => AgentWritePlan.Export,
+                "first-save" or "first-save-unverified" or "first-save-run" => AgentWritePlan.FirstSave,
+                "export-live" or "export-closed" or "export-batch" or "export-loaded" or "export-run" or
+                    "export-batch-run" => AgentWritePlan.Export,
                 "closed-edit" => AgentWritePlan.ClosedEdit,
                 "create-part" or "heavy-fixture" => AgentWritePlan.CreatePart,
-                "create-assembly" => AgentWritePlan.CreateAssembly,
+                "create-assembly" or "create-assembly-input" => AgentWritePlan.CreateAssembly,
                 _ => AgentWritePlan.LiveAssemblyEdit,
             };
-            var parameters = new JsonObject();
+            parameters ??= new JsonObject();
             var purpose = "Test order";
 #if DEBUG
             if (name == "heavy-fixture")
@@ -182,6 +287,47 @@ public sealed partial class CheckedActRecheckTests
                 ? (JsonObject)JsonSerializer.SerializeToNode(inventory[0], AgentWritePreflight.Wire)!
                 : null;
             var evidence = new JsonObject();
+            if (saving)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                NativeDestination = Path.Combine(folder, "part.sldprt");
+                evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)),
+                    AgentWritePreflight.Wire);
+                evidence["outputTree"] = new JsonArray();
+            }
+            if (exporting && !batch)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                Destination = Path.Combine(folder, "part.step");
+                evidence["files"] = new ClosedStepInputs(Source, LivePartWritePreflight.ReadFile(Source), folder,
+                    StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)), "part.step", OutputTree: []).ToJson();
+            }
+            if (batch)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+                var targets = new JsonArray();
+                foreach (var leaf in new[] { "one.step", "two.step" })
+                {
+                    var part = Path.Combine(_root, Path.ChangeExtension(leaf, ".sldprt"));
+                    File.WriteAllText(part, "saved part " + leaf);
+                    Batch.Add((part, Path.Combine(folder, leaf)));
+                    targets.Add(new JsonObject
+                    {
+                        ["target"] = part,
+                        ["fileName"] = leaf,
+                        ["files"] = new ClosedStepInputs(part, LivePartWritePreflight.ReadFile(part), folder,
+                            StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)), leaf, OutputTree: []).ToJson(),
+                    });
+                }
+                evidence[AgentWritePreflight.BatchEvidence] = new JsonObject
+                {
+                    ["outputFolder"] = folder,
+                    ["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(FileObjectIdentity.ReadDirectory(folder)),
+                        AgentWritePreflight.Wire),
+                    ["outputTree"] = new JsonArray(),
+                    ["targets"] = targets,
+                };
+            }
             if (name == "export-batch")
                 evidence[AgentWritePreflight.BatchEvidence] = new JsonObject();
             if (name == "export-loaded")
@@ -194,7 +340,28 @@ public sealed partial class CheckedActRecheckTests
                 evidence["disk"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(Source), AgentWritePreflight.Wire);
             if (name == "create-assembly")
                 evidence["componentInputs"] = new JsonArray();
-            if (name == "create-part")
+            if (creationInput || withInput)
+            {
+                var input = Path.Combine(_root, "input.sldprt");
+                File.WriteAllText(input, "saved component");
+                evidence["componentInputs"] = JsonSerializer.SerializeToNode(
+                    new[] { new AgentAssemblyCreate.Input(input, LivePartWritePreflight.ReadFile(input), null) }, AgentWritePreflight.Wire);
+            }
+            if (assembly)
+            {
+                if (!withInput)
+                    evidence["componentInputs"] = new JsonArray();
+                var files = new List<AssemblyEditFile>();
+                if (component)
+                    files.Add(new(Component!.Part.Path, LivePartWritePreflight.ReadFile(Component.Part.Path)));
+                evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
+                if (unlisted)
+                    evidence["componentCopiesUnlisted"] =
+                        JsonSerializer.SerializeToNode(new[] { Component!.Part.Path }, AgentWritePreflight.Wire);
+                evidence["assemblySnapshotSha256"] = AgentAssemblySnapshot.Read(Assembly!.Model, CancellationToken.None).Fingerprint();
+                Assembly.SnapshotReads = 0;
+            }
+            if (name == "create-part" || creationInput)
             {
                 var template = Path.Combine(_root, "part.prtdot");
                 File.WriteAllText(template, "template");
@@ -209,42 +376,164 @@ public sealed partial class CheckedActRecheckTests
                 "live-edit-disk-backup" or "live-save-disk-backup" => RecoveryLevels.DiskBackup,
                 _ => null,
             };
-            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, null, document,
-                evidence, RecoveryLevel: weaker);
+            // The export stand-in is no independent closed part and has no equation manager, so both checks are waived.
+            SafetyWaiver[]? waivers = exporting
+                ? [new(SafetyRules.ScopeStepExternalReferences, [Source], "test"), new(SafetyRules.ScopeStepEquations, [Source], "test")]
+                : null;
+            _plan = new(request, route, "34.0.0", false, "retain-artifacts", untitled || !open ? null : Source, Destination ?? NativeDestination, document,
+                evidence, waivers, RecoveryLevel: weaker);
+            _real = realPreflight;
+            if (realPreflight)
+            {
+                // The busy check of the real preflight looks for SolidWorks' frame as this process's main window.
+                _frame = new WriteCommandFlagTests.Frame();
+                request = request with
+                {
+                    Effect = "edits-open-document",
+                    Targets = [inventory[0].DocumentRef],
+                    Waivable = ["backup"],
+                };
+                _plan = AgentWritePreflight.Inspect(request, Instance(), _data, CancellationToken.None, standalone: _ => (false, null, null));
+                if (Assembly is not null)
+                    Assembly.SnapshotReads = 0;
+            }
         }
 
+        private static readonly int NoCommand = Convert.ToInt32(Enum.Parse(System.Reflection.Assembly.Load("SolidWorks.Interop.swcommands")
+            .GetType("SolidWorks.Interop.swcommands.swCommands_e", throwOnError: true)!, "swCommands_NoCommand"),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        private AttachedInstance Instance() => new(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app);
+
+        internal ISldWorks App => _app;
+        /// <summary>The document the plan approved.</summary>
+        internal JsonObject? Approved => _plan.Document;
+        /// <summary>The component of an "empty-assembly" route that has one.</summary>
+        internal AssemblyComponent? Component { get; private set; }
+        /// <summary>What happens as the real repeated preflight looks for the target's holders.</summary>
+        internal Action? AtPreflight { get; set; }
         internal Part Part { get; }
+        /// <summary>The native file of the "first-save-run" route.</summary>
+        internal string? NativeDestination { get; private set; }
+        internal AgentWriteAct.Runtime? Runtime { get; private set; }
+        /// <summary>The sources and STEP files of the "export-batch-run" route.</summary>
+        internal List<(string Source, string Destination)> Batch { get; } = [];
+        /// <summary>The STEP file of the "export-run" route.</summary>
+        internal string? Destination { get; private set; }
+        /// <summary>The copy the "export-run" route opened to export from.</summary>
+        internal Part? PrivateCopy { get; private set; }
+        /// <summary>What happens as each output is found to be held by no document.</summary>
+        internal Action? Publishing { get; set; }
+        /// <summary>The target of the "empty-assembly" route, which has no components.</summary>
+        internal Assembly? Assembly { get; }
+        /// <summary>The route's target while it is open: it is first in the list and active.</summary>
+        internal ModelDoc2? Target { get; set; }
+        /// <summary>The other open parts.</summary>
+        internal List<Part> Open { get; } = [];
+        internal Part[] Bystanders => [.. Open];
+        /// <summary>How often the open documents were listed.</summary>
+        internal int Listings { get; private set; }
+        /// <summary>The component input the act opened.</summary>
+        internal Part? Input { get; private set; }
+        /// <summary>How often <c>CommandInProgress</c> was set.</summary>
+        internal int Holds { get; private set; }
+        /// <summary>What happens while SolidWorks opens the input.</summary>
+        internal Action? Opening { get; set; }
+        /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
+        internal Func<ModelDoc2>? Creating { get; set; }
+        internal Action? Closing { get; set; }
+        /// <summary>The clean-documents setting of this act's data root.</summary>
+        internal string CleanDocuments
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.FileName), value);
+        }
+        /// <summary>The lines the clean-documents shadow wrote.</summary>
+        internal List<string> ShadowLines { get; } = [];
+        /// <summary>The job's unused compute time, as the act is told it.</summary>
+        internal TimeSpan? ComputeLeft { get; set; }
+        /// <summary>Each step the act names while it captures a checkpoint.</summary>
+        internal Action<string>? Phase { get; set; }
+        /// <summary>What the snippet does.</summary>
+        internal Action? Snippet { get; set; }
+        /// <summary>What happens during the repeated preflight.</summary>
+        internal Action? Rechecking { get; set; }
+        internal Action? AfterRecheckRead { get; set; }
+        /// <summary>The checkpointed document the last repeated preflight was told of.</summary>
+        internal AgentDocumentState? Checkpointed { get; private set; }
+        internal Action<ChangeBoundary>? Boundary { get; set; }
+        internal List<JobFinding> Findings { get; } = [];
+        internal JsonObject? Result { get; private set; }
         internal string Source { get; }
         internal List<string> Events { get; } = [];
         internal string BackupDirectory => Path.Combine(_data.BackupsDir, ChangeId);
 
         /// <summary>Runs the act until the recheck or the Acting boundary stops it, and returns what ended it.</summary>
-        internal Exception Run(bool stopAtRecheck)
+        internal Exception Run(bool stopAtRecheck) =>
+            Assert.IsAssignableFrom<Exception>(Start(stopAtRecheck, stopAtActing: true));
+
+        /// <summary>Runs a live edit to its end, and returns what failed it, or null.</summary>
+        internal Exception? RunThrough() => Start(stopAtRecheck: false, stopAtActing: false);
+
+        private Exception? Start(bool stopAtRecheck, bool stopAtActing)
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
-            var hidden = new HiddenDoc<ModelDoc2>(new ReopenedCopy(new Part().Model, () => { }), new RecordingJournal([]),
+            var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
+            // A part missing from the document list is not seen to be loaded by the copy either.
+            var reopened = new ReopenedCopy(copy, () => { })
+            { Loaded = Component is null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path] };
+            var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
-            var act = new AgentWriteAct(request, new AttachedInstance(Environment.ProcessId, DateTimeOffset.UnixEpoch, "34.0.0", _app),
+            AgentWriteAct? act = null;
+            act = new AgentWriteAct(request, Instance(),
                 _data, CallerContext.Windows, hidden, journal, new Holding(),
                 boundary =>
                 {
                     Events.Add(boundary.ToString().ToLowerInvariant());
-                    throw new Reached();
+                    Boundary?.Invoke(boundary);
+                    if (stopAtActing)
+                        throw new Reached();
                 },
-                (_, _, _) => null, _ => { }, TestContext.Current.CancellationToken)
+                (runtime, _, _) =>
+                {
+                    Runtime = (AgentWriteAct.Runtime)runtime;
+                    IEnumerable<(string, string)> exports = Destination is { } step ? [(Source, step)] : Batch;
+                    foreach (var (source, destination) in exports)
+                        ((AgentWriteAct.Runtime)runtime).Export(SwPath.From(source, CallerContext.Windows),
+                            SwPath.From(destination, CallerContext.Windows));
+                    Snippet?.Invoke();
+                    return null;
+                }, Findings.Add, TestContext.Current.CancellationToken, checkpointPhase: phase => Phase?.Invoke(phase))
             {
                 BusyWith = () => null,
-                RecheckWith = () =>
+                ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
+                ShadowLog = ShadowLines.Add,
+                OutputClosedWith = _ => Publishing?.Invoke(),
+                StandaloneWith = _ =>
                 {
+                    AtPreflight?.Invoke();
+                    return (false, null, null);
+                },
+                RecheckWith = _real ? null : checkpointed =>
+                {
+                    Checkpointed = checkpointed;
+                    if (Assembly is not null)
+                    {
+                        act!.RecheckedAssembly = AgentAssemblySnapshot.Read(Assembly.Model, CancellationToken.None);
+                        AfterRecheckRead?.Invoke();
+                    }
                     Events.Add($"recheck [{Backups()}]");
+                    Rechecking?.Invoke();
                     if (stopAtRecheck)
                         throw new Reached();
                 },
             };
-            return Assert.IsAssignableFrom<Exception>(Record.Exception(() => act.Run()));
+            return Record.Exception(() => Result = act.Run());
         }
+
+        // The reopened copy has whatever body the live part has, so only the kept geometry can tell that the solid changed.
+        private ModelDoc2 CopyPart() => new Part { Follows = () => Part.Faces }.Model;
 
         private string Backups()
         {
@@ -261,6 +550,16 @@ public sealed partial class CheckedActRecheckTests
             return string.Join('+', kinds);
         }
 
-        public void Dispose() => Directory.Delete(_root, recursive: true);
+        private static ISldWorks AppStandIn(bool events, params (string, Func<object?[], object?>)[] answers) => events
+            ? StandIn.Create<CleanDocumentShadowTests.IShadowApp>(
+                [.. answers, .. CleanDocumentShadowTests.Events<DSldWorksEvents_Event>([], static () => false)])
+            : StandIn.Create<ISldWorks>(answers);
+
+        public void Dispose()
+        {
+            CheckedActRecheckTests.Part.RaiseEvents = false;
+            _frame?.Dispose();
+            Directory.Delete(_root, recursive: true);
+        }
     }
 }

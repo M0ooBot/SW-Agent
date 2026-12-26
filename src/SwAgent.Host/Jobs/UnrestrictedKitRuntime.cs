@@ -23,6 +23,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     : IAgentNativeSaveRuntime, ILivePartSaveRuntime, IDocumentExportRuntime, IModelBatchRuntime, IFirstSavePartRuntime
 {
     private readonly HashSet<string> _batched = new(StringComparer.Ordinal);
+    private readonly List<(string Title, JournaledPartBatch Batch)> _batches = [];
 
     public ISldWorks App => read.App;
 
@@ -30,7 +31,11 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
 
     public CallerContext Caller => read.Caller;
 
-    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader) => read.WithHidden(path, reader);
+    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader)
+    {
+        using var write = JobCommandScope.Write(); // a hidden open and close
+        return read.WithHidden(path, reader);
+    }
 
     public bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> reader, [MaybeNullWhen(false)] out T result) =>
         ((IKitRuntime)read).TryWithLoadedComponent(path, reader, out result);
@@ -39,6 +44,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     public void Save(ModelDoc2 document)
     {
         using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(document);
         var state = Declared(AgentDocuments.Observe(app, document), "Kit.Docs.SaveNativePart");
         CheckedSave(document, state);
@@ -48,6 +54,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     public void SaveOpenPart(SwPath source)
     {
         using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         var path = WritePreflight.Resolve(source.WindowsPath);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length != 0 && PathIdentity.Comparer.Equals(target.Path, path))
@@ -61,6 +68,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     public void Export(SwPath source, SwPath destination)
     {
         using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
         var path = WritePreflight.Resolve(source.WindowsPath);
@@ -91,18 +99,45 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         if (!_batched.Add(state.DocumentRef))
             throw new InvalidOperationException($"'{state.Title}' already had its batch in this snippet.");
         RequireHolding();
-        return JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
+        var batch = JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
             () => Declared(AgentDocuments.Observe(app, document), "Kit.Batch"), RequireHolding, issues =>
             {
                 foreach (var issue in issues)
                     report(new("rebuildWarning", state.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
             }, cancel);
+        _batches.Add((state.Title, batch));
+        return batch;
+    }
+
+    /// <summary>
+    /// Restores what a batch the snippet never disposed still holds: graphics, the tree and <c>CommandInProgress</c>, which
+    /// would otherwise stay on in the user's SolidWorks until another worker replayed the journal. Never throws over the
+    /// snippet's own outcome.
+    /// </summary>
+    internal void CloseBatches()
+    {
+        foreach (var (title, batch) in _batches)
+        {
+            try
+            {
+                if (batch.Abandon())
+                    report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch: SW-Agent restored its settings without rebuilding."));
+            }
+#pragma warning disable CA1031 // Reported; the journal keeps what did not restore.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch, and not every setting was restored: " + error.Message));
+            }
+        }
+        _batches.Clear();
     }
 
     /// <summary><c>Kit.Docs.FirstSaveOpenPart</c>: a declared untitled target saved to a new path in the output folder.</summary>
     public void FirstSaveOpenPart(string untitledTitle, SwPath destination)
     {
         using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentException.ThrowIfNullOrWhiteSpace(untitledTitle);
         ArgumentNullException.ThrowIfNull(destination);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length == 0 &&

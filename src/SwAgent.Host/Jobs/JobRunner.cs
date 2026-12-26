@@ -182,6 +182,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        findings.AddRange(result.Findings ?? []); // what the STA wrapper itself found
         result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
         return findings.Count > 0 ? result with { Findings = findings } : result;
     }
@@ -1050,6 +1051,13 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
     {
         var diagnosis = ClassifyFailure(error, cancelled, lost, entered, tool, classifySaveSetFailure);
+        // SPEC/11 §6.4 item 6: what unsaved changes a failed assembly edit dropped goes with its failure, under the code it has anyway.
+        for (Exception? carrier = error; carrier is not null; carrier = carrier.InnerException)
+            if (carrier.Data[AgentWriteAct.DroppedChangesKey] is string dropped)
+            {
+                diagnosis = diagnosis with { Message = $"{diagnosis.Message} {dropped}" };
+                break;
+            }
         // SPEC/11 §2.3 item 4: the act waivers recorded before the failure (AgentWriteAct.Run) go with it on every classification.
         return diagnosis.Waivers is null && error.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers
             ? diagnosis with { Waivers = waivers } : diagnosis;
@@ -1224,7 +1232,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
+            return WithNotes(FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds), outcome);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1241,7 +1249,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var value = ToElement(shaped.Value);
         var timing = outcome.Timing(compileMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters };
+        return WithNotes(
+            ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters }, outcome);
+    }
+
+    private static ResultMessage WithNotes(ResultMessage result, Outcome outcome)
+    {
+        List<JobFinding> notes = [.. outcome.OptionNotes ?? []];
+        if (outcome.CommandFlag is { } flag)
+            notes.Insert(0, flag);
+        return notes.Count == 0 ? result : result with { Findings = notes };
     }
 
 #if HOLD_OFF_PROBE
@@ -1319,6 +1336,24 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The assembly baseline requires a named test instance."), 0);
                 var evidence = AssemblyReadBaselineJob.Run(instance, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var tree) &&
+                tree.ValueKind == JsonValueKind.String && tree.GetString() == TreeReadProbeJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The tree comparison requires a named test instance."), 0);
+                var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var readers) &&
+                readers.ValueKind == JsonValueKind.String && readers.GetString() == CheapReadsJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The reader comparison requires a named test instance."), 0);
+                using var job = JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal,
+                    CommandInProgressMode.Reads);
+                var compared = CheapReadsJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
@@ -2245,6 +2280,119 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private void NoteServerFault() => Interlocked.Increment(ref _faultsSeen);
 
+    /// <summary>The jobs whose reads around a write, and whose snippet, may hold <c>CommandInProgress</c> (SPEC/12).</summary>
+    internal static bool IsWriteTool(string? tool) =>
+        tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool or AgentWriteRequest.Tool or AgentWriteActRequest.Tool
+            or AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct or AgentDocumentTools.Checkpoint;
+
+#if DEBUG
+    // SPEC/12: a test instance's log says, for each write job with the one walk on, how often it gave way to the two walks.
+    private OneWalkCount? OneWalkLog(RunMessage run) =>
+        services.DataRoot.Instance is not null && IsWriteTool(run.Tool) && Verification.CheaperReads.Uses(Verification.CheaperRead.OneWalk)
+            ? new($"{run.JobId}", run.Tool, services.Log.Event)
+            : null;
+
+    private sealed class OneWalkCount(string jobId, string? tool, Action<string, string> log) : IDisposable
+    {
+        private readonly int _before = AgentDocuments.OneWalkFallbacks;
+
+        public void Dispose() => log("job.oneWalkFallbacks", $"{jobId} {tool} {AgentDocuments.OneWalkFallbacks - _before}");
+    }
+#endif
+
+    // On the STA, around one job's work. Every job first retries a flag restore that did not take.
+    private JobCommandScope? CommandScope(RunMessage run)
+    {
+        if (services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        RetryCommandFlag();
+        RetryPreferences();
+        if (!IsWriteTool(run.Tool))
+            return null;
+#if DEBUG
+        // A write's preflight and act read the same file, which nothing changes between them.
+        Verification.CheaperReads.Load(services.DataRoot, services.Log.Event);
+#endif
+        var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
+        services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
+        // A test instance also logs what the flag really read around the snippet, so an A/B run can discard mismatches.
+        Action<string>? observed = services.DataRoot.Instance is null ? null :
+            seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
+        return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
+    }
+
+    private void RetryPreferences()
+    {
+        if (services.Connection.Instance is { App: ISldWorks } instance)
+        {
+            using var brief = services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow);
+            PreferenceRestore.Retry(services.StateFor, instance, services.SettingsFor);
+        }
+    }
+
+    // Tool jobs are the ones that run snippets that may write; a query or a verified read cannot set an option.
+    private SnippetOptionWatch? WatchOptions(RunMessage run, Action<JobFinding> report)
+    {
+        if (run.Kind != JobKind.Tool || services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        return SnippetOptionWatch.Begin(() => services.SettingsFor(instance), () => services.StateFor(instance).Journal, report,
+            () => services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow));
+    }
+
+    private void RetryCommandFlag()
+    {
+        if (services.Connection.Instance is { App: ISldWorks } instance)
+            CommandInProgressScope.RetryAbandoned(services.StateFor, instance, services.SettingsFor);
+    }
+
+    /// <summary>The jobs that change documents: only their results say what the flag is afterwards.</summary>
+    internal static bool IsActTool(string? tool) =>
+        tool is UnrestrictedSnippetActRequest.Tool or AgentWriteActRequest.Tool or AgentDocumentTools.CleanupAct;
+
+    // How long a flag read for the receipt is retried while SolidWorks rejects calls: then it is unknown.
+    private static readonly TimeSpan ReceiptReadWindow = TimeSpan.FromMilliseconds(300);
+
+    // Null for a job that changes nothing, or when the flag cannot be read soon. In every mode: the open-session capture holds
+    // the flag too (#60).
+    private bool? ReadCommandFlag(RunMessage run)
+    {
+        if (!IsActTool(run.Tool) || services.Connection.Instance is not { App: ISldWorks } instance)
+            return null;
+        using var phase = JobMeasurements.Phase("commandFlagReceipt");
+        using var brief = services.Sta.Filter.Brief(ReceiptReadWindow);
+        try { return services.SettingsFor(instance).CommandInProgress; }
+#pragma warning disable CA1031 // Only for the receipt: it never fails the job, whose own calls report a lost SolidWorks.
+        catch (Exception) { return null; }
+#pragma warning restore CA1031
+    }
+
+    private JobFinding? CommandFlagFinding(RunMessage run, bool? before)
+    {
+        if (!IsActTool(run.Tool))
+            return null;
+        var after = ReadCommandFlag(run);
+        if (services.DataRoot.Instance is not null)
+            services.Log.Event("job.commandInProgressAfter",
+                $"{run.JobId} before={before?.ToString() ?? "unknown"} after={after?.ToString() ?? "unknown"}");
+        var owed = services.Connection.Instance is { App: ISldWorks } instance &&
+            CommandInProgressScope.OwesFalse(services.StateFor(instance).Journal);
+        return DescribeCommandFlag(owed, before, after);
+    }
+
+    /// <summary>What an act's result says about the flag, or nothing when it is not known to be on and nothing is owed.</summary>
+    internal static JobFinding? DescribeCommandFlag(bool owed, bool? before, bool? after)
+    {
+        // A flag that reads false owes nothing; unread, it matters only while SW-Agent still owes its `false`.
+        if (after == false || (!owed && after != true))
+            return null;
+        var what = owed ? "SW-Agent could not switch it off yet and goes on trying." :
+            before == true ? "It was already on before this write, and SW-Agent holds nothing now." :
+            "It came on during this write and SW-Agent holds nothing now: the snippet or an add-in set it, or SolidWorks kept it.";
+        var state = after == true ? "is on" : "may be on";
+        return new(JobFinding.CommandInProgressOn, "", $"SolidWorks' CommandInProgress flag {state}, so parts of its screen and menus " +
+            "may not update. " + what + " If SolidWorks behaves oddly, restart SolidWorks: that clears it.");
+    }
+
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
         var queued = Stopwatch.StartNew();
@@ -2284,7 +2432,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                                 0, lost ? instance : null);
                         }
                     }
+                    using var command = CommandScope(run);
+#if DEBUG
+                    using var walks = OneWalkLog(run);
+#endif
+                    var optionNotes = new List<JobFinding>();
+                    using var options = WatchOptions(run, optionNotes.Add);
+                    var flagBefore = ReadCommandFlag(run);
                     var outcome = execute();
+                    // The retry once the job's SolidWorks calls have returned, then what the flag really is, for the receipt.
+                    RetryCommandFlag();
+                    RetryPreferences();
+                    outcome = outcome with { CommandFlag = CommandFlagFinding(run, flagBefore), OptionNotes = optionNotes };
                     outcome = outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
                     // Only a write names its route, and only a write reports where its time went.
                     return job.Route is null ? outcome : outcome with
@@ -2299,6 +2458,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 }
                 finally
                 {
+                    LogCaptures(run.JobId, job);
                     AgentDocuments.SetOwnershipPublisher(null);
                 }
             }).ConfigureAwait(false);
@@ -2307,6 +2467,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    // One line per capture of the open documents (SPEC/12), off with the development switch that turns the call timing off.
+    private void LogCaptures(JobId job, JobMeasurements measurements)
+    {
+        if (measurements.Captures.Count == 0 || File.Exists(services.DataRoot.ScriptCallTimingOffPath))
+            return;
+        foreach (var capture in measurements.Captures)
+            services.Log.Event("job.capture", $"{job} ms={capture.Ms} documents={capture.Documents} dirty={capture.Dirty}");
     }
 
     private void CaptureOwnershipInventory(RunMessage run)
@@ -2360,6 +2529,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         MeasurementState? Measurement = null)
     {
         public bool ExecutionSkipped { get; init; }
+
+        /// <summary>What a write's receipt says when SolidWorks' <c>CommandInProgress</c> is left on (SPEC/12).</summary>
+        public JobFinding? CommandFlag { get; init; }
+
+        /// <summary>What the job's snippet did to watched SolidWorks options.</summary>
+        public IReadOnlyList<JobFinding>? OptionNotes { get; init; }
 
         /// <summary>The relaxable rules a successful job continued past (SPEC/11 §2.3): an observed read's waiver.</summary>
         public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }

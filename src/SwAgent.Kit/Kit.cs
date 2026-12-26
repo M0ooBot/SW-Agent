@@ -456,7 +456,7 @@ public static partial class Kit
         }
     }
 
-    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed.</summary>
+    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     /// <param name="document">The editor borrowed by the active closed-part callback.</param>
     /// <returns>A synchronous scope that rebuilds the part once when disposed. Complete this scope before saving.</returns>
     /// <entry id="curves-08-rebuild-once" />
@@ -467,14 +467,14 @@ public static partial class Kit
         return EditRuntime().BeginBatch(document);
     }
 
-    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once.</summary>
+    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     public static IDisposable Batch(LivePartEditor document)
     {
         ArgumentNullException.ThrowIfNull(document);
         return LiveEditRuntime().BeginBatch(document);
     }
 
-    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by an in-memory edit when the scope is disposed.</summary>
+    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by an in-memory edit when the scope is disposed. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     public static IDisposable Batch(ModelDoc2 document)
     {
         ArgumentNullException.ThrowIfNull(document);

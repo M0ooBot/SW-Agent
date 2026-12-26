@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
@@ -1040,6 +1039,44 @@ public sealed class WriteAdmissionTests
         Assert.True(approved.Plan.Request.Batch == true);
     }
 
+    // SPEC/12: a repeated capture holds the assembly under the update stamp it moved to. The applied edit is a success only when the
+    // receipt accounts for that movement and nothing else differs; reported as partial, the agent would send it again.
+    [Theory]
+    [InlineData("assembly-restamped", true)]
+    [InlineData("assembly-restamped-unreported", false)]
+    [InlineData("assembly-restamped-wrong-before", false)]
+    [InlineData("assembly-restamped-wrong-after", false)]
+    [InlineData("assembly-restamped-other", false)]
+    [InlineData("assembly-restamped-flag", true)]
+    [InlineData("assembly-restamped-flag-silent", false)]
+    [InlineData("assembly-restamped-flagoff", false)]
+    public async Task A_repeated_capture_is_accepted_only_with_an_exact_account_of_the_moved_stamp(string mode, bool accepted)
+    {
+        var setup = AgentSetup(mode);
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Edit the open assembly.",
+            effects = "edits-open-document",
+            targets = LiveAssemblyTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+
+        if (accepted)
+            Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        else
+            Assert.Equal("verify_incomplete", Code(result));
+    }
+
     [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {
@@ -1429,7 +1466,7 @@ public sealed class WriteAdmissionTests
     {
         using var attached = System.Diagnostics.Process.GetCurrentProcess();
         var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
-        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var time = new PooledFakeClock(DateTimeOffset.UtcNow);
         var afterSnapshot = stop is "stop-timeout" or "stage-deadline";
         var args = new List<string> { "--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0" };
@@ -1443,6 +1480,8 @@ public sealed class WriteAdmissionTests
             WriteApprovalPresenter = new FixedApproval(true),
             KillEnabled = true,
         }, attached.Id);
+        // Several of the bridge's waits end on the fake clock, at moments the test cannot see: it runs for the whole test.
+        await using var clock = new RunningClock(time);
         await using var owner = await bridge.ConnectAsync();
         await using var other = await bridge.ConnectAsync();
         var first = await Create(owner, afterSnapshot ? "Pause inspect" : "Pause setup");
@@ -1461,11 +1500,6 @@ public sealed class WriteAdmissionTests
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
             TimeSpan.FromSeconds(5), "the owned preflight");
         var job = bridge.Host.Supervisor.Snapshot().RunningJob!.Value;
-        for (var step = 0; step < 8 && !submitted.IsCompleted; step++)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(250));
-            await Task.WhenAny(submitted, Task.Delay(100, TestContext.Current.CancellationToken));
-        }
         var (pending, _) = await submitted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var id = pending["id"]!.GetValue<string>();
         var supervisor = bridge.Host.Supervisor;
@@ -1477,18 +1511,17 @@ public sealed class WriteAdmissionTests
             time.Advance(TimeSpan.FromMinutes(11));
         else
         {
+            var asked = time.GetUtcNow();
             var stopping = stop == "force" ? supervisor.ForceStopAsync(job, generation) : supervisor.StopNowAsync(job, generation);
             if (stop == "stop-timeout")
             {
                 await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
                     TimeSpan.FromSeconds(5), "the cooperative stop wait");
-                for (var step = 0; step < 8 && !stopping.IsCompleted; step++)
-                {
-                    time.Advance(TimeSpan.FromSeconds(1));
-                    await Task.WhenAny(stopping, Task.Delay(200, TestContext.Current.CancellationToken));
-                }
             }
-            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken));
+            // The configured 1 s wait for a cooperative stop, not the product's 30 s.
+            if (stop == "stop-timeout")
+                Assert.InRange(time.GetUtcNow() - asked, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20));
         }
         var receipt = await PollFinal(owner, id);
         Assert.Equal(stop == "stage-deadline" ? "timeout" : "cancelled", Code(receipt));

@@ -22,7 +22,12 @@ out of scope.
 
 ## Baseline (this PC, timing logs and change records, 2026-12-07 to 2026-12-23)
 
-All writes, heavy jobs included. Seconds, median / p90.
+**Everyday writes, the figure the target is read against** (docs/spikes/write-real-gap.md): **16.8 / 65.9** over 301 writes. Left out
+of the 337 writes first counted as everyday, and reported apart: **18 batches** over 5 to about 100 files (149 / 340; the report does
+not show a file the script both opened and closed) and **18 extension jobs** (they carry no script). The classification script
+(tools/classify-real-writes.py) finds the 18 extension jobs and 16 of the batches by text, which gives 17.4 / 68.0 over 303.
+
+The table below is over all writes, heavy jobs included. Seconds, median / p90.
 
 | | Checked | Unrestricted |
 |---|---|---|
@@ -52,3 +57,213 @@ All writes, heavy jobs included. Seconds, median / p90.
    log. Build a fixed set of test writes modelled on real ones, and take the baseline.
 2. **Cut the largest cost,** measure again, repeat.
 3. **Report** against the target, with the evidence for anything that misses it.
+
+## CommandInProgress
+
+**`reads` is the default.** The setting below switches it to `off` or to `reads+snippet`.
+
+- **Reads** (`reads`): `CommandInProgress` is held, journaled, only inside named read sections (`JobCommandScope.Reads()`), placed
+  in the functions that only read: document inventories, ownership and dependency reads, content, structure, geometry and
+  snapshot reads, checkpoint comparison and validation, cleanup inspection, the unrestricted session captures and the rest of the
+  unrestricted preflight after its user-busy check. They apply to preflight, act, cleanup and `sw_checkpoint_document` jobs.
+  SW-Agent's own writes (new documents, opens and hidden reopens, saves, activations, closes, visibility, rebuilds) are outside
+  them, and a call added later is outside unless it is put inside one. Restores, splits and package dry runs are not covered.
+- **Snippet** (`reads+snippet`): the flag is also held while the snippet runs, on the unrestricted and `agent-v1` routes, and lifted
+  over the writes SW-Agent makes from inside it (`Kit` saves, exports, first saves, hidden reads).
+  `Kit.Batch`'s own rebuild stays under it: inside the hold a batch does not touch the flag.
+- **Cost:** each read section that is not nested makes five flag calls and two journal writes. Against a stand-in with one
+  document, one new part costs 72 extra calls with `reads` and 77 with `reads+snippet`; an unrestricted act 42 and 57, plus 5 in its
+  preflight; a checkpoint with its validation 50. (Counted before the holder, assembly feature, protected-setting and assembly
+  comparison sections were added.) One section was measured at 4.2 to 4.4 ms.
+- **Later, after the A/B:** one journal entry per job, the flag toggled under it, would drop the two journal writes per section.
+  Not built: the A/B comes first.
+- A flag that was already on is left alone. Only what SW-Agent set is given back (below): a `true` the snippet or an add-in
+  set and left stays theirs.
+- The result of every act (a snippet's act, an `agent-v1` act, a cleanup) carries a `commandInProgressOn` finding when the flag
+  reads true after it, saying whether it was on before, is still to be given back by SW-Agent, or came on and is not SW-Agent's,
+  and that restarting SolidWorks clears it. The tray says it once for each SolidWorks session. The two reads behind it are made
+  in every mode, are given 300 ms of retries while SolidWorks rejects calls and then count as unknown, and are timed as the
+  `commandFlagReceipt` phase. A call SolidWorks accepts and is slow to answer is not bounded.
+- Input released by the user ends the hold, not the flag: the STA is in the snippet, so the flag goes back when the snippet ends.
+  Likewise a SolidWorks dialog raised inside a snippet keeps the flag on until it is answered. The flag blocks no user input
+  (spike 6).
+- **Setting:** the file `command-in-progress.txt` in the data root (`%LOCALAPPDATA%\SwAgentData`, or a test instance's), holding
+  `off` or `reads` (any case), or, in a test instance only, `reads+snippet`, which a normal install logs and treats as `reads`.
+  No file is `reads`. A file that is empty, unreadable or holds anything else is
+  `off`, since someone set out to change the default. The worker reads it once, so preflight and act cannot differ; restart the
+  worker to change it. `off` leaves the open-session capture's own hold (#60) and `Kit.Batch`'s.
+- **Logs:** `job.commandInProgress <job> <tool> <mode>` for each write job and, in a test instance,
+  `job.commandInProgressSnippet <job> <mode> start=<flag> end=<flag>` around each snippet. An A/B run discards a write whose flags do
+  not match its mode. The time spent switching the flag (its calls and journal writes) is the `commandFlag` phase of a write's
+  timing.
+
+A part becomes the default only after a live test shows the same results with it, and that the save veto, the change notices,
+the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
+
+**Where `reads` stands (2026-12-25).** The code's default is `reads`. `tools/s12-reads-default-live-check.py` passed in full on
+SolidWorks 2026 and 2024, and the counted-flag check passed on both in all three modes. **Still to do before this is installed
+on the owner's PC: the two-minute check by hand** in `docs/spikes/reads-default-hand-check.md`.
+
+What the live check covers. The one thing `reads` adds is that the flag is held during SW-Agent's read sections, and it is
+always given back before the snippet. So the weight is on change notices: a part's and an assembly's notices for a rename, a
+dimension change, a new property, a selection, a save and a close made by a second process, with the flag false and held true
+(set from outside, standing in for a read section), window visible and minimised. They matched on every step. SolidWorks raised
+no `RenameItemNotify` or `DimensionChangeNotify` for these API changes in either case. The window showed each change without
+a forced redraw. The save veto, the user-busy check (also with a command, sketch or dialog begun under a held flag), the dialog
+watchdog and UI commands behaved the same in `off` and `reads`.
+
+Median seconds of three writes on the check's small files:
+
+| | 2026 off | 2026 reads | 2024 off | 2024 reads |
+|---|---|---|---|---|
+| part dimension, window visible | 4.14 | 2.30 | 9.84 | 3.73 |
+| part dimension, minimised | 3.02 | 1.96 | 7.87 | 3.34 |
+| first save, window visible | 5.99 | 3.67 | 13.67 | 5.38 |
+| first save, minimised | 4.61 | 3.16 | 11.68 | 4.85 |
+
+`reads+snippet` is not the default and a normal install does not offer it.
+
+### The flag is counted
+
+**Confirmed on SolidWorks 2026 and 2024** (2026-12-25, disposable sessions, the flag set and read from outside SW-Agent).
+SolidWorks does not keep a boolean:
+
+- `True`, `True`, `False` reads `True`; a second `False` reads `False`. Three `True` need three `False`.
+- `False` while already `False` does not go below zero: `False`, `False`, one `True` reads `True`, one `False` reads `False`.
+- The stuck state cleared with one `False` every time: the count was 1.
+- In `reads+snippet` at ad228056 it happened after every write with `batch=True` (part dimension 7 of 7, loaded-part dimension,
+  component suppress) and after no others. It did not clear by itself in 12 minutes idle, or across worker restarts.
+- A killed holder's flag stays on: it read `True` for the full 61 s it was read, on 2026 and on 2024, and one `False` from
+  outside cleared it on 2026. A new worker's replay gives it back.
+- Set and read it through `IDispatch` from PowerShell (`[System.__ComObject].InvokeMember`): `$sw.CommandInProgress` reads
+  nothing there and its assignment is dropped without an error.
+
+The cause: `Kit.Batch` inside the snippet's hold set `true` over `true` twice, the hold gave back one `false` and one retry,
+the flag stayed on for every later job and worker, and the journal entry was dropped.
+
+The rule, everywhere SW-Agent touches the flag:
+
+- set `true` only while it reads false; give back exactly one `false` for it; never set `false` for anything else;
+- the journal entry, keyed by the SolidWorks process and start time, is the debt. A `false` that fails (a rejected call) leaves
+  it, and it is given at the next read section or batch, at the start and end of a job, on the idle status tick, or by the next
+  worker's replay. The idle tick tries for as long as the `false` is owed, waiting 5 s after a failure and twice as long after
+  each further one, up to a minute; each try gives a rejected call 300 ms. A dialog may stay up for hours;
+- a `true` that SolidWorks refused (`RPC_E_CALL_REJECTED`, `SERVERCALL_RETRYLATER`) never ran: its entry goes and nothing is
+  given back;
+- a `false` that returns is given, whatever the flag reads afterwards, and is not given again by that worker when only the
+  removal of its entry failed. Still true means another holder; setting `false` again
+  would take theirs (`journal.commandInProgressStillOn`). A SolidWorks that silently ignored a `false` would look the same and
+  is not retried: none has been seen, and the receipt says the flag is on;
+- a flag that reads false owes nothing;
+- every retry is independent of the mode. On a normal install the holders are the read sections (`reads`, the default),
+  `Kit.Batch` and the open-session capture;
+- `Kit.Batch` an unrestricted snippet never disposes is restored when the snippet ends (`batchLeftOpen`).
+
+Two small windows are accepted, each of which can give a second `false` and so take another holder's count: a `false` that
+SolidWorks ran but that still reported a failure is given again; and a worker killed, or unable to write its journal, between
+the `false` and the removal of the entry leaves an entry that the next worker gives once more.
+
+A snippet's own `var old = app.CommandInProgress; app.CommandInProgress = true; …; app.CommandInProgress = old;` leaks one
+count whenever `old` was true, which under `reads+snippet` it is. SW-Agent cannot tell that count from an add-in's, so it
+reports it and does not clear it. Snippets should not touch the flag.
+
+Versions before this change, including the installed `7303395` and `main`: the open-session capture's hold (#60) and
+`Kit.Batch` each set `true` only over `false` and give back one, so their ordinary path leaves nothing behind. They **can** leave
+the flag on:
+
+- when SolidWorks rejects the restoring `false`: the journal entry stays and nothing is retried until a new worker replays it;
+- when a snippet sets it without a matching `false` (the pattern above inside `Kit.Batch`, for one);
+- when an unrestricted snippet leaves `Kit.Batch` undisposed, until a later worker replays the journal.
+
+**Live check** (`tools/s12-command-flag-live-check.py`: its own disposable SolidWorks and test instance, the flag read and set
+from outside through the running object table). Cases:
+
+1. `counted`: `True`, `True`, `False` reads true and a second `False` false; three need three; `False`, `False`, then `True` reads
+   true, and one `False` false (the count does not go below zero).
+2. `writes`, in each of `off`, `reads` and `reads+snippet`: an `agent-v1` dimension edit inside `Kit.Batch`, a STEP export, a
+   first save, a component suppression inside `Kit.Batch`, and an unrestricted snippet with `Kit.Batch` and a `Kit` save inside it,
+   followed by a second batch on another target. After each the flag reads false, no result has a `commandInProgressOn`
+   finding, the worker log has no `journal.commandInProgress*` line, its `job.commandInProgressSnippet` line names the mode
+   (`start=True` only in `reads+snippet`) and `job.commandInProgressAfter` reads `before=False after=False`.
+3. `left`, in `off` and `reads+snippet`: an unrestricted snippet that never disposes its batch reads false afterwards, with
+   `batchLeftOpen`.
+4. `outside`, in `off` and `reads+snippet`: an outside holder's `True` survives a full write, which says it was already on, and
+   its own `False` clears it.
+5. `killed`: the worker is killed while its snippet holds the flag. Without a replay (the bridge is stopped first) the flag is
+   read for 60 s: does SolidWorks let go by itself? A new worker proves a recovery only when the flag reads false and its log
+   says `replay.commandInProgress set back to False`.
+
+A check that the run could not show either way ends `unknown`, and the run is then not passed.
+
+Run it for SolidWorks 2024 too if installed.
+
+## Cheaper reads with the same proof
+
+From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
+same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
+**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26). Off: `feature-list`, which matched on the
+generated documents of both but is not yet compared on weldments and cut lists, surface and imported bodies, component
+folders and patterns, suppressed components or a realistic file, and has no measured gain of its own; and `mate-table`, which
+agreed with the old reader on every document, also with every face end sent to the part's face list by the comparison job,
+but no live fixture has made SolidWorks refuse a face translation, so its face list has not run on its natural path.
+
+| Name | What it replaces | With it |
+|---|---|---|
+| `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
+| `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
+| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk, and so does a document the list answers nothing for |
+| `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
+
+The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only
+where one flag holds for every entity of an array, so each row carries the right flag whatever either order is, and the rows of
+each kind are sorted. `sketch-arrays` rows are in another form than the object reading's, so every later read of a protected
+part reads as its first one did. The radius of an arc or circle is not a row of its own: it is the distance from its centre to
+its start, both recorded.
+
+Before a reader goes on, the live comparison must also show equal rows between an unsaved part and its saved copy, across a
+real `ReloadOrReplace`, after suppress and unsuppress, and one checked write with a checkpoint of a part with an equation
+curve.
+
+The read sections of a protected pass, of the session comparison after the active window is restored, and of a part binding
+each cover the whole step. None spans an open, close, save, rebuild, activation, visibility change or snippet.
+
+A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` in its data root (the names above); it is read
+as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
+`tools/s12-assembly-reads-live-check.py` runs it on generated files.
+
+## Clean documents (shadow only, awaiting the owner's decision)
+
+A checked agent-v1 write reads every open document's full content before it starts and reads it again, usually twice, to prove
+the documents it did not target untouched. docs/spikes/12-change-notices.md (branch `write-speed-notices`) measured a rule
+under which the later reads of a document that was clean at the start could be skipped. **Skipping is not approved. Nothing is
+skipped, and no setting skips.** The rule is built to run beside the full reads, which run and decide as before, to show on
+real writes how often it would skip, what that would save, and whether it would ever have been wrong.
+
+The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file) or `shadow`;
+anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line; a value that is neither, or a file
+that cannot be read, is logged once by each worker. The worker reads it once.
+
+A document would be taken as untouched at a later read only when all of these hold; otherwise it counts as read in full:
+
+- Its save flag was false at the write's first read, under the input hold, with its events already subscribed
+  (`ReadSessionNotices.Track` with all model items, and both reload events). The order is: subscribe, take the document's notice
+  count, read.
+- At the later read, the cheap values first and the notice count last: the save flag is still false, and the update stamp,
+  active configuration, visibility, selection and path are unchanged; no notice arrived on the document; no event delivery
+  failed or overflowed anywhere; a cheap read that fails means a full read.
+- The input hold is still on, also after the documents were read; the active document is unchanged; the set of open documents
+  changed only by what the write itself opened or closed. A document opened during the write is subscribed and read first, and
+  asked about from then on.
+- The write is not expected to change it: its target, an assembly referencing an edited part, a part with in-context references
+  to an edited assembly and a created document keep today's comparison.
+
+The rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
+separate and stay.
+
+One worker log line per write (`job.cleanShadow`, or `job.cleanShadow.DISAGREEMENT`) gives the documents and how many were
+clean, the later reads, how many the rule would have skipped, why the others fell back, every disagreement (the rule said
+untouched and the full read differs, by kind), the time of the later full reads and of those that could be skipped, and the
+time the cheap checks and the subscriptions took. It names no document and no path. A shadow that cannot work says so in its
+line, after whatever it had found by then; it never changes or fails a write. A document the rule would have skipped whose full
+read then failed is a disagreement of kind `read-failed`. The active document and the open set are checked again after the
+documents are read. Each subscribed document's COM reference is kept until the subscriptions have ended.

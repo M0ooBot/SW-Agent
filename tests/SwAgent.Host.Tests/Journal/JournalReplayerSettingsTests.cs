@@ -89,6 +89,8 @@ public sealed class JournalReplayerSettingsTests : IDisposable
             new PreferenceEntry("second", Start.AddSeconds(1), PreferenceType.Toggle, 9, PreferenceEntry.ToJson(false)),
             new CommandInProgressEntry("c1", Start, false),
             new CommandInProgressEntry("c2", Start.AddSeconds(1), true));
+        _settings.CommandInProgress = true;
+        _events.Clear();
 
         Assert.Equal(ReplayOutcome.Done, Replayer().Replay(Instance).Outcome);
         Assert.Equal(["commandInProgress False", "preference 9 true"], _events);
@@ -96,7 +98,7 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     }
 
     [Fact]
-    public void A_preference_that_does_not_take_stays_in_the_journal_until_a_later_pass_sets_it()
+    public void A_preference_that_does_not_take_is_owed_and_never_ends_the_replay_left_open()
     {
         _settings.Preferences[(PreferenceType.DoubleValue, 5)] = PreferenceEntry.ToJson(0.75);
         _settings.Sticky.Add(5);
@@ -105,9 +107,8 @@ public sealed class JournalReplayerSettingsTests : IDisposable
 
         var pass = replayer.Replay(Instance);
 
-        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
-        Assert.Contains("user preference 5 reads 0.75, not 0.25", pass.Summary, StringComparison.Ordinal);
-        Assert.Single(Store.Load()!.EntriesFor(42, Start));
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.True(Assert.IsType<PreferenceEntry>(Assert.Single(Store.Load()!.EntriesFor(42, Start))).Owed);
         Assert.True(_log.Has("replay.preferenceNotTaken"));
 
         _settings.Sticky.Clear();
@@ -119,17 +120,16 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     public void A_command_setting_that_does_not_take_is_retained_until_readback_succeeds()
     {
         _settings.CommandInProgress = true;
-        _settings.StickyCommand = true;
+        _settings.RejectSets = 1;
         Seed(new CommandInProgressEntry("c", Start, false));
         var replayer = Replayer();
 
         var pass = replayer.Replay(Instance);
 
         Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
-        Assert.Contains("CommandInProgress did not read back", pass.Summary, StringComparison.Ordinal);
+        Assert.Contains("CommandInProgress not set back", pass.Summary, StringComparison.Ordinal);
         Assert.IsType<CommandInProgressEntry>(Assert.Single(Store.Load()!.EntriesFor(42, Start)));
 
-        _settings.StickyCommand = false;
         Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
         Assert.False(_settings.CommandInProgress);
         Assert.Empty(Store.Load()!.EntriesFor(42, Start));

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Documents;
 
@@ -46,6 +47,7 @@ internal sealed class UiDocumentScope : IDisposable
 
     internal UiDocument[] Inventory(ISldWorks app)
     {
+        using var reads = JobCommandScope.Reads();
         var open = ComObjects.AsArray(app.GetDocuments());
         try
         {

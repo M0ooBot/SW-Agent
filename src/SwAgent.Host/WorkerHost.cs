@@ -735,7 +735,18 @@ internal sealed class WorkerHost
         }
         try
         {
-            var status = await _services.Sta.RunAsync(() => _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false) with
+            var status = await _services.Sta.RunAsync(() =>
+            {
+                // Also the idle retry of a CommandInProgress restore that did not take (SPEC/12).
+                // A short window: a SolidWorks that rejects calls (a dialog is up) costs this much and is tried again later.
+                using (_services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow))
+                {
+                    CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                    // And of an option that did not go back, with the same back-off.
+                    PreferenceRestore.Retry(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                }
+                return _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time);
+            }).ConfigureAwait(false) with
             {
                 PrivateBytes = _services.PrivateBytes(),
                 ScriptsLoaded = Volatile.Read(ref _extensionJobsStarted),

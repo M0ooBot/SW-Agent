@@ -38,6 +38,22 @@ internal sealed record UiSelection(UiDocument Document, IReadOnlyList<UiPick> Pi
         }
     }
 
+    /// <summary>
+    /// The same document with the same picks, value by value, without asking SolidWorks. The records' own equality compares the pick
+    /// lists by reference, so it never matches. A false result is not proof of a change: two different persistent references can name
+    /// one entity, which <see cref="Matches"/> asks SolidWorks about.
+    /// </summary>
+    internal bool SameAs(UiSelection other)
+    {
+        if (Document != other.Document || Picks.Count != other.Picks.Count)
+            return false;
+        for (var i = 0; i < Picks.Count; i++)
+            if (Picks[i].Type != other.Picks[i].Type || Picks[i].Mark != other.Picks[i].Mark ||
+                !Picks[i].Entity.AsSpan().SequenceEqual(other.Picks[i].Entity))
+                return false;
+        return true;
+    }
+
     internal bool Matches(UiDocumentScope scope, UiSelection other, ModelDoc2 doc)
     {
         if (Document != other.Document || Document != scope.Identify(doc))

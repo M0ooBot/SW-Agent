@@ -5,6 +5,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -23,6 +24,7 @@ internal static class UnrestrictedSnippetPreflight
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
         cancel.ThrowIfCancellationRequested();
+        using var reads = JobCommandScope.Reads(); // everything from here only reads
         var revision = app.RevisionNumber();
         var dataRoot = WritePreflight.Resolve(data.Root);
         var documents = AgentDocuments.Inventory(app);

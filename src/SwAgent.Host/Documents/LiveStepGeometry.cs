@@ -1,6 +1,7 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Documents;
 
@@ -43,6 +44,7 @@ internal sealed class LiveStepGeometry : IDisposable
 
     internal static LiveStepGeometry Capture(PartDoc part, bool compareName = false)
     {
+        using var reads = JobCommandScope.Reads();
         object?[] bodies = [], visible = [], sheets = [];
         try
         {
@@ -80,6 +82,7 @@ internal sealed class LiveStepGeometry : IDisposable
     internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null, CleanupStageGuard? requireBudget = null,
         Action<CoincidenceObservation>? observeCoincidence = null)
     {
+        using var reads = JobCommandScope.Reads();
         using var elapsed = timing?.Measure("matchGeometry");
         using var current = timing.Time("captureCurrentGeometry", () => Capture(part, compareName: OriginalName is not null));
         if (OriginalName != current.OriginalName || !SameTopology(_body, current._body))

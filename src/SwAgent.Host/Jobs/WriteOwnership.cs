@@ -9,6 +9,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Processes;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -23,7 +24,7 @@ internal sealed class WriteOwnership
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
-    private WriteOwnership(Inventory[] inventories, string[] problems, int[] problemPids)
+    internal WriteOwnership(Inventory[] inventories, string[] problems, int[] problemPids)
     {
         Instances = inventories;
         Problems = problems;
@@ -151,6 +152,7 @@ internal sealed class WriteOwnership
     internal static Inventory Read(ISldWorks app, int pid, DateTimeOffset started, bool observeUntitledParts = false,
         IReadOnlyList<string>? classifying = null)
     {
+        using var reads = JobCommandScope.Reads();
         var host = new SldWorksHiddenDocHost(app, pid, started);
         var count = app.GetDocumentCount();
         var dirty = new List<string>();

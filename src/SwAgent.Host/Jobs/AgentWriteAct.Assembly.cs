@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -8,6 +9,8 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
@@ -27,10 +30,13 @@ internal sealed partial class AgentWriteAct
         using var ui = new UiDocumentScope();
         var model = live.Model;
         var target = ui.Identify(model);
+        CleanDocumentShadow.Current?.Exclude(target.Identity);
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
-        var baseline = AgentAssemblySnapshot.Read(model, cancel);
+        // SPEC/12: the repeated preflight read the assembly moments ago, and passed only if it matched what was approved. A change
+        // since then is refused before Acting by the checkpoint's comparison of the source with this read.
+        var baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
         if (AgentAssemblyEditPreflight.LightweightBlocker(baseline) is { } lightweight)
             throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
@@ -41,8 +47,14 @@ internal sealed partial class AgentWriteAct
         var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app)
                 .Where(doc => !embeddedIds.Contains(doc.Identity)).Select(doc => doc.Path))
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
-        using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
+        var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
+        // Replaced when the checkpoint capture is repeated, so whichever is current is disposed.
+        using var observing = new Deferred(() => observer?.Dispose());
         observer?.CaptureBaseline(cancel);
+        // The target's state as the checkpoint holds it: its stamp and save flag change only if the capture is repeated.
+        var source = live.State;
+        // What the user had before any copy of ours, for what the receipt says the edit did.
+        var unsavedBefore = source.Dirty;
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         var protectedPartPaths = ProtectedPartPaths(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path), inputs);
         // A declared input the worker opened is protected while the assembly holds it; closed again because the assembly does not
@@ -50,9 +62,37 @@ internal sealed partial class AgentWriteAct
         var workerOpenedPaths = inputs.Where(input => input.Live is null).Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
         // SPEC/11 §6.4 item 6 (review finding 5): a part with in-context references to this assembly may turn dirty when the assembly
         // edit moves or rebuilds what it refers to, without a change of its own content.
+        var dependencies = LoadedPartEdit.ReadDependencies(_app, cancel);
         var inContextPaths = live.State.Path.Length == 0 ? new HashSet<string>(PathIdentity.Comparer) :
-            LoadedPartEdit.ReadDependencies(_app, cancel).Where(node => node.Dependencies.Contains(live.State.Path, PathIdentity.Comparer))
+            dependencies.Where(node => node.Dependencies.Contains(live.State.Path, PathIdentity.Comparer))
                 .Select(node => node.State.Path).Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
+        foreach (var path in inContextPaths)
+            CleanDocumentShadow.Current?.Exclude(path);
+        // The components' parts and everything they load, a base part held only through a reference among them: what an edit that
+        // removes a component can close.
+        var unloadable = Unloadable(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path),
+            dependencies.Select(node => (node.State.Path, node.Dependencies)));
+        // The documents hidden or without a model view before the edit: only these can be closed by it. A document can be reported
+        // visible and have no view, and the view count of a loaded hidden part is not recorded anywhere, so either counts. Only a
+        // shown document the edit could close is asked for its view count.
+        var windowless = beforeSession.Models.Where(item => !item.Value.Visible).Select(item => item.Key).ToHashSet();
+        var shown = beforeSession.Models.Where(item => item.Value.Visible && unloadable.Contains(item.Value.Selection.Document.Path))
+            .Select(item => item.Key).ToHashSet();
+        if (shown.Count != 0)
+            foreach (var document in AgentDocuments.OpenDocuments(_app, (_, candidate) => shown.Contains(ui.Identify(candidate).Identity)))
+                using (document)
+                {
+                    var extension = document.Model.Extension;
+                    try
+                    {
+                        if (extension.GetModelViewCount() == 0)
+                            windowless.Add(ui.Identify(document.Model).Identity);
+                    }
+                    finally { ComObjects.Release(extension); }
+                }
+        // The unsaved changes the edit dropped, and the components read after it; each is read once.
+        DroppedPart[]? dropped = null;
+        (string Path, int Suppression)[]? occurrencesNow = null;
         // The in-context parts the edit dirtied without changing their content, reported as dirtiedReferencing.
         var dirtiedInContext = new List<string>();
         // The restore pass runs once (review finding 6).
@@ -63,37 +103,70 @@ internal sealed partial class AgentWriteAct
         var postContent = new Dictionary<Guid, PartRead>();
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
-            throw new IOException("The live assembly state changed after approval.");
-        // SPEC/11 §6.4 item 6 (#64 reviews): a snippet the broad scan finds able to reach the parts' documents gets a live copy of every
-        // loaded part with unsaved changes before it runs, in every mode, taken before the checkpoint so a failed copy costs nothing. A
-        // part with unsaved changes cannot be reloaded to its state before the edit, so the copy is what the refusal names for recovery.
+            throw new IOException(ChangedAfterApproval + ".");
+        // SPEC/11 §6.4 item 6 (#64 reviews): every loaded part with unsaved changes and no window, and with a snippet the broad scan finds
+        // able to reach the parts' documents every loaded part with unsaved changes, gets a live copy before the snippet runs, in every
+        // mode, taken before the checkpoint so a failed copy costs nothing. A part with unsaved changes cannot be reloaded to its state
+        // before the edit, and a windowless one is closed when its last occurrence goes, so the copy is what recovery uses.
         // The plan bound each part's live state, which the copy checks before it saves.
-        var componentCopies = new Dictionary<string, AgentUnverifiedCopy>(PathIdentity.Comparer);
+        var componentCopies = new Dictionary<string, ComponentCopy>(PathIdentity.Comparer);
         // The broad scan's hit (SPEC/11 §6.4 item 6): a snippet that can reach the parts' documents gets no in-context excuse.
         var reachesComponents = _plan.Evidence[AgentAssemblyEditPreflight.ComponentAccessEvidence] is JsonArray { Count: > 0 };
         // The loaded parts whose saved file refused a deny-write open when the edit was planned (RestoreBlocker). The probe is not
         // repeated here: it would break the oplocks the act observes those files with.
         var heldAtPlan = (_plan.Evidence[AgentAssemblyEditPreflight.HeldComponentsEvidence]?.Deserialize<string[]>(Wire) ?? [])
             .ToHashSet(PathIdentity.Comparer);
+        var copying = Stopwatch.StartNew();
         foreach (var planned in _plan.Evidence[AgentAssemblyEditPreflight.ComponentCopiesEvidence]?.Deserialize<AgentDocumentState[]>(Wire) ?? [])
         {
-            try
+            var name = planned.Path.Length != 0 ? planned.Path : planned.Title;
+            CopyBeforeSnippet(name, () =>
             {
-                var copy = UnverifiedLiveCopy.Save(_app, planned, work.Path, RequireHolding);
-                componentCopies.Add(planned.Path, copy);
-                report(new("backupRetained", copy.CopyPath, $"A live copy of '{planned.Title}', which has unsaved changes, before the snippet ran."));
-            }
-            catch (Exception failed) when (!IsControlFailure(failed))
+                using var document = AgentDocuments.Resolve(_app, planned.DocumentRef);
+                return new(planned.Path, planned.Title, ui.Identify(document.Model).Identity,
+                    UnverifiedLiveCopy.Save(_app, planned, work.Path, RequireHolding, named: true));
+            });
+        }
+        // Unlisted parts are not in the session read, so their state is kept here for a repeated capture to compare.
+        var unlisted = new List<(string Path, (int Stamp, bool Dirty) State)>();
+        foreach (var path in _plan.Evidence[AgentAssemblyEditPreflight.UnlistedCopiesEvidence]?.Deserialize<string[]>(Wire) ?? [])
+            CopyBeforeSnippet(path, () => WithComponentModel(path, model =>
+                {
+                    var copy = new ComponentCopy(path, model.GetTitle() ?? "", null,
+                        UnverifiedLiveCopy.SaveUnlisted(model, path, work.Path, RequireHolding));
+                    unlisted.Add((path, (model.GetUpdateStamp(), model.GetSaveFlag())));
+                    return copy;
+                }) ?? throw new IOException("No component holds its model."));
+        var skipped = _plan.Evidence[AgentAssemblyEditPreflight.SkippedCopiesEvidence]?.GetValue<int>() ?? 0;
+        if (componentCopies.Count != 0 || skipped != 0)
+            _result["componentCopyReport"] = new JsonObject
             {
-                throw SafetyRules.Attach(new IOException($"The live assembly edit stopped before the snippet ran: the live copy of '{planned.Path}', " +
-                    $"a loaded part with unsaved changes the snippet can reach, could not be saved ({failed.Message}). Nothing was changed.", failed),
-                    SafetyRules.BackupAssemblyComponentCopy);
+                ["made"] = componentCopies.Count,
+                ["skipped"] = skipped,
+                ["seconds"] = Math.Round(copying.Elapsed.TotalSeconds, 1),
+            };
+        if (componentCopies.Count != 0)
+            _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
+        AgentDocumentCheckpoint checkpoint;
+        var capturing = Stopwatch.StartNew();
+        try
+        {
+            try { checkpoint = CaptureFrom(live); }
+            // A second movement is not caught here: it refuses like any other failed capture. A plan the user confirmed is not
+            // repeated: the same request sent again would ask them again.
+            catch (AgentAssemblyCheckpoint.StampMovedException moved) when (!_plan.RequiresApproval)
+            {
+                checkpoint = CaptureAgain(moved, _preflightTook + capturing.Elapsed);
             }
         }
-        if (componentCopies.Count != 0)
-            _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values, Wire);
-        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
+        catch (IOException refused) when (!refused.Message.Contains(ChangedAfterApproval, StringComparison.Ordinal))
+        {
+            // The checkpoint compares against the preflight's read, so a change since approval fails it in whatever it differs
+            // first. Read the assembly once more, on this failure only, to name the cause as such.
+            if (ChangedSinceApproval())
+                throw new IOException($"{ChangedAfterApproval}. {refused.Message}", refused);
+            throw;
+        }
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel, journal);
         VerifyDisk();
@@ -104,7 +177,7 @@ internal sealed partial class AgentWriteAct
         var opened = new List<UiDocument>();
         ClosedStepAct.SessionState? openedState = null;
         var parameters = Parameters(_plan);
-        var scopes = new AssemblyRestoringScopes(model, target.Title, live.State.DocumentRef, options.TransformTolerance, report, cancel);
+        var scopes = new AssemblyRestoringScopes(model, target.Title, source.DocumentRef, options.TransformTolerance, report, cancel);
         var runtime = new Runtime(_app, caller, cancel);
         runtime.AssemblyRestoring = document => { RequireAssembly(document); return scopes.Begin(); };
         runtime.AssemblyMotion = document => { RequireAssembly(document); scopes.Observe(); };
@@ -118,6 +191,8 @@ internal sealed partial class AgentWriteAct
                 RequireHolding();
                 AgentAssemblyCreate.OpenInput(_app, input, ui, opened, report);
             }
+            foreach (var document in opened)
+                CleanDocumentShadow.Current?.Opened(document.Identity);
             Activate(target);
             foreach (var input in opened)
             {
@@ -130,7 +205,11 @@ internal sealed partial class AgentWriteAct
                 if (part.Model.Visible || ui.Active(_app) != target || !inventory.ToHashSet().SetEquals(ui.Inventory(_app)))
                     throw new IOException($"SolidWorks did not keep the exact worker-opened input '{input.Path}' loaded.");
             }
-            openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
+            // Only the starting state of the inputs this worker opened is ever taken from here; every other document has its own
+            // from beforeSession.
+            if (opened.Count != 0)
+                openedState = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal,
+                    only: opened.Select(document => document.Identity).ToHashSet());
             CaptureProtectedPartContent();
             Exception? bodyFailure = null;
 #pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.
@@ -164,20 +243,28 @@ internal sealed partial class AgentWriteAct
                     after = AgentAssemblySnapshot.Read(model, CancellationToken.None, observations);
                     difference = baseline.Compare(model, after, options.TransformTolerance);
                 }
-                catch
+                catch (Exception unread)
                 {
                     RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
                         error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
+                    var saved = files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, source.Path));
+                    var copies = baseline.Components.Where(item => componentCopies.ContainsKey(item.Path))
+                        .ToDictionary(item => item.Name, item => componentCopies[item.Path].Copy.CopyPath, StringComparer.Ordinal);
+                    if (SuppressedFailure(unread, baseline.Components, observations.Components, VerifyDisk,
+                            () => LivePartWritePreflight.ReadFile(checkpoint.CopyPath) == checkpointFile,
+                            saved is null ? null : () => LivePartWritePreflight.ReadFile(saved.Path) == saved.State,
+                            checkpoint.CopyPath, source.Dirty, copies) is { } said)
+                        throw said;
                     throw;
                 }
                 var artifact = RetainCreated(difference.Created);
-                var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
+                var published = AssemblyObjectReference.Publish(source.DocumentRef, difference);
                 report(new("assemblyDifference", target.Path, JsonSerializer.Serialize(published, Wire)));
                 ValidateAssemblyDelta(difference, declared);
                 VerifyExactCreatedBindings(difference.Created.Components);
                 var current = AgentDocuments.Observe(_app, model);
-                if (current.Path != live.State.Path || current.Configuration != live.State.Configuration || !current.Visible ||
-                    current.DocumentRef != live.State.DocumentRef)
+                if (current.Path != source.Path || current.Configuration != source.Configuration || !current.Visible ||
+                    current.DocumentRef != source.DocumentRef)
                     throw new IOException("The approved assembly identity, path, configuration or visibility changed.");
                 var dirtyParts = after.Components.Where(component => component.DocumentDirty == true &&
                     baseline.Components.All(before => before.Name != component.Name || before.DocumentDirty != true))
@@ -230,13 +317,21 @@ internal sealed partial class AgentWriteAct
                     returned = scopes.Returned.Select(item => AssemblyObjectReference.Publish(current.DocumentRef, item)).ToArray(),
                     unprotected = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name).ToArray(),
                     dirtyComponents = dirtyParts,
-                    saveFlagSet = !live.State.Dirty && current.Dirty,
+                    saveFlagSet = !unsavedBefore && current.Dirty,
                     artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
                 }, Wire)!.AsObject();
                 if (!options.ExpectNoNetChange && addedEquations.Length != 0)
                     receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
+                var lost = Dropped();
+                if (lost.Length != 0)
+                {
+                    receipt["droppedUnsavedChanges"] = DroppedRows(lost);
+                    foreach (var part in lost)
+                        _warnings.Add(DroppedMessage(part));
+                }
                 if (dirtiedInContext.Count != 0)
                     receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
+                ForgetUnneededCopies(lost);
                 return receipt;
             }
             catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
@@ -255,17 +350,36 @@ internal sealed partial class AgentWriteAct
             try { outcome = SettleProtectedParts(); }
             catch (Exception pass) { report(new("protectedPartUnverified", target.Path, "The restore pass failed: " + pass.Message)); }
 #pragma warning restore CA1031
+            // Every failure says which unsaved changes the edit dropped, and where their copies are.
+            string said;
+#pragma warning disable CA1031 // Failing to establish the loss must not replace the failure.
+            try { said = string.Join(" ", Dropped().Select(DroppedMessage)); }
+            catch (Exception unknown)
+            {
+                report(new("componentCopyUnchecked", target.Path, unknown.Message));
+                said = componentCopies.Count == 0 ? "" : "Whether the edit dropped unsaved changes could not be established. Copies taken " +
+                    "before it: " + string.Join(", ", componentCopies.Values.Select(entry => $"'{entry.Copy.CopyPath}'")) + ".";
+            }
+#pragma warning restore CA1031
+            // Every copy is kept after a failure.
+            foreach (var entry in componentCopies.Values)
+                report(new("backupRetained", entry.Copy.CopyPath, $"A live copy of '{entry.Title}' from before the edit."));
             // Review finding 2: a control failure (cancelled, interrupted, input released, SolidWorks lost) keeps its own classification;
             // what the restore pass did is in its events.
-            if (outcome is null || outcome.Quiet || IsControlFailure(error))
+            var reported = outcome is null || outcome.Quiet || IsControlFailure(error)
+                ? error : LoadedPartRefusal(outcome, error, _plan.Request.Waivable);
+            // Added to the message where the failure is classified, so its type and error code stay what they were.
+            if (said.Length != 0)
+                reported.Data[DroppedChangesKey] = said;
+            if (ReferenceEquals(reported, error))
                 throw;
-            throw LoadedPartRefusal(outcome, error, _plan.Request.Waivable);
+            throw reported;
         }
 
         AgentDocumentArtifact? RetainCreated(AssemblyObjectSet created)
         {
             var artifact = AgentAssemblyEditCleanup.Retain(work.Path, request.ChangeId, request.OwnerSessionId, _plan.Request.Instance,
-                _plan.Request.WorkerGeneration, live.State, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, live.State.Path))?.State,
+                _plan.Request.WorkerGeneration, source, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, source.Path))?.State,
                 created, options.TransformTolerance);
             if (artifact is not null)
                 report(new("artifactRetained", artifact.ArtifactRef, "Created assembly occurrences and mates can be inspected for cleanup."));
@@ -297,25 +411,140 @@ internal sealed partial class AgentWriteAct
             finally { ComObjects.Release(activated); }
         }
 
-        void VerifyDisk()
+        // By the edit's own comparison, not the fingerprint: our copy may have nudged a position within the tolerance or set a save
+        // flag, which is no reason to call an unrelated failure a change since approval. Those two, as they were before the copy,
+        // are refused under that name by the checkpoint itself (SourceDrift).
+        AgentDocumentCheckpoint CaptureFrom(AgentDocument from) =>
+            AgentAssemblyCheckpoint.Capture(_app, from, baseline, _plan.Request.Instance, work.Path, hidden, RequireHolding,
+                options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines,
+                unchangedSince: true, turnedOnByCopy: () => report(new("assemblyMarkedUnsaved",
+                    from.State.Path.Length != 0 ? from.State.Path : from.State.Title,
+                    "The assembly's save flag was off before SW-Agent's backup save-copy and first seen on after it. SolidWorks has no " +
+                    "call that clears the flag without saving the file or reloading it, so the assembly stays marked unsaved even if " +
+                    "this change is refused or undone.")));
+
+        // The capture stopped for the stamp alone, or the stamp and the save flag our save-copy turned on, before Acting. The copy is
+        // discarded, the whole preflight is repeated against the same approval, and one more capture runs from its read. Only the
+        // target's stamp and that flag may differ from what was approved and from the session read before the first capture, by
+        // exactly the change already seen: at least as strict as the same request sent again, which would approve whatever it found.
+        // took: the first preflight and capture, which is what the repeat costs again.
+        AgentDocumentCheckpoint CaptureAgain(AgentAssemblyCheckpoint.StampMovedException moved, TimeSpan took)
+        {
+            RequireHolding();
+            // A job over its compute limit loses its worker. The repeat is run only with room for itself and for the verification
+            // that follows the snippet, which reads about twice what a capture does.
+            if (ComputeLeft?.Invoke() is { } left && left < took * 3)
+                throw new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{moved.Message} The capture was not repeated: the preflight and capture took {took.TotalSeconds:F1} s and " +
+                    $"{left.TotalSeconds:F1} s of the job's compute time were left. Send the request again, with a larger timeoutMinutes."));
+            VerifyFiles();
+            var models = beforeSession.Models.ToDictionary();
+            var entry = models[target.Identity];
+            var dirty = source.Dirty || moved.FlagTurnedOn;
+            models[target.Identity] = entry with { State = entry.State with { Stamp = moved.To, Dirty = dirty } };
+            var restamped = beforeSession with { Models = models };
+            try { ClosedStepAct.RequireSession(_app, ui, restamped, cancel, journal); }
+            catch (ClosedStepAct.SessionChangedException changed)
+            {
+                throw new IOException($"{moved.Message} The open document '{changed.Model}' changed as well, so the capture was not repeated.",
+                    changed);
+            }
+            beforeSession = restamped;
+            var why = $"{moved.Message} The new stamp was first read after {moved.Step}. " +
+                (moved.FlagTurnedOn ? "The save flag, off before SW-Agent's save-copy, was first seen on after it. " : "") +
+                "The comparisons found nothing else different, so the copy was discarded, the preflight repeated and the capture run " +
+                "once more.";
+            report(new("checkpointRepeated", source.Path.Length != 0 ? source.Path : source.Title, why));
+            _result["checkpointRepeated"] = new JsonObject
+            {
+                ["reason"] = why,
+                ["stampBefore"] = moved.From,
+                ["stampAfter"] = moved.To,
+                ["movedAt"] = moved.Step,
+                ["saveFlagBefore"] = source.Dirty,
+                ["saveFlagAfter"] = dirty,
+            };
+            try { Directory.Delete(moved.Directory, recursive: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                report(new("backupRetained", moved.Directory, $"The discarded checkpoint copy could not be removed: {error.Message}"));
+            }
+            // The preflight probes and hashes the saved files, which would break these observations. What it reads is compared with
+            // the approved files, and they are observed again from there. The other open documents' files are not among those, so
+            // all that are watched are compared across the gap here.
+            // Read before the verification, so that a write between the two shows in the comparison afterwards.
+            var onDisk = watched.Select(OnDisk).ToArray();
+            VerifyFiles();
+            observer?.Dispose();
+            observer = null;
+            checkpointPhase?.Invoke("repeat");
+            Recheck(restamped: (moved.To, dirty));
+            if (watched.Length != 0)
+                observer = FileWriteObservation.Arm(watched, cancel);
+            observer?.CaptureBaseline(cancel);
+            VerifyFiles();
+            for (var index = 0; index < watched.Length; index++)
+                if (OnDisk(watched[index]) != onDisk[index])
+                    throw new IOException($"The saved file '{watched[index]}' changed while the capture was repeated.");
+            baseline = RecheckedAssembly ?? AgentAssemblySnapshot.Read(model, cancel);
+            using var again = AgentDocuments.Resolve(_app, source.DocumentRef);
+            if (again.State.Stamp != moved.To || again.State.Dirty != dirty)
+                throw ScopeDrift();
+            source = again.State;
+            var captured = CaptureFrom(again);
+            foreach (var (path, state) in unlisted)
+                if (WithComponentModel<(int, bool)?>(path, child => (child.GetUpdateStamp(), child.GetSaveFlag())) != state)
+                    throw new IOException($"The loaded part '{path}' changed while the capture was repeated.");
+            return captured;
+        }
+
+        static (FileObjectIdentity Identity, long Length, DateTime Modified) OnDisk(string path) =>
+            (FileObjectIdentity.Read(path), new FileInfo(path).Length, File.GetLastWriteTimeUtc(path));
+
+        bool ChangedSinceApproval()
+        {
+            try { return !baseline.Compare(model, AgentAssemblySnapshot.Read(model, cancel), options.TransformTolerance).IsEmpty; }
+            catch (Exception unread) when (unread is IOException or InvalidOperationException or InvalidCastException or
+                System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.InvalidComObjectException)
+            {
+                return false; // The checkpoint's own refusal stands.
+            }
+        }
+
+        void VerifyFiles()
         {
             if (observer is not null)
                 LiveEditDiskVerification.RequireUnchanged([], observer.Verify(CancellationToken.None), report);
             foreach (var file in files)
                 if (LivePartWritePreflight.ReadFile(file.Path) != file.State)
                     throw new IOException($"The saved file '{file.Path}' changed during the live assembly edit.");
+        }
+
+        void VerifyDisk()
+        {
+            VerifyFiles();
             if (checkpointFile.Sha256 != checkpoint.Sha256 || LivePartWritePreflight.ReadFile(checkpoint.CopyPath) != checkpointFile)
                 throw new IOException("The saved assembly checkpoint changed during the live edit.");
         }
 
         void CaptureProtectedPartContent()
         {
+            using var phase = JobMeasurements.PhaseUnlessInPhase("protectedParts");
+            // One read section over the whole pass instead of two or three per part (SPEC/12): it only reads.
+            using var flag = JobCommandScope.Reads();
             foreach (var part in ui.Inventory(_app).Where(document => protectedPartPaths.Contains(document.Path)))
             {
+                // A part already held is not looked up again.
+                if (protectedContent.ContainsKey(part.Identity))
+                    continue;
                 using var current = AgentDocuments.Resolve(_app, part.Path);
-                if (current.Model is PartDoc && !protectedContent.ContainsKey(part.Identity))
+                if (current.Model is PartDoc)
+                {
+                    var inContext = inContextPaths.Contains(part.Path);
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
-                        ReadProtectedPart(current), inContextPaths.Contains(part.Path), workerOpenedPaths.Contains(part.Path)));
+                        ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext)), inContext,
+                        workerOpenedPaths.Contains(part.Path)));
+                }
             }
         }
 
@@ -344,13 +573,16 @@ internal sealed partial class AgentWriteAct
             {
                 if (part.WorkerOpened && !openPaths.Contains(part.Path))
                     continue;
+                // A part the edit unloaded as SolidWorks does is not a part that could not be checked.
+                if (!openPaths.Contains(part.Path) && Unloaded(identity))
+                    continue;
                 string? difference;
                 bool dirtiedOnly, readOnlyNow;
                 try
                 {
                     using var document = AgentDocuments.Resolve(_app, part.Path);
                     readOnlyNow = document.Model.IsOpenedReadOnly();
-                    var now = postContent.TryGetValue(identity, out var read) ? read : ReadProtectedPart(document);
+                    var now = postContent.TryGetValue(identity, out var read) ? read : ReadProtectedPart(document, part.Read.Arrays);
                     var excused = part.InContext && !reachesComponents;
                     difference = ProtectedPartDifference(part.Read, now, part.Dirty, document.State.Dirty, excused);
                     dirtiedOnly = difference is null && excused && !part.Dirty && document.State.Dirty;
@@ -370,13 +602,16 @@ internal sealed partial class AgentWriteAct
                 changed.Add($"'{part.Title}' ({difference})");
                 // The part's own route refuses a part open read-only with no relaxed path, so no mode makes this change possible there.
                 ownRouteRefuses |= readOnlyNow;
-                var reason = cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
+                // A part the edit already loaded again from disk holds none of the unsaved changes; the failure says so, with its copy.
+                var gone = componentCopies.GetValueOrDefault(part.Path) is { } held && Lost(held) == true;
+                var reason = gone ? "it was loaded again from disk, so its unsaved changes from before the edit cannot be put back"
+                    : cancel.IsCancellationRequested ? "the job was cancelled before it was reloaded" : RestoreProtectedPart(part);
                 if (reason is null)
                     restored.Add((part, $"'{part.Title}'"));
                 else
                 {
-                    var copy = componentCopies.GetValueOrDefault(part.Path);
-                    kept.Add($"'{part.Title}' ({reason}{(copy is null ? "" : $"; its state before the edit is in the live copy '{copy.CopyPath}'")})");
+                    var copy = gone ? null : componentCopies.GetValueOrDefault(part.Path)?.Copy;
+                    kept.Add($"'{part.Title}' ({reason}{(copy is null ? "" : $"; an unverified copy of its state before the edit is at '{copy.CopyPath}'")})");
                     report(new("protectedPartChanged", part.Path, "Not restored: " + reason + "."));
                 }
             }
@@ -408,7 +643,7 @@ internal sealed partial class AgentWriteAct
             }
             bool? assemblyDirtied = null;
 #pragma warning disable CA1031 // The assembly's own state is reported when it can be read.
-            try { assemblyDirtied = !live.State.Dirty && AgentDocuments.Observe(_app, model).Dirty; }
+            try { assemblyDirtied = !unsavedBefore && AgentDocuments.Observe(_app, model).Dirty; }
             catch (Exception) { }
 #pragma warning restore CA1031
             return settledOutcome = new([.. changed], [.. restored.Select(item => item.Name)], [.. kept], [.. unread],
@@ -423,7 +658,7 @@ internal sealed partial class AgentWriteAct
                 try
                 {
                     using var document = AgentDocuments.Resolve(_app, part.Path);
-                    var now = ReadProtectedPart(document);
+                    var now = ReadProtectedPart(document, part.Read.Arrays);
                     return ProtectedPartDifference(part.Read, now, dirtyBefore: false, document.State.Dirty, excused: false) is { } again
                         ? "the assembly rebuild changed it again: " + again : null;
                 }
@@ -431,6 +666,136 @@ internal sealed partial class AgentWriteAct
                 catch (Exception unreadable) { return "it could not be read after the assembly rebuild: " + unreadable.Message; }
 #pragma warning restore CA1031
             }
+        }
+
+        // Whether a document of the session before the snippet is gone only because the edit unloaded it (MayHaveUnloaded).
+        bool Unloaded(Guid identity)
+        {
+            if (!beforeSession.Models.TryGetValue(identity, out var gone))
+                return false;
+            var path = gone.Selection.Document.Path;
+            if (occurrencesNow is null)
+            {
+#pragma warning disable CA1031 // Without the occurrences the document is not shown to have been unloaded, and is reported as before.
+                try
+                {
+                    using var reads = new AssemblyReads();
+                    var raw = ComObjects.AsArray(((AssemblyDoc)model).GetComponents(false));
+                    reads.KeepAll(raw);
+                    occurrencesNow = [.. raw.Cast<Component2>().Select(item => (item.GetPathName() ?? "", item.GetSuppression2()))];
+                }
+                catch (Exception) { return false; }
+#pragma warning restore CA1031
+            }
+            return MayHaveUnloaded(windowless.Contains(identity), gone.Selection.Picks.Count, gone.State.Dirty,
+                componentCopies.ContainsKey(path), path, unloadable, occurrencesNow);
+        }
+
+        // Saves the copy of one document before the snippet; a failure refuses the edit, naming the document.
+        void CopyBeforeSnippet(string name, Func<ComponentCopy> save)
+        {
+            try
+            {
+                var entry = save();
+                componentCopies.Add(entry.Path.Length != 0 ? entry.Path : "doc:" + entry.Title, entry);
+                // The folder, not the file: a successful edit removes the copies it turns out not to need.
+                report(new("backupRetained", work.Path, $"A live copy of '{name}', which has unsaved changes, was saved here before the snippet ran."));
+            }
+            catch (Exception failed) when (!IsControlFailure(failed))
+            {
+                throw SafetyRules.Attach(new IOException($"The live assembly edit stopped before the snippet ran: the live copy of '{name}', " +
+                    $"a loaded document with unsaved changes, could not be saved ({failed.Message}). Nothing was changed.", failed),
+                    SafetyRules.BackupAssemblyComponentCopy);
+            }
+        }
+
+        // What work reads from the model of a component of this path, or default when no component holds one.
+        T? WithComponentModel<T>(string path, Func<ModelDoc2, T> work)
+        {
+            using var reads = new AssemblyReads();
+            var raw = ComObjects.AsArray(((AssemblyDoc)model).GetComponents(false));
+            reads.KeepAll(raw);
+            foreach (var component in raw.Cast<Component2>())
+                if (PathIdentity.Comparer.Equals(component.GetPathName() ?? "", path) &&
+                    reads.Keep(component.GetModelDoc2()) is ModelDoc2 child)
+                    return work(child);
+            return default;
+        }
+
+        // Whether the document no longer holds the unsaved changes it had: closed, loaded again from disk (suppressing and
+        // unsuppressing in one snippet does that) or no longer marked changed. Null when SolidWorks cannot be read.
+        bool? Lost(ComponentCopy entry)
+        {
+#pragma warning disable CA1031 // A document that cannot be read is claimed neither kept nor dropped.
+            try
+            {
+                if (entry.Identity is not { } identity)
+                    return WithComponentModel(entry.Path, child => child.GetSaveFlag()) != true;
+                var found = AgentDocuments.OpenDocuments(_app, (_, candidate) => ui.Identify(candidate).Identity == identity);
+                using var release = new Releasing(found);
+                return found.Length != 1 || !found[0].State.Dirty;
+            }
+            catch (Exception) { return null; }
+#pragma warning restore CA1031
+        }
+
+        // Whether the copy, opened hidden and read-only, holds the part as it was read before the snippet.
+        bool CopyHolds(ComponentCopy entry)
+        {
+            var before = protectedContent.Values.FirstOrDefault(part => PathIdentity.Comparer.Equals(part.Path, entry.Path));
+            if (before is null)
+                return false;
+#pragma warning disable CA1031 // A copy that cannot be opened and compared is reported as unverified.
+            try
+            {
+                RequireHolding();
+                return hidden.With(entry.Copy.CopyPath, copy =>
+                {
+                    var configuration = KitReader.ActiveConfigurationOf(copy, DocTypes.FromSolidWorks(copy.GetType())) ?? "";
+                    var read = new PartRead(AgentDocuments.ReadAssemblyPartContent(copy, configuration, entry.Title, splines, CancellationToken.None,
+                        before.Read.Arrays), ProtectedPartSettings.Read(copy));
+                    return ProtectedPartDifference(before.Read, read, dirtyBefore: false, dirtyNow: false, excused: false) is null;
+                }, CancellationToken.None, retainLoadedDependencies: true);
+            }
+            catch (Exception failed)
+            {
+                report(new("componentCopyUnchecked", entry.Copy.CopyPath, failed.Message));
+                return false;
+            }
+#pragma warning restore CA1031
+        }
+
+        // The unsaved changes the edit dropped, established once, after the edit.
+        DroppedPart[] Dropped()
+        {
+            if (dropped is null)
+            {
+                dropped = [.. componentCopies.Values.Select(entry => (Entry: entry, Gone: Lost(entry))).Where(item => item.Gone != false)
+                    .Select(item => new DroppedPart(item.Entry.Path.Length != 0 ? item.Entry.Path : item.Entry.Title,
+                        item.Entry.Copy.CopyPath, item.Gone == true && CopyHolds(item.Entry), item.Gone == true))];
+                if (dropped.Length != 0)
+                    _result["droppedUnsavedChanges"] = DroppedRows(dropped);
+                foreach (var part in dropped)
+                    report(new("componentUnsavedChangesDropped", part.Path, DroppedMessage(part)));
+            }
+            return dropped;
+        }
+
+        // After a successful edit the copy of a document shown to be still open and unchanged serves nothing: the session checks
+        // passed for every listed document. A copy of an unlisted one is kept, since nothing showed it unchanged. The files are
+        // removed once the act has ended (RemoveUnneededCopies); the result no longer names them.
+        void ForgetUnneededCopies(DroppedPart[] lost)
+        {
+            foreach (var (key, entry) in componentCopies.Where(item => item.Value.Identity is not null &&
+                         !lost.Any(part => part.Copy == item.Value.Copy.CopyPath)).ToArray())
+            {
+                _unneededCopies.Add(entry.Copy.CopyPath);
+                componentCopies.Remove(key);
+            }
+            foreach (var entry in componentCopies.Values)
+                report(new("backupRetained", entry.Copy.CopyPath, $"A live copy of '{entry.Title}' from before the edit."));
+            if (_result.ContainsKey("componentCopies"))
+                _result["componentCopies"] = JsonSerializer.SerializeToNode(componentCopies.Values.Select(entry => entry.Copy), Wire);
         }
 
         // Review finding 9: the open assemblies other than the target that load a restored part, which may need a rebuild of their own.
@@ -442,7 +807,7 @@ internal sealed partial class AgentWriteAct
             try
             {
                 return [.. LoadedPartEdit.ReadDependencies(_app, CancellationToken.None)
-                    .Where(node => node.State.Type == (int)swDocumentTypes_e.swDocASSEMBLY && node.State.DocumentRef != live.State.DocumentRef &&
+                    .Where(node => node.State.Type == (int)swDocumentTypes_e.swDocASSEMBLY && node.State.DocumentRef != source.DocumentRef &&
                         node.Dependencies.Any(dependency => paths.Contains(dependency, PathIdentity.Comparer)))
                     .Select(node => node.State.Title)];
             }
@@ -478,7 +843,7 @@ internal sealed partial class AgentWriteAct
                     return $"it still holds the change: SolidWorks did not reload it (swComponentReloadError_e {code})";
                 // A reload may hand back a new document object: resolve it again by its path.
                 using var reloaded = AgentDocuments.Resolve(_app, part.Path);
-                if (ProtectedPartDifference(part.Read, ReadProtectedPart(reloaded), dirtyBefore: false, reloaded.State.Dirty, excused: false) is { } still)
+                if (ProtectedPartDifference(part.Read, ReadProtectedPart(reloaded, part.Read.Arrays), dirtyBefore: false, reloaded.State.Dirty, excused: false) is { } still)
                     // Fourth review, finding 3: the part now holds its saved version; a setting the user had changed without marking the part
                     // changed (a unit system, say) is gone with the edit's change.
                     return "it was reloaded and now holds the version on disk, which still differs from its state before the edit (" + still +
@@ -495,12 +860,15 @@ internal sealed partial class AgentWriteAct
             }
         }
 
-        static PartRead ReadProtectedPart(AgentDocument document)
+        static PartRead ReadProtectedPart(AgentDocument document, bool sketchArrays)
         {
+            // Its own name in every pass: the second one runs inside restoreSession and would otherwise be counted there.
+            using var phase = JobMeasurements.Phase("protectedParts");
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
-            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None),
-                ProtectedPartSettings.Read(document.Model));
+            // Every later read of a part reads as its first one did, so their rows compare.
+            return new(AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None,
+                sketchArrays), ProtectedPartSettings.Read(document.Model), sketchArrays);
         }
 
         void VerifyExactCreatedBindings(AssemblyOccurrence[] created)
@@ -524,6 +892,7 @@ internal sealed partial class AgentWriteAct
         (UiDocument Document, string? EmbeddedContent) BindPart(AssemblyOccurrence occurrence, bool captureEmbeddedContent,
             bool verifyIndependent = false)
         {
+            using var flag = JobCommandScope.Reads();
             using var reads = new AssemblyReads();
             var extension = reads.Keep(model.Extension);
             var native = AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads);
@@ -559,29 +928,39 @@ internal sealed partial class AgentWriteAct
         void RestoreSession(AgentAssemblySnapshot after, AssemblyDifference difference)
         {
             var heldPaths = after.Components.Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
-            foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
+            // Timed around the capture below, which keeps its own phase.
+            using (JobMeasurements.PhaseUnlessInPhase("restoreSession"))
             {
-                var inventory = AgentDocuments.Inventory(_app);
-                using var part = AgentDocuments.Resolve(_app, input.Path);
-                if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
-                    throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
-                foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
                 {
-                    using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
-                    if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
-                        throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    var inventory = AgentDocuments.Inventory(_app);
+                    using var part = AgentDocuments.Resolve(_app, input.Path);
+                    if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
+                        throw new IOException($"The worker-opened input '{input.Path}' changed and was retained.");
+                    foreach (var holder in ui.Inventory(_app).Where(doc => doc.Identity != input.Identity))
+                    {
+                        using var borrower = AgentDocuments.Resolve(_app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
+                        if (AgentAssemblyReferences.CloseBlocker(borrower.Model, input, ui, CancellationToken.None) is { } reason)
+                            throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
+                    }
+                    AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
+                    RequireHolding();
+                    _app.CloseDoc(input.Title);
+                    RequireHolding();
+                    if (ui.Inventory(_app).Contains(input))
+                        throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
                 }
-                AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
-                RequireHolding();
-                _app.CloseDoc(input.Title);
-                RequireHolding();
-                if (ui.Inventory(_app).Contains(input))
-                    throw new IOException($"The unreferenced worker-opened input '{input.Path}' could not be closed.");
+                if (beforeSession.Active is { } active)
+                    Activate(active);
             }
-            if (beforeSession.Active is { } active)
-                Activate(active);
+            // From here to the end nothing closes, activates, shows, saves or rebuilds: one read section (SPEC/12).
+            using var flag = JobCommandScope.Reads();
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
+            using var compared = JobMeasurements.PhaseUnlessInPhase("restoreSession");
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
+            // Suppressing, deleting or replacing the last loaded occurrence of a part closes its document (checked-write-refusals.md
+            // section 4 and experiment 3b).
+            expected.RemoveWhere(identity => !current.Models.ContainsKey(identity) && Unloaded(identity));
             var admitted = new HashSet<Guid>();
             foreach (var change in difference.ChangedComponents)
             {
@@ -617,6 +996,11 @@ internal sealed partial class AgentWriteAct
             }
             if (!expected.SetEquals(current.Models.Keys))
                 throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
+            // What the edit loaded and unloaded, and was just accepted, is its own doing for the shadow as well.
+            foreach (var identity in admitted)
+                CleanDocumentShadow.Current?.Opened(identity);
+            foreach (var identity in beforeSession.Models.Keys.Where(identity => !current.Models.ContainsKey(identity)))
+                CleanDocumentShadow.Current?.Closed(identity);
             using (var reads = new AssemblyReads())
             {
                 var extension = reads.Keep(model.Extension);
@@ -646,18 +1030,25 @@ internal sealed partial class AgentWriteAct
 
             var dirtyLoadedParts = after.Components.Where(item => item.DocumentDirty == true)
                 .Select(item => BindPart(item, captureEmbeddedContent: false).Document.Identity).ToHashSet();
-            foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))
+            // One listing finds every document to compare, instead of one lookup for each.
+            var compare = expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)).ToArray();
+            var wanted = compare.ToHashSet();
+            var open = AgentDocuments.OpenDocuments(_app, (_, candidate) => wanted.Contains(ui.Identify(candidate).Identity));
+            using var release = new Releasing(open);
+            var byIdentity = open.ToDictionary(document => ui.Identify(document.Model).Identity);
+            foreach (var identity in compare)
             {
                 var previous = beforeSession.Models.GetValueOrDefault(identity) ??
                     openedState?.Models.GetValueOrDefault(identity) ??
                     throw new IOException("The worker-opened input lacks a verified starting state.");
                 var observed = current.Models[identity];
                 var doc = previous.Selection.Document;
-                using var bystander = AgentDocuments.Resolve(_app, doc.Path.Length == 0 ? "doc:" + doc.Title : doc.Path);
+                var bystander = byIdentity.GetValueOrDefault(identity) ??
+                    throw new IOException($"The protected document '{doc.Title}' is no longer open.");
                 var state = observed.State;
                 if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
-                    var actual = ReadProtectedPart(bystander);
+                    var actual = ReadProtectedPart(bystander, protectedPart.Read.Arrays);
                     postContent[identity] = actual;
                     // The content read (features, the active configuration's dimensions and properties, the unit preferences, every
                     // configuration's material, the appearance), and the save flag: a part that was clean and now has unsaved changes was
@@ -681,13 +1072,208 @@ internal sealed partial class AgentWriteAct
         }
     }
 
+    /// <summary>
+    /// Whether an open document may have been closed by the edit unloading it: a component's part, or a document one loads,
+    /// without a window or selection, with no occurrence left that is not suppressed, and whose unsaved changes, if it had any,
+    /// have a live copy.
+    /// </summary>
+    /// <param name="windowless">Whether it had no model view before the edit.</param>
+    /// <param name="picks">Its selection count before the edit.</param>
+    /// <param name="dirty">Whether it had unsaved changes before the edit.</param>
+    /// <param name="copied">Whether a live copy of it was taken.</param>
+    /// <param name="path">Its saved path.</param>
+    /// <param name="unloadable">The paths of the components before the edit and of what they load.</param>
+    /// <param name="now">The components' paths and suppression states now.</param>
+    /// <returns>Whether it may.</returns>
+    internal static bool MayHaveUnloaded(bool windowless, int picks, bool dirty, bool copied, string path,
+        IReadOnlyCollection<string> unloadable, IEnumerable<(string Path, int Suppression)> now) =>
+        windowless && picks == 0 && (!dirty || copied) && path.Length != 0 && unloadable.Contains(path, PathIdentity.Comparer) &&
+        now.Where(item => PathIdentity.Comparer.Equals(item.Path, path))
+            .All(item => item.Suppression == (int)swComponentSuppressionState_e.swComponentSuppressed);
+
+    /// <summary>The components' paths and, transitively, everything they depend on.</summary>
+    /// <param name="components">The components' saved paths.</param>
+    /// <param name="dependencies">The open documents' paths with their immediate dependencies.</param>
+    /// <returns>The paths.</returns>
+    internal static HashSet<string> Unloadable(IEnumerable<string> components, IEnumerable<(string Path, string[] Dependencies)> dependencies)
+    {
+        var found = components.Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
+        var nodes = dependencies.ToArray();
+        for (var added = true; added;)
+        {
+            added = false;
+            foreach (var (path, needs) in nodes)
+                if (found.Contains(path))
+                    foreach (var need in needs)
+                        added |= found.Add(need);
+        }
+        return found;
+    }
+
+    /// <summary>The key under which a failure carries what unsaved changes the edit dropped.</summary>
+    internal const string DroppedChangesKey = "SwAgent.DroppedUnsavedChanges";
+
+    // The copies of the last successful assembly edit that nothing needs.
+    private readonly List<string> _unneededCopies = [];
+
+    /// <summary>Deletes the copies a successful edit did not need. Called only once the whole act has succeeded.</summary>
+    internal void RemoveUnneededCopies()
+    {
+        foreach (var path in _unneededCopies)
+        {
+#pragma warning disable CA1031 // A copy that cannot be deleted stays on disk; the edit succeeded.
+            try
+            {
+                File.Delete(path);
+                File.Delete(path + AgentUnverifiedCopy.RecordSuffix);
+            }
+            catch (Exception) { }
+#pragma warning restore CA1031
+        }
+        _unneededCopies.Clear();
+    }
+
+    private static string DroppedMessage(DroppedPart part) =>
+        (part.Established
+            ? $"The edit dropped the unsaved changes of '{part.Path}': SolidWorks closed it or loaded it again from disk. "
+            : $"Whether the edit dropped the unsaved changes of '{part.Path}' could not be established. ") +
+        (part.Verified ? $"The part as it was is in '{part.Copy}' (reopened and compared with the part as read before the edit)."
+            : $"An unverified copy of it is at '{part.Copy}'.");
+
+    private static JsonArray DroppedRows(DroppedPart[] parts) => new([.. parts.Select(part => (JsonNode?)new JsonObject
+    {
+        ["path"] = part.Path,
+        ["copy"] = part.Copy,
+        ["copyVerified"] = part.Verified,
+        ["established"] = part.Established,
+    })]);
+
+    // A live copy taken before the snippet: of a listed document by its identity, or of an unlisted component's model.
+    private sealed record ComponentCopy(string Path, string Title, Guid? Identity, AgentUnverifiedCopy Copy);
+
+    internal sealed record DroppedPart(string Path, string Copy, bool Verified, bool Established);
+
+    /// <summary>The components the edit suppressed: suppressed now and not before.</summary>
+    /// <param name="before">The components before the edit.</param>
+    /// <param name="after">The components read after it, which may be incomplete.</param>
+    /// <returns>Their names.</returns>
+    internal static string[] NewlySuppressed(IEnumerable<AssemblyOccurrence> before, IEnumerable<AssemblyOccurrence> after)
+    {
+        const int suppressed = (int)swComponentSuppressionState_e.swComponentSuppressed;
+        var loaded = before.Where(item => item.Suppression != suppressed).Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        return [.. after.Where(item => item.Suppression == suppressed && loaded.Contains(item.Name)).Select(item => item.Name)];
+    }
+
+    /// <summary>The failure to report when an edit suppressed components and a mate could then not be read: the edit took effect,
+    /// so say that rather than name a mate alone.</summary>
+    /// <param name="unread">Why the assembly could not be read.</param>
+    /// <param name="before">The components before the edit.</param>
+    /// <param name="after">The components read after it.</param>
+    /// <param name="verifyDisk">Checks the saved files the edit watches and its backup copy.</param>
+    /// <param name="copyUnchanged">Whether the copy taken before the edit is still the verified one.</param>
+    /// <param name="fileUnchanged">Whether the assembly's saved file is as it was, or null when it has none.</param>
+    /// <param name="checkpoint">The copy taken before the edit.</param>
+    /// <param name="dirtyBefore">Whether the assembly had unsaved changes before the edit.</param>
+    /// <param name="copies">The live copy taken of each component's part before the edit, by component name.</param>
+    /// <returns>The failure, or null when this is some other failure.</returns>
+    internal static AssemblyVerificationException? SuppressedFailure(Exception unread, AssemblyOccurrence[] before,
+        IReadOnlyList<AssemblyOccurrence> after, Action verifyDisk, Func<bool> copyUnchanged, Func<bool>? fileUnchanged,
+        string checkpoint, bool dirtyBefore, IReadOnlyDictionary<string, string>? copies = null)
+    {
+        if (unread is not UnresolvedMateEndpointException end || NewlySuppressed(before, after) is not { Length: > 0 } suppressed)
+            return null;
+        string? disk = null;
+        var copyIntact = true;
+        var fileIntact = fileUnchanged is not null;
+#pragma warning disable CA1031 // The checks' outcomes are part of the message; the unreadable assembly stays the failure.
+        try { verifyDisk(); }
+        catch (Exception changed)
+        {
+            disk = changed.Message;
+            copyIntact = Holds(copyUnchanged);
+            fileIntact = fileUnchanged is not null && Holds(fileUnchanged);
+        }
+#pragma warning restore CA1031
+        // A suppressed part with a copy is not one to save: what happened to it is added to the failure with its copy (Dropped).
+        var copied = suppressed.Where(name => copies?.ContainsKey(name) == true).ToArray();
+        var unsaved = before.Concat(after).Where(item => item.DocumentDirty == true).Select(item => item.Name)
+            .Distinct(StringComparer.Ordinal).Except(copied, StringComparer.Ordinal).ToArray();
+        var message = SuppressedUnreadableMessage(suppressed, end, disk, checkpoint, copyIntact, fileIntact, unsaved, dirtyBefore);
+        return new AssemblyVerificationException(message, end);
+
+        static bool Holds(Func<bool> check)
+        {
+#pragma warning disable CA1031 // A file that cannot be read is not claimed to be unchanged.
+            try { return check(); }
+            catch (Exception) { return false; }
+#pragma warning restore CA1031
+        }
+    }
+
+    private static string SuppressedUnreadableMessage(string[] suppressed, UnresolvedMateEndpointException unread, string? disk,
+        string checkpoint, bool copyIntact, bool fileIntact, string[] unsaved, bool dirtyBefore)
+    {
+        var names = string.Join(", ", suppressed.Select(name => $"'{name}'"));
+        var one = suppressed.Length == 1;
+        var elsewhere = unread.Component is { } owner && !suppressed.Contains(owner, StringComparer.Ordinal);
+        var end = elsewhere
+            ? $"That end belongs to '{unread.Component}', which the edit did not suppress, so the mate may be damaged. "
+            : (unread.Component is null ? "SW-Agent could not tell which component that end belongs to. " : "") +
+              "A mate end on a suppressed component has no geometry to read, so this alone does not mean the mate is damaged. ";
+        var ways = new List<string>();
+        if (!elsewhere)
+            ways.Add($"unsuppress {names} in SolidWorks by hand");
+        if (fileIntact && unsaved.Length == 0)
+            ways.Add("close the assembly without saving to return to its saved file" +
+                (dirtyBefore ? " (this also discards the unsaved changes it had before the edit)" : ""));
+        return $"The edit ran and was not undone: {names} {(one ? "is" : "are")} now suppressed in the open assembly and " +
+            $"{(one ? "stays" : "stay")} suppressed, with anything else the edit changed. SW-Agent could not verify the result: " +
+            $"{unread.Message} {end}" +
+            (disk is null ? "The saved files the edit watches were checked again and are unchanged. "
+                : $"The check of the saved files failed as well: {disk} ") +
+            "The active document was not restored, and other open documents were not compared (the parts the assembly loads are " +
+            "still checked for changes). While a mate cannot be read, checked edits of this assembly are refused. " +
+            (ways.Count == 0 ? "" : $"You can {string.Join(", or ", ways)}. ") +
+            (unsaved.Length == 0 ? ""
+                : $"Closing the assembly can discard unsaved changes of the parts it loads ({string.Join(", ", unsaved.Select(name => $"'{name}'"))}), " +
+                  "so save those first. ") +
+            (copyIntact ? $"The checked copy from before the edit is '{checkpoint}'."
+                : $"The copy taken before the edit, '{checkpoint}', changed or cannot be read, so do not rely on it.");
+    }
+
+    private sealed class Releasing(AgentDocument[] documents) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var document in documents)
+                document.Dispose();
+        }
+    }
+
+    // The bridge reports a refusal before Acting that says "changed after" as scope-drift.
+    internal const string ChangedAfterApproval = "The live assembly state changed after approval";
+
+    private sealed class Deferred(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
+    }
+
     // A part the live assembly edit protects, as it was before the snippet (issue #64): what SettleProtectedParts compares and restores.
     private sealed record ProtectedPart(string Path, string Title, bool Dirty, PartRead Read, bool InContext, bool WorkerOpened);
 
     /// <summary>What the live assembly edit reads of a protected part (issue #64): the content read and the document settings.</summary>
     /// <param name="Content">The features, the active configuration's dimensions and the custom properties (AgentDocuments.ReadAssemblyPartContent).</param>
     /// <param name="Settings">The unit preferences, every configuration's material and the appearance (ProtectedPartSettings).</param>
-    internal sealed record PartRead(string Content, string Settings);
+    /// <param name="Arrays">Whether the sketches were read from SolidWorks' arrays where those cover them.</param>
+    internal sealed record PartRead(string Content, string Settings, bool Arrays = false);
+
+    /// <summary>
+    /// Whether a protected part is read from SolidWorks' sketch arrays, decided at its first read. A part that already has
+    /// unsaved changes may hold one that was not rebuilt, which the arrays are not shown to reflect; and a part with in-context
+    /// references can turn unsaved with its content as the only check. Both are read object by object.
+    /// </summary>
+    internal static bool ReadsSketchArrays(bool dirty, bool inContext) =>
+        !dirty && !inContext && CheaperReads.Uses(CheaperRead.SketchArrays);
 
     /// <summary>
     /// How a protected part changed through a live assembly edit, in words, or null when it did not (SPEC/11 §6.4 item 6): a change of

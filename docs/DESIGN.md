@@ -754,7 +754,7 @@ and the next worker read it. Entries:
 | Entry | Replay |
 |---|---|
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
-| `CommandInProgress` set (`Kit.Batch`, the open-session capture's reads, #60) | reset |
+| `CommandInProgress` set, which SolidWorks counts: one `false` is given per entry (`Kit.Batch`; the open-session capture's reads, #60; a write's other reads and, when set, the snippet, SPEC/12) | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
@@ -1108,6 +1108,10 @@ writable (P5-5 above; P5-4's hint when that fails).
     (stamp and flag unchanged), nor a rename or an unrebuilt dimension change on a dirty one, so no cheaper witness replaces the
     read. With the flag set the reads return the same content; with 21 parts open a 24-feature walk took 115 to 130 ms instead of
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
+  - *(SPEC/12, on by default since 2026-12-25)* the same scope (`CommandInProgressScope`) is held in named read sections around
+    a write's other reads, never over SW-Agent's own document writes; `command-in-progress.txt` in the data root switches this
+    off, or adds the snippet (`reads+snippet`, not the default). SolidWorks counts the flag, so SW-Agent sets it only while it
+    reads false and gives back exactly that one (SPEC/12 "The flag is counted"). `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the
@@ -1362,6 +1366,10 @@ There is no separate save tool: a script or snippet declares `modifies-models` a
 added only when a snippet pattern keeps recurring (§17).
 
 The agent-v1 assembly creation route accepts declared, saved native parts. First save can name multiple owned untitled parts in one request. The tray lists every destination, and the worker remaps each document to its verified saved path. The supported assembly workflow saves the parts first, inserts them by path, then saves the assembly in a second approval. The `isolatedAssemblyCreation` and `firstSaveSet` entries in `sw_status.writeCapabilities` report the attached worker's boundaries. [Assembly experiments and installed acceptance](spikes/09-assembly-edits.md)
+
+A first save, single or in a set, to a file that does not exist is not refused because of an open document whose unloaded sub-assemblies were not read: nothing can have loaded a file that is not there. The ownership check stays as it was; only where it would refuse such a save does a stricter proof take its place. In preflight and again just before saving, that proof requires that no document or listed component names the destination or has its file name in another folder, and that no open document holds the unsaved document: as a component's or view's model, through a component without a complete path, or by name in its reference list. A view or reference that cannot be tied to another, existing, saved file refuses, as does a component or view that is not loaded and has no file (an unsaved part has none), and so does an answer from SolidWorks that says neither same nor not same. The receipt states `destinationWasVacant`, names the documents with an unloaded sub-assembly and states that a component of this file name below one could bind to the new file. Not detected: a part mirrored from the unsaved part that also lists a saved reference (the worst case is a wrong link, never an overwritten file). Whether a component below an unloaded sub-assembly takes a new file of its name is unknown (experiment 1c), so the same-name refusal and the receipt's risk text stay. Where the ownership check passes, nothing new refuses: a document that holds or lists another file of the new name is noted in the receipt. Replacing an existing file is checked as before. A component hidden below an unloaded sub-assembly that already points to a missing file of exactly this path will find the new file when it is next loaded, as it would after a save by hand.
+
+A checkpoint's part content records suppressed features instead of refusing them: the feature's row carries a suppressed mark, its dimensions and sketches are compared like any other, and the receipt states how many there are and that nothing more of their definitions was compared. Only the state in the configuration being read is recorded; a change of suppression in another configuration is not noticed. A suppressed feature whose state cannot be read, or a sketch that cannot be verified still refuses. A sketch met after a suppressed feature gets no weaker backup; one met before it keeps the waivable rule it always had. Routes that replay an edit keep refusing suppressed features. SolidWorks does not report a feature below the rollback bar as suppressed (experiment 2b), and such a part is read as before: users leave the bar up on purpose.
 
 For a first-save set, preflight captures each owned part's Exact content and checks that the native solid can be copied. The approval hash binds each part's content digest and body count. The full content stays in the private preflight directory while approval and execution are pending. After approval, the worker checks the planned state and Exact content, then captures and validates an owned checkpoint for every part before the snippet can save any destination. An act-time scope or proof refusal before the snippet reports `set_refused`. Each native part save compares its live source and reopened file against the verified pre-pass baseline. The live comparisons use the canonical Exact rows described below. Only reopened copies contribute to the receipt's curve rebase count. Per-member dispositions, curve rebase counts and stage timings are retained with the change. The receipt also records the worker's dispatched compute deadlines and timing journal entries under `artifactCaptureTimings.preflight` and `artifactCaptureTimings.act` when each phase ran. If that worker exits during the act, the receipt keeps the confirmed saved and verified dispositions and identifies the surviving ownership uncertainty. An external worker exit does not establish that input was held or that an untitled model remains open.
 
@@ -1696,6 +1704,51 @@ The live assembly edit route has no later preflight, so it repeats the whole pre
 of the act. A checkpoint capture ends by reading the live content again and checking the document
 state, the saved file, the copy, the active document and the open inventory. That end of the capture
 is its validation before `Acting`; it is not repeated right after.
+
+**No read is repeated where nothing lies between the two** (SPEC/12). Each comparison is against the
+same fixed baseline, so the last one before a step with an effect (the snippet, a save, a publish)
+and the last one of the write find everything an earlier one would. None of these changes a
+baseline, the last check before `Acting`, the last check before a save or publication, or the final
+check:
+
+- A bystander check does not read the target's content, which it does not compare.
+- A live assembly edit reads, before the snippet, only the inputs the worker opened; an assembly
+  creation compares the capture it takes after opening its inputs.
+- An export checks the session, the source, the private copies and the checkpoint inside the
+  publication, after the snippet, the repeated preflight and the ownership walk; a batch compares
+  the session inside each publication, and once on its own when nothing gets that far.
+- The repeated preflight does not probe the content of a target the act holds a verified checkpoint
+  of, in the state the checkpoint was taken. A change since then is refused by the session
+  comparison that follows.
+- A first save compares its saved file with the content and geometry its checkpoint capture read;
+  the checkpoint is validated just before the save.
+- A live assembly edit starts from the repeated preflight's read of the assembly. From that read to
+  the checkpoint's own copy, each component's save state and its position to the default tolerance
+  must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
+  source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
+  assembly once more, to say when the cause is a change since approval.
+- **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
+  its update stamp by one and turns its save flag on, with nothing else different. Neither change is
+  accepted as part of that capture. When the capture's checks otherwise all pass, and the session and
+  saved files are as before, the live assembly edit discards the copy, repeats the whole preflight and
+  captures once more, before `Acting`. What may differ is the target document's stamp, moved by one,
+  and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
+  must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
+  adjusted. This is not a new permission: a second request from the agent approves exactly that state
+  today. A second movement, a flag turned off, a flag change without the stamp, either change first
+  seen at another step, a flag change in another document, or any other difference refuses. The flag
+  cannot be cleared without saving or reloading the assembly, so it stays set even if the change is
+  refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
+  receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
+  request sent again would ask them again, and neither is one without compute time left for the
+  repeat and the verification (three times what the first preflight and capture took). The file
+  observation is interrupted for the repeated preflight, before `Acting`: the approved files are
+  compared by the preflight, and every watched file's identity, length and modification time across
+  the gap. The report names the repeat, the stamps and the step after which the new
+  one was first read. A first save that saves an assembly captures it after `Acting` and is not
+  repeated.
+- When the repeated preflight refuses an export before its publication, the session and checkpoint
+  comparison runs first, so a change the snippet made is reported as that.
 
 **Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
 before the first effectful operation, and acting → verifying, once the act has ended. Only the
@@ -2126,6 +2179,8 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
     STA thread. If the runtime rejects one, the script is compiled again without timing, so a bad
     rewrite cannot fail in the middle of a write. A failed or oversized rewrite also leaves the
     script as compiled.
+  - Each capture of the open documents' state adds one line to the worker log
+    (`job.capture <job> ms= documents= dirty=`); the same switch turns it off.
   - Switch, for development: while `script-call-timing.off` exists in the data root, scripts run as
     compiled. It is read at each compile, and the two modes are cached apart. The worker log's
     `script.calls` line says which mode each script ran in.

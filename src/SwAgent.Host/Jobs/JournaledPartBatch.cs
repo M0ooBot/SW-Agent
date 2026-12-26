@@ -58,7 +58,9 @@ internal sealed class JournaledPartBatch : IDisposable
         CancellationToken cancel, bool hasTreeWindow = true, bool suppressGraphics = true)
     {
         // A read scope's entry whose restore did not take is this worker's own: set it back first (#60).
-        if (!ReadBatchScope.RecoverAbandoned(settings, journal) || journal.Entries.OfType<CommandInProgressEntry>().Any())
+        // The job's live scope may be holding the flag (SPEC/12): the batch nests in it. Any other entry is unrestored.
+        if (!CommandInProgressScope.RecoverAbandoned(settings, journal) ||
+            journal.Entries.OfType<CommandInProgressEntry>().Any(entry => !CommandInProgressScope.Holds(journal, entry.Id)))
             throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try
@@ -88,15 +90,19 @@ internal sealed class JournaledPartBatch : IDisposable
                     throw new IOException($"The hidden feature-tree window flag changed for '{_document}'.");
             });
         }
-        if (!_settings.CommandInProgress)
+        // SolidWorks counts the flag (SPEC/12): the batch sets it only while it reads false, and gives back exactly that one. Inside
+        // the job's own hold it leaves the flag alone.
+        if (CommandInProgressScope.BorrowForBatch(_journal) is { } borrowed)
+        {
+            _restore.Add(borrowed.Dispose);
+        }
+        else if (!_settings.CommandInProgress)
         {
             var command = _journal.BeforeCommandInProgress(false);
-            _restore.Add(() =>
-            {
-                SetCommand(false);
-                _journal.Restored(command);
-            });
-            SetCommand(true);
+            _restore.Add(() => CommandInProgressScope.GiveBackOrOwe(_settings, _journal, command));
+            CommandInProgressScope.SetOn(_settings, _journal, command);
+            if (!_settings.CommandInProgress)
+                throw new IOException("CommandInProgress did not read back as True.");
         }
 
         // In-memory edits can target an untitled model. A title cannot identify it after worker
@@ -149,6 +155,16 @@ internal sealed class JournaledPartBatch : IDisposable
         _completed(findings);
     }
 
+    /// <summary>Restores a batch the snippet left open, without rebuilding.</summary>
+    /// <returns>False when it had been closed.</returns>
+    internal bool Abandon()
+    {
+        if (!TryFinish())
+            return false;
+        CompleteOrThrow(null, Restore());
+        return true;
+    }
+
     internal void Abort(Exception primary)
     {
         using var phase = JobMeasurements.Phase("rebuild");
@@ -189,13 +205,6 @@ internal sealed class JournaledPartBatch : IDisposable
         }
         if (primary is not null)
             ExceptionDispatchInfo.Capture(primary).Throw();
-    }
-
-    private void SetCommand(bool value)
-    {
-        _settings.CommandInProgress = value;
-        if (_settings.CommandInProgress != value)
-            throw new IOException($"CommandInProgress did not read back as {value}.");
     }
 
     private bool[] ReadGraphics(GraphicsTarget target) =>

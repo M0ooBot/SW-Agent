@@ -5,6 +5,7 @@ using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -15,6 +16,7 @@ internal static class AgentAssemblyReferences
 
     internal static Occurrence[] Read(AssemblyDoc assembly, UiDocumentScope? identities, CancellationToken cancel)
     {
+        using var reads = JobCommandScope.Reads();
         var raw = assembly.GetComponents(false);
         if (raw is not null and not object[])
             throw new IOException("SolidWorks returned an unreadable assembly occurrence inventory.");
@@ -77,8 +79,13 @@ internal static class AgentAssemblyReferences
                 Dimensions = state.Content.Dimensions.Select(dimension => dimension with
                 {
                     Name = RemoveDocumentSuffix(dimension.Name),
+                    Value = LivePartStructure.Unsigned(dimension.Value),
                 }).OrderBy(dimension => dimension.Name, StringComparer.Ordinal).ThenBy(dimension => dimension.Value),
-                Occurrences = occurrences,
+                // A transform entry at zero can come back as "-0" (LivePartStructure.Unsigned).
+                Occurrences = occurrences.Select(occurrence => occurrence with
+                {
+                    Transform = occurrence.Transform?.Select(LivePartStructure.Unsigned).ToArray(),
+                }),
                 Equations = Enumerable.Range(0, equations.GetCount()).Select(i => equations.get_Equation(i)).ToArray(),
             });
         }

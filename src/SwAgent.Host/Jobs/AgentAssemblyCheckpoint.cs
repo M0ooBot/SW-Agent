@@ -11,14 +11,34 @@ using SwAgent.Internal;
 using SwAgent.Win32.Files;
 using SwAgent.Win32.Processes;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
 internal static class AgentAssemblyCheckpoint
 {
+    /// <summary>
+    /// The capture's only difference is the live assembly's update stamp, moved by one, and at most the save flag turned on across
+    /// our own save-copy: the copy matched, and the live structure, content, state and saved bytes are what they were. Neither is
+    /// accepted here; a checked edit may repeat the capture once from a new baseline (SPEC/12).
+    /// </summary>
+    internal sealed class StampMovedException(string message, int from, int to, bool flagTurnedOn, string step, string directory)
+        : IOException(message)
+    {
+        internal int From { get; } = from;
+        internal int To { get; } = to;
+        /// <summary>The save flag was off just before our save-copy and on just after it, where the stamp moved too.</summary>
+        internal bool FlagTurnedOn { get; } = flagTurnedOn;
+        /// <summary>The first step of the capture after which the new stamp was read.</summary>
+        internal string Step { get; } = step;
+        /// <summary>The folder of the copy this capture made and does not vouch for.</summary>
+        internal string Directory { get; } = directory;
+    }
+
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
         InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
-        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused)
+        bool allowUnprotectedChildRegen = false, Action<string>? phase = null, SplineRecord splines = SplineRecord.Refused, bool unchangedSince = false,
+        Action? turnedOnByCopy = null)
     {
         using var timed = JobMeasurements.Phase("backup");
         if (LightweightCamBlocker(baseline, instance) is { } blocker)
@@ -30,14 +50,30 @@ internal static class AgentAssemblyCheckpoint
         if (Path.Exists(path))
             throw new IOException("The private assembly checkpoint destination is occupied.");
         var source = live.State;
+        // Which step moved the stamp, for the receipt and the log: each sample is one cheap read.
+        string? movedAt = null;
+        void Sample(string step)
+        {
+            if (movedAt is null && live.Model.GetUpdateStamp() != source.Stamp)
+                movedAt = step;
+        }
+        Sample("the reads before the capture");
         var original = source.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(source.Path);
         var assemblyFeatures = Features(live.Model, cancel);
         var sourceOwner = Path.GetFileNameWithoutExtension(source.Path.Length == 0 ? source.Title : source.Path);
         var virtualRoot = Path.Combine(Path.GetTempPath(), "swx" + instance.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "VC~~");
         using var embeddedIdentities = new UiDocumentScope();
         using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, splines, cancel);
+        // The baseline is the repeated preflight's read, taken before this capture. Compare does not see a save flag flipping or a move
+        // within the edit's tolerance, so those are checked strictly up to here, before our own copy and reopen. From there on the
+        // edit's tolerance applies, as it did to this comparison before.
+        if (unchangedSince && SourceDrift(baseline, AgentAssemblySnapshot.ReadPlacements(live.Model, cancel)) is { } drift)
+            throw new IOException($"{AgentWriteAct.ChangedAfterApproval}: {drift}");
+        Sample("the live reads");
         requireHold();
         phase?.Invoke("saveAs.begin");
+        // Read on both sides of our save-copy: SolidWorks' first one of a freshly opened assembly moves the stamp and marks it unsaved.
+        var (stampBefore, dirtyBefore) = (live.Model.GetUpdateStamp(), live.Model.GetSaveFlag());
         var extension = live.Model.Extension;
         try
         {
@@ -47,7 +83,12 @@ internal static class AgentAssemblyCheckpoint
                 throw new IOException($"SolidWorks did not produce a clean native assembly copy ({errors}/{warnings}).");
         }
         finally { ComObjects.Release(extension); }
+        var (stampAfter, dirtyAfter) = (live.Model.GetUpdateStamp(), live.Model.GetSaveFlag());
         phase?.Invoke("saveAs.end");
+        Sample("the save-copy");
+        // Told at once: the mark stays on the user's document however the capture ends.
+        if (!source.Dirty && !dirtyBefore && dirtyAfter)
+            turnedOnByCopy?.Invoke();
         using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
             file.Flush(flushToDisk: true);
 
@@ -123,15 +164,28 @@ internal static class AgentAssemblyCheckpoint
         }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
             observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
         phase?.Invoke("reopen.end");
+        Sample("the hidden reopen of the copy");
 
         storage.RequireCurrent();
         if (pin.ReadCurrentState() != pin.State)
             throw new IOException("The retained assembly copy changed while its native checkpoint was verified.");
         var observedSource = AgentDocuments.Observe(app, live.Model);
-        if (observedSource.Stamp != source.Stamp)
-            throw new IOException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp}).");
-        if (observedSource != source)
-            throw new IOException("The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
+        var stampMoved = observedSource.Stamp != source.Stamp
+            ? $"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp})."
+            : null;
+        // The one save flag difference let through to the repeat: off and the stamp unmoved just before our save-copy, on and the
+        // stamp moved just after it.
+        var flagTurnedOn = !source.Dirty && !dirtyBefore && stampBefore == source.Stamp && dirtyAfter && stampAfter == source.Stamp + 1 &&
+            observedSource.Dirty && observedSource.Stamp == stampAfter;
+        // A moved stamp is refused below, after everything else is compared, so that it is known whether anything else differs.
+        if (observedSource != source with { Stamp = observedSource.Stamp, Dirty = flagTurnedOn || source.Dirty })
+            // With a moved stamp the refusal names what else differs and where the stamp was first seen moved.
+            throw new IOException(stampMoved is null
+                ? "The live assembly identity, configuration, visibility or save state changed during checkpoint capture."
+                : $"{stampMoved} The new stamp was first read after {movedAt ?? "the verification of the source"}. " +
+                    (observedSource.Dirty != source.Dirty
+                        ? $"The save flag went from {(source.Dirty ? "on" : "off")} to {(observedSource.Dirty ? "on" : "off")} as well."
+                        : "The identity, configuration or visibility changed as well."));
         phase?.Invoke("source.verify.begin");
         var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
         var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
@@ -151,6 +205,14 @@ internal static class AgentAssemblyCheckpoint
             throw new IOException("The checkpoint path no longer names the verified assembly copy.");
 
         phase?.Invoke("source.verify.end");
+        if (stampMoved is not null)
+        {
+            // Still moving while the source was verified: nothing to start again from.
+            if (AgentDocuments.Observe(app, live.Model) != observedSource || observedSource.Stamp != source.Stamp + 1)
+                throw new IOException(stampMoved);
+            throw new StampMovedException(stampMoved, source.Stamp, observedSource.Stamp, flagTurnedOn,
+                movedAt ?? "the verification of the source", directory);
+        }
         string[] verifiedChecks =
         [
             "native assembly features, occurrence paths and poses, mate features and equations matched the reopened copy",
@@ -177,6 +239,27 @@ internal static class AgentAssemblyCheckpoint
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
+    }
+
+    /// <summary>
+    /// What <see cref="AgentAssemblySnapshot.Compare"/> lets pass between two reads that nothing was meant to happen between: a
+    /// component's save flag flipping, and a move within the edit's own tolerance. Null when there is none.
+    /// </summary>
+    internal static string? SourceDrift(AgentAssemblySnapshot baseline, IReadOnlyList<AssemblyPlacement> now)
+    {
+        if (now.Count != baseline.Components.Length)
+            return "the number of components changed.";
+        var byName = now.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        foreach (var before in baseline.Components)
+        {
+            if (!byName.TryGetValue(before.Name, out var current))
+                return $"'{before.Name}' is no longer a component.";
+            if (before.DocumentDirty != current.DocumentDirty)
+                return $"the save state of '{before.Name}' changed.";
+            if (!AgentAssemblySnapshot.SameTransform(before.Transform, current.Transform, AgentAssemblySnapshot.DefaultTolerance))
+                return $"'{before.Name}' moved.";
+        }
+        return null;
     }
 
     internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, InstanceRef instance) =>
@@ -270,6 +353,7 @@ internal static class AgentAssemblyCheckpoint
 
     internal static string[] Features(ModelDoc2 model, CancellationToken cancel)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var names = new List<string>();
         for (var feature = reads.Keep(model.FirstFeature() as Feature); feature is not null;

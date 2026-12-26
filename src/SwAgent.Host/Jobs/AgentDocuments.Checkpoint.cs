@@ -13,8 +13,25 @@ using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
+
+/// <summary>
+/// What a checkpoint capture read of the live part before its copy, which the capture itself proved the part still held afterwards.
+/// A first save compares its saved file against it instead of reading the part again (SPEC/12).
+/// </summary>
+internal sealed class CheckpointBaseline : IDisposable
+{
+    internal string? Content { get; private set; }
+    internal LiveStepGeometry? Geometry { get; private set; }
+    internal int BodyCount { get; private set; }
+
+    internal void Retain(string content, LiveStepGeometry? geometry, int bodyCount) =>
+        (Content, Geometry, BodyCount) = (content, geometry, bodyCount);
+
+    public void Dispose() => Geometry?.Dispose();
+}
 
 internal static partial class AgentDocuments
 {
@@ -26,7 +43,7 @@ internal static partial class AgentDocuments
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Action<string>? requireHold, Action<string, Action>? saveCopy,
         CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, OwnedCleanupCheckpoint? staging = null,
-        FirstSavePartProof? saveSetProof = null, string? diskPath = null) =>
+        FirstSavePartProof? saveSetProof = null, string? diskPath = null, CheckpointBaseline? keep = null) =>
         CaptureCheckpointWithInput(requireHold, checkInput =>
         {
             using var phase = JobMeasurements.Phase("backup");
@@ -122,7 +139,8 @@ internal static partial class AgentDocuments
                     "live identity, stamp, dirty state, active document and inventory were preserved",
                     initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
                 ],
-                ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage."]);
+                ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage.",
+                    .. SuppressedObservationGap(baseline)]);
             if (staging is null)
                 AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
                     JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
@@ -130,6 +148,8 @@ internal static partial class AgentDocuments
                 staging.Publish(checkpoint);
             if (saveSetProof is not null)
                 saveSetProof.Retain(checkpoint, baseline, baselineGeometry.Take(), kind, rebased);
+            else
+                keep?.Retain(baseline, baselineGeometry.Take(), kind);
             return checkpoint;
 
             WriteFileState FlushAndReadCopy()
@@ -163,6 +183,17 @@ internal static partial class AgentDocuments
                 finally { ComObjects.Release(extension); }
             }
         }, cancel);
+
+    /// <summary>The observation gap a checkpoint states for the suppressed features of its content; none without one.</summary>
+    internal static string[] SuppressedObservationGap(string content)
+    {
+        var count = Items((JsonNode.Parse(content) as JsonObject)?["Structure"]?["Features"])
+            .Count(row => Text(row).EndsWith(LivePartStructure.SuppressedMarker, StringComparison.Ordinal));
+        return count == 0 ? [] :
+        [
+            FormattableString.Invariant($"suppressed features: {count}. Their definitions beyond name, type, order, dimensions and sketches were not compared."),
+        ];
+    }
 
     private static AgentDocumentCheckpoint CaptureCheckpointWithInput(Action<string>? requireHold,
         Func<Action<string>, AgentDocumentCheckpoint> capture, CancellationToken cancel)
@@ -215,6 +246,7 @@ internal static partial class AgentDocuments
         CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null, string? diskPath = null)
     {
         using var phase = JobMeasurements.Phase("reopenedCopy");
+        using var reads = JobCommandScope.Reads();
         using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
@@ -292,6 +324,14 @@ internal static partial class AgentDocuments
         }
     }
 
+    /// <summary>
+    /// The geometry refusal for a caller that keeps no weaker copy (SPEC/11 §6.5 gives one to live edits, live saves and first saves
+    /// only): no mode change gets past it, so it is not reported as overridable, and it says what would.
+    /// </summary>
+    internal static IOException WithoutWeakerCopy(IOException unverifiable, string next) =>
+        SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException($"{unverifiable.Message} {next}", unverifiable),
+            SafetyRules.BackupCheckpointUnverifiableGeometry));
+
     /// <summary>The compared feature, property, dimension and sketch content of a part. With <c>ownedArtifact</c> it also
     /// records 2D Equation Driven Curves for owned cleanup and first-save sets. The content of a part without splines
     /// is identical either way.</summary>
@@ -302,38 +342,76 @@ internal static partial class AgentDocuments
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
         CancellationToken cancel) => ReadCheckpointContent(model, configuration, splines, null, out _, cancel);
 
+#if DEBUG
+    /// <summary>Debug only, for the comparison job and tests: how often the one walk on this thread gave way to the two.</summary>
+    [ThreadStatic] internal static int OneWalkFallbacks;
+#endif
+
     internal readonly record struct CheckpointContentVariants(string? Raw, string? TiltedCopy);
 
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
-        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel,
+        bool sketchArrays = false)
     {
-        var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
-        var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
+        using var reads = JobCommandScope.Reads();
+        var (content, structure) = (CheaperReads.Uses(CheaperRead.OneWalk) ? InOneWalk() : null) ?? InTwoWalks();
+        var dimensions = content.Dimensions
+            .Select(row => new ReadModelContent.ReadDimension(WithoutDocument(row.Name), LivePartStructure.Unsigned(row.Value)))
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         variants = new(
             evidence is { HasCurves: true, RawStructure: { } rawStructure } ? Serialize(rawStructure) : null,
             evidence?.TiltedCopyStructure is { } tiltedCopy ? Serialize(tiltedCopy) : null);
         return Serialize(structure);
 
+        (ReadModelContent, LivePartStructure) InTwoWalks() => (ReadModelContent.Capture(model, configuration, cancel),
+            LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                recordSuppressed: true, sketchArrays: sketchArrays));
+
+        // Both walks visit the same features in the same order, so one walk fills both.
+        (ReadModelContent, LivePartStructure)? InOneWalk()
+        {
+            var forget = evidence?.Mark();
+            try
+            {
+                using var collected = new ReadModelContent.Collector(cancel);
+                var walked = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                    recordSuppressed: true, sketchArrays: sketchArrays, visited: collected.Visit);
+                return (collected.Finish(model, configuration), walked);
+            }
+            catch (Exception refused) when (refused is IOException or InvalidOperationException)
+            {
+                // A refusal names what the two walks would have met first, and keeps their rules and limits: let them say it.
+                // What this walk recorded of the curves is not used again.
+                forget?.Invoke();
+#if DEBUG
+                OneWalkFallbacks++;
+#endif
+                return null;
+            }
+        }
+
         string Serialize(LivePartStructure captured) => JsonSerializer.Serialize(new
         {
             content.Features,
             content.Properties,
             Dimensions = dimensions,
-            Structure = captured,
+            Structure = captured.Unsigned(),
         });
     }
 
+    /// <summary>With <c>sketchArrays</c>, for two reads of the same live part only: the sketches are read from SolidWorks' arrays
+    /// where those cover them, and their rows are in another form.</summary>
     internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
-        CancellationToken cancel) => ReadAssemblyPartContent(model, configuration, partName, splines, evidence: null, out _, cancel);
+        CancellationToken cancel, bool sketchArrays = false) =>
+        ReadAssemblyPartContent(model, configuration, partName, splines, evidence: null, out _, cancel, sketchArrays);
 
     internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
-        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel,
+        bool sketchArrays = false)
     {
         try
         {
-            return ReadCheckpointContent(model, configuration, splines, evidence, out variants, cancel);
+            return ReadCheckpointContent(model, configuration, splines, evidence, out variants, cancel, sketchArrays);
         }
         catch (IOException error)
         {
@@ -386,6 +464,7 @@ internal static partial class AgentDocuments
         LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, Action<LiveStepGeometry.CoincidenceObservation>? observeCoincidence = null)
     {
+        using var reads = JobCommandScope.Reads();
         if (copy is not PartDoc copiedPart)
             return new(["the copy did not reopen as a part"], 0);
         var mismatches = new List<string>();
@@ -586,7 +665,19 @@ internal static partial class AgentDocuments
         var index = FirstDifference(live, copy);
         return index == copy.Count ? FormattableString.Invariant($"position {index} only in the live part")
             : index == live.Count ? FormattableString.Invariant($"position {index} only in the copy")
-            : FormattableString.Invariant($"position {index} differs");
+            : FormattableString.Invariant($"position {index} differs") + (OnlySuppression(live[index], copy[index]) ? " in suppression" : "");
+    }
+
+    // Whether two differing feature rows, of either inventory, differ only in being suppressed.
+    private static bool OnlySuppression(JsonNode? live, JsonNode? copy)
+    {
+        if (live is JsonObject before && copy is JsonObject after)
+        {
+            var (left, right) = (before.DeepClone().AsObject(), after.DeepClone().AsObject());
+            return left.Remove("Suppressed") && right.Remove("Suppressed") && JsonNode.DeepEquals(left, right);
+        }
+        var (first, second) = (Text(live), Text(copy));
+        return first == second + LivePartStructure.SuppressedMarker || second == first + LivePartStructure.SuppressedMarker;
     }
 
     private static string PropertyDifference(List<JsonNode?> live, List<JsonNode?> copy)
@@ -657,6 +748,9 @@ internal static partial class AgentDocuments
         return fields[0] switch
         {
             "sketch" or "plane" or "line" or "arc" or "circle" or "spline" => fields[0],
+            // The rows of a sketch read from SolidWorks' arrays.
+            "ends" => "line",
+            "curve" => "arc",
             "relation" when fields.Length > 1 && int.TryParse(fields[1], CultureInfo.InvariantCulture, out var type) =>
                 $"relation ({LivePartStructure.RelationName(type)})",
             var head when IsNumber(head) => "point",
@@ -673,6 +767,8 @@ internal static partial class AgentDocuments
         ["arc"] = ["construction flag", .. Repeat("centre", 3), "radius", "direction", .. Repeat("start point", 3), "end point"],
         ["circle"] = ["construction flag", .. Repeat("centre", 3), "radius"],
         ["spline"] = ["construction flag"],
+        ["ends"] = ["construction flag", .. Repeat("start point", 3), "end point"],
+        ["curve"] = ["construction flag", .. Repeat("centre", 3), .. Repeat("start point", 3), .. Repeat("end point", 3), "direction"],
         ["equation"] = ["equation text", "equation range start", "equation range end", "angle range flag", "equation rotation",
             "equation x offset", "equation y offset", "start lock", "end lock"],
         ["points"] = ["spline point coordinate"],

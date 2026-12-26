@@ -3,6 +3,7 @@ using System.Text;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -33,6 +34,7 @@ internal static class ProtectedPartSettings
     /// <returns>The settings, one <c>key=value</c> line each.</returns>
     internal static string Read(ModelDoc2 model)
     {
+        using var reads = JobCommandScope.Reads();
         var text = new StringBuilder();
         var extension = model.Extension;
         try
@@ -49,7 +51,8 @@ internal static class ProtectedPartSettings
                 text.Append("material of '").Append(configuration).Append("'=").Append(material).Append('|').Append(database).Append('\n');
             }
         if (model.MaterialPropertyValues is double[] appearance)
-            text.Append("appearance=").Append(string.Join(",", appearance.Select(value => value.ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
+            text.Append("appearance=").Append(string.Join(",", appearance.Select(value =>
+                LivePartStructure.Unsigned(value).ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
         return text.ToString();
     }
 

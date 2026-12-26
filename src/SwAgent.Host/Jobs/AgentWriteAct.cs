@@ -31,8 +31,37 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private long? _noticeMark;
 
     // Test seams for the order of the act's checks: the whole-preflight recheck and the busy precheck need a running SolidWorks.
-    internal Action? RecheckWith { get; init; }
+    internal Action<AgentDocumentState?>? RecheckWith { get; init; }
+    // Stands in, inside the real repeated preflight, for the walk that asks every running SolidWorks who holds the target.
+    internal Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? StandaloneWith { get; init; }
     internal Func<string?>? BusyWith { get; init; }
+    // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
+    internal Func<TimeSpan>? ComputeLeft { get; init; }
+    // Where the clean-documents shadow writes its line (SPEC/12); without it, or with the setting off, there is no shadow.
+    internal Action<string>? ShadowLog { get; init; }
+    // How long the preflight a live assembly edit repeats at its start took.
+    private TimeSpan _preflightTook;
+    // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
+    internal AgentAssemblySnapshot? RecheckedAssembly { get; set; }
+    // The same for the ownership walk before a publication, which asks every running SolidWorks.
+    internal Action<string>? OutputClosedWith { get; init; }
+
+    private void RequireOutputClosed(string path, IReadOnlyCollection<string>? allowedGaps)
+    {
+        if (OutputClosedWith is { } replaced)
+            replaced(path);
+        else
+            WritePreflight.RequireSplitOutputClosed(path, instance, cancel, observeUntitledParts: true, allowedGaps: allowedGaps);
+    }
+
+    // A first save's destination check. A test standing in for the walk replaces this one too.
+    private FirstSaveDestinationResult RequireFirstSaveClosed(string destination, ModelDoc2 source)
+    {
+        if (OutputClosedWith is not { } replaced)
+            return WritePreflight.RequireFirstSaveDestination(destination, instance, new(source), cancel);
+        replaced(destination);
+        return new(!Path.Exists(destination), [], []);
+    }
 
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
@@ -66,6 +95,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
+    // The one way the snippet (or extension) runs, so it runs inside or outside the CommandInProgress hold as the job says.
+    private JsonNode? RunSnippet(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters) =>
+        JobCommandScope.Snippet(() => execute(runtime, model, parameters));
+
     // A snippet that changed another open document and then failed is reported like one that succeeded: the created document is
     // not a bystander (targetIdentity names it before the snippet runs), every other open one is (#60).
     internal static void InspectFailedCreation(Action requireBystanders, Action requireDiskUnchanged, Action<JobFinding> report)
@@ -78,6 +111,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
+        using var shadow = ShadowLog is { } say && CleanDocumentSetting.For(data, say) == CleanDocumentMode.Shadow
+            ? CleanDocumentShadow.Enter(_app, hold, line => say($"{request.ChangeId} route={_plan.Route} {line}"))
+            : null;
         try
         {
             return SessionTrace.Time("act." + _plan.Route, RunRoute);
@@ -109,7 +145,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // then it only reads the session and saves private copies, so here the busy check and the approved document's state are
         // enough to refuse a request that is already stale. A route that returns before that recheck takes the whole preflight here.
         if (ReturnsBeforeSecondRecheck())
+        {
+            var preflight = System.Diagnostics.Stopwatch.StartNew();
             Recheck();
+            _preflightTook = preflight.Elapsed;
+        }
         else
         {
             using var phase = JobMeasurements.Phase("recheck");
@@ -145,6 +185,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
+        // The documents this write is expected to change keep today's comparison in the shadow's answer too.
+        if (targetIdentity is { } edits)
+            CleanDocumentShadow.Current?.Exclude(edits);
+        foreach (var parent in parents.Keys)
+            CleanDocumentShadow.Current?.Exclude(parent);
+        foreach (var dependent in loadedPart?.Dependents ?? [])
+            CleanDocumentShadow.Current?.Exclude(dependent.Path, dependent.Title);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
@@ -177,8 +224,23 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
         // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself. SPEC/11 §6.5: a plan
         // with a weaker recovery level takes what its level says instead (TakeWeakerRecovery).
-        var checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final);
+        using var held = _plan.Route == AgentWritePlan.FirstSave ? new CheckpointBaseline() : null;
+        AgentDocumentCheckpoint? checkpoint;
+        try
+        {
+            checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null :
+                AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden, _ => RequireHolding(), saveCopy: null, cancel,
+                    diskPath: Reparse?.Final, keep: held);
+        }
+        catch (IOException unverifiable) when (_plan.Route == AgentWritePlan.Export &&
+            SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry)
+        {
+            // Only a single export of a standalone open part takes a checkpoint; a loaded export, and a batch, take none.
+            throw AgentDocuments.WithoutWeakerCopy(unverifiable, "A single export of a standalone open part has no weaker copy to " +
+                "export from, in any mode. Its saved file, closed, is exported without a live checkpoint. Ask the user before saving " +
+                "or closing the part: saving overwrites their file with its unsaved edits. No open assembly or drawing may keep the " +
+                "part loaded.");
+        }
         var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)
         {
@@ -186,7 +248,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
             report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
         }
-        Recheck();
+        Recheck(checkpointed: checkpoint?.Document);
         ClosedStepAct.RequireSession(_app, ui, session, cancel, journal);
         RequireDiskUnchanged();
         var runtime = new Runtime(_app, caller, cancel);
@@ -196,7 +258,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly => Create(),
             AgentWritePlan.LiveEdit => Edit(),
             AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint, runtime, parameters, RequireBystanders),
-            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint, unverifiedCopy, runtime, parameters, RequireBystanders),
+            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint, held!, unverifiedCopy, runtime, parameters, RequireBystanders),
             AgentWritePlan.Export when _plan.Evidence[AgentWritePreflight.BatchEvidence] is not null =>
                 FilesBatch(work, runtime, parameters, VerifyUnchangedSession),
             AgentWritePlan.ClosedEdit or AgentWritePlan.Export =>
@@ -267,10 +329,12 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     AgentAssemblyCreate.RequireInputDisk(input);
                 }
+                foreach (var document in openedInputs)
+                    CleanDocumentShadow.Current?.Opened(document.Identity);
                 if (openedInputs.Count != 0)
                 {
                     inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
-                    RequireBystanders();
+                    CompareBystanders(inputSession);
                     RequireDiskUnchanged();
                 }
                 var approvedInputs = createAssembly
@@ -293,6 +357,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
                         throw new IOException($"SolidWorks did not establish a new visible, untitled {kind}. Inspect the open documents.");
                     targetIdentity = created.Identity;
+                    CleanDocumentShadow.Current?.Opened(created.Identity);
+                    CleanDocumentShadow.Current?.Exclude(created.Identity);
                     if (createAssembly)
                         retainedAssembly = created;
 #if DEBUG
@@ -564,11 +630,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             RequireDiskUnchanged();
         }
 
-        void RequireBystanders()
+        void RequireBystanders() => CompareBystanders(captured: null);
+
+        // captured: a capture taken this moment, compared instead of reading the session again.
+        void CompareBystanders(ClosedStepAct.SessionState? captured)
         {
             using var phase = JobMeasurements.Phase("snapshotDiff");
             assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
-            var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal);
+            // The target is filtered out below, so its content is not read.
+            var after = captured ?? ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal,
+                withoutContent: targetIdentity);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
@@ -577,7 +648,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
-                    Before(document).Selection != after.Models[document.Identity].Selection &&
+                    !Before(document).Selection.SameAs(after.Models[document.Identity].Selection) &&
                     !SelectionMatches(document)))
                 throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
 
@@ -656,7 +727,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 {
                     runtime.Deny();
                     report(new("preferenceUnrestored", AgentWriteRequest.InputDimensionToggle,
-                        "The original application preference is retained in the worker journal for replay."));
+                        "The original application preference is retained in the worker journal for replay, and SW-Agent goes on trying to set it back."));
                 }
             }
         };
@@ -683,7 +754,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         try
         {
-            var result = SessionTrace.Time("act.snippet", () => execute(runtime, model, parameters));
+            var result = SessionTrace.Time("act.snippet", () => RunSnippet(runtime, model, parameters));
             if (batchStarted && !batchCompleted)
                 throw new IOException("The Kit.Batch scope must finish inside the snippet.");
             if (toggleGranted && HasPendingToggle())
@@ -698,7 +769,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             throw;
         }
 
-        bool HasPendingToggle() => journal.Entries.OfType<PreferenceEntry>()
+        // The snippet watch's own entry is not a pending scope.
+        bool HasPendingToggle() => journal.Entries.OfType<PreferenceEntry>().Where(entry => !entry.Watch)
             .Any(entry => entry.ValueType == PreferenceType.Toggle && entry.Preference == inputDimensionToggle);
 
         void RequireOwned()
@@ -748,19 +820,50 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     private bool IsLoadedExport => _plan.Route == AgentWritePlan.Export && _plan.Evidence["loadedExport"] is JsonObject;
 
+    // SPEC/12: an export compares the session only after the repeated preflight. When that preflight refuses, the snippet's own
+    // change is often why, and its refusal is the one to report: "submit a fresh request" would have the agent run the same snippet
+    // again. So compare then, and keep the preflight's refusal only when the comparison finds nothing. A passing export pays nothing.
+    private void RecheckBeforePublishing(Action compare)
+    {
+        try { Recheck(); }
+        catch (Exception refused) when (refused is not (OperationCanceledException or CleanupStageInterrupted or CleanupBudgetStop) &&
+            !ComErrors.IsDisconnect(refused) && !ComErrors.IsServerFault(refused))
+        {
+            compare();
+            throw;
+        }
+    }
+
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same
     // preflight waivers; a new one is scope drift.
-    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
+    // checkpointed: the document this act holds a verified checkpoint of, in the state the checkpoint was taken.
+    // restamped: the capture is being repeated after the target's update stamp moved, and perhaps our save-copy turned its save flag
+    // on. The preflight must observe exactly this stamp and flag on the target, and everything else it observes must bind as
+    // approved. Only the target document's two values are set back; the evidence is compared as observed.
+    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null,
+        AgentDocumentState? checkpointed = null, (int Stamp, bool Dirty)? restamped = null)
     {
         using var phase = JobMeasurements.Phase("recheck");
         if (RecheckWith is { } replaced)
         {
-            replaced();
+            replaced(checkpointed);
             return;
         }
         var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
-            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
-        if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
+            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden), checkpointed: checkpointed,
+            observeAssembly: snapshot => RecheckedAssembly = snapshot, standalone: StandaloneWith));
+        if (restamped is { } moved)
+        {
+            var current = observed.Document?.Deserialize<AgentDocumentState>(Wire);
+            if (current?.Stamp != moved.Stamp || current.Dirty != moved.Dirty)
+                throw ScopeDrift();
+            var approved = _plan.Document!.Deserialize<AgentDocumentState>(Wire)!;
+            observed = observed with
+            {
+                Document = (JsonObject)JsonSerializer.SerializeToNode(current with { Stamp = approved.Stamp, Dirty = approved.Dirty }, Wire)!,
+            };
+        }
+        if (!observed.BindsAs(_plan))
             throw ScopeDrift();
     }
 
@@ -871,34 +974,40 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         public CancellationToken Cancel => cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw Reject("The negotiated write runtime cannot open arbitrary files through Kit.");
+        // The grants that write documents run with the snippet's CommandInProgress hold lifted (SPEC/12).
         public void Save(ModelDoc2 document)
         {
             var save = SaveNative ?? throw Reject("The route does not grant a staged native save.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(document);
         }
         public void Export(SwPath source, SwPath destination)
         {
             var export = ExportPart ?? throw Reject("The route does not grant STEP export.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             export(source, destination);
         }
         public void FirstSaveOwned(string documentRef, SwPath destination)
         {
             var save = SaveOwned ?? throw Reject("The route does not grant first save of an owned document set.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(documentRef, destination);
         }
         public void FirstSaveOpenPart(string title, SwPath destination)
         {
             var save = FirstSavePart ?? throw Reject("The route does not grant first native save.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(title, destination);
         }
         public void SaveOpenPart(SwPath source)
         {
             var save = SaveLive ?? throw Reject("The route does not grant a native save of a live model.");
             using var phase = JobMeasurements.Phase("save");
+            using var write = JobCommandScope.Write();
             save(source);
         }
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>
