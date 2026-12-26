@@ -11,6 +11,7 @@ Writes every answer to evidence.jsonl in the run folder. Never touches the produ
 import argparse
 import hashlib
 import importlib.util
+from collections.abc import Mapping
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -26,11 +27,35 @@ sw_user_options = importlib.util.module_from_spec(_options)
 _options.loader.exec_module(sw_user_options)
 
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-# Each version went into its own folder, named in installation order; the folder without a number is 2025.
-SOLIDWORKS = {
-    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe",
-    "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
-}
+class Installed(Mapping):
+    """The SLDWORKS.exe of each year, from the folder that year registered: folders are named in installation order, so a
+    name does not say the year and differs from one PC to another. Read when first asked for; every start checks the file
+    version too."""
+
+    YEARS = ("2024", "2026")
+
+    def __init__(self):
+        self.found = {}
+
+    def __getitem__(self, year):
+        if year not in self.YEARS:
+            raise KeyError(year)
+        if year not in self.found:
+            key = rf"HKLM:\SOFTWARE\SolidWorks\SOLIDWORKS {year}\Setup"
+            folder = ps(f"(Get-ItemProperty -LiteralPath '{key}' -ErrorAction SilentlyContinue).'SolidWorks Folder'; exit 0")
+            if not folder:
+                raise Failed(f"SolidWorks {year} has no SolidWorks Folder in {key}.")
+            self.found[year] = folder.rstrip("\\") + "\\SLDWORKS.exe"
+        return self.found[year]
+
+    def __iter__(self):
+        return iter(self.YEARS)
+
+    def __len__(self):
+        return len(self.YEARS)
+
+
+SOLIDWORKS = Installed()
 CASES = ["auto_unrestricted_basic", "auto_unrestricted_component_veto", "auto_unrestricted_saveas_veto", "auto_unrestricted_floor",
          "auto_unrestricted_assembly_copy", "auto_approval_skip", "auto_unrestricted_kit", "auto_unrestricted_interrupted",
          "guarded_unrestricted"]

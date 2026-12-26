@@ -259,10 +259,21 @@ class TemporaryFiles(unittest.TestCase):
         with self.assertRaisesRegex(s2.Failed, "is file version 10, not the 34 asked for"):
             s2.start_disposable(POWERSHELL, 34, name="no-such-process", folder=self.folder, temp=self.temp)
 
-    def test_each_year_is_its_own_folder_and_version(self):
+    def test_each_year_comes_from_the_folder_it_registered(self):
         self.assertEqual((32, 34), (s2.major_of("2024"), s2.major_of("2026")))
-        self.assertIn("SOLIDWORKS (2)", s2.SOLIDWORKS["2024"])
-        self.assertIn("SOLIDWORKS (3)", s2.SOLIDWORKS["2026"])
+        asked, before = [], s2.ps
+        s2.ps = lambda script, timeout=0: asked.append(script) or ("" if "2024" in script else "D:\\CAD\\SOLIDWORKS\\")
+        try:
+            installed = s2.Installed()
+            self.assertEqual(["2024", "2026"], sorted(installed))
+            self.assertEqual(r"D:\CAD\SOLIDWORKS\SLDWORKS.exe", installed["2026"])
+            self.assertEqual(installed["2026"], installed["2026"])
+            with self.assertRaisesRegex(s2.Failed, "SolidWorks 2024 has no SolidWorks Folder"):
+                installed["2024"]
+        finally:
+            s2.ps = before
+        self.assertEqual(2, len(asked))
+        self.assertIn(r"SOLIDWORKS 2026\Setup", asked[0])
 
     def test_the_real_folder_cannot_be_reached_from_a_test(self):
         with self.assertRaisesRegex(AssertionError, "real temporary folder"):

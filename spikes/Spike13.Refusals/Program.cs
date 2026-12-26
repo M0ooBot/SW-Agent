@@ -67,7 +67,7 @@ SwSession? session = null;
 var verdicts = new Verdicts(log);
 try
 {
-    session = await SwSession.Start(sta, log, policy, runId, version, timeout: TimeSpan.FromMinutes(5),
+    session = await SwSession.Start(sta, log, policy, runId, version,
         registeredExecutable: RegisteredExecutable(version), ct: cancelled.Token);
     watch.Pin(session.Pid);
     OwnDocuments.ClaimFolder(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"swx{session.Pid}"));
