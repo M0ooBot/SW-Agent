@@ -8,14 +8,15 @@ namespace SwAgent.Spikes.Spike12;
 /// The disposable documents of one run. Built once into <c>pristine</c> and copied over the working folder before every case, so
 /// references keep their paths and a case that saves or reloads cannot reach the next one.
 /// </summary>
-internal sealed class Fixtures12(string root)
+internal sealed partial class Fixtures12(string root)
 {
     public string Work { get; } = Path.Combine(root, "work");
     private string Pristine { get; } = Path.Combine(root, "pristine");
 
     /// <summary>Every name a case may use. <c>untitled</c> and <c>virtual</c> have no file of their own.</summary>
     public static readonly string[] Names =
-        ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual", "bigasm"];
+        ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual", "bigasm",
+            "mated", "mbase", "mpin", "mblock", "mtilt", "mfree", "mflex", "mfa", "mfb", "mfollow", "mfollow2"];
 
     /// <summary>The parts of the assembly that stands for an ordinary session: how many untouched parts hear a normal edit.</summary>
     public static readonly string[] BigParts = [.. Enumerable.Range(1, 16).Select(i => $"b{i:00}")];
@@ -26,7 +27,7 @@ internal sealed class Fixtures12(string root)
     /// <summary>A number no file of this run has had yet, for names a case invents.</summary>
     public int Next() => ++_serial + System.Environment.ProcessId * 1000;
 
-    public static string FileName(string name) => name + name switch { "asm" or "lwasm" or "vasm" or "sub" or "bigasm" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
+    public static string FileName(string name) => name + name switch { "asm" or "lwasm" or "vasm" or "sub" or "bigasm" or "mated" or "mflex" => ".SLDASM", "drw" => ".SLDDRW", _ => ".SLDPRT" };
 
     public string PathOf(string name) => Path.Combine(Work, FileName(name));
 
@@ -93,6 +94,8 @@ internal sealed class Fixtures12(string root)
             CloseAll(app, p.Log);
             Assembly(p, app, "bigasm", [.. BigParts.Select(FileName)]);
         }
+        if (victims.Contains("mated"))
+            Mated(p, app);
         Assembly(p, app, "lwasm", "lwpart.SLDPRT");
         Assembly(p, app, "sub", "inner.SLDPRT");
         Assembly(p, app, "vasm", "sub.SLDASM", "vpart.SLDPRT");
@@ -216,8 +219,8 @@ internal sealed class Fixtures12(string root)
             Probe.Open(app, PathOf(name));
         switch (victim)
         {
-            case "bigasm":
-                Probe.Open(app, PathOf("bigasm"));
+            case "bigasm" or "mated":
+                Probe.Open(app, PathOf(victim));
                 break;
             case "loose": // hidden, and not as anyone's component
                 app.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);

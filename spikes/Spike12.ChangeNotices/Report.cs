@@ -26,6 +26,7 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
     /// Reported only; no verdict uses it.</summary>
     public bool PartReadRan { get; init; }
     public string? PartReadDifference { get; init; }
+    public string? PartReadError { get; init; }
     public IReadOnlyList<string>? PartReadOwnNotices { get; init; }
 
     public bool StampMoved { get; init; }

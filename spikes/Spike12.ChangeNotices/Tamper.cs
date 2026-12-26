@@ -418,6 +418,45 @@ internal static class Tamper
         Probe.Require(rebuild(), "rebuild the assembly");
     }
 
+    private static void AddDerived(ModelDoc2 doc)
+    {
+        Probe.Require(doc.ConfigurationManager.AddConfiguration2("Der", "", "", 0, "Alt", "", false) is not null, "add a derived configuration");
+        Probe.Require(doc.ShowConfiguration2("Default"), "show Default");
+    }
+
+    private static string TableRows(ModelDoc2 doc) =>
+        doc.GetDesignTable() is DesignTable table ? "table" : "none";
+
+    private static void InsertTable(Context c)
+    {
+        var path = Path.Combine(c.Fixtures.Work, "spike12-table.xlsx");
+        Xlsx.Write(path, [["Design Table for: part"], ["", "D1@Boss-Extrude1"], ["Default", "10"], ["Alt", "10"], ["Tall", "14"]]);
+        Probe.Require(c.Doc.InsertFamilyTableOpen(path), "insert the design table");
+        c.Doc.CloseFamilyTable();
+        Probe.Require(((string[])c.Doc.GetConfigurationNames()).Contains("Tall"), "the table made its configuration");
+    }
+
+    private static void SuppressComponent(ModelDoc2 asm, string file)
+    {
+        Component(asm, file).SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed);
+        Probe.Require(asm.EditRebuild3(), "rebuild the assembly");
+    }
+
+    private static void SetMate(ModelDoc2 asm, string name, Func<double, double> next)
+    {
+        var mate = Features(asm).Where(f => f.GetTypeName2() == "MateGroup").SelectMany(SubFeatures).Single(f => f.Name == name);
+        var dimension = (Dimension)((DisplayDimension)mate.GetFirstDisplayDimension()).GetDimension();
+        Probe.Require(dimension.SetSystemValue3(next(dimension.SystemValue),
+            (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) == 0, "set " + name);
+        Probe.Require(asm.EditRebuild3(), "rebuild the assembly");
+    }
+
+    private static IEnumerable<Feature> SubFeatures(Feature feature)
+    {
+        for (var f = feature.GetFirstSubFeature() as Feature; f is not null; f = f.GetNextSubFeature() as Feature)
+            yield return f;
+    }
+
     private static string Selection(ModelDoc2 doc) =>
         ((SelectionMgr)doc.SelectionManager).GetSelectedObjectCount2(-1).ToString(CultureInfo.InvariantCulture);
 
@@ -971,5 +1010,61 @@ internal static class Tamper
         // ---- an ordinary assembly edit over many parts: which untouched ones hear it ----
         ["big-suppress"] = c => new(() => ComponentRows(c.Doc), () => SuppressAndRebuild(c.Doc, () => c.Doc.EditRebuild3())),
         ["big-force"] = c => new(() => ComponentRows(c.Doc), () => SuppressAndRebuild(c.Doc, () => c.Doc.ForceRebuild3(false))),
+
+        // ---- derived configurations: "Der" under "Alt" ----
+        ["cfg-derived-add"] = c => new(() => Configurations(c.Doc), () => AddDerived(c.Doc)),
+        ["cfg-derived-delete"] = c => new(() => Configurations(c.Doc),
+            () => Probe.Require(c.Doc.DeleteConfiguration2("Der"), "delete Der"), () => AddDerived(c.Doc)),
+        ["cfg-derived-dim"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1", "Der"),
+            () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.2, "Der"), () => AddDerived(c.Doc)),
+        ["cfg-derived-prop"] = c => new(() => Properties(c.Doc, "Der"),
+            () => c.Doc.Extension.get_CustomPropertyManager("Der").Add3("Tamper", Text, "x", ReplaceValue), () => AddDerived(c.Doc)),
+        ["cfg-parent-dim"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1", "Der"),
+            () => SetDimension(c.Doc, "D1@Boss-Extrude1", 1.2, "Alt"), () => AddDerived(c.Doc)),
+
+        // ---- design tables (an embedded Excel sheet: Excel is started by SolidWorks) ----
+        ["table-insert"] = c => new(() => Configurations(c.Doc) + "|" + TableRows(c.Doc), () => InsertTable(c)),
+        ["table-change"] = c => new(() => Dimension(c.Doc, "D1@Boss-Extrude1", "Tall"), () =>
+        {
+            var table = (DesignTable)c.Doc.GetDesignTable() ?? throw new InvalidOperationException("No design table.");
+            Probe.Require(table.Attach(), "attach the design table");
+            table.SetEntryText(2, 1, "17");
+            Probe.Require(table.UpdateTable((int)swDesignTableUpdateOptions_e.swUpdateDesignTableAll, true), "update the model from the table");
+            table.Detach();
+        }, () => InsertTable(c)),
+        ["table-delete"] = c => new(() => Configurations(c.Doc) + "|" + TableRows(c.Doc),
+            () => c.Doc.DeleteDesignTable(), () => InsertTable(c)),
+
+        // ---- the mated assembly: edits that move or rebuild parts ----
+        ["mated-suppress-free"] = c => new(() => ComponentRows(c.Doc), () => SuppressComponent(c.Doc, "mfree")),
+        ["mated-suppress-mated"] = c => new(() => ComponentRows(c.Doc), () => SuppressComponent(c.Doc, "mpin")),
+        ["mated-move"] = c => new(() => ComponentRows(c.Doc), () => SetMate(c.Doc, "SpikeDistance", v => v + 0.01)),
+        ["mated-angle"] = c => new(() => ComponentRows(c.Doc), () => SetMate(c.Doc, "SpikeAngle", v => v + 0.2)),
+        ["mated-driver"] = c => new(() => Dimension(c.Named("mbase"), "D1@Boss-Extrude1") + "|" + Dimension(c.Named("mblock"), "D1@Boss-Extrude1"), () =>
+        {
+            SetDimension(c.Named("mbase"), "D1@Boss-Extrude1", 1.3);
+            Probe.Require(c.Doc.EditRebuild3(), "rebuild the assembly");
+        }),
+
+        // ---- tampers on the in-context part ----
+        ["follow-prop"] = c => new(() => Properties(c.Named("mfollow")),
+            () => c.Named("mfollow").Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
+        ["follow-rename"] = c => new(() => Tree(c.Named("mfollow")), () => Feature(c.Named("mfollow"), "Boss-Extrude1").Name = "Renamed"),
+        ["follow-dim"] = c => new(() => Dimension(c.Named("mfollow"), "D1@Boss-Extrude1"),
+            () => SetDimension(c.Named("mfollow"), "D1@Boss-Extrude1", 1.3)),
+        ["follow-suppress"] = c => Suppression(c.Named("mfollow"), "Boss-Extrude1", true),
+        ["follow-incontext-dim"] = c => new(() => Dimension(c.Named("mfollow"), "D1@Boss-Extrude1"), () =>
+        {
+            SelectComponent(c.Doc, "mfollow");
+            var information = 0;
+            ((AssemblyDoc)c.Doc).EditPart2(true, false, ref information);
+            try { SetDimension((ModelDoc2)Component(c.Doc, "mfollow").GetModelDoc2(), "D1@Boss-Extrude1", 1.3); }
+            finally
+            {
+                c.Doc.ClearSelection2(true);
+                ((AssemblyDoc)c.Doc).EditAssembly();
+                c.Doc.EditRebuild3();
+            }
+        }),
     };
 }
