@@ -43,7 +43,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
             var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp, expected, saved, recoveryOnly);
             notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPreparedSaveNotice);
             using var live = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
-            if (!live.Dirty || live.NativeContentSha256() != expected || !witness.Matches(model, id))
+            if (!live.Dirty || !live.MatchesNativeContent(expected) || !witness.Matches(model, id))
                 throw new IOException("The dirty result changed before its restore observation could be established.");
             Release();
             current = witness;
@@ -80,7 +80,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
     }
 
     private bool MatchesKnownContent(LivePartState state, WriteFileState disk) =>
-        state.NativeContentSha256() == nativeContent && disk == saved;
+        state.MatchesNativeContent(nativeContent) && disk == saved;
 
     internal static void SavePrivateCopy(ModelDoc2 model, string path)
     {

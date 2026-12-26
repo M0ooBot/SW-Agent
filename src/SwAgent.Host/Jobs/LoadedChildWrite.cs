@@ -89,7 +89,7 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
                 else
                 {
                     if ((recovery?.Proof.Parent ?? archive.ExpectedLoadedParent) != observation ||
-                        archive.ExpectedResultSha256 != targetState.NativeContentSha256() ||
+                        archive.ExpectedResultSha256 is not { } recorded || !targetState.MatchesNativeContent(recorded) ||
                         archive.ExpectedResultDirty != targetState.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256)
                         throw new IOException("The loaded model or protected parent changed since the selected change. The native archives remain available.");
                     if (recovery is not null && (!archive.RestoreDirty ||

@@ -93,7 +93,7 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                     throw new IOException("The standalone edit requires a clean baseline and leaves the saved part unchanged.");
                 if (before!.RequiresPrivateRebuild && other is not null)
                     throw new IOException("A pending-rebuild source requires an otherwise empty standalone session.");
-                if (archive is not null && (archive.ExpectedResultSha256 != before!.NativeContentSha256() ||
+                if (archive is not null && (archive.ExpectedResultSha256 is not { } recorded || !before!.MatchesNativeContent(recorded) ||
                     archive.ExpectedResultDirty != before.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256))
                     throw new IOException("The live part no longer matches the result of the selected change. Its recovery archives remain available.");
             }
