@@ -30,6 +30,9 @@ namespace SwAgent.FakeWorker;
 /// <c>crash</c> exits with code 3 there.</item>
 /// <item><c>--fake-after-ready &lt;stages&gt;</c>: the same, sent after ready (a replay at a later attach).</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
+/// <item><c>--fake-attach-when &lt;file&gt;</c>: no SolidWorks until that file exists, then the one it names
+/// (<c>pid|start</c>) is attached, as a SolidWorks that has finished loading. Started with <c>/b</c> alone, as the
+/// study slot starts SolidWorks, the program only stays: the stand-in for it.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-hang-extension</c>: an extension's own job waits, as with <c>holdoff</c>.</item>
@@ -93,6 +96,7 @@ internal static class Program
     private static bool _ignoreCancel;
     private static string? _hangWrite;
     private static int? _attached;
+    private static string? _attachWhen;
     private static List<int> _seen = [];
     private static HashSet<int> _unusable = [];
     private static int? _refused;
@@ -174,6 +178,12 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["/b"])
+        {
+            Thread.Sleep(Timeout.Infinite); // the stand-in for the study slot's SolidWorks
+            return 0;
+        }
+
         if (args is ["--fake-extension", var mode])
             return FakeExtension.Run(mode);
 
@@ -209,6 +219,7 @@ internal static class Program
                 case "--fake-no-ready": noReady = true; break;
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
+                case "--fake-attach-when": _attachWhen = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-attached-started": _started = DateTimeOffset.ParseExact(args[++i], "O", CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
@@ -458,6 +469,22 @@ internal static class Program
                     {
                         _attached = later.Pid;
                         Send(new StateMessage(ConnectionState.Attached, later.Pid, _started, _revision));
+                        SendInstances();
+                    }
+                });
+            }
+            if (_attachWhen is { } gate)
+            {
+                _ = Task.Run(async () =>
+                {
+                    while (!File.Exists(gate))
+                        await Task.Delay(50).ConfigureAwait(false);
+                    var fields = File.ReadAllText(gate).Split('|');
+                    lock (Gate)
+                    {
+                        _attached = int.Parse(fields[0], CultureInfo.InvariantCulture);
+                        _started = DateTimeOffset.ParseExact(fields[1], "O", CultureInfo.InvariantCulture);
+                        Send(new StateMessage(ConnectionState.Attached, _attached.Value, _started, _revision));
                         SendInstances();
                     }
                 });
@@ -2156,6 +2183,8 @@ internal static class Program
         var code = run.Payload.GetProperty("code").GetString()!;
         switch (code)
         {
+            case "OpenDocuments().Count" when _attachWhen is not null:
+                return Value(run, 0); // the study slot's own SolidWorks has nothing open
             case "holdoff":
                 return HoldOff(run, cancel);
             case "OpenDocuments()" when _largeServiceRead:

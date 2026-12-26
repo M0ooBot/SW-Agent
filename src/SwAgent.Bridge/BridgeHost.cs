@@ -112,7 +112,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                     slot.Scheduler.Changed += ObserveChanged;
                     JobEnds.Watch(slot.Scheduler, ObserveStudyCompletion); // as long as the slot lives
                     return slot;
-                }, _log, config.Time, config.StudyIdleClose);
+                }, _log, config.Time, config.StudyIdleClose, config.StudyTimings, config.StudyExecutableCheck);
         }
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
@@ -1103,6 +1103,11 @@ internal sealed record BridgeConfig(
     public IReadOnlyList<string> StudyWorkerArguments { get; init; } = [];
 
     public TimeSpan? StudyIdleClose { get; init; }
+
+    public StudyTimings? StudyTimings { get; init; }
+
+    /// <summary>Tests only: admits a stand-in, under its own name, for the installed SolidWorks.</summary>
+    public Func<string, bool>? StudyExecutableCheck { get; init; }
 
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);

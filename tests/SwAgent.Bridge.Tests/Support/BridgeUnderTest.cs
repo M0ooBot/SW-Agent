@@ -55,6 +55,9 @@ internal sealed record BridgeSetup
 
     public IReadOnlyList<string>? StudyWorkerArgs { get; init; }
 
+    /// <summary>The bridge's own study slot, its SolidWorks a stand-in at this path, and its worker's arguments.</summary>
+    public (string Executable, IReadOnlyList<string> WorkerArgs, StudyTimings Timings, TimeSpan IdleClose)? StudyStandIn { get; init; }
+
     public Func<DataRoot, ToolResult, ToolResult>? StudyOutcome { get; init; }
 
     /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
@@ -171,6 +174,11 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             SafetyModeOverride = setup.SafetyModes,
             OpenStepProbeTarget = setup.OpenStepProbeTarget,
             StudyWorker = _study,
+            StudyExecutable = setup.StudyStandIn?.Executable,
+            StudyWorkerArguments = setup.StudyStandIn?.WorkerArgs ?? [],
+            StudyTimings = setup.StudyStandIn?.Timings,
+            StudyIdleClose = setup.StudyStandIn?.IdleClose,
+            StudyExecutableCheck = setup.StudyStandIn is null ? null : static _ => true,
             StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>
             {
                 var result = await dispatch(worker, worker.Supervisor.Snapshot().Attached!, cancel).ConfigureAwait(false);

@@ -16,12 +16,18 @@ using SwAgent.Win32.Windows;
 
 namespace SwAgent.Bridge.Slots;
 
+/// <summary>How long the study slot's SolidWorks is waited for.</summary>
+internal sealed record StudyTimings
+{
+    /// <summary>How long a study request waits for the slot's SolidWorks to be ready.</summary>
+    public TimeSpan Startup { get; init; } = TimeSpan.FromSeconds(45);
+}
+
 /// <summary>Owns the bridge's one private CAD generation and its scheduler, worker and desktop.</summary>
 internal sealed class StudySlotLifecycle : IAsyncDisposable
 {
     private const string InventorySession = "private-study-inventory";
     private static readonly JsonElement InventoryQuery = JsonSerializer.SerializeToElement(new { code = "OpenDocuments().Count" });
-    private static readonly TimeSpan StartupDeadline = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
     // SPEC/11 §14: how long a dialog may stay up while the slot's acknowledger takes it (the watchdog's next look) and
@@ -29,6 +35,8 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private static readonly TimeSpan AcknowledgeTake = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan AcknowledgeGrace = TimeSpan.FromSeconds(15);
     private (nint Hwnd, long Since)? _seenDialog;
+    private readonly StudyTimings _timings;
+    private readonly Func<string, bool> _supported;
     private readonly string _executable;
     private readonly string _ownershipPath;
     private readonly string _scopePath;
@@ -47,10 +55,13 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
 
     public StudySlotLifecycle(string executable, string ownershipPath, string scopePath, BridgeSlots slots,
         Func<InstanceRef, PrivateDesktop, IProcessJob, InstanceSlot> createSlot, IBridgeLog log, TimeProvider time,
-        TimeSpan? idleClose = null)
+        TimeSpan? idleClose = null, StudyTimings? timings = null, Func<string, bool>? supported = null)
     {
+        _timings = timings ?? new StudyTimings();
+        _supported = supported ?? StudyInstall.IsSupportedExecutable;
         _executable = Path.GetFullPath(executable);
-        if (!string.Equals(Path.GetFileName(_executable), "SLDWORKS.exe", StringComparison.OrdinalIgnoreCase))
+        // A test's stand-in (its own check) goes by another name, so no process but SolidWorks is ever called that.
+        if (supported is null && !string.Equals(Path.GetFileName(_executable), "SLDWORKS.exe", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The study executable must be an installed SLDWORKS.exe.", nameof(executable));
         _ownershipPath = ownershipPath;
         _scopePath = scopePath;
@@ -105,7 +116,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
                 await CloseAsync("process already exited").ConfigureAwait(false);
             if (_active is null)
             {
-                using var startup = new CancellationTokenSource(StartupDeadline, _time);
+                using var startup = new CancellationTokenSource(_timings.Startup, _time);
                 using var starting = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, request.Token);
                 try
                 {
@@ -182,7 +193,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     {
         await ReconcileAsync(cancellationToken).ConfigureAwait(false);
         var fileVersion = StudyInstall.FileVersion(_executable);
-        if (!StudyInstall.IsSupportedExecutable(_executable))
+        if (!_supported(_executable))
             throw new StudyFailure(ErrorCode.SwNotRunning,
                 $"The installed SolidWorks executable (file version {fileVersion ?? "unreadable"}) is not a released SolidWorks 2026 build.");
         _log.Event("study.executable", $"{_executable} file version {fileVersion}");
