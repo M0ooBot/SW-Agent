@@ -201,8 +201,9 @@ Run it for SolidWorks 2024 too if installed.
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
 same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
-**On by default: `one-walk` and `sketch-arrays`** (passed 2026-12-25/26). Off: `feature-list`, which counted a drawing's sheet
-sketches twice and has not passed since, and `mate-table`, whose search of a part's face list no live fixture has reached.
+**On by default: `one-walk`, `sketch-arrays` and `feature-list`** (passed on both by 2026-12-26). Off: `mate-table`, which
+agreed with the old reader on every document, also with every face end sent to the part's face list by the comparison job,
+but no live fixture has made SolidWorks refuse a face translation, so its face list has not run on its natural path.
 
 | Name | What it replaces | With it |
 |---|---|---|

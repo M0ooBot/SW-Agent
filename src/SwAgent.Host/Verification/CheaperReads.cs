@@ -32,7 +32,7 @@ internal static class CheaperReads
     internal const string FileName = "cheaper-reads.txt";
 
     /// <summary>The readers whose <c>cheapReads</c> comparison passed live on SolidWorks 2024 and 2026 (SPEC/12).</summary>
-    internal const CheaperRead Passed = CheaperRead.OneWalk | CheaperRead.SketchArrays;
+    internal const CheaperRead Passed = CheaperRead.OneWalk | CheaperRead.SketchArrays | CheaperRead.FeatureList;
 
 #if DEBUG
     private static volatile int _configured = (int)Passed;
