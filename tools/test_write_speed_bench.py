@@ -246,6 +246,15 @@ class Rounds(unittest.TestCase):
         self.assertIn("PARTIAL, PASS", lines[0])
         self.assertIn("NOT JUDGED YET", lines[1])
 
+    def test_a_run_of_one_write_opens_only_what_it_needs(self):
+        b, instance, _ = fake_bench(self.folder, "real")
+        opened = []
+        b.real_context = lambda documents, *open_: opened.append((documents, open_))
+        b.only = {"r-assembly-suppress"}
+        b.real_round(0)
+        self.assertEqual(opened, [(10, ("asm-10.SLDASM",))])
+        self.assertEqual({s["write"] for s in instance.measured}, {"r-assembly-suppress"})
+
     def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:
             ready.write('{"pid": 1, "startTicks": 2}')
@@ -524,6 +533,45 @@ class WholeCommand(unittest.TestCase):
         self.assertIn('reads, killed worker: {"checkFailed": "OSError', report)
         self.assertIn("reads, cancelled: ", report)
         self.assertEqual(written, [True, True], "the report must be there before the checks")
+
+
+class Series(unittest.TestCase):
+    def test_each_group_holds_the_lock_and_alternates_and_a_restart_goes_on(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "pristine").mkdir()
+        (root / "pristine" / "manifest.json").write_text("{}")
+        (root / "pristine" / "big.SLDPRT").write_text("")
+        made = []
+
+        class Fake:
+            def __init__(self, args):
+                self.args, self.folder, self.instances = args, "run", []
+                made.append((args.first_round, args.only, args.instance, Path(root / "lock").exists()))
+
+            def run(self):
+                return {}
+
+            def shutdown(self):
+                pass
+
+        monitor = lambda: SimpleNamespace(busy_now=lambda: "", close=lambda: None)
+        replaced = dict(Bench=Fake, Monitor=monitor, ps=lambda *_, **__: "0", sleep=lambda *_: None,
+                        wsl=lambda path: str(root / "lock") if path == bench.LOCK else str(root),
+                        held_solidworks=lambda year, work: work("ready"))
+        for name, value in replaced.items():
+            self.addCleanup(setattr, bench, name, getattr(bench, name))
+            setattr(bench, name, value)
+        args = SimpleNamespace(state=str(root / "state.json"), old="wsold", new="wsnew", rounds=2, year="2026", rest=0,
+                               groups="suppress,big", scale="full")
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.series(args)
+            bench.series(args)
+        self.assertEqual([(n, only.split(",")[0]) for n, only, _, _ in made],
+                         [(0, "r-assembly-suppress"), (0, "r-dump-suppress"), (1, "r-assembly-suppress"), (1, "r-dump-suppress")])
+        self.assertTrue(all(held for *_, held in made))
+        self.assertFalse((root / "lock").exists())
 
 
 class KeptFixtures(unittest.TestCase):

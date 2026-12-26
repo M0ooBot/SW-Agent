@@ -1561,14 +1561,55 @@ def spike_runs():
     return {p.name for p in runs.iterdir()} if runs.exists() else set()
 
 
-def spawn_spike(mirror, log):
-    """Builds and starts spikes/Spike11.Safety from the mirror, which holds a disposable SolidWorks until released."""
-    environment = dict(os.environ, SWAGENT_SPIKES_ROOT=SPIKES_ROOT,
-                       WSLENV=":".join(filter(None, [os.environ.get("WSLENV"), "SWAGENT_SPIKES_ROOT"])))
+def harness():
+    """tools/s11-s2-acceptance.py: the only way a disposable SolidWorks is started, each with a temporary folder of its own."""
+    global _harness
+    if _harness is None:
+        spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
+        _harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_harness)
+    return _harness
+
+
+_harness = None
+
+
+def hold(args):
+    """Starts a disposable SolidWorks through the harness and keeps it until the release file is written: ready.json names its
+    process, start time and temporary folder. Ends it as the harness does (idle, then killed), removes the folder and compares
+    the per-user options."""
+    s2 = harness()
+    local = local_app_data()
+    folder = rf"{SPIKES_ROOT}\runs\{strftime('%Y%m%d-%H%M%S')}-hold-{os.getpid()}"
+    s2.ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+    held = object.__new__(s2.Run)
+    held.args = argparse.Namespace(year=args.year, keep_solidworks=False, fixtures=local + r"\SwAgentData-wsold")
+    held.folder, held.data = r"C:\SwAgentBench", local + r"\SwAgentData-wsnew"
+    held.sw = held.bridge = held.client = held.awake = held.temp = None
+    held.attached, held.created, held.stopping, held.answered = True, set(), True, []
+    held.evidence = open(wsl(folder) + "/evidence.jsonl", "a", encoding="utf-8")
+    release = Path(wsl(folder), "release")
+    try:
+        held.start_solidworks()
+        pid, ticks = held.sw
+        ready = dict(pid=pid, startTicks=ticks, temp=held.temp, release=folder + r"\release", year=args.year)
+        Path(wsl(folder), "ready.tmp").write_text(json.dumps(ready), encoding="utf-8")
+        os.replace(Path(wsl(folder), "ready.tmp"), Path(wsl(folder), "ready.json"))
+        looked = monotonic()
+        while not release.exists():
+            sleep(2)
+            if monotonic() - looked > 30:
+                looked = monotonic()
+                require(held.alive(), "The held SolidWorks ended by itself", pid)
+    finally:
+        held.close()
+
+
+def spawn_spike(mirror, log, year="2026"):
+    """Starts a holder (see hold) in a process of its own. mirror is not used since the harness replaced spike 11."""
     with open(log, "w") as out:
-        return Popen([*s4b.POWERSHELL[:-1], "-File", mirror + r"\spikes\run.ps1", "-Spike", "spike11", "2026", "s4b-session",
-                      "--hold-minutes", "600"], cwd=wsl(mirror + r"\spikes"), env=environment, stdout=out, stderr=subprocess.STDOUT,
-                     start_new_session=True)
+        return Popen([sys.executable, "-I", "-u", str(Path(__file__).resolve()), "hold", "--year", year], stdout=out,
+                     stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def wait_spike(process, before, log, seconds=900):
@@ -1705,6 +1746,77 @@ def fast_mode(args):
                 release_spike(process, before)
 
 
+# What one hold of the lock runs, each well under 25 minutes: both builds' turn over these writes, on a SolidWorks of its own.
+SERIES_GROUPS = dict(
+    rest=("r-drawing-pdf", "r-tiny-unsaved", "r-first-save", "r-export-step", "r-loaded-dimension", "r-create-part"),
+    suppress=("r-assembly-suppress",),
+    big=("r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"))
+
+
+def held_solidworks(year, work):
+    """Runs work(path of ready.json) on a disposable SolidWorks of its own, and waits for it to have ended."""
+    before = spike_runs()
+    log = f"/tmp/write-speed-hold-{os.getpid()}.txt"
+    process = spawn_spike(None, log, year)
+    try:
+        return work(wait_spike(process, before, log, seconds=1800))
+    finally:
+        release_spike(process, before)
+        require(process.poll() == 0, f"The disposable SolidWorks was not ended cleanly; see {log}")
+
+
+def series(args):
+    """Builds the fixtures where they are missing, then runs every group of every round, the order of the two builds
+    alternating by round. Each step holds the measuring lock from before its SolidWorks starts until that has ended, and leaves
+    the lock free for --rest seconds afterwards. --state keeps what has run."""
+    state_path = Path(args.state)
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else dict(done={})
+    root = Path(wsl(real_root(args.scale)), "pristine")
+    steps = []
+    if not (root / "manifest.json").exists():
+        steps.append(("fixtures-small", None, None))
+    if not (root / "big.SLDPRT").exists():
+        steps.append(("fixtures-big", None, None))
+    steps += [(f"{group}-{n}", group, n) for n in range(args.rounds) for group in args.groups.split(",")]
+    monitor = Monitor()
+    # Also waited out under the lock: another measurer's SolidWorks, beside which the harness starts none.
+    open_ = lambda: ps("@(Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue).Count") != "0"
+    lock = MeasuringLock(wsl(LOCK), lambda: monitor.busy_now() or ("a SolidWorks is open" if open_() else ""), wait=4 * 3600,
+                         rest=args.rest)
+    try:
+        for name, group, n in steps:
+            if name in state["done"]:
+                continue
+
+            def work(ready, name=name, group=group, n=n):
+                common = dict(ready=ready, levels="1", rounds=1, warmup=0, work=r"C:\SwAgentBench", keep_files=group is None,
+                              unlocked=True, release=True, rest=0, plan=None, plan_skip=None, wait_for=None, set="real",
+                              scale=args.scale, quiet_gate=0)
+                bench = Bench(argparse.Namespace(instance=[args.new] if group is None else [args.old, args.new],
+                                                 only=None if group is None else ",".join(SERIES_GROUPS[group]),
+                                                 without_big=name == "fixtures-small", first_round=n or 0, **common))
+                try:
+                    if group is None:
+                        bench.real_fixtures()
+                    else:
+                        results = bench.run()
+                        for spec, result in results.items():
+                            print(table(result))
+                    return bench.folder, sum(not s["ok"] for i in bench.instances for s in i.samples)
+                finally:
+                    bench.shutdown()
+
+            with lock:
+                print(f"{strftime('%H:%M:%S')} {name}: took the measuring lock", flush=True)
+                folder, failed = held_solidworks(args.year, work)
+            print(f"{strftime('%H:%M:%S')} {name}: lock released, {failed} failed writes, {folder}", flush=True)
+            state["done"][name] = dict(folder=folder, failed=failed, group=group, round=n)
+            state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    finally:
+        monitor.close()
+    return 0
+
+
 def record_attempt(result):
     """Every acceptance run of the old build on the real set is kept, passed or not; the report lists them all."""
     passed, lines = judge(result)
@@ -1727,6 +1839,8 @@ class Bench:
         self.args = args
         self.ready = json.loads(Path(wsl(args.ready)).read_text(encoding="utf-8-sig"))
         self.pid, self.ticks = self.ready["pid"], self.ready["startTicks"]
+        # The temporary folder of that SolidWorks: the bridge, and so its worker, must see the same one.
+        self.temp = self.ready.get("temp")
         require(1 <= len(args.instance) <= 3, "Name one instance, or two or three to alternate")
         local = local_app_data()
         self.instances = [Instance(spec, local) for spec in args.instance]
@@ -1800,10 +1914,11 @@ class Bench:
             fast.unlink(missing_ok=True)
         instance.bridge = Popen([instance.app + "/SwAgent.Bridge.exe", "--instance", instance.name, "--test-commands",
                                  "--test-approve-writes", "--sw-pid", str(self.pid), "--test-allow", f"{self.pid}@{self.ticks}"],
-                                stdin=PIPE, cwd=instance.app)
+                                stdin=PIPE, cwd=instance.app, env=harness().temp_environment(self.temp) if self.temp else None)
         sleep(2)
         instance.client = Shim(instance.shim, instance.name)
-        deadline = monotonic() + 600
+        # A first start with a new temporary folder can take long.
+        deadline = monotonic() + 1800
         while monotonic() < deadline:
             status = instance.client.call("sw_status")
             if status.get("state") == "ready" and (status.get("solidWorks") or {}).get("pid") == self.pid:
@@ -2102,17 +2217,20 @@ class Bench:
         guided = self.current.guided
         unsaved = [f"unsaved-{i}.SLDPRT:unsaved" for i in range(8)]
         drawing = dict(path=path("drawn.SLDDRW"), round=n)
-        self.real_context(1)
-        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
-        self.real_context(41, "drawn.SLDASM")
-        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
-        if self.big:
+        want = lambda *names: not self.only or bool(self.only & set(names))
+        if want("r-drawing-pdf"):
+            self.real_context(1)
+            self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
+            self.real_context(41, "drawn.SLDASM")
+            self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
+        if self.big and want("r-dump-suppress"):
             nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
             self.real_context(9, *nine)
             self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
             if guided:
                 self.real_context(9, *nine)
                 self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
+        if self.big and want("r-open-errors", "r-open-errors-unsaved"):
             opened = dict(path=path("big.SLDPRT"), round=n)
             self.real_context(1)
             self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
@@ -2121,9 +2239,10 @@ class Bench:
                 self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
             self.real_context(2, "big2.SLDPRT:unsaved")
             self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
-        self.real_context(6, *unsaved[:6])
-        self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
-        for windows in (1, 8) if not self.only or self.only & {"r-first-save", "r-export-step"} else ():
+        if want("r-tiny-unsaved"):
+            self.real_context(6, *unsaved[:6])
+            self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
+        for windows in (1, 8) if want("r-first-save", "r-export-step") else ():
             self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
             made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of curve features and a loft.",
                                                         code=REAL_CURVES, effects="edits-open-document", newDocument="part",
@@ -2135,15 +2254,17 @@ class Bench:
                 self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
                            effects="writes-new-files", targets=[out + r"\curves-1.SLDPRT"], outputFolder=out + r"\export",
                            params=dict(fileName="curves.step"))
-        for documents in (10, 33):
+        for documents in (10, 33) if want("r-loaded-dimension") else ():
             self.real_context(documents, f"asm-{documents}.SLDASM")
             self.timed("r-loaded-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("mid-03.SLDPRT")], batch=True,
                        params=dict(metres=0.022 + 0.001 * (n % 2)))
-        self.real_context(1)
-        self.timed("r-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
-        self.real_context(10, "asm-10.SLDASM")
-        self.timed("r-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("asm-10.SLDASM")],
-                   batch=True, params=dict(component="mid-08-2"))
+        if want("r-create-part"):
+            self.real_context(1)
+            self.timed("r-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
+        if want("r-assembly-suppress"):
+            self.real_context(10, "asm-10.SLDASM")
+            self.timed("r-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("asm-10.SLDASM")],
+                       batch=True, params=dict(component="mid-08-2"))
 
     def real_fixtures(self):
         """Builds the real set's fixtures once, outside the repository; refuses without the disk room. Each file is built under a
@@ -2321,7 +2442,7 @@ class Bench:
                 self.context("part")
                 self.prove_probe()
                 self.close_documents()
-        done = dict.fromkeys(self.levels, 0)
+        done = dict.fromkeys(self.levels, getattr(self.args, "first_round", 0))
         for number_, (levels, rounds, optional) in enumerate(plan(self.args.plan, self.levels, self.args.warmup + self.args.rounds)):
             if optional and not any(unsettled([i.samples for i in self.instances], level) for level in levels):
                 self.record("segment.skipped", segment=number_, levels=levels, reason="every write at its level is settled")
@@ -2489,6 +2610,17 @@ def main(argv=None):
     fast.add_argument("--rest", type=int, default=0, help="seconds the lock is left free between holds")
     fast.add_argument("--no-install", action="store_true", help="the instance is already installed from --commit")
     fast.add_argument("--beside", action="store_true", help="run although another agent's SolidWorks is open")
+    held = commands.add_parser("hold", help="start a disposable SolidWorks through the harness and keep it until released")
+    held.add_argument("--year", default="2026", choices=["2024", "2026"])
+    many = commands.add_parser("series", help="the real set, old and new alternating, one group of writes per hold of the lock")
+    many.add_argument("--state", required=True, help="a WSL path; what has run is kept there, and a restart goes on from it")
+    many.add_argument("--old", default="wsold")
+    many.add_argument("--new", default="wsnew")
+    many.add_argument("--rounds", type=int, default=5)
+    many.add_argument("--year", default="2026", choices=["2024", "2026"])
+    many.add_argument("--rest", type=int, default=200, help="seconds the lock is left free between groups")
+    many.add_argument("--groups", default=",".join(SERIES_GROUPS))
+    many.add_argument("--scale", default="full", choices=list(SCALES))
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
@@ -2501,6 +2633,10 @@ def main(argv=None):
     # A stopped run still releases the lock and closes what it opened.
     for number_ in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number_, lambda *_: sys.exit(1))
+    if args.command == "hold":
+        return hold(args)
+    if args.command == "series":
+        return series(args)
     if args.command == "fast-mode":
         return fast_mode(args)
     if args.command == "install":
