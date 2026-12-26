@@ -52,11 +52,10 @@ internal static class CheapReadsJob
         // The capture's content: the tree walk, and the listed top level.
         // As a write's capture decides it: a drawing keeps the tree walk.
         var listed = ReadModelContent.ListsTopLevel(type);
-        row["featureList"] = Attempt(() => Both(
-            () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
-            () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: listed))));
+        row["featureList"] = Attempt(FeatureList);
         row["featureList"]!["listed"] = listed;
         row["topLevel"] = Attempt(() => TopLevel(model));
+        row["kinds"] = Attempt(() => Kinds(model, cancel));
         if (type == DocType.Part && configuration is not null)
         {
             row["oneWalk"] = Attempt(OneWalk);
@@ -74,16 +73,32 @@ internal static class CheapReadsJob
 
         return row;
 
-        // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
-        JsonObject OneWalk()
+        // A listed read that got no list walked the tree instead, and read nothing of its own.
+        JsonObject FeatureList()
         {
-            var before = AgentDocuments.OneWalkFallbacks;
-            var result = Both(() => Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
-            var fellBack = AgentDocuments.OneWalkFallbacks - before;
+            var before = ReadModelContent.ListFallbacks;
+            var result = Both(
+                () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
+                () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: listed)));
+            return FailFallbacks(result, ReadModelContent.ListFallbacks - before);
+        }
+
+        static JsonObject FailFallbacks(JsonObject result, int fellBack)
+        {
             result["fellBack"] = fellBack;
             if (fellBack != 0 && result["refused"] is null)
                 result["same"] = false;
             return result;
+        }
+
+        // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
+        JsonObject OneWalk()
+        {
+            var before = AgentDocuments.OneWalkFallbacks;
+            var old = "";
+            var result = Both(() => old = Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
+            result["movedSinceLast"] = MovedSinceLast(model.GetPathName(), old);
+            return FailFallbacks(result, AgentDocuments.OneWalkFallbacks - before);
         }
 
         JsonObject MateTable()
@@ -153,6 +168,57 @@ internal static class CheapReadsJob
                 ["differences"] = new JsonArray([.. report.Differences.Select(text => (JsonNode)text)]),
                 ["unstableRows"] = unstable.Paths,
             };
+        }
+    }
+
+    // What the reader in use last read of each saved part in this worker, to name a value that moves between two comparisons.
+    private static readonly Dictionary<string, string> LastRead = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string? MovedSinceLast(string path, string read)
+    {
+        if (path.Length == 0 || Refused(read))
+            return null;
+        var moved = LastRead.TryGetValue(path, out var last) && last != read
+            ? AgentDocuments.FirstContentDifference(last, read, includeSketchName: true)
+            : null;
+        LastRead[path] = read;
+        return moved;
+    }
+
+    // Which kinds of thing the document holds, so that a live run can require each kind to have been compared.
+    private static JsonObject Kinds(ModelDoc2 model, CancellationToken cancel)
+    {
+        var types = new SortedSet<string>(StringComparer.Ordinal);
+        Walk(model.FirstFeature(), sub: false, depth: 0);
+        var row = new JsonObject { ["featureTypes"] = new JsonArray([.. types.Select(type => (JsonNode)type)]) };
+        if (model is PartDoc part)
+        {
+            var sheets = ComObjects.AsArray(part.GetBodies2((int)SolidWorks.Interop.swconst.swBodyType_e.swSheetBody, false));
+            row["surfaceBodies"] = sheets.Length;
+            foreach (var body in sheets)
+                ComObjects.Release(body);
+        }
+
+        if (model is AssemblyDoc assembly)
+        {
+            var components = ComObjects.AsArray(assembly.GetComponents(false));
+            row["suppressedComponents"] = components.OfType<Component2>().Count(component => component.GetSuppression2() == 0);
+            foreach (var component in components)
+                ComObjects.Release(component);
+        }
+
+        return row;
+
+        void Walk(object? current, bool sub, int depth)
+        {
+            while (current is Feature feature && depth < 64)
+            {
+                cancel.ThrowIfCancellationRequested();
+                types.Add(feature.GetTypeName2());
+                Walk(feature.GetFirstSubFeature(), sub: true, depth + 1);
+                current = sub ? feature.GetNextSubFeature() : feature.GetNextFeature();
+                ComObjects.Release(feature);
+            }
         }
     }
 

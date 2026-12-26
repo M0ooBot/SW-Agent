@@ -54,6 +54,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
 
     /// <summary>Debug only: how many feature visits of the last capture on this thread took an earlier visit's read.</summary>
     [ThreadStatic] internal static int LastReused;
+
+    /// <summary>Debug only, for the comparison job: how often a listed read on this thread got no list and walked instead.</summary>
+    [ThreadStatic] internal static int ListFallbacks;
 #endif
 
     /// <remarks>With <c>topLevelList</c> the top level of the tree comes from <c>IFeatureManager.GetFeatures(true)</c>, one call,
@@ -121,6 +124,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 // No answer is not an empty tree: every document has its default folders and planes.
                 if (listed.Length == 0)
                 {
+#if DEBUG
+                    ListFallbacks++;
+#endif
                     WalkFeatures(model.FirstFeature(), subfeatures: false);
                     return;
                 }

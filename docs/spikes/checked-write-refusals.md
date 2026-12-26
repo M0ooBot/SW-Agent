@@ -251,3 +251,10 @@ outside the declared component inputs. A user can hit this. Seen 2026-12-25 on S
 
 **Fixed** 2026-12-25 (merged as `fff1c8fb`): a part the edit unloads is accepted as such, and one with unsaved changes is copied first
 (SPEC/11 §6.4 item 6).
+
+**Open: a part with an equation curve reads differently after every forced rebuild.** Seen 2026-12-26 on SolidWorks 2024 and
+2026 (`tools/s12-assembly-reads-live-check.py`, a part with a 2D Equation Driven Curve). The content the reader in use records
+(`ReadCheckpointContent`: features, dimensions, properties, sketch geometry and relations) changes after each
+`ForceRebuild3`, with nothing edited. It can cause a false refusal: a snippet that force-rebuilds an assembly holding such a
+part can be reported as having changed that protected part. It cannot hide a change, since a difference only ever refuses.
+Which value moves is printed by the live check (`moved` lines, from the `cheapReads` job); record it here once read.

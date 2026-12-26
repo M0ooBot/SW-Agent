@@ -43,10 +43,25 @@ public sealed partial class CheckedActRecheckTests
             }),
         };
 
+        // Off outside the job's own reads, so only its one-walk reads meet the failure.
+        using var off = CheaperReads.Use(CheaperRead.None);
         var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
 
         Assert.Equal(2, (int)row["oneWalk"]!["fellBack"]!);
         Assert.False((bool)row["oneWalk"]!["same"]!, row["oneWalk"]!.ToJsonString());
+    });
+
+    // A list that answers nothing is read by the walk, so both readings are the walk's: that shows nothing for the list.
+    [Fact]
+    public Task The_comparison_fails_a_feature_list_that_answered_nothing() => OnSta(() =>
+    {
+        // The part stand-in lists no features.
+        var part = new Part { Title = "Compared", Path = @"C:\fixture\compared.sldprt" };
+
+        var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
+
+        Assert.Equal(2, (int)row["featureList"]!["fellBack"]!);
+        Assert.False((bool)row["featureList"]!["same"]!, row["featureList"]!.ToJsonString());
     });
 
     [Fact]
@@ -54,6 +69,7 @@ public sealed partial class CheckedActRecheckTests
     {
         var part = new Part { Title = "Compared", Path = @"C:\fixture\compared.sldprt" };
 
+        part.Tree = SketchOnly(() => { });
         var row = CheapReadsJob.Compare(part.Model, CancellationToken.None);
 
         foreach (var reader in PartReaders)

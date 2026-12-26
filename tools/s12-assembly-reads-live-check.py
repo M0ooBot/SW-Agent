@@ -866,18 +866,29 @@ def judge_forced(r, rows, broken, step):
             broken.add("mateTable")
 
 
-def judge_same(r, step, before, after, broken):
-    """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not."""
+def judge_same(r, step, before, after, broken, unmoved_only=False):
+    """Across a reopen, rebuild or edit elsewhere: what the cheaper reader reads does not move while the other's does not.
+    With `unmoved_only`, a document the reader in use itself reads differently afterwards is left to the next step."""
     for path, row in sorted(before.items()):
-        judge_row(r, step, path, row, after.get(path) or {}, broken)
+        judge_row(r, step, path, row, after.get(path) or {}, broken, unmoved_only=unmoved_only)
 
 
-def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS):
+def report_moved(r, step, rows):
+    """Names the value that moved, for a part the reader in use reads differently than at the last comparison."""
+    for path, row in sorted(rows.items()):
+        if moved := (row.get("oneWalk") or {}).get("movedSinceLast"):
+            r.record("moved", step=step, name=leaf(path), what=moved)
+            print(f"moved   {step:9} {leaf(path)}: {moved}", flush=True)
+
+
+def judge_row(r, step, path, row, later_row, broken, keys=READER_KEYS, unmoved_only=False):
     for key, result in readers(row):
         if key not in keys:
             continue
         name = f"{key} {leaf(path)}"
         later = later_row.get(key)
+        if unmoved_only and later and later.get("oldHash") != result.get("oldHash"):
+            continue
         if "error" in result or not later or "error" in later or later.get("oldHash") != result.get("oldHash"):
             r.judge(step, name, "unknown", dict(before=result.get("oldHash"), after=later))
         elif later.get("newHash") == result.get("newHash"):
@@ -1043,8 +1054,11 @@ def fixtures_and_comparisons(r, folder, broken):
         r.ok("rebuild", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
         settled = r.compare()
         judge_both(r, settled, broken, step="rebuilt")
+        report_moved(r, "rebuild", settled)
+        judge_same(r, "first rebuild", reopened, settled, broken, unmoved_only=True)
         r.ok("rebuild again", REBUILD, targets=paths, params=dict(pid=r.sw[0]))
         rebuilt = r.compare()
+        report_moved(r, "rebuild 2", rebuilt)
         # A part with an equation curve reads differently after every forced rebuild, also with the reader in use, so no reading
         # of it can be asked to stay. Its two readers are still compared on each rebuilt state.
         judge_both(r, rebuilt, broken, step="rebuilt again")
@@ -1191,6 +1205,117 @@ def suppress_write(r, path, component, label):
     return result, seconds
 
 
+# SolidWorks' own sample files, copied into the run folder and never saved: real models of the kinds no fixture above has.
+# Imported bodies come from the neutral files, opened by import.
+SAMPLES = (
+    r"tutorial\weldments\weldment_box.sldprt", r"tutorial\weldments\weldment_box2.sldprt", r"tutorial\api\weldment_box3.sldprt",
+    r"Simulation Examples\vessel weldment.sldprt", r"Simulation Examples\3plates-surfaces.sldprt",
+    r"tutorial\api\surfacetrimfeature.sldprt", r"tutorial\surfaces\nozzle.sldprt", r"tutorial\multibody\multi_bridge.sldprt",
+    r"tutorial\multibody\multi_local.sldprt", r"tutorial\patterns\mhousing.sldprt", r"tutorial\molds\telephone.sldprt",
+    r"tutorial\featureworks\housing.x_b", r"tutorial\importexport\gasket.igs",
+    r"introsw\cabinet_bath.slddrw", r"introsw\door.sldasm", r"introsw\faucet.sldasm", r"introsw\can.sldasm",
+    r"tutorial\advdrawings\98food processor.sldasm", r"tutorial\routing-pipes\finalskid.sldasm",
+    r"tutorial\routing-pipes\ball valve with flanges.sldasm", r"tutorial\smartcomponents\pillow_block.sldasm",
+    r"tutorial\tolanalyst\introduction\gear box complete.sldasm", r"Simulation Examples\pliers.sldasm",
+    r"Simulation Examples\chair.sldasm", r"Simulation Examples\car_model.sldasm",
+    r"Simulation Examples\pipingassembly.sldasm", r"Simulation Examples\Fatigue\landing_gear.sldasm",
+)
+# Opens one sample alone: a model file as it is, a neutral file as an imported body.
+OPEN_SAMPLE = GUARD + r'''
+ctx.Sw.CloseAllDocuments(true);
+int errors = 0, warnings = 0;
+var path = ctx.Params.GetString("path");
+var type = System.IO.Path.GetExtension(path).ToLowerInvariant() switch { ".sldasm" => 2, ".slddrw" => 3, ".sldprt" => 1, _ => 0 };
+var doc = type == 0 ? ctx.Sw.LoadFile4(path, "r", null, ref errors) as ModelDoc2 : ctx.Sw.OpenDoc6(path, type, 1, "", ref errors, ref warnings);
+if (doc is null) throw new InvalidOperationException("Did not open " + errors);
+ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
+if (doc is AssemblyDoc assembly) assembly.ResolveAllLightWeightComponents(false);
+ctx.SetResult(doc.GetTitle());
+'''
+# A component folder and a suppressed component, which no sample is sure to have.
+FOLDERED = r'''
+int errors = 0, warnings = 0;
+var part = Part();
+Plate(part);
+var partPath = Done(part, "foldered-part.SLDPRT");
+var asm = New(9);
+var path = Save(asm, "foldered.SLDASM");
+_ = sw.OpenDoc6(partPath, 1, 1, "", ref errors, ref warnings);
+sw.ActivateDoc3(asm.GetTitle(), false, 0, ref errors);
+var assembly = (AssemblyDoc)asm;
+var parts = Enumerable.Range(0, 4).Select(i => (Component2)(assembly.AddComponent5(partPath, 0, "", false, "", 0.12 * i, 0, 0)
+    ?? throw new InvalidOperationException("No component."))).ToArray();
+asm.ClearSelection2(true);
+parts[1].Select4(false, null, false);
+parts[2].Select4(true, null, false);
+_ = asm.FeatureManager.InsertFeatureTreeFolder2((int)swFeatureTreeFolderType_e.swFeatureTreeFolder_Containing)
+    ?? throw new InvalidOperationException("No folder.");
+asm.ClearSelection2(true);
+parts[3].Select4(false, null, false);
+_ = parts[3].SetSuppression2(0);
+if (parts[3].GetSuppression2() != 0) throw new InvalidOperationException("Not suppressed.");
+asm.ClearSelection2(true);
+asm.ForceRebuild3(false);
+var saved = 0; var warned = 0;
+if (!asm.Save3(1, ref saved, ref warned)) throw new InvalidOperationException("The assembly was not saved " + saved);
+sw.CloseAllDocuments(true);
+ctx.SetResult(path);
+'''
+# What the realistic files must have shown between them, each in a document both readers read.
+KINDS = dict(
+    weldment=lambda kinds: "WeldmentFeature" in kinds.get("featureTypes", []),
+    cut_list=lambda kinds: "CutListFolder" in kinds.get("featureTypes", []),
+    surface_body=lambda kinds: kinds.get("surfaceBodies", 0) > 0,
+    imported_body=lambda kinds: any("import" in t.lower() for t in kinds.get("featureTypes", [])),
+    component_folder=lambda kinds: "suppressedComponents" in kinds and "FtrFolder" in kinds.get("featureTypes", []),
+    component_pattern=lambda kinds: "suppressedComponents" in kinds and any(
+        t.startswith(("Local", "DerivedCir", "DerivedLP")) and "Pattern" in t for t in kinds.get("featureTypes", [])),
+    suppressed_component=lambda kinds: kinds.get("suppressedComponents", 0) > 0,
+)
+
+
+def samples(r, folder, broken):
+    """The readers over real files and a foldered assembly: the same from both, and every kind required was among them."""
+    source = rf"C:\Users\Public\Documents\SOLIDWORKS\SOLIDWORKS {r.args.year}\samples"
+    target = r.folder + r"\samples"
+    ps(f"New-Item -ItemType Directory -Force '{target}' | Out-Null; foreach ($d in 'tutorial','introsw','Simulation Examples') "
+       f"{{ Copy-Item -Recurse -LiteralPath (Join-Path '{source}' $d) -Destination '{target}' }}", timeout=900)
+    paths = [target + "\\" + name for name in SAMPLES]
+    try:
+        paths.append(r.ok("foldered", COMMON + FOLDERED, params=dict(folder=folder, pid=r.sw[0]), output=folder)["result"])
+    except Exception as error:  # noqa: BLE001
+        r.judge("build", "foldered", "unknown", repr(error)[:2000])
+    seen = {}
+    for path in paths:
+        name = leaf(path)
+        if not Path(wsl(path)).exists():
+            r.record("sample.missing", name=name)
+            print(f"missing sample {name}", flush=True)
+            continue
+        try:
+            r.ok(f"open {name}", OPEN_SAMPLE, params=dict(path=path, pid=r.sw[0]))
+            rows = r.compare()
+            r.ok(f"rebuild {name}", REBUILD, params=dict(pid=r.sw[0]))
+            later = r.compare()
+        except Exception as error:  # noqa: BLE001 - a sample that cannot be opened or read says nothing
+            r.record("sample.skipped", name=name, error=repr(error)[:1000])
+            print(f"skipped sample {name}: {repr(error)[:300]}", flush=True)
+            continue
+        judge_both(r, rows, broken, step=f"sample {name}")
+        judge_same(r, f"sample rebuild {name}", rows, later, broken, unmoved_only=True)
+        for document, row in rows.items():
+            kinds = row.get("kinds") or {}
+            listed = row.get("featureList") or {}
+            if "error" in listed or not listed or listed.get("refused") or not listed.get("listed"):
+                continue
+            for kind, holds in KINDS.items():
+                if holds(kinds):
+                    seen.setdefault(kind, set()).add(leaf(document))
+    r.record("kinds", seen={kind: sorted(names) for kind, names in seen.items()})
+    for kind in KINDS:
+        covered(r, f"real files {kind}", kind in seen, "featureList", broken, "no document of this kind was compared")
+
+
 def phase_lines(r):
     """The lines of the test instance's timing log that carry phases."""
     logs = Path(wsl(r.data)) / "logs"
@@ -1309,6 +1434,7 @@ def main():
     parser.add_argument("--instance", default="s12asm")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--no-timing", action="store_true")
+    parser.add_argument("--only-samples", action="store_true", help="The real files alone")
     parser.add_argument("--only-timing", action="store_true", help="The timed writes alone, without the comparisons")
     parser.add_argument("--keep-solidworks", action="store_true")
     parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
@@ -1336,9 +1462,12 @@ def main():
             r.start_bridge("auto")
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
-            if not args.only_timing:
+            if args.only_samples:
+                samples(r, folder, broken)
+            elif not args.only_timing:
                 fixtures_and_comparisons(r, folder, broken)
-            if not args.no_timing:
+                samples(r, folder, broken)
+            if not args.no_timing and not args.only_samples:
                 timing(r, folder, broken, args.rounds)
             r.record("readers", failed=sorted(broken))
             print(f"readers that failed a step and stay off: {sorted(READERS[key] for key in broken) or 'none'}")
