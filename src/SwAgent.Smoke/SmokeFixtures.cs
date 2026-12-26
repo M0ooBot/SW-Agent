@@ -94,6 +94,7 @@ internal static class SmokeFixtures
     internal static ModelDoc2 NewDocument(ISldWorks app, string template, swDocumentTypes_e type)
     {
         var doc = app.NewDocument(template, 0, 0, 0) as ModelDoc2 ?? throw new InvalidOperationException($"NewDocument made nothing from {template}.");
+        OwnSolidWorks.Claim(app.GetProcessID(), doc.GetTitle());
         if (doc.GetType() != (int)type)
             throw new InvalidOperationException($"{template} made a document of type {doc.GetType()}, not {type}.");
         var extension = doc.Extension;

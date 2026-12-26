@@ -3,8 +3,8 @@ using Microsoft.Win32;
 using SwAgent.Spikes;
 using SwAgent.Spikes.Spike11;
 
-// SPEC/11 S0: the safety-mode spikes. One disposable SolidWorks per run, started and stopped here, beside any other
-// SolidWorks (the user's, other builders'), which it never touches. Fixtures and logs go under SWAGENT_SPIKES_ROOT
+// SPEC/11 S0: the safety-mode spikes. One disposable SolidWorks per run, started and stopped here; a run refuses while any
+// other SolidWorks is open. Fixtures and logs go under SWAGENT_SPIKES_ROOT
 // (C:\SwAgentSpikes\spec11 for these runs).
 //   Spike11.Safety <2024|2026> s0a [--hold-minutes N] [--reuse <dir>]   the #26 fixture, opened and held for a bridge
 //   Spike11.Safety <2024|2026> probes | s0b,s0c,s0d     the save-veto, hidden-export and lightweight probes
@@ -58,8 +58,8 @@ using var sta = new Sta("spike11-sta", log, TimeSpan.FromSeconds(10));
 SwSession? session = null;
 try
 {
-    session = await SwSession.Start(sta, log, ForeignInstancePolicy.RunBesideConfirmedByUser, runId, version,
-        timeout: TimeSpan.FromMinutes(5), registeredExecutable: RegisteredExecutable(version), gracefulOnly: true,
+    session = await SwSession.Start(sta, log, ForeignInstancePolicy.Refuse, runId, version,
+        registeredExecutable: RegisteredExecutable(version), gracefulOnly: true,
         ct: cancelled.Token);
     watch.Pin(session.Pid);
     // Virtual components of this instance live as temporary copies under %TEMP%\swx<pid>\VC~~ (S0a).

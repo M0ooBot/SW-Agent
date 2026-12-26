@@ -8,8 +8,8 @@ using SwAgent.Spikes.Spike11;
 using SwAgent.Spikes.Spike51;
 
 // Issue #51: subscribing several handlers to an assembly document's events crashes SolidWorks the first time per
-// session. One disposable SolidWorks per run, started and stopped here, beside any other SolidWorks (the user's,
-// other builders'), which it never touches. Fixtures and logs go under SWAGENT_SPIKES_ROOT.
+// session. One disposable SolidWorks per run, started and stopped here; a run refuses while any other SolidWorks is
+// open. Fixtures and logs go under SWAGENT_SPIKES_ROOT.
 //   Spike51.EventSink <2024|2026> build-simple                 a two-part assembly, saved, for later sessions
 //   Spike51.EventSink <2024|2026> build-26                     the #26-shaped fixture (Spike11 Fixture26), saved
 //   Spike51.EventSink <2024|2026> matrix --variant V --target simple|fixture26 --reuse <fixture folder>
@@ -60,8 +60,8 @@ using var sta = new Sta("spike51-sta", log, TimeSpan.FromSeconds(10));
 SwSession? session = null;
 try
 {
-    session = await SwSession.Start(sta, log, ForeignInstancePolicy.RunBesideConfirmedByUser, runId, version,
-        timeout: TimeSpan.FromMinutes(5), registeredExecutable: RegisteredExecutable(version), gracefulOnly: true,
+    session = await SwSession.Start(sta, log, ForeignInstancePolicy.Refuse, runId, version,
+        registeredExecutable: RegisteredExecutable(version), gracefulOnly: true,
         ct: cancelled.Token);
     watch.Pin(session.Pid);
     OwnDocuments.ClaimFolder(Path.Combine(Path.GetTempPath(), $"swx{session.Pid}"));
