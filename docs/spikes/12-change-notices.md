@@ -309,7 +309,8 @@ Catch and miss verdicts do not rest on timing, and no matrix run hit a timeout.
 ## Faults found while running, and fixed
 
 - Twice on 2026-12-26 a SolidWorks 2026 the spike started stayed on its splash behind the "problems loading SOLIDWORKS CAM" box
-  and the harness left it running; no case of those two runs was executed. The first was ended with a window close while still
+  and the harness left it running; no case of those two runs was executed. (The coordinator later traced the slow starts to
+  SOLIDWORKS CAM having used up every `swt*.tmp` name in the temp folder, so a start took about 30 minutes; not checked here.) The first was ended with a window close while still
   loading, against the rule in docs/DESIGN.md "Ending a disposable SolidWorks".
 
 - Dirtying a drawing tried to insert a reference plane (a drawing has none); it now adds a note.
