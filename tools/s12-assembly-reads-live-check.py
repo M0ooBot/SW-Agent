@@ -34,12 +34,14 @@ A reader with a FAIL in any step stays off.
 """
 
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
 import re
 import signal
 import sys
+from threading import Event, Thread
 from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("savings", Path(__file__).with_name("s12-read-savings-live-check.py"))
@@ -1210,6 +1212,58 @@ ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 if (doc is AssemblyDoc assembly) assembly.ResolveAllLightWeightComponents(false);
 ctx.SetResult(doc.GetTitle());
 '''
+# Some samples carry Simulation studies, whose prompts stop SolidWorks until answered. Answers them in the SolidWorks this
+# run started, and in no other: "No" to copying result files, "OK" to a study it cannot keep.
+ANSWER_PROMPTS = r'''
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Prompts {
+  public delegate bool Each(IntPtr window, IntPtr state);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(Each each, IntPtr state);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr state);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+  public static string Text(IntPtr window) { var text = new StringBuilder(256); GetWindowText(window, text, 256); return text.ToString(); }
+  public static void Answer(uint owner) {
+    EnumWindows((window, state) => {
+      uint process; GetWindowThreadProcessId(window, out process);
+      if (process != owner || !IsWindowVisible(window) || Text(window) != "Simulation Student Edition") return true;
+      var buttons = new System.Collections.Generic.Dictionary<string, IntPtr>();
+      EnumChildWindows(window, (child, s) => { buttons[Text(child)] = child; return true; }, IntPtr.Zero);
+      IntPtr button;
+      if (buttons.TryGetValue("&No", out button) || buttons.TryGetValue("OK", out button))
+        PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+      return true;
+    }, IntPtr.Zero);
+  }
+}
+"@
+[Prompts]::Answer(PID)
+'''
+
+
+@contextmanager
+def answering_prompts(r):
+    done = Event()
+
+    def watch():
+        while not done.wait(10):
+            try:
+                ps(ANSWER_PROMPTS.replace("PID", str(int(r.sw[0]))))
+            except Exception as error:  # noqa: BLE001
+                r.record("prompts.failed", error=repr(error)[:500])
+
+    thread = Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(60)
+
+
 # What the realistic files must have shown between them, each in a part both readers read.
 KINDS = dict(
     weldment=lambda kinds: "WeldmentFeature" in kinds.get("featureTypes", []),
@@ -1407,10 +1461,12 @@ def main():
             folder = r.folder + r"\fixtures"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
             if args.only_samples:
-                samples(r, broken)
+                with answering_prompts(r):
+                    samples(r, broken)
             elif not args.only_timing:
                 fixtures_and_comparisons(r, folder, broken)
-                samples(r, broken)
+                with answering_prompts(r):
+                    samples(r, broken)
             if not args.no_timing and not args.only_samples:
                 timing(r, folder, broken, args.rounds)
             r.record("readers", failed=sorted(broken))
