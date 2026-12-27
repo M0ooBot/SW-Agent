@@ -360,7 +360,7 @@ def check(args, chosen, chosen_sizes):
         r.start_bridge("auto")
         fixtures = r.folder + r"\fixtures"
         ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
-        parts = max([8, *chosen_sizes])
+        parts = max([15 if "on" in chosen else 8, *chosen_sizes])
         r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts), output=fixtures)
 
         def path(leaf):
