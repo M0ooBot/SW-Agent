@@ -569,7 +569,8 @@ def check(args, chosen, chosen_sizes):
 
         def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None):
             """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on.
-            A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused."""
+            A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused.
+            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case."""
             said = {}
             try:
                 for value in (None, "on"):
@@ -579,7 +580,10 @@ def check(args, chosen, chosen_sizes):
             finally:
                 r.setting(None, file)
             good = said[None] == said["on"] and not said["on"][1].startswith("InvalidOperationException")
-            if good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
+            # `lines` are the shadow lines of the last run, the one with the rule on.
+            if not lines or not all(line.endswith(" mode=on") for line in lines):
+                expect(name, False, dict(off=said[None], on=said["on"], lines=lines, problem="no log of the rule on (mode=on)"))
+            elif good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
                 r.record("case", name=name, verdict="nothing shown", evidence=dict(off=said[None], on=said["on"], lines=lines))
                 print(f"NOTHING {name}: refused in both, nothing shown")
                 UNSHOWN.append(name)
@@ -661,6 +665,8 @@ def check(args, chosen, chosen_sizes):
                 expect(name, len(loaded) == 2 and not any(after for _, after in loaded)
                        and "open-set" not in (lines[-1] if lines else "open-set"), dict(loaded=loaded, lines=lines))
 
+            # This edit targets the base, so the derived part is excluded as expected to change (the log says clean=0 and
+            # expected-to-change): the case does not exercise the rule that reads a document for depending on a written one.
             def derived():
                 ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
                 try:

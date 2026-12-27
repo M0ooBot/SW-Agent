@@ -252,6 +252,12 @@ the documents it did not target untouched. docs/spikes/12-change-notices.md (bra
 under which the later reads of a document that was clean at the start can be left out. **The owner has not switched it on; the
 default is `off`.**
 
+**What the live runs so far do not show (2026-12-27).** All final live runs of 27 December (`tools/s12-clean-documents-live-check.py`)
+used the unmerged `test-input-fix` build. It is older than `write-speed` and still added the application event sink since removed,
+so those runs do not test the merged code. They must be run again on it before the rule is switched on. Their case "edit of a part
+another is derived from" excluded the derived part as expected to change (`clean=0`), so it does not exercise the rule for a
+document that depends on a written one.
+
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
 `on`; anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line. A value that is none of the
 three, or a file that cannot be read, is logged once by each worker. The worker reads it once. The rule reads each document's own
