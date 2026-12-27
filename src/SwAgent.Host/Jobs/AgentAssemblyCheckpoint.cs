@@ -234,6 +234,7 @@ internal static class AgentAssemblyCheckpoint
             observationGaps = [.. observationGaps, embeddedSource.Parts.Count == 0
                 ? "loaded child geometry and unsaved component state are outside the checkpoint"
                 : "external child geometry and unsaved external component state are outside the checkpoint"];
+        observationGaps = [.. observationGaps, .. AssemblyVirtualCheckpoint.ObservationGaps(embeddedSource.Parts)];
         if (embeddedSource.Parts.Count != 0)
             verifiedChecks = [.. verifiedChecks, "loaded virtual parts matched active configuration, supported native part content and solid geometry (or had no bodies)"];
         if (baseline.Components.Any(item => item.Virtual && item.DocumentDirty is null))
