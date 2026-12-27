@@ -102,11 +102,73 @@ public sealed class ReadDocumentJobTests : IDisposable
         Assert.Contains("Part1", result.Value!.Value.GetRawText(), StringComparison.Ordinal);
     }
 
-    // Three untitled, empty parts; the active one is never a target.
+    [Fact]
+    public async Task A_verified_read_takes_the_exact_title_over_a_longer_one()
+    {
+        await Attach();
+        var (result, _) = await Run("ctx.SetResult(Kit.Docs.FindOpenDocument(\"part1\")!.GetTitle() + \".\");", ReadVerification.Verified,
+            "doc:Part10", "doc:Part1");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Contains("Part1.", result.Value!.Value.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    // An exact title beats a longer one that contains it, with the extension shown or hidden, in any case and either order.
+    [InlineData("Part1", "Part1.SLDPRT|Part10.SLDPRT", 0)]
+    [InlineData("part1.sldprt", "Part1.SLDPRT|Part10.SLDPRT", 0)]
+    [InlineData("Part1", "Part10|Part1", 1)]
+    [InlineData("Part1.SLDPRT", "Part1|Part10", 0)]
+    // The part, not the drawing of the same name.
+    [InlineData("Part1", "Part1 - Sheet1|Part1.SLDPRT", 1)]
+    // No exact title: the one substring match.
+    [InlineData("art10", "Part1|Part10", 1)]
+    [InlineData("Sheet", "Part1 - Sheet1|Part1", 0)]
+    [InlineData("Gear", "Part1|Part10", -1)]
+    public void A_title_picks_the_exact_match_then_the_only_partial_one(string query, string titles, int expected)
+    {
+        var documents = Documents(titles);
+        Assert.Same(expected < 0 ? null : documents[expected].Model,
+            VerifiedScriptRuntime.ChooseByTitle(documents, query, path => path));
+    }
+
+    [Theory]
+    [InlineData("Part", "Part1|Part10")]
+    [InlineData("art1", "Part10|Part1")]
+    public void Several_partial_matches_and_no_exact_one_are_refused_by_title(string query, string titles)
+    {
+        var error = Assert.ThrowsAny<ArgumentException>(() =>
+            VerifiedScriptRuntime.ChooseByTitle(Documents(titles), query, path => path));
+        Assert.Contains("matches several documents in the verified scope: Part1, Part10.", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Two_documents_with_the_same_exact_title_are_refused_by_path()
+    {
+        (object Model, string Title, string Path)[] documents =
+        [
+            (new object(), "Part1", @"C:\a\Part1.SLDPRT"),
+            (new object(), "Part1", @"C:\b\Part1.SLDASM"),
+            (new object(), "Part10", @"C:\a\Part10.SLDPRT"),
+        ];
+
+        var error = Assert.ThrowsAny<ArgumentException>(() => VerifiedScriptRuntime.ChooseByTitle(documents, "Part1", path => path));
+
+        Assert.Contains(@"is the title of several documents in the verified scope: C:\a\Part1.SLDPRT, C:\b\Part1.SLDASM.", error.Message,
+            StringComparison.Ordinal);
+        // With the extension the query is exact for one of them.
+        Assert.Same(documents[1].Model, VerifiedScriptRuntime.ChooseByTitle(documents, "Part1.SLDASM", path => path));
+    }
+
+    private static (object Model, string Title, string Path)[] Documents(string titles) => [.. titles.Split('|').Select(title =>
+        (new object(), title, @"C:\m\" + (title.Contains(" - ", StringComparison.Ordinal) ? "Part1.SLDDRW"
+            : title.EndsWith(".SLDPRT", StringComparison.Ordinal) ? title : title + ".SLDPRT")))];
+
+    // Untitled, empty parts; the active one is never a target.
     private async Task Attach()
     {
         var other = Part("Other");
-        object[] open = [Part("Part1"), Part("Part2"), other];
+        object[] open = [Part("Part10"), Part("Part1"), Part("Part2"), other];
         var app = StandIn.Create<EventedApp>(
             ("GetDocuments", _ => open.ToArray()),
             ("GetDocumentCount", _ => open.Length),

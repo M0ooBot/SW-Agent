@@ -21,25 +21,63 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, int pid, CallerContex
     // Never by the active window: it is the user's, so with two matches it would decide which document a verified read reads.
     public ModelDoc2? FindOpenDocument(string titleSubstring) => WithInventory(open =>
     {
-        var matches = new List<(ModelDoc2 Model, string Title)>();
+        var documents = new List<(ModelDoc2 Model, string Title, string Path)>();
         foreach (var (key, model) in scope.LiveModels)
         {
             if (!open.Any(item => ReferenceEquals(item, model)))
                 continue;
             RequireIdentity(key, model);
-            var title = model.GetTitle();
-            if (title.Contains(titleSubstring, StringComparison.OrdinalIgnoreCase))
-                matches.Add((model, title));
+            documents.Add((model, model.GetTitle(), model.GetPathName() ?? string.Empty));
         }
-        if (matches.Count > 1)
-        {
-            throw new KitArgumentException(
-                $"'{titleSubstring}' matches several documents in the verified scope: " +
-                $"{string.Join(", ", matches.Select(match => match.Title).Order(StringComparer.OrdinalIgnoreCase))}. " +
-                "Use more of the title, or ctx.Sw.GetOpenDocumentByName with the path.", nameof(titleSubstring));
-        }
-        return matches.Count == 0 ? null : matches[0].Model;
+        return ChooseByTitle(documents, titleSubstring, path => KitPaths.FromSolidWorks(path)?.ToString(caller) ?? path);
     });
+
+    /// <summary>
+    /// The one document a title names: a single exact title match, with or without its model extension; else a single substring
+    /// match; else null when nothing matches.
+    /// </summary>
+    /// <exception cref="KitArgumentException">Several documents match; the message names them.</exception>
+    internal static T? ChooseByTitle<T>(IReadOnlyList<(T Model, string Title, string Path)> documents, string query, Func<string, string> show)
+        where T : class
+    {
+        var exact = documents.Where(document => IsExactTitle(document.Title, document.Path, query)).ToArray();
+        if (exact.Length == 1)
+            return exact[0].Model;
+        if (exact.Length > 1)
+        {
+            // Their titles are the same, so only the paths tell them apart.
+            throw Ambiguous($"'{query}' is the title of several documents in the verified scope",
+                exact.Select(document => document.Path.Length == 0 ? document.Title : show(document.Path)),
+                "Use ctx.Sw.GetOpenDocumentByName with the path.");
+        }
+
+        var partial = documents.Where(document => document.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (partial.Length > 1)
+        {
+            throw Ambiguous($"'{query}' matches several documents in the verified scope", partial.Select(document => document.Title),
+                "Use the whole title, or ctx.Sw.GetOpenDocumentByName with the path.");
+        }
+        return partial.Length == 0 ? null : partial[0].Model;
+
+        static KitArgumentException Ambiguous(string what, IEnumerable<string> names, string next) =>
+            new($"{what}: {string.Join(", ", names.Order(StringComparer.OrdinalIgnoreCase))}. {next}", nameof(query));
+    }
+
+    // SolidWorks leaves the extension out of a title when Windows hides extensions; the file name restores it. A drawing's title
+    // ("Part1 - Sheet1") is not its file name, so it is never taken for the part of the same name.
+    private static bool IsExactTitle(string title, string path, string query)
+    {
+        var file = System.IO.Path.GetFileName(path);
+        var name = !HasModelExtension(title) && HasModelExtension(file) && Same(System.IO.Path.GetFileNameWithoutExtension(file), title)
+            ? file
+            : title;
+        return Same(query, title) || Same(query, name) || HasModelExtension(name) && Same(query, System.IO.Path.GetFileNameWithoutExtension(name));
+
+        static bool Same(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+
+        static bool HasModelExtension(string value) =>
+            System.IO.Path.GetExtension(value).ToUpperInvariant() is ".SLDPRT" or ".SLDASM" or ".SLDDRW";
+    }
 
     public Feature? FindFeature(ModelDoc2 document, string name)
     {

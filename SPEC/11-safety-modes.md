@@ -222,7 +222,7 @@ An **observed read** runs a read-only snippet without `VerifiedReadExecutor`.
    - **Scan** (`UncheckedDocumentAccess`): by syntax, as item 6 of §6.4 does for assembly edits but with this shorter list: names in member access, conditional access and property patterns, and a literal name given to `InvokeMember`. Comments, other strings and the script's own names do not count. `GetOpenDocumentByName`, `FirstFeature` and the other ordinary reads stay allowed, as do Kit's own opens. Other reflection is not seen.
    - **The way that stays verified:** declare the document as a target. A snippet or packaged read script with exactly one declared target gets it as `ctx.Document` when it is open (in an observed read, also when the read itself opened it hidden); otherwise `ctx.Sw.GetOpenDocumentByName` with the declared path.
    - **What the result says.** A read that Auto ran observed for this carries an `observedByRule` finding with the rule, the members and the verified way.
-   - **`Kit.Docs.FindOpenDocument`** in a verified read no longer prefers the active document: a substring that matches more than one document in the scope fails and names them. An observed read keeps the old order.
+   - **`Kit.Docs.FindOpenDocument`** in a verified read does not look at the active document. It takes a single exact title match (case-insensitive, with or without the file extension), else a single substring match; otherwise it fails and names the matches, by path where the exact titles are the same. An observed read keeps the old order.
    - The worker log names the rule and the members (`script.documentReach`), never the code.
 
 ### 6.2 Approval skip (Auto)

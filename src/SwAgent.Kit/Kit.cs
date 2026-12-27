@@ -359,8 +359,9 @@ public static partial class Kit
         }
 
         /// <summary>
-        /// Finds an open document by a case-insensitive title substring. A verified read searches its verified scope and refuses a
-        /// substring that matches more than one document; an observed read searches every open document, the active one first.
+        /// Finds an open document by a case-insensitive title substring. A verified read searches its verified scope: a single exact
+        /// title (with or without the file extension) wins, else a single substring match, and several matches are refused. An
+        /// observed read searches every open document, the active one first.
         /// </summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
