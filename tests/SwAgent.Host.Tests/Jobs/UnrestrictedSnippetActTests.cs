@@ -104,6 +104,95 @@ public sealed class UnrestrictedSnippetActTests
         Assert.Equal((SafetyRules.FloorOverwriteUndeclared, "save-as"), (overwrite["ruleId"]!.GetValue<string>(), overwrite["call"]!.GetValue<string>()));
     }
 
+    // After a refused save SolidWorks writes later saves to the document's own file and reports them as copies
+    // (docs/spikes/write-real-gap.md on write-speed-bench), so the path, not the kind, says what was saved.
+    [Theory]
+    [InlineData(@"C:\Work\bystander.SLDPRT")]
+    [InlineData(@"c:\work\BYSTANDER.sldprt")]
+    [InlineData(@"C:/Work/./bystander.SLDPRT")]
+    public void A_copy_written_to_the_documents_own_path_is_a_save_of_it(string written)
+    {
+        var findings = new List<JobFinding>();
+        var receipt = Receipt(SessionOf(Target, Bystander), SessionOf(Target, Bystander with { Stamp = 2 }),
+            [Notice(Bystander, UnrestrictedEvents.WroteCopy, written)], findings: findings);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal("bystander.SLDPRT", saved["title"]!.GetValue<string>());
+        Assert.Equal((@"C:\b\live\bystander.SLDPRT", @"C:\b\disk\bystander.SLDPRT"),
+            (saved["earlierState"]!["liveCopy"]!.GetValue<string>(), saved["earlierState"]!["diskCopy"]!.GetValue<string>()));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        // Bystander's save was to be refused, so this one got past the veto, as a plain save would have.
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+        var warning = Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>();
+        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still shows the document as unsaved, and may until it is restarted.", warning);
+        Assert.Contains(findings, finding => finding.Kind == "savedStillShownUnsaved");
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void The_unsaved_warning_needs_a_document_that_still_shows_unsaved(bool stillDirty, bool afterCheck)
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), afterCheck ? SessionOf(Target, Bystander with { Dirty = stillDirty }) : null,
+            [Notice(Bystander, UnrestrictedEvents.WroteCopy, Bystander.Path)]);
+
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(receipt["warnings"]);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Out\bystander.SLDPRT")]
+    [InlineData(null)]
+    public void A_copy_written_anywhere_else_stays_a_copy(string? written)
+    {
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(Bystander), [Notice(Bystander, UnrestrictedEvents.WroteCopy, written)]);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "wroteCopies"));
+        Assert.Null(receipt["warnings"]);
+    }
+
+    // Which file is the document's own is not known for these, so the notice stays what SolidWorks said.
+    [Fact]
+    public void An_untitled_document_and_one_renamed_in_the_job_are_not_guessed_about()
+    {
+        var untitled = Bystander with { Path = "" };
+        var renamed = Other with { Path = @"C:\Work\renamed.SLDPRT" };
+        var receipt = Receipt(SessionOf(untitled, Other), SessionOf(untitled, renamed),
+            [Notice(untitled, UnrestrictedEvents.WroteCopy, @"C:\Work\bystander.SLDPRT"),
+                Notice(Other, UnrestrictedEvents.SavedAs, renamed.Path), Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path)]);
+
+        Assert.Equal(["other.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Equal(["bystander.SLDPRT", "other.SLDPRT"], Titles(receipt, "wroteCopies"));
+        Assert.Null(receipt["warnings"]);
+    }
+
+    // Also with a path that changed with no save-as notice.
+    [Fact]
+    public void A_document_whose_path_changed_is_not_guessed_about()
+    {
+        var receipt = Receipt(SessionOf(Other), SessionOf(Other with { Path = @"C:\Work\moved.SLDPRT" }),
+            [Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path)]);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["other.SLDPRT"], Titles(receipt, "wroteCopies"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_document_closed_in_the_job_stays_listed_as_a_copy_and_the_write_to_its_file_is_said(bool afterCheck)
+    {
+        var receipt = Receipt(SessionOf(Target, Other), afterCheck ? SessionOf(Target) : null,
+            [Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path), Notice(Other, UnrestrictedEvents.Closed)]);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["other.SLDPRT"], Titles(receipt, "wroteCopies"));
+        Assert.Equal(@"C:\Work\other.SLDPRT: a copy was written to the document's own path, so that file was written. The document was closed in the job, so it is listed under wroteCopies.",
+            Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>());
+    }
+
     [Fact]
     public void A_cleared_flag_with_no_save_notice_is_saved_or_discarded()
     {
