@@ -76,15 +76,15 @@ or `SketchSolveNotify`, or a moved flag, stamp, configuration, visibility, selec
 | no change (control), of 16 | 0 |
 
 So the saving stands after a normal rebuild and is gone for a write that force-rebuilds the whole assembly. The parts are
-generated and simple: no mates, in-context features or equations.
+generated and simple. For mates, in-context parts and equations see "A mated assembly".
 
 ### What was not tested
 
 - **Changes made by a person's hand**: the hand steps were never run (see "Hand steps"). Input is held during a write, but this is
   the largest gap: every change here came through the API.
 - **PDM.** No vault was involved: check-in, check-out, state changes and a vault's own reloads are untested.
-- **Real models.** Every document was generated and simple: no mates beyond one distance mate, no in-context features, linked
-  equations, design tables, derived configurations or imported geometry.
+- **Real models.** Every document was generated and small. No imported geometry, no large assembly, and design tables only as
+  far as inserting one.
 - **Seventeen of the 207 cases on SW 2024 changed nothing**, so say nothing either way: `asm.rebuild`, `asm.reload`,
   `derived.rebuild`, `drw.reload`, `other.rebuild-on-activate`, `part.rebuild`, `part.reload`, `part.close-reopen`,
   `part.rebuild-on-activate`, `readonly.reload`, and `sk-point`, `sk-line`, `sk-rel-add` on `part` and `other` (no sketch
@@ -131,22 +131,81 @@ deleting a relation through an opened sketch left the flag false and moved the s
 ## Protected parts (the part-content read, not the session read)
 
 A live assembly edit reads the parts it protects with `ReadAssemblyPartContent` and their settings, which include sketch
-geometry and relations. This section is about that read only; the rule above does not cover it. SW 2024 and 2026 gave the same
-results.
+geometry, relations and document settings. This section is about that read only; the rule above does not cover it.
 
-| Change | Part read sees it | Save flag / stamp | Told by |
-|---|---|---|---|
-| point or line moved through an opened sketch | yes | moved | flag, stamp |
-| relation added or deleted through an opened sketch | yes | flag or stamp moved | flag, stamp |
-| Modify Sketch scale, translate | yes | true / same | flag |
-| **relation deleted with no sketch open**, visible and windowless part | **yes** | **false / same** | **`SketchSolveNotify` only** |
+It was run over every case whose changed document is a part (128 cases with the derived-configuration ones) and over the
+controls, on 2026 and 2024, with the same result on both. Changes it saw on clean parts, 87 on each:
 
-So skipping the part-content read for a sketch change needs `SketchSolveNotify`, which is not in the worker's list. **That
-covers sketch changes only.** The table lists only the sketch cases, the only ones this read was run on. The read also covers
-document settings: changing units (`part.units`) raises only `UnitsChangeNotify`, leaves the save flag false, and today's
-protected-part read sees it. So **which events a skip of this read would need is not known** until the read has been run over
-every part case. False alarms for `SketchSolveNotify`: `SketchSolveNotify` fired in none of the 213 no-change control runs (1219 document checks)
-over all the spike's runs, and the part read itself raised none.
+| Told by | Changes |
+|---|---|
+| save flag | 57 |
+| another cheap value | 7 |
+| an event on the worker's list or a reload event only | 20 |
+| `SketchSolveNotify` only: a sketch relation deleted with no sketch open (visible and windowless part) | 2 |
+| `UnitsChangeNotify` only: `part.units` | 1 |
+| nothing | **0** |
+
+So a skip of this read needs the worker's list, the two reload events, `SketchSolveNotify` and `UnitsChangeNotify`. With
+them nothing it saw went untold. The read succeeded on every one of these parts, raised neither event itself, and differed
+in no control.
+
+**What the two extra events cost.** In the 16-part and the mated assembly, on 2026 and 2024:
+
+| Rebuild | `SketchSolveNotify` on untouched documents | `UnitsChangeNotify` |
+|---|---|---|
+| `EditRebuild3` | none, except the one in-context part that followed a moved block (flag and stamp moved too) | none |
+| `ForceRebuild3(false)` | every part (15 of 15; 9 of 9), each with flag and stamp moved | none |
+
+It fired on no untouched document without the save flag or stamp also moving, so adding the two events makes no part be read
+again that would not be already. After a forced rebuild nothing can be skipped either way.
+
+## A mated assembly (2026 and 2024)
+
+Concentric, coincident, distance and angle mates, a flexible subassembly, parts made in the context of others and an assembly
+equation linking two components; ten part and subassembly documents, all clean. Every change the session read saw was told;
+the results were the same on both versions.
+
+| Edit, then `EditRebuild3` | Untouched part or subassembly documents with a moved value or notice |
+|---|---|
+| suppress an unrelated part; suppress a mated part | 1: the flexible subassembly (flag, `ModifyNotify`) |
+| change the distance mate | 1: the in-context part that follows the moved block (flag, stamp) |
+| change the angle mate; change the driving part's depth (followed by the equation) | 0 |
+| suppress a part, then `ForceRebuild3(false)` | all of them |
+
+Property, rename, dimension, feature suppression and in-context edits on the in-context part were each told by the flag or a
+listed event.
+
+### Limit: the part-content read cannot read some in-context parts
+
+    The assembly component part 'mfollow2.SLDPRT' could not be verified. The entities of a offsetedge relation in sketch 'Sketch1' could not be verified.
+
+Seen on 2026 and 2024 for a part whose sketch is Convert Entities of **one whole flat face of another part** (a plain
+rectangle, four edges; also a face with a hole). A part made by converting **one circular edge** was read without error, so
+the smallest refused case seen is the four-edge face; a single straight edge was not tried.
+
+From reading the code (not run): this is the read a real checked write of an open assembly makes of every loaded saved part
+(`AgentWriteAct.Assembly.cs`, `CaptureProtectedPartContent` to `ReadProtectedPart`), before the snippet runs, and nothing
+catches the error there. So **such a live assembly edit is refused today**, whatever the snippet does. Not fixed here.
+
+## SolidWorks 2024 and event sinks
+
+Another investigation found that SolidWorks 2024 can crash while a mated assembly and its drawing are built with an
+out-of-process **application** event sink attached. In this spike's runs SolidWorks 2024 did not crash:
+
+| Sinks, from outside SolidWorks | Closes and reopens of the mated assembly with them attached | Crashes |
+|---|---|---|
+| application and every document | 40 | 0 |
+| every document only | 40 | 0 |
+
+Half of each ran with `CommandInProgress` set. No sink was attached while the fixtures were built, and no drawing of the mated
+assembly was involved, so this does not contradict that finding: it says only that closing and reopening the saved assembly
+under these sinks did not crash in 80 tries.
+
+## Design tables and derived configurations
+
+Derived-configuration changes (add, delete, a dimension or property in it) were told like any other. For design tables only
+the **insert** is covered: `InsertFamilyTableOpen` adds the table (flag set; the part read sees it) but builds no
+configurations through the API, so changing and deleting a table were not tested.
 
 ## Open items in the harness
 
