@@ -1895,6 +1895,9 @@ def series(args):
         for name, group, n in steps:
             if name in state["done"]:
                 continue
+            # While a file "pause" lies beside the state, no further step takes the lock.
+            while state_path.with_name("pause").exists():
+                sleep(20)
             # A file "stop" beside the state ends the series between two steps, for a comparison that is already clear.
             if group is not None and state_path.with_name("stop").exists():
                 args.rounds = 1 + max((s["round"] for s in state["done"].values() if s["group"]), default=-1)
@@ -1922,9 +1925,6 @@ def series(args):
                 finally:
                     bench.shutdown()
 
-            # While a file "pause" lies beside the state, no further step takes the lock.
-            while state_path.with_name("pause").exists():
-                sleep(20)
             try:
                 with lock:
                     print(f"{strftime('%H:%M:%S')} {name}: took the measuring lock", flush=True)
@@ -2086,23 +2086,25 @@ def modes_report(args, state, out):
                for field in a[at]["notices"] if a[at]["notices"].get(field) != b[at]["notices"].get(field)]
     lines += ["", f"Change notices and vetoed saves of the timed writes differ in {len(changed)} field(s):"]
     lines += [f"- {at}: {field}: {one} → {two}" for at, field, one, two in changed[:60]] or ["- none"]
-    lines += ["", "Checks per mode (every distinct answer over the rounds):"]
+    lines += ["", "Checks, the two modes compared hold by hold (a hold is one SolidWorks, which both modes used):"]
+    holds = [name for name, step in state["done"].items() if step["group"]]
     for check in sorted({check for run in (first, second) for found in run["checks"] for check in found}):
-        seen = [sorted({json.dumps(found[check], sort_keys=True) for found in run["checks"] if check in found})
-                for run in (first, second)]
-        verdict_ = "SAME" if seen[0] == seen[1] else "DIFFERENT"
-        answers = [found[check] for run in (first, second) for found in run["checks"] if check in found]
-        if any("checkFailed" in answer for answer in answers):
-            verdict_ = "CHECK DID NOT WORK (it failed)"
+        rows = [(hold, one.get(check), two.get(check)) for hold, one, two in zip(holds, first["checks"], second["checks"])]
+        apart = [hold for hold, one, two in rows if json.dumps(one, sort_keys=True) != json.dumps(two, sort_keys=True)]
+        verdict_ = f"DIFFERENT in {len(apart)} of {len(rows)} holds ({', '.join(apart)})" if apart else f"SAME in {len(rows)} holds"
+        answers = [answer for _, one, two in rows for answer in (one, two) if answer is not None]
+        if len(answers) < 2 * len(rows) or any("checkFailed" in answer for answer in answers):
+            verdict_ = "CHECK DID NOT WORK (it failed or did not run)"
         elif check == "save of an undeclared unsaved document" and not any(
-                found[check].get("notices", {}).get("vetoedSaves") for found in first["checks"] if check in found):
+                one.get("notices", {}).get("vetoedSaves") for _, one, _ in rows):
             verdict_ = f"CHECK DID NOT WORK (no save was vetoed under {modes[0]})"
-        elif check == "save of a declared unsaved document" and not any(
-                found[check].get("notices", {}).get("saved") or found[check].get("notices", {}).get("wroteCopies")
-                for found in first["checks"] if check in found):
-            verdict_ = f"CHECK DID NOT WORK (no save was recorded under {modes[0]})"
+        elif check == "save of a declared unsaved document":
+            dirty = sum(bool((answer.get("result") or {}).get("stillDirty")) for answer in answers)
+            if dirty:
+                verdict_ += f"; THE DOCUMENT STAYED UNSAVED in {dirty} of {len(answers)} checks"
         lines.append(f"- {check}: {verdict_}")
-        lines += [f"  - {mode}: {row}" for mode, rows in zip(modes, seen) for row in rows]
+        lines += [f"  - {hold} {mode}: {json.dumps(answer, sort_keys=True)}"
+                  for hold, one, two in rows for mode, answer in zip(modes, (one, two))]
     lines += ["", "| Mode | Writes counted | Without proof of the mode or with the flag left set | Flag set after a write | Failed |",
               "|---|---|---|---|---|"]
     for mode, run in zip(modes, (first, second)):

@@ -749,7 +749,7 @@ class Modes(Series):
         text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
         self.assertIn("differ in 8 of 8 pairs", text)
         self.assertIn("vetoedSaves", text)
-        self.assertIn("edit and rebuild: DIFFERENT", text)
+        self.assertIn("edit and rebuild: DIFFERENT in 1 of 1 holds (drawing-0)", text)
         self.assertIn("| reads+snippet | 8 | 0 | 0 | 0 |", text)
         self.assertIn("20.3 %", text)
         for name in ("wsnew-reads", "wsnew-reads-snippet"):
@@ -761,7 +761,7 @@ class Modes(Series):
             path.write_text(json.dumps(result))
         text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
         self.assertIn("CHECK DID NOT WORK (no save was vetoed under reads)", text)
-        self.assertIn("CHECK DID NOT WORK (it failed)", text)
+        self.assertIn("CHECK DID NOT WORK (it failed or did not run)", text)
         self.assertIn("INCOMPLETE", text)
         self.assertIn("| reads | 0 | 8 |", text)
 
