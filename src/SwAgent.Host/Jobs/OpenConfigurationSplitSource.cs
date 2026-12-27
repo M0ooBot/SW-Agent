@@ -48,7 +48,7 @@ internal sealed class OpenConfigurationSplitSource(ISldWorks app, ModelDoc2 mode
                 !PathIdentity.Comparer.Equals(model.GetPathName(), path))
                 throw new IOException("The exact visible writable split master is unavailable.");
             var document = ui.Identify(model);
-            notices = new ReadSessionNotices(app);
+            notices = new ReadSessionNotices(app, applicationEvents: false);
             var baseline = Measure(model, cancel);
             var evidence = new ConfigurationSplitOpenMaster(Guid.NewGuid().ToString("N"), baseline.Hash, "Default", baseline.Stamp, baseline.Dirty);
             var source = new OpenConfigurationSplitSource(app, model, ui, document, notices, disk, evidence);
