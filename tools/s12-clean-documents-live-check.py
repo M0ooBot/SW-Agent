@@ -185,10 +185,13 @@ for (var feature = (Feature)ctx.Document!.FirstFeature(); feature is not null; f
 throw new InvalidOperationException("No distance mate.");
 '''
 SAVE = r'''
-var document = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var active = (ModelDoc2)ctx.Sw.ActiveDoc;
 int errors = 0, warnings = 0;
+_ = ctx.Sw.ActivateDoc3(System.IO.Path.GetFileName(ctx.Params.GetString("path")), false, 0, ref errors);
+var document = (ModelDoc2)ctx.Sw.ActiveDoc;
 if (!document.Save3((int)SolidWorks.Interop.swconst.swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
     throw new InvalidOperationException("The drawing did not save: " + errors);
+_ = ctx.Sw.ActivateDoc3(active.GetTitle(), false, 0, ref errors);
 '''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
