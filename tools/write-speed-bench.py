@@ -1922,6 +1922,9 @@ def series(args):
                 finally:
                     bench.shutdown()
 
+            # While a file "pause" lies beside the state, no further step takes the lock.
+            while state_path.with_name("pause").exists():
+                sleep(20)
             try:
                 with lock:
                     print(f"{strftime('%H:%M:%S')} {name}: took the measuring lock", flush=True)
@@ -2095,7 +2098,8 @@ def modes_report(args, state, out):
                 found[check].get("notices", {}).get("vetoedSaves") for found in first["checks"] if check in found):
             verdict_ = f"CHECK DID NOT WORK (no save was vetoed under {modes[0]})"
         elif check == "save of a declared unsaved document" and not any(
-                found[check].get("notices", {}).get("saved") for found in first["checks"] if check in found):
+                found[check].get("notices", {}).get("saved") or found[check].get("notices", {}).get("wroteCopies")
+                for found in first["checks"] if check in found):
             verdict_ = f"CHECK DID NOT WORK (no save was recorded under {modes[0]})"
         lines.append(f"- {check}: {verdict_}")
         lines += [f"  - {mode}: {row}" for mode, rows in zip(modes, seen) for row in rows]
@@ -2934,6 +2938,7 @@ def notices(report):
     def plain(row):
         text = json.dumps(row, sort_keys=True, default=str)
         text = re.sub(r'"documentRef": "[^"]*",? ?', "", text)
+        text = re.sub(r'"at": "[^"]*",? ?', "", text)
         return re.sub(r"c_[0-9A-Z]{26}|wsnew-reads-snippet|wsnew-reads", "<id>", text)
     found = {name: sorted(leaf(row) for row in documents.get(name) or [])
              for name in ("saved", "savedOrDiscarded", "wroteCopies", "closed", "opened", "dirtied")}

@@ -771,6 +771,8 @@ class Notices(unittest.TestCase):
         report = lambda ref, stamp: dict(documents=dict(changed=[dict(documentRef=ref, path=r"C:\a\p.SLDPRT", dirty=[False, True],
                                                                      stamp=stamp)]), findings=[dict(kind="copiesPruned")])
         self.assertEqual(bench.notices(report("x", [1, 5])), bench.notices(report("y", [11, 15])))
+        veto = lambda at: dict(vetoedSaves=[dict(at=at, call="save", path="p")])
+        self.assertEqual(bench.notices(veto("2026-12-27T17:20:32+00:00")), bench.notices(veto("2026-12-27T17:21:36+00:00")))
         self.assertNotEqual(bench.notices(report("x", [1, 5])), bench.notices(report("x", [1, 6])))
 
 
