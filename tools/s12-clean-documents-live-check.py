@@ -388,6 +388,8 @@ def fixtures_for(args):
     work = rf"{ROOT}\work\{args.year}"
     cache = rf"{ROOT}\cache\{args.year}-{hashlib.sha256(BUILD.encode()).hexdigest()[:12]}-{parts}"
     complete = cache + r"\complete.txt"
+    # The harness ends its SolidWorks only when every document it holds is under a folder of the run's.
+    args.fixtures = work
     if not Path(wsl(complete)).exists():
         fresh(work)
         r = Run(argparse.Namespace(**{**vars(args), "keep_solidworks": False}))
