@@ -66,6 +66,12 @@ def driver(args, run, work, *rest):
     return dict(exit=output.returncode, cycles=output.stdout.count('"cycle.survived"'))
 
 
+def unfinished(out, cycle, step, answer):
+    """A step that failed with SolidWorks still there is no clean cycle: the session says so. (Exit 10 is a SolidWorks gone.)"""
+    if answer["exit"] != 10:
+        out["error"] = f"cycle {cycle}: the {step} ended with exit {answer['exit']}"
+
+
 def brief(result):
     """What a job answered, short."""
     error = result.get("error") or {}
@@ -194,6 +200,7 @@ def split(args, run, out, sink, dies=True):
         row = dict(built=built["exit"])
         rows.append(row)
         if built["exit"] != 0:
+            unfinished(out, cycle, "build", built)
             break
         if dies:
             row["advised"] = holder(args, run, sink)
@@ -205,6 +212,7 @@ def split(args, run, out, sink, dies=True):
             finally:
                 end_own(process, own)
         if row["close"]["exit"] != 0:
+            unfinished(out, cycle, "close", row["close"])
             break
 
 
@@ -258,6 +266,7 @@ def killed(args, run, out):
         row["close"] = driver(args, run, work, "--close-open")
         rows.append(row)
         if row["close"]["exit"] != 0:
+            unfinished(out, cycle, "close", row["close"])
             break
 
 
@@ -286,6 +295,8 @@ def session(args, number):
             run.start_bridge("auto")
         try:
             CASES[args.case](args, run, out)
+            if out.get("outside", {}).get("exit", 0) not in (0, 10):
+                out["error"] = f"the closes from outside ended with exit {out['outside']['exit']}"
         except Exception as error:  # noqa: BLE001 - whether SolidWorks is gone decides
             out["error"] = str(error)[:600]
         sleep(3)
