@@ -4,7 +4,7 @@
 
 idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a checked edit), then the driver builds and closes
         the mated assembly and drawing from outside, 12 cycles.
-reads   12 verified reads that open a closed mated assembly and its drawing hidden, so SW-Agent closes them itself.
+reads   12 verified reads that open a closed mated assembly hidden, so SW-Agent opens and closes it itself.
 beside  the driver closes assembly and drawing, 12 cycles, while one long verified read of another document runs.
 dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
 """
@@ -23,8 +23,8 @@ drawing_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(drawing_check)
 s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
 
-READ = ('var files = ctx.Params.GetFiles("targets"); '
-        'ctx.SetResult(new { assembly = Kit.Read.FeatureTree(files[0]).Count, drawing = Kit.Read.FeatureTree(files[1]).Count });')
+# The assembly alone: a verified read refuses the closed drawing on 2024 (scope.read-drawing).
+READ = 'ctx.SetResult(Kit.Read.FeatureTree(ctx.Params.GetFiles("targets")[0]).Count);'
 # A query, which unlike a snippet may be given more than half a minute.
 LONG = ('var until = System.DateTime.UtcNow.AddSeconds(100); while (System.DateTime.UtcNow < until) System.Threading.Thread.Sleep(100); '
         'return Kit.Read.FeatureTree(PATH).Count;')
@@ -72,7 +72,7 @@ def idle(args, run, out):
     out["built"] = driver(args, run, work, "--cycles", "1")
     part = work + r"\p2.SLDPRT"
     out["jobs"] = jobs = {}
-    jobs["verified read"] = brief(read(run, "verified read", READ, [work + r"\mated1.SLDASM", work + r"\mated1.SLDDRW"]))
+    jobs["verified read"] = brief(read(run, "verified read", READ, [work + r"\mated1.SLDASM"]))
     jobs["unrestricted write"] = brief(run.snippet("open the part", OPEN_PART, params=dict(part=part, pid=run.sw[0])))
     checked = run.call("sw_run_snippet", timeout=600, code=DIMENSION, purpose="Spike 14 live check: a checked edit.",
                        effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed", targets=[part])
@@ -88,7 +88,7 @@ def reads(args, run, out):
     out["built"] = driver(args, run, work, "--cycles", "1")
     out["reads"] = rows = []
     for cycle in range(1, 13):
-        result = brief(read(run, f"closed assembly and drawing {cycle}", READ, [work + r"\mated1.SLDASM", work + r"\mated1.SLDDRW"]))
+        result = brief(read(run, f"closed assembly {cycle}", READ, [work + r"\mated1.SLDASM"]))
         sleep(3)
         rows.append(dict(result, alive=run.alive()))
         if not rows[-1]["alive"]:
