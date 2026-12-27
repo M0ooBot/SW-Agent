@@ -55,6 +55,12 @@ void SaveAs(ModelDoc2 model, string path)
 var done = 0;
 try
 {
+    if (Flag("event-sink"))
+        await sta.Run(() => ((DSldWorksEvents_Event)app).FileOpenPostNotify += path =>
+        {
+            log.Event("opened", new { file = Path.GetFileName(path) });
+            return 0;
+        });
     var parts = new[] { In("p2.SLDPRT"), In("p3.SLDPRT") };
     await sta.Run(() =>
     {

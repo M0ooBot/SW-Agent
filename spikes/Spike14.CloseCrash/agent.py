@@ -9,6 +9,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 from time import monotonic, sleep
@@ -116,6 +117,13 @@ def session(args, number):
     result = {"session": number, "variant": variant, "done": 0, "gone": None}
     try:
         run.start_solidworks()
+        diag = args.diag.split(";")[(number - 1) % len(args.diag.split(";"))] if args.diag else None
+        if diag is not None:
+            base = run.environment
+            # Read by a locally patched worker only (not committed): which parts of a write job it leaves out.
+            run.environment = lambda: dict(base(), SWAGENT_DIAG=diag, WSLENV=base()["WSLENV"] + ":SWAGENT_DIAG")
+            result["diag"] = diag
+            shutil.copy(args.diff, wsl(run.folder) + "/worker-diag.diff")
         run.start_bridge("auto")
         if args.external:
             # SW-Agent attached and idle; the build is the driver's own, out of process.
@@ -160,6 +168,8 @@ def main():
     parser.add_argument("--no-mate", action="store_true")
     parser.add_argument("--no-drawing", action="store_true")
     parser.add_argument("--summary", default=None)
+    parser.add_argument("--diag", default=None, help="arms, ';'-separated, one per session in turn (needs a patched worker)")
+    parser.add_argument("--diff", default=None, help="the worker patch, copied into each run folder")
     parser.add_argument("--external", default=None, help="Spike14.CloseCrash.exe: it builds, SW-Agent only attached")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
