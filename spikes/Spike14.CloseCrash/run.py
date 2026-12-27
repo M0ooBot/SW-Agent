@@ -47,7 +47,7 @@ def session(args, rest, number):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--year", type=int, default=2024)
+    parser.add_argument("--year", choices=sorted(s2.SOLIDWORKS), default="2024")
     parser.add_argument("--exe", required=True)
     parser.add_argument("--sessions", type=int, default=1)
     parser.add_argument("--minutes", type=float, default=22, help="no session is started after this long")
