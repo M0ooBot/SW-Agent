@@ -27,7 +27,7 @@ READ = ('var files = ctx.Params.GetFiles("targets"); '
         'ctx.SetResult(new { assembly = Kit.Read.FeatureTree(files[0]).Count, drawing = Kit.Read.FeatureTree(files[1]).Count });')
 # A query, which unlike a snippet may be given more than half a minute.
 LONG = ('var until = System.DateTime.UtcNow.AddSeconds(100); while (System.DateTime.UtcNow < until) System.Threading.Thread.Sleep(100); '
-        'Kit.Read.FeatureTree(PATH).Count')
+        'return Kit.Read.FeatureTree(PATH).Count;')
 OPEN_PART = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var part = ctx.Sw.OpenDoc6(ctx.Params.GetString("part"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Not opened.");
