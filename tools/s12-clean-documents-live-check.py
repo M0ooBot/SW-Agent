@@ -398,14 +398,14 @@ def check(args, chosen, chosen_sizes):
 
         def sizes():
             for size in chosen_sizes:
-                for value in (None, "shadow"):
+                for value in (None, "on"):
                     r.setting(value)
                     open_only([part(0)], [part(index) for index in range(1, size)])
                     result, seconds, lines = edit(f"{size} documents {value or 'off'}")
                     if value:
-                        passed(f"{size} documents", result, lines, size, seconds)
+                        passed(f"{size} documents on", result, lines, size, seconds)
                     else:
-                        print(f"        {size} documents with the shadow off: {seconds:.1f} s (ok {result.get('ok')})")
+                        print(f"        {size} documents with the rule off: {seconds:.1f} s (ok {result.get('ok')})")
 
         def assembly():
             r.setting("shadow")
@@ -508,15 +508,18 @@ def check(args, chosen, chosen_sizes):
         def both(name, attempt, refused=None, file="clean-documents.txt"):
             """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on."""
             said = {}
-            for value in (None, "on"):
-                r.setting(value, file)
-                result, lines = attempt()
-                said[value] = (bool(result.get("ok")), str((result.get("error") or {}).get("message")))
-            r.setting(None, file)
+            try:
+                for value in (None, "on"):
+                    r.setting(value, file)
+                    result, lines = attempt()
+                    said[value] = (bool(result.get("ok")), str((result.get("error") or {}).get("message")))
+            finally:
+                r.setting(None, file)
             good = said[None] == said["on"] and not said["on"][1].startswith("InvalidOperationException")
             expect(name, good and (refused is None or said["on"][0] is not refused), dict(off=said[None], on=said["on"], lines=lines))
             line = lines[-1] if lines else ""
-            print(f"        ok {said['on'][0]}; {line.split(' route=')[-1]}")
+            refusal = "" if said["on"][0] else f" (refused, off and on alike: {said['on'][1]})" if good else ""
+            print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
             return result, lines
 
         def matedit(label, code, inputs=()):
@@ -534,7 +537,8 @@ def check(args, chosen, chosen_sizes):
 
         def edits():
             # A drawing of the edited assembly is open and shows the mate dimension the snippet changes: it is read in full.
-            result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE), refused=False)
+            # Today's full read may itself refuse this: then the same refusal off and on is the right answer.
+            result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE))
             named = result.get("unchangedByNotices") or []
             expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named)
                    and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
@@ -554,11 +558,18 @@ def check(args, chosen, chosen_sizes):
 
             result, lines = both("on: edit of a part another is derived from", derived)
             named = result.get("unchangedByNotices") or []
-            expect("on: the derived part is not judged unchanged", not any("derived" in name for name in named), dict(named=named))
+            line = lines[-1] if lines else ""
+            expect("on: the derived part is not judged unchanged", not any("derived" in name for name in named)
+                   and ("shows-written=" in line or "expected-to-change=" in line), dict(named=named, lines=lines))
             for name in MORE:
-                both(f"on: tamper {name}", lambda: tampered(name))
+                _, lines = both(f"on: tamper {name}", lambda: tampered(name))
+                if name == "derived-property":
+                    # Reading dependencies must load nothing: a document it loaded would be an unexplained open one.
+                    expect("on: reading dependencies opened nothing", "open-set" not in (lines[-1] if lines else "open-set"),
+                           dict(lines=lines))
 
         def parts():
+            r.setting(None)
             file = "clean-protected-parts.txt"
             result, _ = both("parts on: untouched assembly", matedit("untouched parts", MATE), refused=False, file=file)
             r.setting("on", file)

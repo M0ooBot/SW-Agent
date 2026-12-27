@@ -397,6 +397,8 @@ public sealed class CleanDocumentsTests : IDisposable
     [InlineData("unreadable", "dependencies-unread")]
     [InlineData("drawing-without-model", "dependencies-unread")]
     [InlineData("drawing-while-an-untitled-document-is-written", "shows-written")]
+    // A copied project's drawing can still list the folder it was copied from.
+    [InlineData("same-name-elsewhere", "shows-written")]
     [InlineData("of-another", null)]
     public Task A_document_that_shows_a_written_one_is_read_in_full(string kind, string? reason) => OnSta(() =>
     {
@@ -412,6 +414,7 @@ public sealed class CleanDocumentsTests : IDisposable
             switch (kind)
             {
                 case "derived": shown.Dependencies = [written]; break;
+                case "same-name-elsewhere": shown.Dependencies = [@"D:\Old\WRITTEN.SLDPRT"]; break;
                 case "through-another":
                     shown.Dependencies = [middle];
                     var between = session.Add("Middle");
@@ -438,6 +441,24 @@ public sealed class CleanDocumentsTests : IDisposable
                 Assert.Contains(reason + "=", line, StringComparison.Ordinal);
             Assert.Equal(reason is null && mode == CleanDocumentMode.On, named.Contains(shown.Path));
         }
+    });
+
+    // The kept answer goes when something else is to be written.
+    [Fact]
+    public Task A_document_written_only_later_is_seen_by_what_shows_it() => OnSta(() =>
+    {
+        var session = new Session();
+        session.Parts[1].Path = @"C:\Work\written.sldprt";
+        session.Parts[0].Path = @"C:\Work\shown.sldprt";
+        session.Parts[0].Dependencies = [session.Parts[1].Path];
+        using var rule = session.Enter(mode: CleanDocumentMode.On);
+        session.Capture();
+        session.Capture();
+        Assert.Equal([session.Parts[0].Path], rule.Unchanged);
+        rule.Exclude(session.Parts[1].Path);
+        session.Capture();
+
+        Assert.Empty(rule.Unchanged);
     });
 
     // Left unread once, then changed: the name goes with the read that was made after all.

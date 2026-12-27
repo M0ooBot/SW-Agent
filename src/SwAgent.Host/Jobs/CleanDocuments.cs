@@ -110,6 +110,8 @@ internal sealed class CleanDocuments : IDisposable
     private readonly HashSet<Guid> _opened = [];
     private readonly HashSet<Guid> _closed = [];
     private HashSet<Guid>? _firstOpen;
+    // Shows' answers, until what they rest on changes.
+    private readonly Dictionary<Guid, string?> _shows = [];
     private Guid? _firstActive;
     private double _cheapMs, _subscribeMs;
     private string? _broken;
@@ -186,12 +188,19 @@ internal sealed class CleanDocuments : IDisposable
     internal void Reading(Guid identity) => _unchanged.Remove(identity);
 
     /// <summary>A document the write is expected to change: it keeps today's comparison.</summary>
-    internal void Exclude(Guid identity) => _excluded.Add(identity);
+    internal void Exclude(Guid identity)
+    {
+        if (_excluded.Add(identity))
+            _shows.Clear();
+    }
     /// <summary>The same, by the document's path, or its title while it has none.</summary>
     internal void Exclude(string path, string title = "")
     {
         if (path.Length != 0 || title.Length != 0)
-            _excludedPaths.Add(Key(path, title));
+        {
+            if (_excludedPaths.Add(Key(path, title)))
+                _shows.Clear();
+        }
     }
 
     private static string Key(string path, string title) => path.Length != 0 ? path : "doc:" + title;
@@ -210,11 +219,23 @@ internal sealed class CleanDocuments : IDisposable
 
     // A drawing shows dimensions of its model, and a derived part holds its base's: what is displayed or held can change with no
     // flag, stamp or notice of its own. So a document that depends, directly or through another, on one the write edits or
-    // rebuilds is read in full, as is one whose dependencies could not be read.
+    // rebuilds is read in full, as is one whose dependencies could not be read. The answer is kept until the set of written
+    // documents, or of documents asked about, changes.
     private string? Shows(Guid identity)
     {
         if (!_documents.TryGetValue(identity, out var document))
             return null;
+        if (_shows.TryGetValue(identity, out var known))
+            return known;
+        var clock = Stopwatch.StartNew();
+        var answer = Walk(document);
+        _shows[identity] = answer;
+        _cheapMs += clock.Elapsed.TotalMilliseconds;
+        return answer;
+    }
+
+    private string? Walk(Watched document)
+    {
         if (document.Dependencies is not { } dependencies)
             return "dependencies-unread";
         var written = new HashSet<string>(_excludedPaths.Where(key => !key.StartsWith("doc:", StringComparison.Ordinal)),
@@ -232,15 +253,20 @@ internal sealed class CleanDocuments : IDisposable
             return "shows-written";
         if (written.Count == 0)
             return null;
+        // By file name as well as by path: a copied project's drawing can still list the folder it was copied from. Matching
+        // more only means more full reads.
+        var names = written.Select(System.IO.Path.GetFileName).ToHashSet(PathIdentity.Comparer);
         var seen = new HashSet<string>(PathIdentity.Comparer);
         var next = new Stack<string>(dependencies);
         while (next.TryPop(out var path))
         {
-            if (written.Contains(path))
+            var name = System.IO.Path.GetFileName(path);
+            if (written.Contains(path) || names.Contains(name))
                 return "shows-written";
             if (!seen.Add(path))
                 continue;
-            foreach (var held in _documents.Values.Where(held => PathIdentity.Comparer.Equals(held.Path, path)))
+            foreach (var held in _documents.Values.Where(held =>
+                         PathIdentity.Comparer.Equals(System.IO.Path.GetFileName(held.Path), name)))
             {
                 if (held.Dependencies is not { } deeper)
                     return "dependencies-unread";
@@ -304,6 +330,7 @@ internal sealed class CleanDocuments : IDisposable
             return;
         var watched = new Watched { Path = identity.Path, Key = Key(identity.Path, identity.Title) };
         _documents.Add(identity.Identity, watched);
+        _shows.Clear();
         Watch(model, identity, watched);
         if (watched.Ineligible is null)
             watched.Baseline = new(model.GetUpdateStamp(),
@@ -529,6 +556,7 @@ internal sealed class CleanDocuments : IDisposable
                 if (!shadow._documents.TryGetValue(identity.Identity, out var watched))
                 {
                     shadow._documents.Add(identity.Identity, watched = new() { Path = identity.Path, Key = Key(identity.Path, identity.Title) });
+                    shadow._shows.Clear();
                     shadow.Watch(model, identity, watched);
                     probe = new(identity.Identity, model, First: true, null);
                     return;
