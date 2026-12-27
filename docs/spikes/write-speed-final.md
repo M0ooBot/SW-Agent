@@ -10,6 +10,8 @@ each instance's installed-build record. Target (owner): 3 s median, 10 s p90. Re
   (table below). Old against new on the same write is sound; "what the owner will wait" is not what these figures say.
 - Both targets are missed: over all writes the new build takes 9.5 s median and 212.6 s p90; without dump/suppress on the large part
   7.3 s and 13.0 s. Both overall figures were named before the run.
+- The shares "within 10 s" are fragile: opening a large part and reading its errors, 16 % of the weight, took 9.4 to 11.5 s on either
+  build, right across the line. The old build's 513 s for a component suppression includes a refused first try of about 170 s.
 - 4 rounds per case (the request asked for 5; the order of builds and the writes that save only balance in multiples of 4). A change
   under about 10 % in an overall figure is not told from noise.
 - Each round, on a SolidWorks of its own with its own temporary folder, every write ran once untimed on both builds, then once timed

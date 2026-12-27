@@ -160,13 +160,93 @@ def quantile(values, p):
     return ordered[low] + (ordered[min(low + 1, len(ordered) - 1)] - ordered[low]) * (position - low)
 
 
+# SW-Agent's own work inside the stretch the script runs in, checked writes only, measured on a build with a phase log.
+IN_STAGE = {"export": 1.2, "create": 1.7, "save": 0.6}
+IN_STAGE_OTHER = 0.8
+# New (c50e1e3d) over old (7303395) SW-Agent time by kind, from the run in docs/spikes/write-speed-final.md.
+RATIO = dict(drawing=0.46, unrestricted=0.64, export=0.21, save=0.15, create=0.28, dim=0.61, assembly=0.08)
+# The script stage new over old for checked writes, same run, by the same kinds: used only for that variant.
+CHECKED_SCRIPT = dict(export=3.5 / 10.8, save=1.3 / 5.3, create=2.7 / 3.2, dim=0.6 / 0.65, assembly=0.6 / 2.4)
+
+
+def times(record):
+    """(total, script stage, the rest) in seconds: the script stage runs from acting to the next stage."""
+    stages = record["stages"]
+    total = (stages["done"] - stages.get("queued", min(stages.values()))).total_seconds()
+    after = [stages[n] for n in ("verifying", "needs_recovery", "restore_pending", "done") if n in stages]
+    script = (min(at for at in after if at >= stages["acting"]) - stages["acting"]).total_seconds()
+    return total, script, total - script
+
+
+def net_script(record):
+    inside = 0 if record["route"] == "unrestricted" else IN_STAGE.get(kind(record), IN_STAGE_OTHER)
+    return max(0, times(record)[1] - inside)
+
+
+def checked_kind(record):
+    return {"export": "export", "drawing": "export", "save": "save", "create": "create", "assembly edit": "assembly",
+            "inspect": "assembly"}.get(kind(record), "dim")
+
+
+def projected(record, drawings=None, unsaved=None, checked_scripts=False):
+    """The record's total with the new build's SW-Agent time. drawings: (alone, with more open) in place of one ratio;
+    unsaved: the ratio for unrestricted writes that had unsaved copies; checked_scripts: scale those scripts too."""
+    total, script, rest = times(record)
+    if record["route"] != "unrestricted":
+        ratio = RATIO[checked_kind(record)]
+        if checked_scripts:
+            script *= CHECKED_SCRIPT[checked_kind(record)]
+    elif kind(record) == "drawing":
+        ratio = RATIO["drawing"] if drawings is None else drawings[0 if record["documents"] in (None, 0, 1) else 1]
+    else:
+        ratio = RATIO["unrestricted"]
+    if unsaved is not None and record["route"] == "unrestricted" and (record["report"].get("copies") or {}).get("live"):
+        ratio = unsaved
+    return script + ratio * rest
+
+
+def figures(label, values):
+    share = lambda limit: 100 * sum(v <= limit for v in values) / len(values)
+    print(f"{label:52s} n={len(values):4d} median {quantile(values, 0.5):5.1f} p90 {quantile(values, 0.9):5.1f}"
+          f"  <=3s {share(3):3.0f}%  <=10s {share(10):3.0f}%")
+
+
+def floor(records):
+    """docs/spikes/write-real-gap.md section 8: the split of the everyday writes' time, the scripts by what they do, and the
+    projection with its variants. Prints figures only."""
+    chosen = [r for r in records if group(r) == "everyday" and not hidden_batch(r)]
+    figures("total", [times(r)[0] for r in chosen])
+    figures("script stage", [times(r)[1] for r in chosen])
+    figures("script stage less SW-Agent in it (estimate)", [net_script(r) for r in chosen])
+    figures("SW-Agent (total less script stage)", [times(r)[2] for r in chosen])
+    for route in ("checked", "unrestricted"):
+        figures(f"script, {route}", [net_script(r) for r in chosen if r["route"] == route])
+    opens = lambda r: bool(re.search(r"OpenDoc\d|Kit\.Docs\.Open", r["code"]))
+    rebuilds = lambda r: "ForceRebuild3" in r["code"]
+    walks = lambda r: bool(re.search(r"GetNextFeature|GetBodies|GetMassProperties|GetNextSubFeature|GetComponents", r["code"]))
+    for label, test in (("opens files", opens), ("forces a rebuild", rebuilds), ("both", lambda r: opens(r) and rebuilds(r)),
+                        ("neither", lambda r: not opens(r) and not rebuilds(r)), ("walks", walks),
+                        ("none of the three", lambda r: not (opens(r) or rebuilds(r) or walks(r)))):
+        figures(f"script, {label}", [net_script(r) for r in chosen if test(r)])
+    print("projection, not a measurement:")
+    for label, options in (("as recorded", None), ("one ratio per kind", {}),
+                           ("drawings 1.30 alone, 0.22 with more open", dict(drawings=(1.30, 0.22))),
+                           ("no gain for writes with unsaved copies", dict(unsaved=1.0)),
+                           ("checked scripts faster too", dict(checked_scripts=True))):
+        figures(label, [times(r)[0] if options is None else projected(r, **options) for r in chosen])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", help="the data root that holds changes/")
     parser.add_argument("--since", default="2026-12-07")
     parser.add_argument("--until", default="2026-12-24")
+    parser.add_argument("--floor", action="store_true", help="the script's floor and the projection (write-real-gap.md section 8)")
     args = parser.parse_args(argv)
     records = read(args.root, args.since, args.until)
+    if args.floor:
+        floor(records)
+        return
 
     def row(label, chosen):
         total = [(r["stages"]["done"] - r["stages"]["queued"]).total_seconds() for r in chosen]

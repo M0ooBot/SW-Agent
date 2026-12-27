@@ -18,7 +18,7 @@ Seconds, median / p90, unless said otherwise.
    them, real everyday writes are **16.8 / 65.9** (301 writes).
 4. **For a typical write, the gap is about half script and half SW-Agent.** Giving the 301 writes the benchmark's added time brings the
    median to 10.0; giving them the benchmark's script time brings it to 9.6 [D].
-5. **The planned work does not reach the target.** Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
+5. **The planned work does not reach the target.** (This projection, 8.9 / 30, is replaced by section 8.) Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
    and 45 to 61 % at 10 s or less [P]. Even with *no* added time at all, today's scripts alone take 6.0 / 27.4: 33 % within 3 s, 66 %
    within 10 s [M].
 6. **One large cost is in no plan yet:** the copy of each unsaved document before an unrestricted write. It costs about 0.4 s per
@@ -180,6 +180,9 @@ before using the set for any claim.
 
 ## 5. What the planned work can reach
 
+**The projection in this section (8.9 / 30) is replaced by section 8**, which starts from the records' own step times and the measured new
+build.
+
 Planned: repeated reads gone, the fast mode over our reads and the snippet, the notice rule, reuse of the first read, better scripts.
 Model [P]: our reads fall to 35 % (range 25 to 50), walk scripts to 40 % (25 to 60), other scripts to 85 % (70 to 100); copies of unsaved
 documents unchanged.
@@ -285,7 +288,8 @@ does not say how much any one script would gain by being rewritten.
   (batches and extension jobs left out). `tools/classify-real-writes.py` reads them.
 - (b) is the time from the `acting` stage to the next of `verifying`, `needs_recovery`, `restore_pending` or `done`. (c) is the rest.
 - (b') subtracts, for checked writes only, the SW-Agent work inside that stretch as measured on a newer build with a phase log (export
-  1.2 s, new part 1.7 s, save 0.6 s, other kinds 0.8 s), and 0.3 s for checked drawings.
+  1.2 s, new part 1.7 s, save 0.6 s, other kinds 0.8 s).
+- `python3 tools/classify-real-writes.py <data root> --floor` prints the tables of this section again.
 
 ### How certain, and limits
 
@@ -300,14 +304,25 @@ does not say how much any one script would gain by being rewritten.
 
 ### Projection with the new build's SW-Agent time (projection, not a measurement)
 
-Each real record keeps its script stage; its SW-Agent time is scaled by the ratio of new (c50e1e3d) to old (7303395) SW-Agent time for
-its kind, from docs/spikes/write-speed-final.md: unrestricted 0.64 (drawings 0.46), checked export 0.21, first save 0.15, new part
-0.28, loaded-part dimension and small edits 0.61, assembly edit 0.08.
+**Median about 11 to 16 s, p90 about 35 to 55 s, about 8 to 14 % within 3 s and 32 to 45 % within 10 s**, against 17.4 / 68.0, 9 % and
+33 % as recorded. The range is a judgement, not a measured interval. Neither target comes within reach.
+
+It keeps each real record's script stage and scales its SW-Agent time by one ratio of new (c50e1e3d) to old (7303395) SW-Agent time
+per kind, from docs/spikes/write-speed-final.md: unrestricted 0.64, drawings 0.46, checked export 0.21, first save 0.15, new part 0.28,
+loaded-part dimension and small edits 0.61, assembly edit 0.08.
 
 | 303 real writes | Median | p90 | At most 3 s | At most 10 s |
 |---|---|---|---|---|
 | As recorded | 17.4 | 68.0 | 9 % | 33 % |
-| Projected total | 12.6 | 40.4 | 11 % | 40 % |
-| Projected SW-Agent time | 4.1 | 16.2 | 41 % | 78 % |
+| One ratio per kind | 12.6 | 40.4 | 11 % | 40 % |
+| Drawings 1.30 with nothing else open, 0.22 with more open | 12.6 | 40.4 | 11 % | 39 % |
+| No gain for unrestricted writes with unsaved copies | 14.4 | 50.0 | 10 % | 37 % |
+| Checked scripts faster too | 11.1 | 37.8 | 11 % | 43 % |
 
-The ratios come from generated fixtures that are lighter than the real export part and unsaved documents, so the projection is rough.
+Limits:
+
+- One ratio per kind hides wide differences. Drawings were 1.30 with nothing else open and 0.22 with 41 documents open.
+- Unrestricted writes beside a large unsaved part gained almost nothing (0.97), which the single unrestricted ratio does not show.
+- The gain is assumed to hold for files twice as heavy as the fixtures, and for SolidWorks 2024 (118 of the 303), which was not measured.
+- Checked scripts ran faster on the new build too; the first figures ignore that.
+- The fixtures behind the ratios are lighter than the real export part and unsaved documents.
