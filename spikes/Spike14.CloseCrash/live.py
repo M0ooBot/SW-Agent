@@ -139,7 +139,7 @@ def dead(args, run, out):
     out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
 
 
-def holder(args, run, sink):
+def holder(args, run, sink, held=None):
     """A process that advises, and is killed by its own id: what it advised stays in SolidWorks."""
     process = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", sink,
                                 "--hold-sink"], stdout=subprocess.PIPE, text=True)
@@ -147,7 +147,10 @@ def holder(args, run, sink):
     for line in process.stdout:
         advised += '"ev":"sink.advised"' in line
         if '"ev":"held"' in line:
-            own = json.loads(line)["own"]
+            row = json.loads(line)
+            own = row["own"]
+            if held is not None:
+                held.update(row)
             break
     s2.require(own, "The holder did not advise.")
     ps(f"Stop-Process -Id {own} -Force")
@@ -200,11 +203,21 @@ def killed(args, run, out):
             break
 
 
-CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, killed=killed)
+def cookie(args, run, out):
+    """As "dead", but another process removes the dead sink by its recorded cookie before the closes."""
+    held = {}
+    holder(args, run, "raw", held)
+    output = subprocess.run([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\unadvise", "--unadvise-cookie",
+                             str(held["cookie"])], capture_output=True, text=True, timeout=600)
+    out["removal"] = next((json.loads(line) for line in output.stdout.splitlines() if '"ev":"unadvised"' in line), output.stderr[:300])
+    out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
+
+
+CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, killed=killed, cookie=cookie)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc")
+    bridged = args.case not in ("dead", "deaddoc", "cookie")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}

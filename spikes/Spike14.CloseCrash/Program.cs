@@ -14,7 +14,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
-    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open",
+    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -143,10 +143,33 @@ try
             {
                 foreach (var model in (object[])app.GetDocuments()) Watch(model);
             });
-        log.Event("held", new { own = System.Environment.ProcessId, sink });
+        log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
         await Task.Delay(Timeout.Infinite);
     }
     if (!reopen && unadvise is null) await sta.Run(() => Advise(true));
+    // --unadvise-cookie N: remove the application sink another process added under that cookie, then advise and remove one of
+    // its own twice, to see which cookies SolidWorks hands out.
+    if (Flag("unadvise-cookie"))
+    {
+        await sta.Run(() =>
+        {
+            var iid = typeof(DSldWorksEvents).GUID;
+            ((IConnectionPointContainer)app).FindConnectionPoint(ref iid, out var connection);
+            var removed = "removed";
+            try { connection!.Unadvise(Number("unadvise-cookie", 0)); }
+            catch (System.Runtime.InteropServices.COMException error) { removed = error.Message; }
+            var own = new SwAgent.Spikes.Spike14.RawSink(0, (_, _) => { });
+            var issued = new List<int>();
+            for (var turn = 0; turn < 2; turn++)
+            {
+                connection!.Advise(own, out var given);
+                issued.Add(given);
+                connection.Unadvise(given);
+            }
+            log.Event("unadvised", new { cookie = Number("unadvise-cookie", 0), removed, issued });
+        });
+        return 0;
+    }
     // --close-open: close the drawing and then the assembly that another run built and left open (--build-open).
     if (Flag("close-open"))
     {
