@@ -65,8 +65,8 @@ string Part(string leaf, double depth)
     if (!part.Extension.SaveAs3(path, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{leaf} was not saved ({errors}).");
     return path;
 }
-var target = Part("target.SLDPRT", ctx.Params.GetDouble("targetDepth"));
-var other = Part("other.SLDPRT", ctx.Params.GetDouble("otherDepth"));
+var target = Part("target.SLDPRT", ctx.Params.GetNumber("targetDepth"));
+var other = Part("other.SLDPRT", ctx.Params.GetNumber("otherDepth"));
 ctx.SetResult(new[] { target, other });
 '''
 
@@ -90,10 +90,10 @@ ctx.SetResult(result);
 ACTIVE = READ.replace("__DOCUMENT__", "(ModelDoc2)ctx.Sw.ActiveDoc")
 DECLARED = READ.replace("__DOCUMENT__", "ctx.Document!")
 
-# The second process. SWITCH is reset, back or selection; it gives up when the run writes "stop" (the read was refused).
+# The second process. __SWITCH__ is reset, back or selection; it gives up when the run writes "stop" (the read was refused).
 DRIVER = r"""
 $ErrorActionPreference = 'Stop'
-$interop = Join-Path (Split-Path 'EXE') 'SolidWorks.Interop.sldworks.dll'
+$interop = Join-Path (Split-Path '__EXE__') 'SolidWorks.Interop.sldworks.dll'
 [void][Reflection.Assembly]::LoadFrom($interop)
 Add-Type -ReferencedAssemblies $interop -TypeDefinition @'
 using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
@@ -101,11 +101,14 @@ using SolidWorks.Interop.sldworks;
 public static class Driver {
   [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
   [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx context);
+  static string seen = "";
   static object Find(string name) {
+    seen = "";
     IRunningObjectTable table; GetRunningObjectTable(0, out table); IEnumMoniker all; table.EnumRunning(out all);
     IBindCtx context; CreateBindCtx(0, out context); var one = new IMoniker[1];
     while (all.Next(1, one, IntPtr.Zero) == 0) {
       string shown; one[0].GetDisplayName(context, null, out shown);
+      seen += shown + "; ";
       if (shown == name) { object found; table.GetObject(one[0], out found); return found; }
     }
     return null;
@@ -121,11 +124,13 @@ public static class Driver {
   static void Activate(ISldWorks sw, string title) {
     var errors = 0; sw.ActivateDoc3(title, false, 0, ref errors);
     var active = (ModelDoc2)sw.ActiveDoc;
+    if (active == null) throw new InvalidOperationException("No active document after activating " + title + " (errors " + errors + ", open " + sw.GetDocumentCount() + ").");
     if (!String.Equals(Path.GetFileName(active.GetPathName()), title, StringComparison.OrdinalIgnoreCase))
       throw new InvalidOperationException("Not activated: " + title);
   }
   public static string Run(int pid, string how, string folder) {
     var sw = (ISldWorks)Find("SolidWorks_PID_" + pid);
+    if (sw == null) throw new InvalidOperationException("SolidWorks " + pid + " is not in the running object table, which holds: " + seen);
     if (how == "reset") {
       Activate(sw, "other.SLDPRT"); ((ModelDoc2)sw.ActiveDoc).ClearSelection2(true);
       Activate(sw, "target.SLDPRT"); ((ModelDoc2)sw.ActiveDoc).ClearSelection2(true);
@@ -144,7 +149,7 @@ public static class Driver {
   }
 }
 '@
-[Driver]::Run(PID, 'SWITCH', 'SIGNALS')
+[Driver]::Run(__PID__, '__SWITCH__', '__SIGNALS__')
 """
 
 
@@ -159,8 +164,8 @@ class Run(s2.Run):
         self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
 
     def driver(self, how, signals=""):
-        return ps(DRIVER.replace("EXE", s2.SOLIDWORKS[self.args.year]).replace("PID", str(self.sw[0]))
-                  .replace("SWITCH", how).replace("SIGNALS", signals), timeout=180)
+        return ps(DRIVER.replace("__EXE__", s2.SOLIDWORKS[self.args.year]).replace("__PID__", str(self.sw[0]))
+                  .replace("__SWITCH__", how).replace("__SIGNALS__", signals), timeout=180)
 
     def disturbed(self, label, code, switch, target):
         """One read with the second process switching windows under it: the answer, and what the driver did."""
