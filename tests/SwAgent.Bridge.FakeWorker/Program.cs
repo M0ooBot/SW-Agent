@@ -2282,6 +2282,9 @@ internal static class Program
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "SolidWorks went away."), JobTiming.Zero);
         if (code == "die")
             Environment.Exit(1);
+        // Announced as observed, then a value with no waiver to say so.
+        if (code == "nowaiver")
+            return Value(run, new { components = 6 });
         var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, targets, "The fake worker read without verification.");
         if (code == "save")
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "SolidWorks saved a document during the observed read.")

@@ -149,6 +149,16 @@ public sealed class ObservedReadTests
         Assert.Null(result["verification"]);
     }
 
+    [Fact]
+    public async Task A_read_announced_as_observed_is_never_labelled_verified()
+    {
+        await using var bridge = await Ready(SafetyMode.Auto);
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed", "nowaiver")));
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal("observed", result["verification"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("lose")]
     [InlineData("die")]
