@@ -1,7 +1,6 @@
 using System.Reflection;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Paths;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -69,11 +68,11 @@ public sealed class UncheckedDocumentAccessTests
     [Fact]
     public void The_interop_members_matched_are_exactly_these()
     {
-        var matched = typeof(ISldWorks).Assembly.GetExportedTypes().Where(type => type.IsInterface)
+        var members = typeof(ISldWorks).Assembly.GetExportedTypes().Where(type => type.IsInterface)
             .SelectMany(type => type.GetMethods())
             .Select(method => method.Name.StartsWith("get_", StringComparison.Ordinal) ? method.Name[4..] : method.Name)
-            .Distinct(StringComparer.Ordinal)
-            .Where(name => UncheckedDocumentAccess.Find("x." + name + ";").Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        var matched = members.Where(name => UncheckedDocumentAccess.Find("x." + name + ";").Length > 0)
             .Order(StringComparer.Ordinal).ToArray();
         string[] expected =
         [
@@ -86,7 +85,9 @@ public sealed class UncheckedDocumentAccessTests
             "OpenDoc2", "OpenDoc3", "OpenDoc4", "OpenDoc6", "OpenDoc7", "OpenDocSilent", "OpenModelConfiguration", "ReloadOrReplace",
             "ReloadWithReferences", "RunAttachedMacro", "RunCommand", "RunMacro", "RunMacro2", "SelectiveOpen",
         ];
-        Assert.Equal(expected.Order(StringComparer.Ordinal), matched);
+        // The build's interop may be an older release than the newest one the list was read from.
+        Assert.Subset(new HashSet<string> { "ReloadWithReferences" }, expected.Where(name => !members.Contains(name)).ToHashSet());
+        Assert.Equal(expected.Where(members.Contains).Order(StringComparer.Ordinal), matched);
     }
 
     // Kit's own opens are checked by SW-Agent, so no public member of what a script is given may be on the list.
@@ -97,8 +98,8 @@ public sealed class UncheckedDocumentAccessTests
         var names = typeof(ScriptContext).Assembly.GetExportedTypes().SelectMany(WithNested)
             .SelectMany(type => type.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
             .Select(member => member.Name).Distinct(StringComparer.Ordinal);
-        Assert.Empty(names.Where(name => name.All(character => char.IsLetterOrDigit(character) || character == '_') &&
-            UncheckedDocumentAccess.Find("x." + name + ";").Length > 0));
+        Assert.DoesNotContain(names, name => name.All(character => char.IsLetterOrDigit(character) || character == '_') &&
+            UncheckedDocumentAccess.Find("x." + name + ";").Length > 0);
     }
 
     [Theory]
