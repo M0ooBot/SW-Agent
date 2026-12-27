@@ -155,13 +155,17 @@ def check(args):
 
         # SolidWorks does not do it after every refusal: up to three, each followed by a declared save.
         for attempt in range(1, 4):
+            if attempt > 1:
+                r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                for path in (other, target):
+                    r.ok("open again", OPEN, params=dict(path=path))
             change(other)
             refused = r.ok("an undeclared save", SAVE, params=dict(path=other))
             expect("the undeclared save is refused", len(refused.get("vetoedSaves") or []) == 1, refused)
             # Reopened, as in tools/save-after-veto-probe.py: a document open since before the refusal saved normally.
+            # The target alone: with the other document open again as well, three refusals in a row showed nothing.
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-            for path in (other, target):
-                r.ok("open again", OPEN, params=dict(path=path))
+            r.ok("open again", OPEN, params=dict(path=target))
             change(target)
             result, before, after = save("a declared save after the refused one")
             print(f"        refusal {attempt}: {result.get('result')}")
