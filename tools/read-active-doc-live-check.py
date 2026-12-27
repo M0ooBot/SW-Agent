@@ -19,7 +19,7 @@ Never touches the production install or another SolidWorks, the desktop's mouse 
 C:\SwAgentBuild\write-speed-measuring.lock itself, waits --wait-lock minutes for it, and releases only its own.
 Install the test instance from the Windows mirror of the build to check, once per stage:
 
-  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance readactive -SkipTask
+  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance readactive -SkipTask -SkipWsl
 
 (<mirror> holds 872add1e for "before", this branch for "after".) Then, from WSL, 2026 first and then 2024:
 
