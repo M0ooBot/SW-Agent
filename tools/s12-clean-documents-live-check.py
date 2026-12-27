@@ -200,7 +200,7 @@ if (!saved)
 }
 how += "; unsaved after: " + document.GetSaveFlag();
 _ = ctx.Sw.ActivateDoc3(active.GetTitle(), false, 0, ref errors);
-return how;
+ctx.SetResult(how);
 '''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
