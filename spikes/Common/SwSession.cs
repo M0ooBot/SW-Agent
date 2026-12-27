@@ -229,7 +229,7 @@ public sealed class SwSession
         if (process.HasExited)
         {
             OwnedInstances.Remove(pid);
-            EndTemp(log, pid);
+            EndTemp(log, pid, keep: true); // it died while starting: its folder is kept, with whatever it wrote there
             log.Event("start.abandoned", new { pid, path = "already exited", exitCode = process.ExitCode, reason = why.Message, type = why.GetType().Name });
             process.Dispose();
             return;
@@ -304,9 +304,9 @@ public sealed class SwSession
             if (process.HasExited)
             {
                 OwnedInstances.Remove(pid);
-                // Looked at before the folder goes: one that appeared meanwhile may be using it.
+                // It died while starting: its folder is kept, with whatever it wrote there.
+                EndTemp(log, pid, keep: true);
                 var appeared = ProcessInfo.SolidWorksProcesses().Where(p => !before.Contains(p.Pid)).ToList();
-                EndTemp(log, pid, keep: appeared.Count > 0);
                 log.Event("start.exitedEarly", new { pid, exitCode = process.ExitCode, appeared });
                 throw new SolidWorksStartException(
                     $"SLDWORKS.exe (PID {pid}) exited with code {process.ExitCode} before registering. " +

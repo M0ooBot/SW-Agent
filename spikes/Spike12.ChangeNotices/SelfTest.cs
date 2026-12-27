@@ -122,6 +122,25 @@ internal static class SelfTest
         Check(!renamed.CaughtByWriteRoute(quiet) && renamed.CaughtByWorker(quiet), "a rename notice is the read session's, not the write route's");
         Check(Named("hidden-blind").FullReadMissesOwnChange && !Named("noticed").FullReadMissesOwnChange, "blind spots are per changed document");
 
+        // A control with any difference shows in the report and fails the run.
+        foreach (var (what, doc) in new[]
+        {
+            ("content", Doc(content: true)),
+            ("content with a notice", Doc(content: true, notices: At("during", "ModifyNotify"))),
+            ("part read", Doc() with { PartReadRan = true, PartReadDifference = "units differ" }),
+            ("part read error", Doc() with { PartReadError = "could not be verified" }),
+            ("unreadable after", Doc(afterError: "x")),
+        })
+        {
+            var control = Row("part.ctl-nothing", doc, control: true, before: "", after: "");
+            List<Row> with = [control, Named("noticed")];
+            var planned = with.Select(r => r.Key).ToArray();
+            Check(Report.Classify(with)[control.Key] == "control-differs", "a control with " + what + " differs");
+            Check(Report.Status(with, planned, planned) == Report.NoConclusion, "a control with " + what + " gives no conclusion");
+            Check(Report.Markdown(with, planned).Contains("No-change controls that differ: 1", StringComparison.Ordinal),
+                "a control with " + what + " is in the report");
+        }
+
         // The status: only a run that finished everything it planned, with evidence for each, is a result.
         var good = new List<Row> { quietControl, Named("noticed") };
         var keys = good.Select(r => r.Key).ToArray();

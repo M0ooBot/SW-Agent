@@ -159,6 +159,30 @@ in no control.
 It fired on no untouched document without the save flag or stamp also moving, so adding the two events makes no part be read
 again that would not be already. After a forced rebuild nothing can be skipped either way.
 
+### Cases that read back unchanged
+
+Of the 128 part cases, 13 on 2026 and 15 on 2024 read back the same after the change as before. Not all of them are "no
+change":
+
+| Cases | Why |
+|---|---|
+| `sk-point`, `sk-line`, `sk-rel-add` on `part` and `other` (6) | no change: with no sketch open these calls do nothing; flag false, no notice |
+| `part.rebuild`, `derived.rebuild` | no change: there was nothing to rebuild |
+| `part.reload`, `readonly.reload` | no change: SolidWorks cancelled the reload |
+| `part.close-reopen` | no change: the assembly keeps the part loaded, unsaved value and all |
+| `part.rebuild-on-activate`, `other.rebuild-on-activate` (2024 only) | no change: no rebuild happened (flag, stamp and volume the same) |
+| `part.sk-translate` | **a change the session read does not see**: the sketch plane moved, so the points read the same in the sketch's own coordinates. The part read sees it, and the flag tells |
+| `part.cfg-parent-dim` | **a change neither read sees**: a dimension was set in the inactive parent configuration (the call succeeded, flag set, `ModifyNotify`); the read-back looked at the derived configuration, which did not move |
+
+The last row is a limit of today's check, not only of this case: **both reads take the dimension values of the active
+configuration only.** `part.dim-value-other-config` and `part.cfg-derived-dim` do read back changed (by asking for that
+configuration), and neither the session read nor the part read differs; only the save flag says so. A document already
+dirty would give no sign from the reads at all.
+
+Two of the 87 changes the part read "saw" are reads that could not be made afterwards, because the document was no longer
+open under its name (`part.save-as`, and `other` in `asm.comp-rename-document`: "... is not open"), not content that
+differed.
+
 ## A mated assembly (2026 and 2024)
 
 Concentric, coincident, distance and angle mates, a flexible subassembly, parts made in the context of others and an assembly
@@ -183,6 +207,10 @@ Seen on 2026 and 2024 for a part whose sketch is Convert Entities of **one whole
 rectangle, four edges; also a face with a hole). A part made by converting **one circular edge** was read without error, so
 the smallest refused case seen is the four-edge face; a single straight edge was not tried.
 
+In `12-change-notices-mated-2024.jsonl` one of the three `follow-incontext-dim` rows (run `20261227-053117`, the one that reads
+0.005 before and after) edited `mfollow2` by mistake, its name starting like `mfollow`. Fixed in `9e2cdd56`; the case was run
+again (`20261227-063547`), and the other rows are sound.
+
 From reading the code (not run): this is the read a real checked write of an open assembly makes of every loaded saved part
 (`AgentWriteAct.Assembly.cs`, `CaptureProtectedPartContent` to `ReadProtectedPart`), before the snippet runs, and nothing
 catches the error there. So **such a live assembly edit is refused today**, whatever the snippet does. Not fixed here.
@@ -200,6 +228,9 @@ out-of-process **application** event sink attached. In this spike's runs SolidWo
 Half of each ran with `CommandInProgress` set. No sink was attached while the fixtures were built, and no drawing of the mated
 assembly was involved, so this does not contradict that finding: it says only that closing and reopening the saved assembly
 under these sinks did not crash in 80 tries.
+
+The close test had no drawing, and no mate was added before closing, so **it says nothing about the crash recipe of spike 14**
+(parts, a mated assembly and its drawing built, then closed).
 
 ## Design tables and derived configurations
 
@@ -460,6 +491,15 @@ Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-cle
 | decide-clean 2024, flag held | `20261226-135803-…`, `-141927-…`, `-143407-…` |
 | decide-clean 2024, self-cip | `20261226-150349-…`, `-151950-…`, `-155259-…` |
 | delivery with the real reload, 2026; 2024 | `20261226-161439-…`; `20261226-162839-…` |
+| mated assembly, 2026 | `20261227-045809-…` |
+| mated assembly, 2024: all sinks; document sinks only; the in-context case again | `20261227-053117-…`; `20261227-055712-…`; `20261227-063547-…` |
+| protected-part read over every part case, 2026 | `20261227-023231-…`, `-031039-…`, `-034802-…` |
+| protected-part read over every part case, 2024 | `20261227-065107-…`, `-072949-…`, `-074843-…`, `-080709-…` |
+| design tables, 2026; 2024 | `20261227-084904-…`; `20261227-090257-…` |
+
+Also rows: `12-change-notices-mated-2026.jsonl`, `-mated-2024.jsonl`, `-partread-2026.jsonl`, `-partread-2024.jsonl`,
+`-parts16-2024.jsonl` and `-tables.jsonl`. Earlier attempts of 2026-12-27 whose fixtures or cases failed (mated:
+`014436`, `015035`, `015645`, `020303`; tables: `042908`) are in no file.
 
 The rows of the 2026 16-part count and protected-part runs are `12-change-notices-parts16-2026.jsonl` and
 `12-change-notices-protected-2026.jsonl`.

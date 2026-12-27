@@ -23,7 +23,7 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
     public bool FlagSet { get; init; }
 
     /// <summary>Whether the deeper read of a protected part (content and settings) was made, what it saw, and what it raised itself.
-    /// Reported only; no verdict uses it.</summary>
+    /// Only a no-change control's verdict uses it.</summary>
     public bool PartReadRan { get; init; }
     public string? PartReadDifference { get; init; }
     public string? PartReadError { get; init; }
@@ -49,6 +49,22 @@ public sealed record DocResult(string Document, bool WasDirty, bool Content, boo
 
     /// <summary>The product's full read would report this document as changed.</summary>
     public bool FullSees => !NoEvidence && (Content || State || Cheap || Visible || Selection || Membership || Renamed || Unreadable);
+
+    /// <summary>What a no-change control must not show about this document, or null.</summary>
+    public string? ControlDifference
+    {
+        get
+        {
+            var found = new[]
+            {
+                BaselineError is null ? null : "unreadable at the baseline: " + BaselineError,
+                FullSees ? "the full read differs in " + Differences : null,
+                PartReadDifference is null ? null : "the part read differs: " + PartReadDifference,
+                PartReadError is null ? null : "the part read failed: " + PartReadError,
+            }.Where(s => s is not null).ToList();
+            return found.Count == 0 ? null : string.Join("; ", found);
+        }
+    }
 
     /// <summary>The notices that count: none from before the change call.</summary>
     public string[] Counted => Notices.Where(n => n.Phase != "before").Select(n => n.Event).Distinct().ToArray();
@@ -123,6 +139,10 @@ public sealed record Row(string Case, string Group, string Victim, string Subjec
 
     public bool Applied => Control || Before != After;
 
+    /// <summary>A control changes nothing, so any document that reads differently, and any part read that differs or could not
+    /// be made, is a fault of the run.</summary>
+    public bool ControlDiffers => Control && Documents.Any(d => d.ControlDifference is not null);
+
     public DocResult[] Misses => Documents.Where(d => d.Miss).ToArray();
 
     public DocResult? Own => Documents.FirstOrDefault(d => d.Document == Subject);
@@ -149,7 +169,7 @@ public static class Report
     public static readonly string[] Verdicts =
     [
         "MISS", "miss-before-restore", "failed", "not-applied", "not-dirty", "no-control", "weak", "by-ref-only", "modify-only",
-        "full-read-blind", "nothing-sees", "caught", "alarm", "quiet",
+        "full-read-blind", "nothing-sees", "caught", "alarm", "quiet", "control-differs",
     ];
 
     /// <summary>UnrestrictedEvents' document handlers.</summary>
@@ -191,6 +211,7 @@ public static class Report
 
     private static string Verdict(Row r, Func<string, IReadOnlySet<string>>? control)
     {
+        if (r.ControlDiffers) return "control-differs";
         if (r.Misses.Length > 0) return "MISS";
         if (r.Documents.Any(d => d.FirstMiss)) return "miss-before-restore";
         if (!r.Evidence) return "failed";
@@ -225,7 +246,7 @@ public static class Report
         if (planned.Except(rows.Select(r => r.Key)).Any())
             return Incomplete;
         var verdicts = Classify(rows);
-        if (rows.Any(r => !r.Evidence) || verdicts.Values.Any(v => v is "failed" or "not-applied" or "not-dirty" or "no-control"))
+        if (rows.Any(r => !r.Evidence) || verdicts.Values.Any(v => v is "failed" or "not-applied" or "not-dirty" or "no-control" or "control-differs"))
             return NoConclusion;
         var changes = rows.Where(r => !r.Control).ToList();
         if (changes.Count > 0 && changes.All(r => verdicts[r.Key] == "weak"))
@@ -399,6 +420,12 @@ public static class Report
                 var worker = group.Count(r => r.Documents.Any(d => d.FullSees && !d.CaughtByWorker(Control(r, d.Document))));
                 return $"{group.Key}|{string.Join("|", cells)}|{string.Join("; ", own)}|{string.Join(", ", events)}|{write}|{worker}";
             }));
+
+        var differing = rows.Where(r => r.ControlDiffers).ToList();
+        text.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"\n## No-change controls that differ: {differing.Count}\n");
+        foreach (var r in differing)
+            foreach (var d in r.Documents.Where(d => d.ControlDifference is not null))
+                text.AppendLine("- " + Cut($"{r.Case} {r.State}/{r.Mode} {d.Document}: {d.ControlDifference}"));
 
         text.AppendLine("\n## False alarms (a document read again although its full read did not differ)\n");
         var controls = rows.Where(r => r.Control && r.Evidence).ToList();
