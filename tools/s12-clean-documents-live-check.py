@@ -124,7 +124,10 @@ _ = ((DrawingDoc)sheet).CreateDrawViewFromModelView3(Path("mated.SLDASM"), "*Rig
 _ = ((DrawingDoc)sheet).InsertModelAnnotations3(0, 32776, true, false, true, true);
 Save(sheet, "mated.SLDDRW");
 ctx.Sw.CloseDoc(mated.GetTitle());
-// A part derived from p5, with a property linked to its mass.
+// A part derived from p5, with a property linked to its mass. Only for the cases that use it: making it has ended
+// SolidWorks 2024 in about half the runs.
+if (ctx.Params.GetInt("derived") == 1)
+{
 ctx.Sw.DocumentVisible(false, 1);
 try { _ = ctx.Sw.OpenDoc6(Path("p5.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p5 did not open."); }
 finally { ctx.Sw.DocumentVisible(true, 1); }
@@ -133,6 +136,7 @@ _ = ((PartDoc)derived).InsertPart3(Path("p5.SLDPRT"), 1, "Default") ?? throw new
 _ = derived.Extension.get_CustomPropertyManager("").Add3("mass", 30, "\"SW-Mass\"", 1);
 derived.ForceRebuild3(false);
 Save(derived, "derived.SLDPRT");
+}
 ctx.Sw.CloseAllDocuments(true);
 ctx.SetResult(1);
 '''
@@ -361,7 +365,7 @@ def check(args, chosen, chosen_sizes):
         fixtures = r.folder + r"\fixtures"
         ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
         parts = max([15 if "on" in chosen else 8, *chosen_sizes])
-        r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts), output=fixtures)
+        r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts, derived=int("edits" in chosen)), output=fixtures)
 
         def path(leaf):
             return fixtures + "\\" + leaf
