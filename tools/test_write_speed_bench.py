@@ -246,6 +246,15 @@ class Rounds(unittest.TestCase):
         self.assertIn("PARTIAL, PASS", lines[0])
         self.assertIn("NOT JUDGED YET", lines[1])
 
+    def test_a_run_of_one_write_opens_only_what_it_needs(self):
+        b, instance, _ = fake_bench(self.folder, "real")
+        opened = []
+        b.real_context = lambda documents, *open_: opened.append((documents, open_))
+        b.only = {"r-assembly-suppress"}
+        b.real_round(0)
+        self.assertEqual(opened, [(10, ("asm-10.SLDASM",))])
+        self.assertEqual({s["write"] for s in instance.measured}, {"r-assembly-suppress"})
+
     def test_the_real_set_runs_once_per_round_whatever_levels_are_asked(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as ready:
             ready.write('{"pid": 1, "startTicks": 2}')
@@ -524,6 +533,161 @@ class WholeCommand(unittest.TestCase):
         self.assertIn('reads, killed worker: {"checkFailed": "OSError', report)
         self.assertIn("reads, cancelled: ", report)
         self.assertEqual(written, [True, True], "the report must be there before the checks")
+
+
+def real_result(cells, rounds=4, **meta):
+    samples = [sample(name, 5.0 + n, level=level) | dict(round=n, added=1.0, receipt={}) for level, name in cells for n in range(rounds)]
+    return dict(meta=dict(set="real", revision="34", product=dict(commit="x", hashes={}), cpu={}, rounds=rounds, productDirty=False,
+                          unlocked=False, **meta), samples=samples, warmup=[])
+
+
+class Series(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = root = Path(folder.name)
+        (root / "pristine").mkdir()
+        (root / "pristine" / "manifest.json").write_text("{}")
+        (root / "pristine" / "big.SLDPRT").write_text("")
+        self.made = made = []
+
+        class Fake:
+            def __init__(self, args):
+                self.args, self.folder, self.instances = args, "run", []
+                made.append(args)
+
+            def run(self):
+                return {}
+
+            def shutdown(self):
+                pass
+
+        monitor = lambda: SimpleNamespace(busy_now=lambda: "", close=lambda: None)
+        installed = lambda name, local: SimpleNamespace(product=dict(commit={"wsold": "7303395", "wsnew": "c50e1e3d"}[name]))
+        replaced = dict(Bench=Fake, Instance=installed, local_app_data=lambda: "", series_report=lambda *_: "report",
+                        Monitor=monitor, ps=lambda *_, **__: "0", sleep=lambda *_: None,
+                        wsl=lambda path: str(root / "lock") if path == bench.LOCK else str(root),
+                        held_solidworks=lambda year, work: work("ready"))
+        for name, value in replaced.items():
+            self.addCleanup(setattr, bench, name, getattr(bench, name))
+            setattr(bench, name, value)
+        self.args = SimpleNamespace(state=str(root / "state.json"), old="wsold", new="wsnew", rounds=4, year="2026", rest=0,
+                                    groups="suppress,big", scale="full", expect_old="7303395", expect_new="c50e1e3d")
+
+    def run_series(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.series(self.args)
+
+    def test_each_build_goes_first_both_with_and_without_the_save_under_the_held_lock_and_a_restart_goes_on(self):
+        self.run_series()
+        self.run_series()
+        self.assertEqual(len(self.made), 8)
+        for write in ("r-assembly-suppress", "r-dump-suppress"):
+            seen = {(a.first_round % 2, a.instance[0]) for a in self.made if write in a.only}
+            self.assertEqual(seen, {(0, "wsold"), (0, "wsnew"), (1, "wsold"), (1, "wsnew")})
+        for args in self.made:
+            self.assertTrue(args.warm_pass and args.fixed_order and not args.unlocked)
+            self.assertTrue(args.held_lock.ours() is False)  # released after the step
+        self.assertFalse((self.root / "lock").exists())
+
+    def test_rounds_that_do_not_balance_are_refused(self):
+        self.args.rounds = 5
+        with self.assertRaises(bench.Failed):
+            self.run_series()
+
+    def test_a_failed_step_is_listed_and_the_others_run(self):
+        first = bench.Bench.run
+        calls = []
+
+        def breaking(self_):
+            calls.append(1)
+            if len(calls) == 1:
+                raise bench.Failed("The curve part was not created")
+            return first(self_)
+
+        bench.Bench.run = breaking
+        self.run_series()
+        state = json.loads((self.root / "state.json").read_text())
+        self.assertEqual(len(state["done"]), 7)
+        self.assertIn("curve part", state["failures"][0]["error"])
+
+
+class Stopping(Series):
+    def test_a_solidworks_left_running_stops_the_series_after_the_failure_is_saved(self):
+        def left(year, work):
+            raise bench.LeftRunning("not ended")
+
+        bench.held_solidworks = left
+        with self.assertRaises(bench.LeftRunning):
+            self.run_series()
+        state = json.loads((self.root / "state.json").read_text())
+        self.assertEqual((len(state["failures"]), state["done"]), (1, {}))
+        self.assertFalse((self.root / "lock").exists())
+
+
+class Joining(unittest.TestCase):
+    CELLS = [cell for cell in bench.REAL_WEIGHTS]
+
+    def test_no_figure_over_all_writes_while_a_weighted_write_or_a_round_is_missing(self):
+        text = bench.compare(real_result(self.CELLS), real_result(self.CELLS))
+        self.assertIn("| all |", text)
+        self.assertNotIn("Change by rounds", text)
+        some = [p for p in self.CELLS if p[1] not in bench.BIG_WRITES]
+        text = bench.compare(real_result(some), real_result(some))
+        self.assertNotIn("| all |", text)
+        self.assertIn("NO FIGURE OVER ALL WRITES", text)
+        self.assertIn("Covered: 55.5 %", text)
+        text = bench.compare(real_result(self.CELLS, incomplete=["9 r-dump-suppress: 3 of 4 samples"]), real_result(self.CELLS))
+        self.assertNotIn("| all |", text)
+        self.assertIn("INCOMPLETE before: 9 r-dump-suppress: 3 of 4", text)
+
+    def test_the_series_joins_every_group_by_round_and_says_what_is_short(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.addCleanup(setattr, bench, "wsl", bench.wsl)
+        bench.wsl = lambda path: str(root / path)
+        done = {}
+        for index, group in enumerate(("suppress", "big")):
+            cells = [c for c in self.CELLS if c[1] in bench.SERIES_GROUPS[group]]
+            (root / group).mkdir()
+            for name in ("wsold", "wsnew"):
+                result = real_result(cells, rounds=4 if group == "suppress" else 3)
+                (root / group / f"result-{name}.json").write_text(json.dumps(result))
+            done[f"{group}-0"] = dict(folder=group, group=group, round=index)
+        args = SimpleNamespace(old="wsold", new="wsnew", groups="suppress,big", rounds=4)
+        text = bench.series_report(args, dict(done=done, failures=[]), root)
+        joined = json.loads((root / "result-wsnew.json").read_text())
+        self.assertEqual(len(joined["samples"]), 4 + 3 * 3)
+        self.assertIn("INCOMPLETE", text)
+        self.assertIn("| wsold | 10 | r-assembly-suppress | 4 | 0 | 0 | 0 |", text)
+        self.assertIn("Steps that failed (set-up or lock): 0.", text)
+        self.assertIn("| without dump/suppress on the large part |", text)
+        self.assertIn("Acceptance (", text)
+
+
+class Warm(unittest.TestCase):
+    def test_the_warm_pass_runs_every_write_on_both_builds_and_counts_none(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(setattr, bench, "ps", bench.ps)
+        self.addCleanup(setattr, bench, "wsl_cores", bench.wsl_cores)
+        bench.ps = lambda script, **__: "False False 1x1" if "BenchSee" in script else ""
+        bench.wsl_cores = lambda *_: 0.0
+        b, one, client = fake_bench(folder.name, "real")
+        two = SimpleNamespace(**vars(one))
+        two.spec, two.measured, two.samples, two.outputs = "two", [], [], {}
+        for instance in (one, two):
+            instance.unproven = []
+        b.instances, b.only = [one, two], {"r-assembly-suppress"}
+        b.lock = bench.nullcontext()
+        ran = []
+        b.switch = lambda instance: ran.append(instance.spec) or setattr(b, "current", instance)
+        b.close_documents, b.stop = lambda: None, lambda instance: None
+        b.real_context = lambda *_: None
+        b.warm_pass(2)
+        self.assertEqual(ran, ["one", "two"])
+        self.assertEqual((one.measured, two.measured, one.samples, b.current, b.warming), ([], [], [], None, False))
 
 
 class KeptFixtures(unittest.TestCase):
