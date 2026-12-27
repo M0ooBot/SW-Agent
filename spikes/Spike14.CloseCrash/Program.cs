@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices.ComTypes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Spikes;
 
@@ -13,7 +14,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
-    "minimize", "other-active", "event-sink", "unadvise", "reopen",
+    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -33,7 +34,8 @@ var cycles = Number("cycles", 1);
 var settle = Number("settle-ms", 4000);
 var pause = Number("pause-ms", 0);
 var work = options["work"];
-// --event-sink [fileopen|active|destroy|document]: one out-of-process subscriber, as SW-Agent has in a write. "active" and
+// --event-sink raw [--raw-reply ok|member-not-found]: our own IDispatch on the application's connection point, logging every
+// call. --event-sink [fileopen|active|destroy|document]: one out-of-process subscriber, as SW-Agent has in a write. "active" and
 // "destroy" are other application events (the second does not fire while SolidWorks runs); "document" subscribes the parts,
 // the assembly and the drawing and nothing of the application. --unadvise after-opens|before-close: the application sink is
 // added at the start of each cycle and removed after the two parts are opened, or before the drawing is closed.
@@ -41,7 +43,8 @@ var work = options["work"];
 var sink = options.GetValueOrDefault("event-sink") is "true" ? "fileopen" : options.GetValueOrDefault("event-sink");
 var unadvise = options.GetValueOrDefault("unadvise");
 var reopen = Flag("reopen");
-if (sink is not (null or "fileopen" or "active" or "destroy" or "document") || unadvise is not (null or "after-opens" or "before-close"))
+var reply = options.GetValueOrDefault("raw-reply") ?? "ok";
+if (reply is not ("ok" or "member-not-found") || sink is not (null or "fileopen" or "active" or "destroy" or "document" or "raw") || unadvise is not (null or "after-opens" or "before-close"))
 {
     Console.Error.WriteLine($"Unknown event sink '{sink}' or unadvise point '{unadvise}'.");
     return 2;
@@ -58,7 +61,7 @@ log.Event("sequence", new
         + (Flag("no-drawing") ? "" : "; its drawing" + (Flag("no-dims") ? "" : " with model annotations") + (Flag("assembly-first") ? ", closed after the assembly" : ", closed first"))
         + "; assembly closed",
     cycle = reopen ? "open the saved assembly and drawing, close both (built once before)" : "build",
-    cycles, sink = sink ?? "none", unadvise = unadvise ?? "no", settle, pause,
+    cycles, sink = sink ?? "none", rawReply = sink == "raw" ? reply : null, unadvise = unadvise ?? "no", settle, pause,
     minimize = Flag("minimize"), otherActive = Flag("other-active"), commandInProgress = Flag("command-in-progress"),
 });
 void Step(string step) => log.Event("step", new { step, ms = clock.ElapsedMilliseconds });
@@ -92,12 +95,29 @@ try
     DSldWorksEvents_ActiveDocChangeNotifyEventHandler activated = () => { Interlocked.Increment(ref events); return 0; };
     DSldWorksEvents_DestroyNotifyEventHandler destroyed = () => { Interlocked.Increment(ref events); return 0; };
     var advised = false;
+    var raw = new SwAgent.Spikes.Spike14.RawSink(reply == "ok" ? 0 : SwAgent.Spikes.Spike14.RawSink.MemberNotFound, (dispId, name) =>
+    {
+        Interlocked.Increment(ref events);
+        log.Event("invoke", new { dispId, name, ms = clock.ElapsedMilliseconds });
+    });
+    IConnectionPoint? point = null;
+    var cookie = 0;
     // On the STA only.
     void Advise(bool on)
     {
         if (on == advised || sink is null or "document") return;
         var source = (DSldWorksEvents_Event)app;
-        if (sink == "fileopen") { if (on) source.FileOpenPostNotify += opened; else source.FileOpenPostNotify -= opened; }
+        if (sink == "raw")
+        {
+            if (on)
+            {
+                var iid = typeof(DSldWorksEvents).GUID;
+                ((IConnectionPointContainer)app).FindConnectionPoint(ref iid, out point);
+                point!.Advise(raw, out cookie);
+            }
+            else point!.Unadvise(cookie);
+        }
+        else if (sink == "fileopen") { if (on) source.FileOpenPostNotify += opened; else source.FileOpenPostNotify -= opened; }
         else if (sink == "active") { if (on) source.ActiveDocChangeNotify += activated; else source.ActiveDocChangeNotify -= activated; }
         else { if (on) source.DestroyNotify += destroyed; else source.DestroyNotify -= destroyed; }
         advised = on;
