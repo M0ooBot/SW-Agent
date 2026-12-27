@@ -541,26 +541,15 @@ def check(args, chosen, chosen_sizes):
             # Today's full read may itself refuse this: then the same refusal off and on is the right answer.
             result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE))
             named = result.get("unchangedByNotices") or []
-            # This drawing opens unsaved and cannot be saved from a snippet, which alone has it read; the next case is the one
-            # where only what a drawing shows does.
+            # This drawing opens unsaved, which alone has it read. A drawing that opens saved is of a part, and an edit of a
+            # part with its drawing open is refused whatever the setting, so only the unit tests reach "shows-written" there.
             expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
                    dict(named=named, lines=lines))
 
-            def shown_part():
-                try:
-                    open_only([path("one.SLDDRW"), part(1)])
-                    result, _, lines = r.write("a part with its drawing open", EDIT, targets=[r.describe(part(1))])
-                    return result, lines
-                finally:
-                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-
-            result, lines = both("on: edit of a part with its drawing open", shown_part)
-            named = result.get("unchangedByNotices") or []
-            expect("on: the part's drawing is read for what it shows", not any("one.SLDDRW" in name for name in named)
-                   and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
-            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept.
-            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False), refused=False)
-            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False), refused=False)
+            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept. Whatever today's full
+            # read says of it, the answer is to be the same off and on.
+            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False))
+            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False))
 
             def derived():
                 ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
