@@ -35,7 +35,7 @@ internal sealed class QualifiedCreatedDocumentObservation : IDisposable
                 scope.Identify(retained) != scope.Identify(model))
                 throw new IOException("The exact qualified document could not be observed.");
             var identity = scope.Identify(retained);
-            notices = new ReadSessionNotices(app);
+            notices = new ReadSessionNotices(app, applicationEvents: false);
             var observation = new QualifiedCreatedDocumentObservation(scope, identity, retained, notices);
             notices.Track(app, retained, identity, allModelItems: true,
                 preparedDrawingProperty: retained is DrawingDoc ? observation.IsNativeCopyProperty : null);

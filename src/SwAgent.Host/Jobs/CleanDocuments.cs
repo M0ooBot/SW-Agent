@@ -324,7 +324,7 @@ internal sealed class CleanDocuments : IDisposable
         if (_firstOpen is null)
         {
             (_firstOpen, _firstActive) = (ui.Inventory(_app).Select(document => document.Identity).ToHashSet(), ui.Active(_app)?.Identity);
-            Subscribing(() => Notices = new ReadSessionNotices(_app));
+            Subscribing(() => Notices = new ReadSessionNotices(_app, applicationEvents: false));
         }
         if (_documents.ContainsKey(identity.Identity))
             return;
@@ -387,7 +387,7 @@ internal sealed class CleanDocuments : IDisposable
             if (first)
             {
                 (_firstOpen, _firstActive) = (open, active?.Identity);
-                Subscribing(() => Notices = new ReadSessionNotices(_app));
+                Subscribing(() => Notices = new ReadSessionNotices(_app, applicationEvents: false));
             }
             capture = new(this, ui, first, open, cancel);
             if (!first)
