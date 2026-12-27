@@ -184,24 +184,6 @@ for (var feature = (Feature)ctx.Document!.FirstFeature(); feature is not null; f
     }
 throw new InvalidOperationException("No distance mate.");
 '''
-SAVE = r'''
-var active = (ModelDoc2)ctx.Sw.ActiveDoc;
-int errors = 0, warnings = 0;
-_ = ctx.Sw.ActivateDoc3(System.IO.Path.GetFileName(ctx.Params.GetString("path")), false, 0, ref errors);
-var document = (ModelDoc2)ctx.Sw.ActiveDoc;
-var silent = (int)SolidWorks.Interop.swconst.swSaveAsOptions_e.swSaveAsOptions_Silent;
-var saved = document.Save3(silent, ref errors, ref warnings);
-var how = "Save3 " + saved + " " + errors;
-if (!saved)
-{
-    _ = document.ForceRebuild3(false);
-    saved = document.Extension.SaveAs(document.GetPathName(), 0, silent, null, ref errors, ref warnings);
-    how += "; SaveAs " + saved + " " + errors;
-}
-how += "; unsaved after: " + document.GetSaveFlag();
-_ = ctx.Sw.ActivateDoc3(active.GetTitle(), false, 0, ref errors);
-ctx.SetResult(how);
-'''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
 var loaded = (ModelDoc2)((Component2)((object[])((AssemblyDoc)ctx.Document!).GetComponents(true))[0]).GetModelDoc2();
@@ -540,15 +522,12 @@ def check(args, chosen, chosen_sizes):
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
             return result, lines
 
-        def matedit(label, code, inputs=(), save=False):
+        def matedit(label, code, inputs=(), drawing=True):
             def attempt():
                 ps(f"Copy-Item -Force '{path('mated.SLDASM')}' '{path('mated-before.SLDASM')}'")
                 try:
-                    open_only([path("mated.SLDDRW"), path("mated.SLDASM")], [part(2), part(3)])
-                    if save:
-                        # A drawing opens unsaved, which alone has it read; saved, only what it shows does.
-                        said = r.ok("save the drawing", SAVE, params=dict(path=path("mated.SLDDRW")))
-                        print(f"        the drawing: {said.get('result')}")
+                    shown = [path("mated.SLDDRW")] if drawing else []
+                    open_only([*shown, path("mated.SLDASM")], [part(2), part(3)])
                     result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
                                                params=dict(input=inputs[0]) if inputs else {})
                     return result, lines
@@ -560,13 +539,28 @@ def check(args, chosen, chosen_sizes):
         def edits():
             # A drawing of the edited assembly is open and shows the mate dimension the snippet changes: it is read in full.
             # Today's full read may itself refuse this: then the same refusal off and on is the right answer.
-            result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE, save=True))
+            result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE))
             named = result.get("unchangedByNotices") or []
-            expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named)
+            # This drawing opens unsaved and cannot be saved from a snippet, which alone has it read; the next case is the one
+            # where only what a drawing shows does.
+            expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
+                   dict(named=named, lines=lines))
+
+            def shown_part():
+                try:
+                    open_only([path("one.SLDDRW"), part(1)])
+                    result, _, lines = r.write("a part with its drawing open", EDIT, targets=[r.describe(part(1))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+
+            result, lines = both("on: edit of a part with its drawing open", shown_part)
+            named = result.get("unchangedByNotices") or []
+            expect("on: the part's drawing is read for what it shows", not any("one.SLDDRW" in name for name in named)
                    and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
             # A declared part that is closed, which the worker opens: kept by the assembly, and not kept.
-            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)]), refused=False)
-            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)]), refused=False)
+            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False), refused=False)
+            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False), refused=False)
 
             def derived():
                 ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
