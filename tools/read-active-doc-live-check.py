@@ -7,8 +7,9 @@ process (PowerShell, through the running object table) disturbs while they run:
 
   back       activates the other part before the script reads, and the target again before it ends.
   selection  activates the other part, selects its Front Plane and stays there. The selection is made through the API, not by
-             a person: there is no way to make a user's own without driving the desktop's mouse, and the PC is in use. What fails
-             only in this case is therefore reported as inconclusive, not as a product fault.
+             a person: there is no way to make a user's own without driving the desktop's mouse, and the PC is in use. A
+             ctx.Document read that fails in this case with activationUnattributed or uiChanged is therefore reported as
+             inconclusive, not as a product fault. Everything else is judged as in the other case.
 
 --stage before (a build of 872add1e) runs the ActiveDoc read in Guarded and records whether the other part's depth comes back
 marked verified. It records and does not judge: read the evidence.
@@ -224,25 +225,31 @@ def before(r, target):
                                  inconclusive=switch == "selection" and not reproduced)
 
 
+def under_api_selection(row, switch):
+    """Whether a read failed only because the selection came through the API: it failed, and the worker could not say a person
+    switched windows. A value that came back, above all a wrong one marked verified, is never this."""
+    return (switch == "selection" and not row["ok"]
+            and any(item.get("kind") in ("activationUnattributed", "uiChanged") for item in row["findings"] or []))
+
+
 def after(r, target):
     """What failed, and what failed only under the API selection and so shows nothing about the product."""
     failed, inconclusive = [], []
     for mode in ("guarded", "ask", "auto"):
         r.set_mode(mode)
         for switch in SWITCHES:
-            unsure = inconclusive if switch == "selection" else failed
             active = r.disturbed(f"after-{mode}-{switch}-active", ACTIVE, switch, target)
             if mode == "auto":
                 notes = [item for item in active["findings"] or [] if item.get("kind") == NOTE]
                 if not (active["ok"] and active["verification"] == "observed" and len(notes) == 1
                         and all(word in str(notes[0]) for word in (RULE, "ActiveDoc", "ctx.Document"))):
-                    unsure.append(f"{mode}/{switch}: the ActiveDoc read")
-            # A refused read never runs, so the selection has no part in it: a failure is the product's in either case.
+                    failed.append(f"{mode}/{switch}: the ActiveDoc read")
+            # A refused read never runs, so the selection has no part in it.
             elif active["ok"] or active["ruleId"] != RULE or "ActiveDoc" not in (active["message"] or ""):
                 failed.append(f"{mode}/{switch}: the ActiveDoc read")
             declared = r.disturbed(f"after-{mode}-{switch}-declared", DECLARED, switch, target)
             if not (declared["ok"] and declared["verification"] == "verified" and is_depth(declared, TARGET_DEPTH)):
-                unsure.append(f"{mode}/{switch}: the ctx.Document read")
+                (inconclusive if under_api_selection(declared, switch) else failed).append(f"{mode}/{switch}: the ctx.Document read")
             r.results[f"{mode}/{switch}"] = dict(active=active, declared=declared)
     return failed, inconclusive
 
@@ -294,9 +301,8 @@ def check(args):
     if failed:
         raise SystemExit("FAILED: " + "; ".join(failed))
     if args.stage == "after":
-        for case in inconclusive:
-            print(f"INCONCLUSIVE (API selection): {case}")
-        print("PASSED")
+        print("PASSED" if not inconclusive else
+              f"PASSED EXCEPT INCONCLUSIVE (API selection), not shown either way: {'; '.join(inconclusive)}")
     else:
         for switch in SWITCHES:
             row = r.results[switch]
