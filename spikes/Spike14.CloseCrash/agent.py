@@ -1,4 +1,4 @@
-"""The fixture build of Spike14's --fixture run, sent as one sw_run_snippet through an installed SW-Agent test instance.
+"""The full fixture build of spike 14, sent as one sw_run_snippet through an installed SW-Agent test instance.
 
     python3 spikes/Spike14.CloseCrash/agent.py --instance s14crash --sessions 5 --cycles 3 [--no-mate] [--no-drawing]
 
@@ -19,7 +19,7 @@ drawing_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(drawing_check)
 s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
 
-# Fixture.cs, as a snippet.
+# The build of tools/s12-clean-documents-live-check.py, with the mate and the drawing optional.
 BUILD = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var folder = ctx.Params.GetString("folder");

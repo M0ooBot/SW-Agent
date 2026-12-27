@@ -175,6 +175,21 @@ covers only the killed-worker case, not closes during a read.
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
 done, and the sinks nothing read are gone; nothing else has changed.
 
+### What the run records do not show
+
+The session summaries are in `14-sw2024-mate-close-crash-evidence.jsonl`, one line per session with the arm in `source`.
+
+- **The patched arm (0 of 18).** No record survives that the setting reached the worker: the file the patch wrote it to was deleted,
+  and the receipts of the two arms do not differ. It is supported by the control arm of the same build and rounds (crashes) and by
+  the fixed build (0 of 18).
+- **The killed worker had document sinks.** This comes from the code (`UnrestrictedEvents` subscribes every document open at the
+  job's start); no record of that run shows the sinks.
+- **The outside closes beside a verified read** took four tries. In the first two the read never ran (the query did not parse; then
+  `System.DateTime` was not on the query allow list), so their 12 clean cycles say nothing about reads. In the third a looping
+  query ran: the outside build got `RPC_E_SERVERFAULT` (SolidWorks did not crash; not investigated), the query passed its deadline
+  and its worker was killed, and the run's SolidWorks was left open with one unsaved document, later closed without saving. The
+  fourth, with back-to-back sleeping snippets, is the 2 of 2 above.
+
 ## How to repeat
 
 On a PC with no SolidWorks running, from WSL; the harness starts each SolidWorks with a temporary folder of its own and ends it when

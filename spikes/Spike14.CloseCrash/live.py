@@ -7,12 +7,16 @@ idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a c
 reads   12 verified reads that open a closed mated assembly hidden, so SW-Agent opens and closes it itself.
 beside  the driver closes assembly and drawing, 12 cycles, while verified reads of another document run back to back.
 dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
+deaddoc, splitdead, splitlive
+        build in one process, advise from another (document sinks, or an application sink), close from a third; the advising
+        process is killed first, except in splitlive.
 """
 
 import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import signal
 import subprocess
 from threading import Thread
@@ -151,8 +155,8 @@ def dead(args, run, out):
     out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
 
 
-def holder(args, run, sink, held=None):
-    """A process that advises, and is killed by its own id: what it advised stays in SolidWorks."""
+def advising(args, run, sink, held=None):
+    """A process of ours that has advised and now waits: (the process, how many sinks it advised, its Windows id)."""
     process = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", sink,
                                 "--hold-sink"], stdout=subprocess.PIPE, text=True)
     own, advised = None, 0
@@ -165,26 +169,68 @@ def holder(args, run, sink, held=None):
                 held.update(row)
             break
     s2.require(own, "The holder did not advise.")
-    ps(f"Stop-Process -Id {own} -Force")
+    return process, advised, own
+
+
+def end_own(process, own):
+    ps(f"Stop-Process -Id {int(own)} -Force -ErrorAction SilentlyContinue; exit 0")  # our own driver process, by its id
     process.wait(timeout=60)
+
+
+def holder(args, run, sink, held=None):
+    """A process that advises, and is killed by its own id: what it advised stays in SolidWorks."""
+    process, advised, own = advising(args, run, sink, held)
+    end_own(process, own)
     sleep(3)
     return advised
 
 
-def deaddoc(args, run, out):
+def split(args, run, out, sink, dies=True):
+    """Build in one process, advise from another, close from a third: two cycles, ending at the first that fails."""
     out["cycles"] = rows = []
     for cycle in range(1, 3):
         work = run.folder + rf"\cycle{cycle}"
         built = driver(args, run, work, "--build-open")
-        row = dict(built=built["exit"], advised=holder(args, run, "document"))
-        row["close"] = driver(args, run, work, "--close-open")
+        row = dict(built=built["exit"])
         rows.append(row)
+        if built["exit"] != 0:
+            break
+        if dies:
+            row["advised"] = holder(args, run, sink)
+            row["close"] = driver(args, run, work, "--close-open")
+        else:
+            process, row["advised"], own = advising(args, run, sink)
+            try:
+                row["close"] = driver(args, run, work, "--close-open")
+            finally:
+                end_own(process, own)
         if row["close"]["exit"] != 0:
             break
 
 
+def deaddoc(args, run, out):
+    split(args, run, out, "document")
+
+
+def splitdead(args, run, out):
+    split(args, run, out, "fileopen")
+
+
+def splitlive(args, run, out):
+    split(args, run, out, "fileopen", dies=False)
+
+
+def test_worker(name, local):
+    """The worker executable of the test instance of that full name; refuses the installed SW-Agent and anything unnamed."""
+    s2.require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name or ""), f"Not a test instance's name: {name!r}")
+    path = local + rf"\SwAgent-{name}\app\worker\SwAgent.Host.exe"
+    s2.require(Path(wsl(path)).exists(), f"Test instance '{name}' is not installed.")
+    return path
+
+
 def killed(args, run, out):
     """The unrestricted write advises the documents open at its start; its worker is killed while the snippet runs."""
+    executable = test_worker(args.instance, run.local)
     out["cycles"] = rows = []
     for cycle in range(1, 7):
         work = run.folder + rf"\cycle{cycle}"
@@ -203,7 +249,7 @@ def killed(args, run, out):
         thread.start()
         sleep(8)
         workers = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
-                     f"Where-Object {{ $_.CommandLine -match '{args.instance}' }} | ForEach-Object {{ $_.ProcessId }}").split()
+                     f"Where-Object {{ $_.ExecutablePath -eq '{executable}' }} | ForEach-Object {{ $_.ProcessId }}").split()
         if workers:  # this test instance's own; one kill may end another of them
             ps(f"Stop-Process -Id {','.join(str(int(worker)) for worker in workers)} -Force -ErrorAction SilentlyContinue; exit 0")
         thread.join()
@@ -225,11 +271,12 @@ def cookie(args, run, out):
     out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
 
 
-CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, killed=killed, cookie=cookie)
+CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
+             cookie=cookie)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "cookie")
+    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
@@ -271,8 +318,12 @@ def main():
             with open(args.summary, "a", encoding="utf-8") as file:
                 file.write(line + "\n")
         crashes += bool(out.get("gone"))
-        # "deaddoc" runs every session asked for; the others stop at the first clean one.
-        if crashes >= 2 or (args.case != "deaddoc" and not out.get("gone") and not out.get("error")):
+        # The split control arms stop at their first crash, "deaddoc" at its second; both otherwise run every session asked for.
+        # The other cases stop at their second crash or their first clean session.
+        if args.case in ("splitdead", "splitlive"):
+            if crashes:
+                break
+        elif crashes >= 2 or (args.case != "deaddoc" and not out.get("gone") and not out.get("error")):
             break
 
 

@@ -30,6 +30,12 @@ int Number(string name, int otherwise) => options.TryGetValue(name, out var v) ?
 bool Flag(string name) => options.ContainsKey(name);
 
 var pid = Number("pid", 0);
+// Every mode below closes documents or changes what is subscribed, so only a SolidWorks a run started may be driven.
+if (!DisposableSolidWorks.IsMarked(pid))
+{
+    Console.Error.WriteLine($"PID {pid} is not a SolidWorks a run started: nothing is done.");
+    return 2;
+}
 var cycles = Number("cycles", 1);
 var settle = Number("settle-ms", 4000);
 var pause = Number("pause-ms", 0);
@@ -170,16 +176,24 @@ try
         });
         return 0;
     }
-    // --close-open: close the drawing and then the assembly that another run built and left open (--build-open).
+    // --close-open: close the drawing and then the assembly that another run built and left open (--build-open). It fails
+    // unless exactly one of each was there to close, and nothing more is closed then.
     if (Flag("close-open"))
     {
-        await sta.Run(() =>
+        var (drawings, assemblies) = await sta.Run(() =>
         {
             var open = ((object[])app.GetDocuments()).Cast<ModelDoc2>().ToArray();
-            // Drawings (type 3), then assemblies (type 2).
-            foreach (var model in open.Where(item => item.GetType() is 2 or 3).OrderByDescending(item => item.GetType()))
-                app.CloseDoc(model.GetTitle());
+            int Count(int type) => open.Count(item => item.GetType() == type);
+            var found = (Count(3), Count(2));
+            if (found == (1, 1))
+                // Drawings (type 3), then assemblies (type 2).
+                foreach (var model in open.Where(item => item.GetType() is 2 or 3).OrderByDescending(item => item.GetType()))
+                    app.CloseDoc(model.GetTitle());
+            return found;
         });
+        log.Event("closing", new { drawings, assemblies, closed = drawings == 1 && assemblies == 1 });
+        if ((drawings, assemblies) != (1, 1))
+            return 1;
         Step("closed");
         if (!process.WaitForExit(settle))
         {
