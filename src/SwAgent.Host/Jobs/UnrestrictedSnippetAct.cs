@@ -685,7 +685,10 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 saved.Add(row);
                 if (veto.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorSaveWritesBystanders,
-                        "A save of this document's unsaved changes got past the veto. " + Recovery(state)));
+                        "A save of this document's unsaved changes got past the veto. " + (isClosed ? SavedThenClosed + " " : "") + Recovery(state)));
+                // A target has no breach to say it in, so it is warned about only where a change was noticed after the last save.
+                else if (isClosed && own.Skip(Array.FindLastIndex(own, saves.Contains) + 1).Any(notice => notice.Kind == UnrestrictedEvents.Modified))
+                    warnings.Add($"{Display(state)}: {char.ToLowerInvariant(SavedThenClosed[0])}{SavedThenClosed[1..]}");
             }
             else if (current is not null && state.Dirty && !current.State.Dirty)
             {
@@ -856,6 +859,9 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             return row;
         }
     }
+
+    // Said without claiming there was a change: what was changed after the save went with the close.
+    private const string SavedThenClosed = "It was saved and then closed by the snippet. Any change made to it after that save is lost.";
 
     private static readonly string[] ReducedSkipped = ["model content", "file content", "documents opened by path"];
     private static readonly string[] NoticesOnlySkipped = [.. ReducedSkipped, "dirty and changed documents", "health"];

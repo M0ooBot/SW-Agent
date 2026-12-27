@@ -72,6 +72,7 @@ var ok = document.Save3(1, ref errors, ref warnings);
 ctx.SetResult(new { ok, flag = document.GetSaveFlag() });
 '''
 AND_CLOSE = PLAIN + 'ctx.Sw.CloseDoc(document.GetTitle());'
+CHANGE_AND_CLOSE = PLAIN + '((Dimension)document.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;\ndocument.EditRebuild3();\nctx.Sw.CloseDoc(document.GetTitle());'
 # Also without the hook, which may be what kept SolidWorks from leaving these unsaved: the flag right after tells.
 AS = PLAIN.replace("document.Save3(1, ref errors, ref warnings)", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 1, null, null, ref errors, ref warnings)').replace(
     "flag = document.GetSaveFlag() }", "flag = document.GetSaveFlag(), path = document.GetPathName() }")
@@ -154,6 +155,15 @@ def check(args):
         saved, copies, warnings = receipt(result)
         expect("control: saved, no copy, no warning", saved == ["target.SLDPRT"] and not copies and not warnings and before != after
                and disk_copy_holds(result, before), result)
+
+        # Closed after the save: warned about only when the snippet changed the document in between.
+        for label, code, changed in (("save, change and close", CHANGE_AND_CLOSE, True), ("save and close", AND_CLOSE, False)):
+            change(target)
+            result, _, _ = save(label + ", before any refused one", code)
+            warnings = receipt(result)[2]
+            expect(f"{label}: {'a' if changed else 'no'} warning of changes lost with the close",
+                   any("after that save is lost" in line for line in warnings) == changed, result)
+            r.ok("open again", OPEN, params=dict(path=target))
 
         # SolidWorks does not do it after every refusal: up to three, each followed by a declared save.
         for attempt in range(1, 4):

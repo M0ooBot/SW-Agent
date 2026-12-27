@@ -239,6 +239,38 @@ public sealed class UnrestrictedSnippetActTests
 
         Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
         Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "closed"));
+        // A change after the save would be gone with the close, and the one breach says so without claiming there was one.
+        Assert.Contains("It was saved and then closed by the snippet. Any change made to it after that save is lost.",
+            receipt["floorBreached"]![0]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_protected_document_saved_and_left_open_is_not_told_of_a_close()
+    {
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(Bystander with { Dirty = false }),
+            [Notice(Bystander, UnrestrictedEvents.Saved, Bystander.Path)]);
+
+        Assert.DoesNotContain("closed", receipt["floorBreached"]![0]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    // A declared target has no breach to say it in: it is warned about only when a change was noticed after the last save.
+    [Theory]
+    [InlineData(UnrestrictedEvents.Saved, true)]
+    [InlineData(UnrestrictedEvents.Saved, false)]
+    [InlineData(UnrestrictedEvents.WroteCopy, true)]
+    [InlineData(UnrestrictedEvents.WroteCopy, false)]
+    public void A_target_changed_between_its_save_and_its_close_is_warned_about(string kind, bool changedAfter)
+    {
+        var receipt = Receipt(SessionOf(Target), SessionOf(),
+            [Notice(Target, UnrestrictedEvents.Modified), Notice(Target, kind, Target.Path),
+                .. changedAfter ? [Notice(Target, UnrestrictedEvents.Modified)] : Array.Empty<UnrestrictedEvents.Notice>(),
+                Notice(Target, UnrestrictedEvents.Closed)]);
+
+        if (changedAfter)
+            Assert.Equal(@"C:\Work\target.SLDPRT: it was saved and then closed by the snippet. Any change made to it after that save is lost.",
+                Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>());
+        else
+            Assert.Null(receipt["warnings"]);
     }
 
     // Closed after the write, the receipt is the one a plain save and a close give, whole: the declared target, and the
