@@ -25,9 +25,8 @@ s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
 
 # The assembly alone: a verified read refuses the closed drawing on 2024 (scope.read-drawing).
 READ = 'ctx.SetResult(Kit.Read.FeatureTree(ctx.Params.GetFiles("targets")[0]).Count);'
-# A query, which unlike a snippet may be given more than half a minute.
-LONG = ('var until = System.DateTime.UtcNow.AddSeconds(100); while (System.DateTime.UtcNow < until) System.Threading.Thread.Sleep(100); '
-        'return Kit.Read.FeatureTree(PATH).Count;')
+# A query, which unlike a snippet may be given more than half a minute: it reads the part over and over until its time is up.
+LONG = ('var n = 0; for (var i = 0; i < 1000000; i++) n += Kit.Read.FeatureTree(PATH).Count; return n;')
 OPEN_PART = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var part = ctx.Sw.OpenDoc6(ctx.Params.GetString("part"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Not opened.");
@@ -105,7 +104,7 @@ def beside(args, run, out):
     def long_read():
         began = monotonic()
         try:
-            result = run.call("sw_query", timeout=600, code=LONG.replace("PATH", json.dumps(part)), timeoutSeconds=300)
+            result = run.call("sw_query", timeout=600, code=LONG.replace("PATH", json.dumps(part)), timeoutSeconds=170)
             run.record("read", label="long read", result=result)
             held["result"] = brief(result)
         except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
