@@ -22,12 +22,15 @@ from secrets import token_hex
 import signal
 from subprocess import PIPE, Popen, run
 from threading import Thread, current_thread, main_thread
-from time import monotonic, sleep, strftime
+from time import monotonic, sleep, strftime, time
 
 # Loaded by path: other scripts load this module from their own folders.
 _options = importlib.util.spec_from_file_location("sw_user_options", Path(__file__).with_name("sw_user_options.py"))
 sw_user_options = importlib.util.module_from_spec(_options)
 _options.loader.exec_module(sw_user_options)
+_crash = importlib.util.spec_from_file_location("sw_crash", Path(__file__).with_name("sw_crash.py"))
+sw_crash = importlib.util.module_from_spec(_crash)
+_crash.loader.exec_module(sw_crash)
 
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
 class Installed(Mapping):
@@ -555,6 +558,7 @@ class Run:
         self.user_options = sw_user_options.read(ps)
         exe = SOLIDWORKS[self.args.year]
         temp = new_temp_folder()
+        self.started_wall, self.crash = time(), None
         with signals_held():
             pid, ticks = start_disposable(exe, major_of(self.args.year), temp)
             self.sw, self.temp = (pid, ticks), temp
@@ -696,6 +700,16 @@ class Run:
     def sha(self, windows_path):
         return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
 
+    def record_crash(self, pid):
+        """A SolidWorks that went away on its own: the module+offset of its newest crash dump, and a copy of the dump."""
+        try:
+            sleep(10)  # SolidWorks is still writing the dump
+            since = getattr(self, "started_wall", 0) - 60
+            self.crash = sw_crash.find(wsl(self.local + r"\SolidWorks"), pid, since, copy_to=wsl(self.folder))
+            self.record("solidworks.crash", pid=pid, fault=self.crash)
+        except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
+            self.record("cleanup.crashRecordFailed", error=str(error))
+
     def remove_temp(self, how):
         """The run's temporary folder, once its SolidWorks is known to have ended; else it stays, and is named."""
         temp = getattr(self, "temp", None)
@@ -731,6 +745,9 @@ class Run:
                     how = f"left: {error}"
                 if how in ("gone", "ended"):
                     self.record("solidworks.stopped", pid=pid, how=how, measured=measured)
+                    if how == "gone":
+                        # Only this run's close ends it, so one already gone has faulted, or a person closed it.
+                        self.record_crash(pid)
                 else:
                     left = f"SolidWorks PID {pid} is left running ({how.removeprefix('left: ')}). Close it by hand once it has " \
                            "finished loading; never end it while it starts."
