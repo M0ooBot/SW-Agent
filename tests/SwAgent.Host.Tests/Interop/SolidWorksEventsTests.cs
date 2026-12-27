@@ -192,11 +192,11 @@ public sealed class SolidWorksEventsTests
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         point.FailAdvise = true;
-        var before = SolidWorksEvents.ConnectionCount;
 
         Assert.Throws<COMException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]));
 
-        Assert.Equal(before, SolidWorksEvents.ConnectionCount);
+        // A connection left behind would be reused below without an advise. This looks at this source only: a count of all
+        // connections would move with tests that subscribe in parallel.
         point.FailAdvise = false;
         using var retried = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]);
         Assert.Equal(1, point.Advised);
@@ -321,6 +321,25 @@ public sealed class SolidWorksEventsTests
             Assert.Contains(notices.Notices, notice => notice is { Kind: ReadNoticeKind.Opened, Identity: @"C:\Work\b.sldprt" });
         }
         Assert.Equal((1, 1), (appPoint.Unadvised, partPoint.Unadvised));
+    });
+
+    [Fact]
+    public void Document_notices_without_application_events_advise_nothing_on_the_application() => OnSta(() =>
+    {
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
+        var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
+        var identity = Guid.NewGuid();
+        using (var notices = new ReadSessionNotices(app, applicationEvents: false))
+        {
+            notices.Track(app, part, new UiDocument(@"C:\Work\a.sldprt", "a", identity));
+
+            Assert.Equal((0, 1), (appPoint.Advised, partPoint.Advised));
+            partPoint.Raise(DispId<DPartDocEvents>("UserSelectionPostNotify"));
+            partPoint.Raise(DispId<DPartDocEvents>("ModifyNotify"));
+            Assert.Equal(1, notices.PartSample(identity)?.UserSelectionNotices);
+            Assert.Contains(notices.Notices, notice => notice.Model == identity && notice.Kind == ReadNoticeKind.Modified);
+        }
+        Assert.Equal(1, partPoint.Unadvised);
     });
 
     internal static void OnSta(Action action) => OnThread(ApartmentState.STA, action);

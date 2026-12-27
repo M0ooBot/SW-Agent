@@ -167,13 +167,19 @@ public sealed class SwSession
         var before = ReadPreflight(policy, log, allowedExisting).Select(p => p.Pid).ToHashSet();
         var foregroundBefore = Win32Windows.Foreground();
         DisposableSolidWorks.RefuseWrongVersion(exe, SwInstalls.Major(version));
-        DisposableSolidWorks.RefuseWhenTempIsFull();
-        var (process, startTicks) = Launch(exe);
+        // A temporary folder of this run's own for SolidWorks, and for this process and the ones it starts: SolidWorks keeps
+        // virtual components there, and the product code looks for them under its own temporary folder.
+        var temp = DisposableSolidWorks.NewTempFolder();
+        var (process, startTicks) = Launch(exe, temp);
         int pid = process.Id;
+        var own = new OwnTemp(temp, System.Environment.GetEnvironmentVariable("TEMP"), System.Environment.GetEnvironmentVariable("TMP"));
+        Temps[pid] = own;
+        System.Environment.SetEnvironmentVariable("TEMP", temp);
+        System.Environment.SetEnvironmentVariable("TMP", temp);
         DisposableSolidWorks.MarkStarted(pid, startTicks);
         OwnedInstances.Record(new OwnedInstance(pid, startTicks, ProcessInfo.ImagePath(pid) ?? exe, (int)version,
             System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
-        log.Event("start.launched", new { pid, exe, version = (int)version, startTimeUtcTicks = startTicks, gracefulOnly,
+        log.Event("start.launched", new { pid, exe, version = (int)version, startTimeUtcTicks = startTicks, gracefulOnly, temp,
             showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
 
         // A failure from here on (cancellation included) abandons the process just launched. A timeout while it shows
@@ -223,6 +229,7 @@ public sealed class SwSession
         if (process.HasExited)
         {
             OwnedInstances.Remove(pid);
+            EndTemp(log, pid, keep: true); // it died while starting: its folder is kept, with whatever it wrote there
             log.Event("start.abandoned", new { pid, path = "already exited", exitCode = process.ExitCode, reason = why.Message, type = why.GetType().Name });
             process.Dispose();
             return;
@@ -297,6 +304,8 @@ public sealed class SwSession
             if (process.HasExited)
             {
                 OwnedInstances.Remove(pid);
+                // It died while starting: its folder is kept, with whatever it wrote there.
+                EndTemp(log, pid, keep: true);
                 var appeared = ProcessInfo.SolidWorksProcesses().Where(p => !before.Contains(p.Pid)).ToList();
                 log.Event("start.exitedEarly", new { pid, exitCode = process.ExitCode, appeared });
                 throw new SolidWorksStartException(
@@ -407,7 +416,7 @@ public sealed class SwSession
     }
 
     /// <summary>CreateProcess with SW_SHOWMINNOACTIVE, no inherited handles, the install folder as working directory.</summary>
-    private static (Process Process, long StartTicks) Launch(string exe)
+    private static (Process Process, long StartTicks) Launch(string exe, string temp)
     {
         var si = new STARTUPINFO
         {
@@ -416,8 +425,16 @@ public sealed class SwSession
             wShowWindow = SW_SHOWMINNOACTIVE,
         };
         char[] cmd = ("\"" + exe + "\"\0").ToCharArray();
-        if (!CreateProcess(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Path.GetDirectoryName(exe), ref si, out var pi))
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), $"Could not start {exe}.");
+        const uint UnicodeEnvironment = 0x00000400;
+        var environment = GCHandle.Alloc(DisposableSolidWorks.EnvironmentWithTemp(temp), GCHandleType.Pinned);
+        PROCESS_INFORMATION pi;
+        try
+        {
+            if (!CreateProcess(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, UnicodeEnvironment, environment.AddrOfPinnedObject(),
+                    Path.GetDirectoryName(exe), ref si, out pi))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), $"Could not start {exe}.");
+        }
+        finally { environment.Free(); }
         try
         {
             var process = Process.GetProcessById(pi.dwProcessId);
@@ -647,6 +664,23 @@ public sealed class SwSession
     private readonly DisposableSolidWorks.IdleClock _idle = new();
     private bool _endedByStop;
 
+    private sealed record OwnTemp(string Folder, string? Temp, string? Tmp);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, OwnTemp> Temps = new();
+
+    /// <summary>Once that SolidWorks has ended: this process gets its temporary folder back and the run's one is removed.</summary>
+    private static void EndTemp(JsonLog log, int pid, bool keep = false)
+    {
+        DisposableSolidWorks.Unwatch(pid);
+        if (!Temps.TryRemove(pid, out var own))
+            return;
+        System.Environment.SetEnvironmentVariable("TEMP", own.Temp);
+        System.Environment.SetEnvironmentVariable("TMP", own.Tmp);
+        log.Event("stop.temporaryFiles", new { pid, what = keep
+            ? $"{own.Folder} left: another SolidWorks appeared and may be using it, or it ended by itself"
+            : DisposableSolidWorks.RemoveTempFolder(own.Folder) });
+    }
+
     /// <summary>On the STA: finished loading, its windows idle, and both without a break for the settling time.</summary>
     private bool IdleOnSta()
     {
@@ -710,7 +744,8 @@ public sealed class SwSession
         var process = _process!;
         bool exited = process.HasExited;
         if (exited)
-            _log.Event("stop.temporaryFiles", new { pid = Pid, what = DisposableSolidWorks.Ended(Pid, _endedByStop) });
+            // One that ended by itself may have crashed: its folder is kept, with whatever it wrote there.
+            EndTemp(_log, Pid, keep: !_endedByStop && !_gracefulOnly);
         if (exited || !_gracefulOnly)
         {
             OwnedInstances.Remove(Pid);

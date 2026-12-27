@@ -104,6 +104,22 @@ public sealed class UnrestrictedSnippetInventoryTests
         Assert.Equal("unverified-copy", receipt["recoveryLevel"]!.GetValue<string>());
     });
 
+    // On SolidWorks 2024 an advised application event sink can crash SolidWorks when documents are closed (spike 14).
+    [Fact]
+    public void An_unrestricted_write_subscribes_to_no_application_event() => SolidWorksEventsTests.OnSta(() =>
+    {
+        using var session = new FakeSession("target");
+        var request = session.Request("target");
+
+        session.Act(request, _ => { }, () =>
+        {
+            Assert.Equal(0, session.ApplicationEvents.Advised);
+            Assert.Equal(1, session["target"].Point.Advised);
+        });
+
+        Assert.Equal(0, session.ApplicationEvents.Advised);
+    });
+
     [Fact]
     public void The_act_is_timed_by_phase_with_the_last_look_apart() => SolidWorksEventsTests.OnSta(() =>
     {
@@ -398,7 +414,7 @@ public sealed class UnrestrictedSnippetInventoryTests
                 Add(name);
             Data = new DataRoot(Path.Combine(_folder.FullName, "data"));
             Directory.CreateDirectory(Data.Root);
-            var point = new SolidWorksEventsTests.FakeConnectionPoint(typeof(DSldWorksEvents).GUID);
+            var point = ApplicationEvents = new SolidWorksEventsTests.FakeConnectionPoint(typeof(DSldWorksEvents).GUID);
             _app = StandIn.Create<SolidWorksEventsTests.IComApp>(
                 ("GetDocuments", _ =>
                 {
@@ -421,6 +437,7 @@ public sealed class UnrestrictedSnippetInventoryTests
                 }));
         }
 
+        internal SolidWorksEventsTests.FakeConnectionPoint ApplicationEvents { get; }
         internal DataRoot Data { get; }
         internal int Inventories { get; private set; }
         internal Func<string, long>? FreeSpace { get; set; }

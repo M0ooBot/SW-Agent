@@ -254,7 +254,8 @@ default is `off`.**
 
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
 `on`; anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line. A value that is none of the
-three, or a file that cannot be read, is logged once by each worker. The worker reads it once. In `shadow` the full reads run and
+three, or a file that cannot be read, is logged once by each worker. The worker reads it once. The rule reads each document's own
+notices, and nothing is subscribed on the application (`docs/spikes/14-sw2024-mate-close-crash.md`). In `shadow` the full reads run and
 decide as before and the rule only says what it would have done; `on` leaves out the reads the rule answers for. Both ask one
 function, so what shadow runs show holds for `on`.
 
