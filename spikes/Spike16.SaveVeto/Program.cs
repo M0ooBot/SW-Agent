@@ -12,6 +12,8 @@ using SwAgent.Spikes.Spike16;
 //
 //   probe[:command|copyfirst]  open the next unused part, change it, save it (Save3, the Save command, or Save3 after a copy
 //                              save of the same part); is it still unsaved?
+//   user:LEAF              change the existing part LEAF and save it with the Save command, nothing subscribed.
+//                          (--build no skips the fixtures, for a folder that has them.)
 //   refuse:DOC:HOW[:V[:H]] DOC part|asm|drw|child; HOW save3|saveas-copy|saveas|command; the sink writes V (default 1; "none"
 //                          writes nothing) and returns HRESULT H (default 0). The sink is removed afterwards, the document stays.
 //   readonly:HOW           the part set read-only, saved (save3), set writable again: nothing refuses from a sink.
@@ -24,7 +26,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
     var name = args[i].StartsWith("--", StringComparison.Ordinal) ? args[i][2..] : "";
-    if (name is not ("pid" or "work" or "steps") || i + 1 >= args.Length)
+    if (name is not ("pid" or "work" or "steps" or "build") || i + 1 >= args.Length)
     {
         Console.Error.WriteLine($"Unknown or incomplete option: {args[i]}");
         return 2;
@@ -97,7 +99,7 @@ var refusedLeaf = "";
 var probe = 0;
 try
 {
-    await sta.Run(() =>
+    if (options.GetValueOrDefault("build") != "no") await sta.Run(() =>
     {
         for (var index = 0; index < probes; index++) Part($"probe{index}.SLDPRT", 0.02 + 0.0002 * index);
         Part("target.SLDPRT", 0.03);
@@ -203,6 +205,18 @@ try
                     var back = model.SetReadOnlyState(false);
                     (refused, refusedLeaf) = (model, "target.SLDPRT");
                     log.Event("readonly", new { step, set, refusedIt = !written, stillUnsaved = held, back, call, heard });
+                    break;
+                }
+                case "user":
+                {
+                    // A person's own Save, with nothing subscribed: the Save command on an existing part.
+                    var model = Open(parts[1], 1);
+                    Change(model);
+                    var before = Stamp(In(parts[1]));
+                    var call = Save(model, "command", parts[1]);
+                    var unsaved = model.GetSaveFlag();
+                    log.Event("probe", new { step, unsaved, written = Stamp(In(parts[1])) != before, call, heard });
+                    app.CloseDoc(model.GetTitle());
                     break;
                 }
                 default:
