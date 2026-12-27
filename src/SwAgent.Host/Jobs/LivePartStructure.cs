@@ -32,7 +32,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     internal static string[] UnreadRelationGap(string content) => !content.Contains(NoEntitiesMarker, StringComparison.Ordinal) ? [] :
     [
         "SolidWorks reports no entities for a face conversion relation in a sketch, so that relation was compared by its type only. " +
-            "The converted segments, their links, the source faces or edges and the external reference status were compared.",
+            "The sketch's segments, points and other relations were compared.",
     ];
 
     /// <summary>Ends the feature row of a suppressed feature.</summary>
@@ -210,7 +210,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 #endif
                 }
                 if (compareRelations)
-                    AddRows(ReadRelations(feature, sketch, is3D, modelSpace, splines, evidence, cancel));
+                    AddRows(ReadRelations(sketch, is3D, modelSpace, feature.Name, splines, evidence, cancel));
             }
             finally
             {
@@ -249,12 +249,9 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         internal string TiltedCopyRow => TiltedCopy ?? CanonicalRow;
     }
 
-    private static GeometryRow[] ReadRelations(Feature feature, Sketch sketch, bool is3D, bool modelSpace, SplineRecord splines,
+    private static GeometryRow[] ReadRelations(Sketch sketch, bool is3D, bool modelSpace, string name, SplineRecord splines,
         NativeCurveEvidence? evidence, CancellationToken cancel)
     {
-        var name = feature.Name;
-        var linked = false;
-        bool? external = null;
         var manager = sketch.RelationManager;
         object? values = null;
         try
@@ -264,10 +261,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             var relations = ComObjects.AsArray(values);
             if (manager is null || relations.Length != manager.GetRelationsCount(all))
                 throw new IOException($"The complete relation inventory of sketch '{name}' could not be read.");
-            var rows = relations.Select(Relation).ToList();
-            if (linked && ExternalReferenceRow(feature, name) is { } references)
-                rows.Add(new(references));
-            return [.. rows];
+            return relations.Select(Relation).ToArray();
         }
         finally
         {
@@ -281,7 +275,6 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             if (value is not SketchRelation relation)
                 throw new IOException($"Sketch '{name}' contains an unrecognized relation.");
             var type = relation.GetRelationType();
-            linked |= type is UseEdge or OffsetEdge or IntersectionCurve;
             var entities = relation.GetEntities();
             try
             {
@@ -300,15 +293,9 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
                     _ => throw new IOException($"A {RelationName(type)} relation in sketch '{name}' refers to " +
                         $"{EntityName(relation, index)} geometry outside the supported sketch."),
                 })];
-                // Only for a sketch with no external reference, whose sources are in this part. SolidWorks reports none for a
-                // source in another part that is unloaded or suppressed, so reading it would differ with no change to this part.
-                // Intersection Curve is left out: SolidWorks 2026 answers GetDefinitionEntities2 for it with a server fault.
-                var source = type is UseEdge or OffsetEdge && !(external ??= feature.ListExternalFileReferencesCount() > 0)
-                    ? LinkSource(relation) : "";
-                return new(prefix + string.Join(";", rows.Select(row => row.Raw)) + source,
-                    rows.Any(row => row.Canonical is not null) ? prefix + string.Join(";", rows.Select(row => row.CanonicalRow)) + source : null,
-                    rows.Any(row => row.TiltedCopy is not null)
-                        ? prefix + string.Join(";", rows.Select(row => row.TiltedCopyRow)) + source : null);
+                return new(prefix + string.Join(";", rows.Select(row => row.Raw)),
+                    rows.Any(row => row.Canonical is not null) ? prefix + string.Join(";", rows.Select(row => row.CanonicalRow)) : null,
+                    rows.Any(row => row.TiltedCopy is not null) ? prefix + string.Join(";", rows.Select(row => row.TiltedCopyRow)) : null);
 
                 GeometryRow PrefixSegment(SketchSegment segment)
                 {
@@ -325,98 +312,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             .Any(value => value is SketchRelation other && other.GetRelationType() == OffsetEdge && other.GetEntitiesCount() > 0);
     }
 
-    private const int UseEdge = (int)swConstraintType_e.swConstraintType_USEEDGE;
     private const int OffsetEdge = (int)swConstraintType_e.swConstraintType_OFFSETEDGE;
-    private const int IntersectionCurve = (int)swConstraintType_e.swConstraintType_INTERSECTION;
-
-    /// <summary>The model faces and edges a converted or offset relation was made from. Its sketch entities are rows already.</summary>
-    private static string LinkSource(SketchRelation relation)
-    {
-        var definition = relation.GetDefinitionEntities2();
-        try
-        {
-            var sources = ComObjects.AsArray(definition).Select(entity => entity switch
-            {
-                Face2 face => FaceSource(face),
-                Edge edge => EdgeSource(edge),
-                SketchPoint or SketchSegment => null,
-                null => "none",
-                _ => "other",
-            }).OfType<string>().Order(StringComparer.Ordinal).ToArray();
-            return sources.Length == 0 ? "" : "|source|" + string.Join(";", sources);
-        }
-        finally { ReleaseItems(definition); }
-    }
-
-    // Not its edges: every relation of a converted face names the same face, so reading them here would cost the number of
-    // relations times the number of edges. Area, edge count and box tell one face from another at a few calls each.
-    private static string FaceSource(Face2 face)
-    {
-        var surface = face.GetSurface();
-        try
-        {
-            if (surface is not Surface geometry || face.GetBox() is not double[] { Length: 6 } box)
-                throw new IOException("The source face of a sketch relation could not be verified.");
-            // A micrometre for the box: SolidWorks documents it as approximate.
-            return FormattableString.Invariant($"face|{geometry.Identity()}|{SourceNumber(face.GetArea())}|{face.GetEdgeCount()}|") +
-                string.Join("|", box.Select(value => SourceNumber(Math.Round(value, 6))));
-        }
-        finally { ComObjects.Release(surface); }
-    }
-
-    private static string EdgeSource(Edge edge)
-    {
-        var curve = edge.GetCurve();
-        try
-        {
-            // Start point, end point, start and end parameter.
-            if (curve is not Curve geometry || edge.GetCurveParams2() is not double[] { Length: >= 8 } ends)
-                throw new IOException("The source edge of a sketch relation could not be verified.");
-            return FormattableString.Invariant($"edge|{geometry.Identity()}|") +
-                string.Join("|", ends.Take(6).Append(geometry.GetLength3(ends[6], ends[7])).Select(SourceNumber));
-        }
-        finally { ComObjects.Release(curve); }
-    }
-
-    // Model geometry SolidWorks recomputes: rounded to a nanometre, and no negative zero.
-    private static string SourceNumber(double value) => double.IsFinite(value)
-        ? (Math.Round(value, 9) + 0.0).ToString("R", CultureInfo.InvariantCulture)
-        : throw new IOException("The source of a sketch relation could not be verified.");
-
-    /// <summary>What the sketch's external references are and whether each is linked, locked, broken or dangling; null when it has
-    /// none. In context and out of context read the same: which documents are open is not the part's content.</summary>
-    private static string? ExternalReferenceRow(Feature feature, string name)
-    {
-        var count = feature.ListExternalFileReferencesCount();
-        if (count == 0)
-            return null;
-        feature.ListExternalFileReferences2(out var models, out var components, out var features, out var data, out var status,
-            out var entities, out var featureComponents, out var option, out var configuration);
-        // The referenced component's path is left out: SolidWorks reports it empty while that part is not loaded.
-        object?[][] columns = [.. new[] { models, features, data, status, entities, featureComponents }.Select(ComObjects.AsArray)];
-        _ = components;
-        if (columns.Any(column => column.Length != count))
-            throw new IOException($"The external references of sketch '{name}' could not be verified.");
-        var rows = Enumerable.Range(0, count).Select(index => JsonSerializer.Serialize(new[]
-        {
-            // The file name only: a private copy of the assembly and its parts keeps it, not the folder.
-            Path.GetFileName(columns[0][index] as string),
-            columns[1][index] as string,
-            columns[2][index] as string,
-            columns[3][index] switch
-            {
-                (int)swExternalReferenceStatus_e.swExternalReferenceOutOfContext => "linked",
-                (int)swExternalReferenceStatus_e.swExternalReferenceInContext => "linked",
-                int other => other.ToString(CultureInfo.InvariantCulture),
-                _ => throw new IOException($"The external reference status of sketch '{name}' could not be verified."),
-            },
-            columns[4][index] as string,
-            columns[5][index] as string,
-        }, Plain)).Order(StringComparer.Ordinal);
-        return FormattableString.Invariant($"external-references|{option}|{configuration}|") + string.Join(";", rows);
-    }
-
-    private static readonly JsonSerializerOptions Plain = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     internal static string RelationName(int type) => Enum.IsDefined((swConstraintType_e)type)
         ? ((swConstraintType_e)type).ToString()["swConstraintType_".Length..].ToLowerInvariant()
