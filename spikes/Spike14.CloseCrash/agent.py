@@ -114,7 +114,8 @@ ctx.SetResult(1);
 def session(args, number):
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False))
     variant = dict(mate=int(not args.no_mate), drawing=int(not args.no_drawing))
-    result = {"session": number, "variant": variant, "done": 0, "gone": None}
+    result = {"session": number, "variant": variant, "done": 0, "gone": None,
+              "build": "minimal (driver, out of process)" if args.external else "full fixture build as one snippet"}
     try:
         run.start_solidworks()
         diag = args.diag.split(";")[(number - 1) % len(args.diag.split(";"))] if args.diag else None
@@ -127,10 +128,13 @@ def session(args, number):
         run.start_bridge("auto")
         if args.external:
             # SW-Agent attached and idle; the build is the driver's own, out of process.
-            output = subprocess.run([wsl(args.external), "--pid", str(run.sw[0]), "--work", run.folder + r"\work", "--fixture", "--cycles",
+            output = subprocess.run([wsl(args.external), "--pid", str(run.sw[0]), "--work", run.folder + r"\work", "--cycles",
                                      str(args.cycles), "--settle-ms", "3000"], capture_output=True, text=True, timeout=1200)
             Path(wsl(run.folder) + "/driver.jsonl").write_text(output.stdout + output.stderr, encoding="utf-8")
+            if output.returncode == 2:
+                raise SystemExit(f"The driver refused its options: {output.stderr.strip()}")
             result["done"] = output.stdout.count('"cycle.survived"')
+            result["sequence"] = next((json.loads(line) for line in output.stdout.splitlines() if '"ev":"sequence"' in line), None)
             result.update(gone=not run.alive(), exit=output.returncode, pid=run.sw[0],
                           attached=(run.call("sw_status").get("solidWorks") or {}).get("pid") == run.sw[0])
         for cycle in range(1, 1 if args.external else args.cycles + 1):

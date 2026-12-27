@@ -10,9 +10,19 @@ using SwAgent.Spikes;
 // Exit codes: 0 every cycle survived, 10 SolidWorks is gone, 1 anything else.
 
 var options = new Dictionary<string, string>(StringComparer.Ordinal);
+var known = new HashSet<string>(StringComparer.Ordinal)
+{
+    "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
+    "minimize", "other-active", "event-sink", "unadvise", "reopen",
+};
 for (var i = 0; i < args.Length; i++)
 {
-    var name = args[i].TrimStart('-');
+    var name = args[i].StartsWith("--", StringComparison.Ordinal) ? args[i][2..] : "";
+    if (!known.Contains(name))
+    {
+        Console.Error.WriteLine($"Unknown option: {args[i]}");
+        return 2;
+    }
     options[name] = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : "true";
 }
 int Number(string name, int otherwise) => options.TryGetValue(name, out var v) ? int.Parse(v, CultureInfo.InvariantCulture) : otherwise;
@@ -23,12 +33,34 @@ var cycles = Number("cycles", 1);
 var settle = Number("settle-ms", 4000);
 var pause = Number("pause-ms", 0);
 var work = options["work"];
+// --event-sink [fileopen|active|destroy|document]: one out-of-process subscriber, as SW-Agent has in a write. "active" and
+// "destroy" are other application events (the second does not fire while SolidWorks runs); "document" subscribes the parts,
+// the assembly and the drawing and nothing of the application. --unadvise after-opens|before-close: the application sink is
+// added at the start of each cycle and removed after the two parts are opened, or before the drawing is closed.
+// --reopen: build once without a sink, then each cycle only opens the saved assembly and drawing and closes them.
+var sink = options.GetValueOrDefault("event-sink") is "true" ? "fileopen" : options.GetValueOrDefault("event-sink");
+var unadvise = options.GetValueOrDefault("unadvise");
+var reopen = Flag("reopen");
+if (sink is not (null or "fileopen" or "active" or "destroy" or "document") || unadvise is not (null or "after-opens" or "before-close"))
+{
+    Console.Error.WriteLine($"Unknown event sink '{sink}' or unadvise point '{unadvise}'.");
+    return 2;
+}
 Directory.CreateDirectory(work);
 
 using var log = new JsonLog("spike14").To(Console.Out);
 using var sta = new Sta("spike14-sta", log, TimeSpan.FromSeconds(30));
 using var process = Process.GetProcessById(pid);
 var clock = Stopwatch.StartNew();
+log.Event("sequence", new
+{
+    build = "minimal: two parts; assembly of them" + (Flag("no-mate") ? "" : " with a distance mate")
+        + (Flag("no-drawing") ? "" : "; its drawing" + (Flag("no-dims") ? "" : " with model annotations") + (Flag("assembly-first") ? ", closed after the assembly" : ", closed first"))
+        + "; assembly closed",
+    cycle = reopen ? "open the saved assembly and drawing, close both (built once before)" : "build",
+    cycles, sink = sink ?? "none", unadvise = unadvise ?? "no", settle, pause,
+    minimize = Flag("minimize"), otherActive = Flag("other-active"), commandInProgress = Flag("command-in-progress"),
+});
 void Step(string step) => log.Event("step", new { step, ms = clock.ElapsedMilliseconds });
 
 ISldWorks? app = null;
@@ -55,12 +87,33 @@ void SaveAs(ModelDoc2 model, string path)
 var done = 0;
 try
 {
-    if (Flag("event-sink"))
-        await sta.Run(() => ((DSldWorksEvents_Event)app).FileOpenPostNotify += path =>
-        {
-            log.Event("opened", new { file = Path.GetFileName(path) });
-            return 0;
-        });
+    var events = 0;
+    DSldWorksEvents_FileOpenPostNotifyEventHandler opened = path => { Interlocked.Increment(ref events); return 0; };
+    DSldWorksEvents_ActiveDocChangeNotifyEventHandler activated = () => { Interlocked.Increment(ref events); return 0; };
+    DSldWorksEvents_DestroyNotifyEventHandler destroyed = () => { Interlocked.Increment(ref events); return 0; };
+    var advised = false;
+    // On the STA only.
+    void Advise(bool on)
+    {
+        if (on == advised || sink is null or "document") return;
+        var source = (DSldWorksEvents_Event)app;
+        if (sink == "fileopen") { if (on) source.FileOpenPostNotify += opened; else source.FileOpenPostNotify -= opened; }
+        else if (sink == "active") { if (on) source.ActiveDocChangeNotify += activated; else source.ActiveDocChangeNotify -= activated; }
+        else { if (on) source.DestroyNotify += destroyed; else source.DestroyNotify -= destroyed; }
+        advised = on;
+        log.Event(on ? "sink.advised" : "sink.removed", new { sink, events });
+    }
+    var watched = new List<object>();
+    void Watch(object model)
+    {
+        if (sink != "document") return;
+        if (model is IPartDoc) ((DPartDocEvents_Event)model).DestroyNotify2 += _ => { Interlocked.Increment(ref events); return 0; };
+        else if (model is IAssemblyDoc) ((DAssemblyDocEvents_Event)model).DestroyNotify2 += _ => { Interlocked.Increment(ref events); return 0; };
+        else ((DDrawingDocEvents_Event)model).DestroyNotify2 += _ => { Interlocked.Increment(ref events); return 0; };
+        watched.Add(model);
+        log.Event("sink.advised", new { sink, watched = watched.Count });
+    }
+    if (!reopen && unadvise is null) await sta.Run(() => Advise(true));
     var parts = new[] { In("p2.SLDPRT"), In("p3.SLDPRT") };
     await sta.Run(() =>
     {
@@ -80,8 +133,30 @@ try
     });
     Step("parts");
 
-    for (var cycle = 1; cycle <= cycles; cycle++)
+    for (var cycle = reopen ? 0 : 1; cycle <= cycles; cycle++)
     {
+        if (reopen && cycle > 0)
+        {
+            await sta.Run(() =>
+            {
+                Advise(true);
+                var assembly = app.OpenDoc6(In("mated0.SLDASM"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("The assembly did not open.");
+                var drawing = app.OpenDoc6(In("mated0.SLDDRW"), 3, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("The drawing did not open.");
+                Watch(assembly);
+                Watch(drawing);
+                if (unadvise is not null) Advise(false);
+                app.CloseDoc(drawing.GetTitle());
+                app.CloseDoc(assembly.GetTitle());
+            });
+            Step("reopened and closed");
+            if (process.WaitForExit(settle)) break;
+            _ = await sta.Run(() => app.GetDocumentCount());
+            if (process.HasExited) break;
+            done = cycle;
+            log.Event("cycle.survived", new { cycle, events, ms = clock.ElapsedMilliseconds });
+            continue;
+        }
+        if (!reopen && unadvise is not null) await sta.Run(() => Advise(true));
         var assemblyPath = In($"mated{cycle}.SLDASM");
         ModelDoc2? mated = null, sheet = null;
         if (Flag("command-in-progress")) await sta.Run(() => app.CommandInProgress = true);
@@ -93,9 +168,11 @@ try
             try
             {
                 foreach (var path in parts)
-                    _ = app.OpenDoc6(path, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{path} did not open.");
+                    Watch(app.OpenDoc6(path, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{path} did not open."));
             }
             finally { app.DocumentVisible(true, 1); }
+            if (unadvise == "after-opens") Advise(false);
+            Watch(mated);
             app.ActivateDoc3(title, false, 0, ref errors);
             var holder = (AssemblyDoc)mated;
             _ = holder.AddComponent5(parts[0], 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
@@ -121,6 +198,8 @@ try
                 _ = ((DrawingDoc)sheet).CreateDrawViewFromModelView3(assemblyPath, "*Right", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
                 if (!Flag("no-dims")) _ = ((DrawingDoc)sheet).InsertModelAnnotations3(0, 32776, true, false, true, true);
                 SaveAs(sheet, In($"mated{cycle}.SLDDRW"));
+                Watch(sheet);
+                if (unadvise == "before-close") Advise(false);
                 if (!Flag("assembly-first")) app.CloseDoc(sheet.GetTitle());
             });
             Step("drawing");
@@ -145,7 +224,7 @@ try
         var left = await sta.Run(() => { app.CloseAllDocuments(true); return app.GetDocumentCount(); });
         if (process.HasExited) break;
         done = cycle;
-        log.Event("cycle.survived", new { cycle, left, ms = clock.ElapsedMilliseconds });
+        if (cycle > 0) log.Event("cycle.survived", new { cycle, left, events, ms = clock.ElapsedMilliseconds });
     }
 }
 catch (Exception error)

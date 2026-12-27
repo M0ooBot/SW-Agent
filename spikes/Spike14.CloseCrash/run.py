@@ -32,8 +32,12 @@ def session(args, rest, number):
         for line in output.stdout.splitlines():
             if '"result"' in line or '"failed"' in line or '"attached"' in line:
                 print(line[:400], flush=True)
+            if '"ev":"sequence"' in line:
+                result["sequence"] = json.loads(line)
             if '"cycle.survived"' in line:
                 result["done"] += 1
+        if output.returncode == 2:
+            raise SystemExit(f"The driver refused its options: {output.stderr.strip()}")
         result.update(exit=output.returncode, gone=output.returncode == 10, pid=pid)
         run.attached = output.returncode == 0
     finally:
