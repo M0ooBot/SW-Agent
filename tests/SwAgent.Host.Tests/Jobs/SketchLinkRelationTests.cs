@@ -102,6 +102,7 @@ public sealed class SketchLinkRelationTests
             ("ListExternalFileReferences2", args =>
             {
                 args[4] = state.Status;
+                (args[7], args[8]) = (0, "");
                 return null;
             }));
         var rows = new List<string>();
