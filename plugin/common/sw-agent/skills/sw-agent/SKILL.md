@@ -133,7 +133,9 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   names its live copy if it has one: tell the user. Avoid `GetModelDoc2`, `GetDocuments`, `EditPart2` and the like
   in assembly snippets: they cost live copies of parts with unsaved changes. A result's `dirtiedReferencing` lists
   parts with in-context references the edit left unsaved. Edit a loaded part through its own live edit, and never
-  use the assembly route as a way around a refusal of the part's own edit.
+  use the assembly route as a way around a refusal of the part's own edit. A checked part edit is also
+  refused while a drawing of the part is open: tell the user to close the drawing, keeping the part open, and submit
+  again. In Ask and Auto the refusal also offers the unrestricted snippet.
 - **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
   and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
   `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part

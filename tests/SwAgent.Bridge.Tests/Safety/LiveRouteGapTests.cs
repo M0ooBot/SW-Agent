@@ -156,6 +156,28 @@ public sealed class LiveRouteGapTests
         Assert.Equal([@"C:\Work\derived.SLDPRT"], result["referencingRebuilt"]!.AsArray().Select(item => item!.GetValue<string>()));
     }
 
+    [Theory]
+    [InlineData(SafetyMode.Guarded, false)]
+    [InlineData(SafetyMode.Auto, true)]
+    public async Task A_part_an_open_drawing_shows_is_refused_by_name_with_no_mode_to_switch_to(SafetyMode mode, bool unrestricted)
+    {
+        await using var bridge = await Ready(AgentSetup("drawing-holder", mode));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("drawing-" + mode)));
+
+        Assert.Equal("preflight_failed", Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        var error = result["error"]!;
+        var message = error["message"]!.GetValue<string>();
+        Assert.Contains(@"The drawing 'C:\Work\part.SLDDRW' is open", message, StringComparison.Ordinal);
+        Assert.Contains("nothing was changed", message, StringComparison.Ordinal);
+        Assert.Contains("Close the drawing", message, StringComparison.Ordinal);
+        Assert.Equal(unrestricted, message.Contains("unrestricted", StringComparison.Ordinal));
+        Assert.Equal(SafetyRules.ProofLiveTargetReferenced, error["ruleId"]!.GetValue<string>());
+        Assert.False(error["overridable"]!.GetValue<bool>());
+        Assert.Null(error["nextStep"]); // nothing from the bridge speaks against the message
+    }
+
     [Fact]
     public async Task Guarded_refuses_a_part_another_open_part_is_derived_from_as_referenced()
     {

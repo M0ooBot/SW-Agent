@@ -1,3 +1,5 @@
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -13,6 +15,41 @@ public sealed class LoadedPartEditTests
 {
     private static LoadedPartEdit.Health Health(bool sketch = false, int rolledBack = 0, params string[] errors) =>
         new("holder.SLDASM", sketch, rolledBack, errors);
+
+    private const string Part = @"C:\m\bracket.SLDPRT";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_drawing_that_shows_the_part_is_refused_by_name_and_nothing_else_offers_to_allow_it(bool unrestricted)
+    {
+        var refusal = Assert.Throws<IOException>(() => LoadedPartEdit.RefuseDrawingHolders(Part,
+            [@"C:\m\holder.SLDASM", @"C:\m\bracket.slddrw"], () => throw new InvalidOperationException("no need to read"), unrestricted));
+
+        Assert.StartsWith(@"live-edit: The drawing 'C:\m\bracket.slddrw' is open and shows 'C:\m\bracket.SLDPRT'.", refusal.Message,
+            StringComparison.Ordinal);
+        Assert.Contains("nothing was changed", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Close the drawing", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(unrestricted, refusal.Message.Contains("unrestricted", StringComparison.Ordinal));
+        Assert.Equal(SafetyRules.ProofLiveTargetReferenced, SafetyRules.RuleOf(refusal));
+        Assert.True(SafetyRules.HasNoRelaxedPath(refusal));
+    }
+
+    [Fact]
+    public void A_drawing_never_saved_is_known_by_its_type_and_other_holders_are_left_to_the_route()
+    {
+        AgentDocumentState[] open =
+        [
+            new("document:drawing", "", "Draw1 - Sheet1", null, true, 1, 3, true),
+            new("document:assembly", "", "Assem1", "Default", true, 1, 2, true),
+        ];
+        var refusal = Assert.Throws<IOException>(() =>
+            LoadedPartEdit.RefuseDrawingHolders(Part, ["Assem1", "Draw1 - Sheet1"], () => open, unrestrictedOffered: false));
+        Assert.Contains("The drawing 'Draw1 - Sheet1' is open", refusal.Message, StringComparison.Ordinal);
+
+        LoadedPartEdit.RefuseDrawingHolders(Part, ["Assem1"], () => open, unrestrictedOffered: true);
+        LoadedPartEdit.RefuseDrawingHolders(Part, [@"C:\m\holder.SLDASM"], () => [], unrestrictedOffered: true);
+    }
 
     [Fact]
     public void A_rollback_bar_the_user_left_up_and_an_old_error_are_not_changes()
