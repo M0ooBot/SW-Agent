@@ -715,6 +715,22 @@ class Modes(Series):
         firsts = {(a.first_round % 2, a.instance[0]) for a in self.made if "r-open-errors" in a.only}
         self.assertEqual(len(firsts), 4)
 
+    def test_two_rounds_have_each_mode_first_once_and_a_stop_file_ends_between_steps(self):
+        self.args.modes, self.args.groups = "reads,reads+snippet", None
+        first = bench.Bench.shutdown
+
+        def stopping(self_):
+            if self_.args.first_round == 1 and "r-open-errors" in self_.args.only:
+                (self.root / "stop").write_text("")
+            return first(self_)
+
+        bench.Bench.shutdown = stopping
+        self.run_series()
+        self.assertEqual(len(self.made), 4)
+        self.assertEqual({a.instance[0] for a in self.made if a.first_round == 0}, {"wsnew:reads"})
+        self.assertEqual({a.instance[0] for a in self.made if a.first_round == 1}, {"wsnew:reads+snippet"})
+        self.assertEqual(self.args.rounds, 2)
+
     def test_the_report_names_what_differs_between_the_modes(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

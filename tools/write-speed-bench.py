@@ -1895,10 +1895,17 @@ def series(args):
         for name, group, n in steps:
             if name in state["done"]:
                 continue
+            # A file "stop" beside the state ends the series between two steps, for a comparison that is already clear.
+            if group is not None and state_path.with_name("stop").exists():
+                args.rounds = 1 + max((s["round"] for s in state["done"].values() if s["group"]), default=-1)
+                require(all(f"{g}-{r}" in state["done"] for g in groups for r in range(args.rounds)),
+                        "Stopped with a round unfinished", list(state["done"]))
+                break
 
             def work(ready, name=name, group=group, n=n):
                 builds = [args.new] if group is None else list(arms)
-                if group is not None and new_goes_first(n):
+                # The modes go A, B, B, A, so that a comparison stopped after two rounds has had each mode first once.
+                if group is not None and (((n + 1) // 2) % 2 == 1 if modes else new_goes_first(n)):
                     builds.reverse()
                 common = dict(ready=ready, levels="1", rounds=1, warmup=0, work=r"C:\SwAgentBench", keep_files=group is None,
                               unlocked=False, held_lock=lock, release=True, rest=0, plan=None, plan_skip=None, wait_for=None,
@@ -2105,6 +2112,10 @@ def modes_report(args, state, out):
             stuck += [line for line in log.read_text(encoding="utf-8").splitlines() if '"ev": "flag.stuck"' in line]
     lines += ["", f"Flag found left set anywhere, warm pass and checks included: {len(stuck)} time(s)."]
     lines += [f"- {line}" for line in stuck[:30]]
+    loaded = [f"{mode}: {label(key(s))} round {s['round']}" for mode, run in zip(modes, (first, second))
+              for s in run["samples"] + run["unproven"] if s.get("buildsDuring") or s.get("otherSolidWorks")]
+    lines += ["", f"Writes timed while a build ran or another SolidWorks was open: {len(loaded)}."]
+    lines += [f"- {line}" for line in loaded[:30]]
     failures = state.get("failures") or []
     lines += ["", f"Steps that failed (set-up or lock): {len(failures)}."]
     lines += [f"- {f['step']} at {f['at']}: {f['error']}" for f in failures]
