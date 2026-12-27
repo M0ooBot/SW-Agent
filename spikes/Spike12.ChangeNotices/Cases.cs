@@ -142,7 +142,8 @@ public sealed record Case(string Id, string Group, string Victim, string Op, boo
         Add("big", "bigasm", "big-suppress big-force", active: true);
         Add("derived-config", "part", "cfg-derived-add cfg-derived-delete cfg-derived-dim cfg-derived-prop cfg-parent-dim");
         Add("design-table", "part", "table-insert table-change table-delete");
-        Add("mated", "mated", "mated-suppress-free mated-suppress-mated mated-move mated-angle mated-driver", active: true);
+        Add("mated", "mated", "mated-suppress-free mated-suppress-mated mated-move mated-angle mated-driver mated-force mated-close-cycle", active: true);
+        Add("in-context", "mated", "follow3-prop", active: true, changes: "mfollow3");
         Add("in-context", "mated", "follow-prop follow-rename follow-dim follow-suppress follow-incontext-dim", active: true,
             changes: "mfollow");
         Add("redo", "part", "redo redo-after-save", active: true);

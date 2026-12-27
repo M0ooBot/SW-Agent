@@ -424,8 +424,9 @@ internal static class Tamper
         Probe.Require(doc.ShowConfiguration2("Default"), "show Default");
     }
 
+    // GetDesignTable answers for a part with no table too, so the feature is what says there is one.
     private static string TableRows(ModelDoc2 doc) =>
-        doc.GetDesignTable() is DesignTable table ? "table" : "none";
+        Features(doc).Any(f => f.GetTypeName2() == "DesignTableFeature") ? "table" : "none";
 
     private static void InsertTable(Context c)
     {
@@ -433,6 +434,12 @@ internal static class Tamper
         Xlsx.Write(path, [["Design Table for: part"], ["", "D1@Boss-Extrude1"], ["Default", "10"], ["Alt", "10"], ["Tall", "14"]]);
         Probe.Require(c.Doc.InsertFamilyTableOpen(path), "insert the design table");
         c.Doc.CloseFamilyTable();
+        if (!((string[])c.Doc.GetConfigurationNames()).Contains("Tall") && c.Doc.GetDesignTable() is DesignTable table)
+        {
+            Probe.Require(table.Attach(), "attach the design table");
+            table.UpdateTable((int)swDesignTableUpdateOptions_e.swUpdateDesignTableAll, true);
+            table.Detach();
+        }
         Probe.Require(((string[])c.Doc.GetConfigurationNames()).Contains("Tall"), "the table made its configuration");
     }
 
@@ -455,6 +462,30 @@ internal static class Tamper
     {
         for (var f = feature.GetFirstSubFeature() as Feature; f is not null; f = f.GetNextSubFeature() as Feature)
             yield return f;
+    }
+
+    private static int closes;
+
+    private static void CloseCycle(Context c)
+    {
+        var path = c.Doc.GetPathName();
+        for (var i = 0; i < 20; i++)
+        {
+            var asm = c.Doc;
+            using var sinks = new Observer();
+            sinks.Watch(c.App);
+            c.App.CommandInProgress = i % 2 == 1;
+            try
+            {
+                Component(asm, "mfree").SetSuppression2((int)(i % 2 == 0
+                    ? swComponentSuppressionState_e.swComponentSuppressed : swComponentSuppressionState_e.swComponentFullyResolved));
+                asm.EditRebuild3();
+                c.App.QuitDoc(asm.GetTitle());
+                closes++;
+            }
+            finally { c.App.CommandInProgress = false; }
+            Probe.Open(c.App, path);
+        }
     }
 
     private static string Selection(ModelDoc2 doc) =>
@@ -1066,5 +1097,17 @@ internal static class Tamper
                 c.Doc.EditRebuild3();
             }
         }),
+
+        // A forced rebuild of the whole mated assembly, after the same suppression as mated-suppress-free.
+        ["mated-force"] = c => new(() => ComponentRows(c.Doc), () =>
+        {
+            Component(c.Doc, "mfree").SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed);
+            Probe.Require(c.Doc.ForceRebuild3(false), "force a rebuild of the assembly");
+        }),
+        // The mated assembly closed and reopened many times with a sink on every open document, half of them inside
+        // CommandInProgress: SolidWorks 2024 has crashed closing such an assembly during a write.
+        ["mated-close-cycle"] = c => new(() => closes.ToString(CultureInfo.InvariantCulture), () => CloseCycle(c)),
+        ["follow3-prop"] = c => new(() => Properties(c.Named("mfollow3")),
+            () => c.Named("mfollow3").Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
     };
 }

@@ -16,7 +16,7 @@ internal sealed partial class Fixtures12(string root)
     /// <summary>Every name a case may use. <c>untitled</c> and <c>virtual</c> have no file of their own.</summary>
     public static readonly string[] Names =
         ["part", "other", "asm", "drw", "derived", "target", "untitled", "loose", "readonly", "lwasm", "vasm", "sub", "virtual", "bigasm",
-            "mated", "mbase", "mpin", "mblock", "mtilt", "mfree", "mflex", "mfa", "mfb", "mfollow", "mfollow2"];
+            "mated", "mbase", "mpin", "mblock", "mtilt", "mfree", "mflex", "mfa", "mfb", "mfollow", "mfollow2", "mfollow3"];
 
     /// <summary>The parts of the assembly that stands for an ordinary session: how many untouched parts hear a normal edit.</summary>
     public static readonly string[] BigParts = [.. Enumerable.Range(1, 16).Select(i => $"b{i:00}")];

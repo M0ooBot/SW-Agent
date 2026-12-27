@@ -19,7 +19,7 @@ internal sealed partial class Fixtures12
         Box(p, app, "mfree", 12, 12, 12);
         Box(p, app, "mfa", 10, 10, 10);
         Box(p, app, "mfb", 10, 10, 8);
-        foreach (var name in new[] { "mfollow", "mfollow2" })
+        foreach (var name in new[] { "mfollow", "mfollow2", "mfollow3" })
             Probe.SaveAs(p.NewPart(app), PathOf(name));
         CloseAll(app, p.Log);
         Flexible(p, app);
@@ -30,7 +30,7 @@ internal sealed partial class Fixtures12
         foreach (var (file, x, z) in new[]
                  {
                      ("mbase", 0.0, 0.0), ("mpin", 0.0, 60.0), ("mblock", 120.0, 0.0), ("mtilt", 200.0, 0.0), ("mfree", 280.0, 0.0),
-                     ("mflex", 340.0, 0.0), ("mfollow", 0.0, 0.0), ("mfollow2", 0.0, 0.0),
+                     ("mflex", 340.0, 0.0), ("mfollow", 0.0, 0.0), ("mfollow2", 0.0, 0.0), ("mfollow3", 0.0, 0.0),
                  })
         {
             Probe.Open(app, PathOf(file));
@@ -52,12 +52,15 @@ internal sealed partial class Fixtures12
             (int)swComponentSolvingOption_e.swComponentFlexibleSolving, true, false, "", false, false), "make the subassembly flexible");
         Probe.Require(components["mflex"].Solving == (int)swComponentSolvingOption_e.swComponentFlexibleSolving, "see the subassembly flexible");
 
-        InContext(asm, components["mfollow"], components["mbase"]);
-        InContext(asm, components["mfollow2"], components["mblock"]);
+        // A reference out of a part's context needs the assembly to have a file.
+        Probe.SaveAs(asm, PathOf("mated"));
+        InContext(asm, components["mfollow"], Face(components["mbase"], largest: true));
+        InContext(asm, components["mfollow2"], Face(components["mblock"], largest: true));
+        // The smallest reference there is: one converted edge, the circle on top of the other part's boss.
+        InContext(asm, components["mfollow3"], (Entity)((object[])((Face2)Face(components["mbase"], largest: false)).GetEdges())[0]);
         LinkedEquation(p, app, asm);
 
         asm.EditRebuild3();
-        Probe.SaveAs(asm, PathOf("mated"));
         foreach (var model in Observer.Documents(app).Where(m => m.GetSaveFlag() && m.GetPathName().Length > 0))
         {
             int errors = 0, warnings = 0;
@@ -125,25 +128,31 @@ internal sealed partial class Fixtures12
         asm.EditRebuild3();
     }
 
-    /// <summary>The follower's feature is made from a face of the other component: an external reference.</summary>
-    private static void InContext(ModelDoc2 asm, Component2 follower, Component2 source)
+    /// <summary>The largest or the smallest of a component's flat faces that look along +Z.</summary>
+    private static Entity Face(Component2 component, bool largest)
+    {
+        var faces = Faces(component).Where(f => ((Surface)f.GetSurface()).IsPlane() && ((double[])f.Normal)[2] > 0.9)
+            .OrderBy(f => f.GetArea()).ToList();
+        return (Entity)(largest ? faces[^1] : faces[0]);
+    }
+
+    /// <summary>The follower's feature is converted from a face or an edge of another component: an external reference.</summary>
+    private static void InContext(ModelDoc2 asm, Component2 follower, Entity source)
     {
         var assembly = (AssemblyDoc)asm;
         asm.ClearSelection2(true);
         Probe.Require(follower.Select4(false, null, false), "select the follower");
         var information = 0;
-        Probe.Require(assembly.EditPart2(true, false, ref information) == 0, $"edit the follower (information {information})");
+        var edit = assembly.EditPart2(true, false, ref information);
+        Probe.Require(edit == (int)swEditPartCommandStatus_e.swEditPartSuccessful, $"edit the follower (status {edit}, information {information})");
         try
         {
             asm.ClearSelection2(true);
             Probe.Require(((Feature)follower.FeatureByName("Front Plane")).Select2(false, 0), "select the follower's plane");
             asm.SketchManager.InsertSketch(true);
-            var face = Faces(source)
-                .Where(f => ((Surface)f.GetSurface()).IsPlane() && ((double[])f.Normal)[2] > 0.9)
-                .OrderByDescending(f => f.GetArea()).First();
             asm.ClearSelection2(true);
-            Probe.Require(((Entity)face).Select4(false, null), "select the face to convert");
-            Probe.Require(asm.SketchManager.SketchUseEdge3(false, false), "convert the face's edges");
+            Probe.Require(source.Select4(false, null), "select what to convert");
+            Probe.Require(asm.SketchManager.SketchUseEdge3(false, false), "convert it");
             Probe.Require(asm.FeatureManager.FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
                 5 * Probe.Mm, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
                 (int)swStartConditions_e.swStartSketchPlane, 0, false) is not null, "extrude in context");
@@ -158,10 +167,10 @@ internal sealed partial class Fixtures12
     }
 
     /// <summary>mblock's depth follows mbase's. Which spelling SolidWorks takes is tried, and said in the log.</summary>
-    private static void LinkedEquation(Probe p, ISldWorks app, ModelDoc2 asm)
+    private void LinkedEquation(Probe p, ISldWorks app, ModelDoc2 asm)
     {
         var equations = (EquationMgr)asm.GetEquationMgr();
-        var block = (ModelDoc2)app.GetOpenDocumentByName("mblock.SLDPRT");
+        var block = (ModelDoc2)app.GetOpenDocumentByName(PathOf("mblock"));
         foreach (var equation in new[]
                  {
                      "\"D1@Boss-Extrude1@mblock<1>.Part\" = \"D1@Boss-Extrude1@mbase<1>.Part\"",
