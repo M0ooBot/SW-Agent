@@ -326,3 +326,39 @@ Limits:
 - The gain is assumed to hold for files twice as heavy as the fixtures, and for SolidWorks 2024 (118 of the 303), which was not measured.
 - Checked scripts ran faster on the new build too; the first figures ignore that.
 - The fixtures behind the ratios are lighter than the real export part and unsaved documents.
+
+### `reads+snippet` against `reads` (added 2026-12-27)
+
+New build (c50e1e3d), SolidWorks 2026, the writes of the set that open files, walk the model or force a rebuild (64.8 % of the
+weight). Both modes ran in every hold, in the order reads first, then reads+snippet first. Stopped after 2 of 4 planned rounds, as the
+difference was within the 10 % that separates two identical builds. 10 pairs, no failed write, no write timed beside a build.
+
+| Write | Docs | Total s, reads → reads+snippet | Script s (logged) |
+|---|---|---|---|
+| Drawing edit and PDF | 1 | 7.5 → 7.1 | 7.1 → 6.7 |
+| Drawing edit and PDF, assembly open | 41 | 8.1 → 7.7 | 5.9 → 5.5 |
+| Dump, suppress, rebuild, large part | 9 | 210.8 → 206.4 | 208.4 → 203.8 |
+| Open large part, read errors | 1 | 10.1 → 9.5 | 9.8 → 9.2 |
+| The same, another large part unsaved | 2 | 12.6 → 11.5 | 10.3 → 9.2 |
+| Weighted median / p90 | | 11.2 / 211.1 → 10.4 / 206.8 | 10.9 / 208.7 → 10.1 / 204.2 |
+
+- **The gain is small: the script is 2 to 10 % faster.** All 10 pairs went the same way, so it is probably real, but it is not larger than
+  what two identical builds can differ by. The forced rebuild gains almost nothing (2 %).
+- Receipts and a digest of what each script read were equal in all 10 pairs. Change notices and vetoed saves of the timed writes did not
+  differ. A save of an undeclared unsaved document was vetoed in both modes, and a declared one saved in both. In one smoke step a
+  declared save was recorded as a written copy and left the document unsaved; this also happened under `reads` in another step.
+- No write left the flag set.
+- Not covered: the user-busy check, the dialog watchdog, screenshots and UI commands that SPEC/12 asks for before the mode could be
+  switched on. With 2 rounds, the saving round of the open-and-read-errors writes ran `reads` first.
+
+**Floor with this factor (projection, not a measurement).** Scaling the script of the 181 real writes the mode could touch:
+
+| 303 real writes, script stage | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As measured | 5.8 | 28.8 | 34 % | 66 % |
+| Times 0.98 | 5.7 | 28.8 | 34 % | 67 % |
+| Times 0.94 | 5.6 | 28.1 | 35 % | 67 % |
+| Times 0.90 | 5.5 | 27.9 | 35 % | 70 % |
+
+The mode does not change what section 8 says: the scripts alone miss both targets. On the projected total it moves 12.6 / 40.4 s to
+about 12.2 / 39.8 s.
