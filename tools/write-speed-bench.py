@@ -629,6 +629,9 @@ def compare(old, new):
             lines.append(f"WARNING: the {name} run was unlocked and is not a measurement.")
         if meta.get("productDirty"):
             lines.append(f"WARNING: the {name} product was built from a dirty tree.")
+        if meta.get("dropped"):
+            lines.append(f"WARNING: a merge dropped {meta['dropped']} of the {name} samples.")
+        lines += [f"WARNING: INCOMPLETE {name}: {line}" for line in meta.get("incomplete") or []]
         busy = sum(bool(s.get("buildsDuring")) for s in result["samples"])
         if busy:
             lines.append(f"WARNING: other builds ran during {busy} of the {name} samples.")
@@ -683,20 +686,32 @@ def compare(old, new):
     weighted_pairs = sorted(pair for pair in common if pair in weights)
     scopes = [(str(level), [p for p in weighted_pairs if p[0] == level]) for level in sorted({p[0] for p in weighted_pairs})]
     scopes += [("all", weighted_pairs)]
-    lines += ["", "| Docs | Weighted, over the writes both ran | Median | p90 | Change by rounds |", "|---|---|---|---|---|"]
+    missing = sorted(set(weights) - set(weighted_pairs))
+    covered = 100 * sum(weights[p] for p in weighted_pairs) / sum(weights.values())
+    incomplete = old["meta"].get("incomplete") or new["meta"].get("incomplete")
+    lines += ["", f"Covered: {covered:.1f} % of real everyday writes."]
+    if set_name == "real" and (missing or incomplete):
+        scopes = scopes[:-1]
+        lines.append("WARNING: NO FIGURE OVER ALL WRITES" + (", missing: " + ", ".join(label(p) for p in missing) if missing
+                                                            else ", a group or round is incomplete") + ".")
+    lines += ["", "| Docs | Weighted, over the writes both ran | Median | p90 | p90 by round, before | p90 by round, after |",
+              "|---|---|---|---|---|---|"]
     for scope, pairs in scopes:
         if not pairs:
             continue
         for part in ("total", "added"):
-            totals, rounds_ = [], []
+            totals, ranges = [], []
             for _, result in sides:
                 chosen = [s for s in result["samples"] if key(s) in pairs]
                 totals.append(weighted(chosen, pairs, None, set_name)[part])
-                rounds_.append([(n, weighted([s for s in chosen if s.get("round") == n], pairs, None, set_name)[part]["median"])
-                                for n in sorted({s.get("round") for s in chosen}, key=str)])
-            rounds_ = [[(n, v) for n, v in found if v is not None] for found in rounds_]
+                # Only rounds that hold every one of the writes: a p90 over fewer is another figure.
+                found = [weighted([s for s in chosen if s.get("round") == n], pairs, None, set_name)[part]["p90"]
+                         for n in sorted({s.get("round") for s in chosen}, key=str)
+                         if {key(s) for s in chosen if s.get("round") == n} >= set(pairs)]
+                found = [v for v in found if v is not None]
+                ranges.append(f"{min(found):.0f} to {max(found):.0f}" if found else "-")
             lines.append(f"| {scope} | **everyday, weighted, {part}** | {arrow(totals[0]['median'], totals[1]['median'])} | "
-                         f"{arrow(totals[0]['p90'], totals[1]['p90'])} | {verdict(*rounds_, alternated)} |")
+                         f"{arrow(totals[0]['p90'], totals[1]['p90'])} | {ranges[0]} | {ranges[1]} |")
     return "\n".join(lines)
 
 
@@ -756,7 +771,11 @@ def merge(results, append=False):
     else:
         samples = [sample for index, result in enumerate(results) for sample in result["samples"] if latest[key(sample)] == index]
     pairs = [result["meta"].get("pair") for result in results]
-    meta = dict(first, rounds=max(result["meta"]["rounds"] for result in results), runs=[result["meta"] for result in results],
+    dropped = sum(len(result["samples"]) for result in results) - len(samples)
+    if dropped:
+        print(f"WARNING: merge without --append DROPPED {dropped} samples: a later run replaced the same write at the same level.",
+              file=sys.stderr)
+    meta = dict(first, dropped=dropped, rounds=max(result["meta"]["rounds"] for result in results), runs=[result["meta"] for result in results],
                 pair="+".join(sorted(set(pairs))) if all(pairs) else None)
     loads = [sample["cpu"] for sample in samples if sample.get("cpu") is not None]
     meta["cpu"] = dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None), max=max(loads, default=None))
@@ -888,6 +907,22 @@ class MeasuringLock:
             if self.ours():
                 Path(self.path).unlink(missing_ok=True)
             self.held, self.released = False, monotonic()
+
+
+class Held:
+    """A lock the caller holds: a run under it neither takes nor releases it, but checks it is still the caller's."""
+
+    def __init__(self, lock):
+        self.lock = lock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def ours(self):
+        return self.lock.ours()
 
 
 def local_app_data():
@@ -1256,7 +1291,8 @@ var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 0, "", re
 var broken = new List<string>();
 for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature())
     if (f.GetErrorCode2(out var warning) != 0) broken.Add(f.Name);
-if (ctx.Params.GetInt("round") % 2 == 0) doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+if (ctx.Params.GetInt("round") % 2 == 0 && !doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
+    throw new InvalidOperationException("Save " + errors);
 ctx.Sw.CloseDoc(doc.GetTitle());
 ctx.SetResult(broken);
 """
@@ -1266,7 +1302,8 @@ var errors = 0; var warnings = 0;
 var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 0, "", ref errors, ref warnings)
     ?? throw new InvalidOperationException("Open " + errors));
 var broken = Kit.Docs.ReadModel(doc, ModelParts.Features).Features.Where(f => f.ErrorCode != 0).Select(f => f.Name).ToList();
-if (ctx.Params.GetInt("round") % 2 == 0) doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+if (ctx.Params.GetInt("round") % 2 == 0 && !doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
+    throw new InvalidOperationException("Save " + errors);
 ctx.Sw.CloseDoc(doc.GetTitle());
 ctx.SetResult(broken);
 """
@@ -1561,14 +1598,58 @@ def spike_runs():
     return {p.name for p in runs.iterdir()} if runs.exists() else set()
 
 
-def spawn_spike(mirror, log):
-    """Builds and starts spikes/Spike11.Safety from the mirror, which holds a disposable SolidWorks until released."""
-    environment = dict(os.environ, SWAGENT_SPIKES_ROOT=SPIKES_ROOT,
-                       WSLENV=":".join(filter(None, [os.environ.get("WSLENV"), "SWAGENT_SPIKES_ROOT"])))
+def harness():
+    """tools/s11-s2-acceptance.py: the only way a disposable SolidWorks is started, each with a temporary folder of its own."""
+    global _harness
+    if _harness is None:
+        spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
+        _harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_harness)
+    return _harness
+
+
+_harness = None
+
+
+def hold(args):
+    """Starts a disposable SolidWorks through the harness and keeps it until the release file is written: ready.json names its
+    process, start time and temporary folder. Ends it as the harness does (idle, then killed), removes the folder and compares
+    the per-user options."""
+    s2 = harness()
+    local = local_app_data()
+    folder = rf"{SPIKES_ROOT}\runs\{strftime('%Y%m%d-%H%M%S')}-hold-{os.getpid()}"
+    s2.ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+    held = object.__new__(s2.Run)
+    held.args = argparse.Namespace(year=args.year, keep_solidworks=False, fixtures=local + r"\SwAgentData-wsold")
+    held.folder, held.data = r"C:\SwAgentBench", local + r"\SwAgentData-wsnew"
+    held.sw = held.bridge = held.client = held.awake = held.temp = None
+    held.attached, held.created, held.stopping, held.answered = True, set(), True, []
+    held.evidence = open(wsl(folder) + "/evidence.jsonl", "a", encoding="utf-8")
+    release = Path(wsl(folder), "release")
+    try:
+        held.start_solidworks()
+        pid, ticks = held.sw
+        ready = dict(pid=pid, startTicks=ticks, temp=held.temp, release=folder + r"\release", year=args.year)
+        Path(wsl(folder), "ready.tmp").write_text(json.dumps(ready), encoding="utf-8")
+        os.replace(Path(wsl(folder), "ready.tmp"), Path(wsl(folder), "ready.json"))
+        looked = monotonic()
+        while not release.exists():
+            if args.parent and not Path(f"/proc/{args.parent}").exists():
+                print("The run that asked for this SolidWorks is gone: ending it.", flush=True)
+                break
+            sleep(2)
+            if monotonic() - looked > 30:
+                looked = monotonic()
+                require(held.alive(), "The held SolidWorks ended by itself", pid)
+    finally:
+        held.close()
+
+
+def spawn_spike(mirror, log, year="2026"):
+    """Starts a holder (see hold) in a process of its own. mirror is not used since the harness replaced spike 11."""
     with open(log, "w") as out:
-        return Popen([*s4b.POWERSHELL[:-1], "-File", mirror + r"\spikes\run.ps1", "-Spike", "spike11", "2026", "s4b-session",
-                      "--hold-minutes", "600"], cwd=wsl(mirror + r"\spikes"), env=environment, stdout=out, stderr=subprocess.STDOUT,
-                     start_new_session=True)
+        return Popen([sys.executable, "-I", "-u", str(Path(__file__).resolve()), "hold", "--year", year, "--parent",
+                      str(os.getpid())], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def wait_spike(process, before, log, seconds=900):
@@ -1705,6 +1786,171 @@ def fast_mode(args):
                 release_spike(process, before)
 
 
+# What one hold of the lock runs, each well under 25 minutes: both builds' turn over these writes, on a SolidWorks of its own.
+SERIES_GROUPS = dict(
+    rest=("r-drawing-pdf", "r-tiny-unsaved", "r-first-save", "r-export-step", "r-loaded-dimension", "r-create-part"),
+    suppress=("r-assembly-suppress",),
+    big=("r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"))
+
+
+class LeftRunning(Failed):
+    """A disposable SolidWorks may still be running: nothing more starts, as the next step would wait for it holding the lock."""
+
+
+def held_solidworks(year, work):
+    """Runs work(path of ready.json) on a disposable SolidWorks of its own, and waits for it to have ended."""
+    before = spike_runs()
+    log = f"/tmp/write-speed-hold-{os.getpid()}.txt"
+    process = spawn_spike(None, log, year)
+    try:
+        return work(wait_spike(process, before, log, seconds=1800))
+    finally:
+        release_spike(process, before)
+        if process.poll() != 0:
+            raise LeftRunning(f"The disposable SolidWorks was not ended cleanly; see {log}")
+
+
+# Rounds are a multiple of four, and which build goes first changes every second round (old, old, new, new) while every second
+# round saves in the writes that sometimes save (the round's parity): four rounds hold each build first both with and without it.
+def new_goes_first(n):
+    return (n // 2) % 2 == 1
+
+
+def series(args):
+    """Builds the fixtures where they are missing, then runs every group of every round: on a SolidWorks of its own, one untimed
+    pass of the group's writes on both builds, then one timed turn of each. Each step holds the measuring lock from before its
+    SolidWorks starts until that has ended, and leaves the lock free for --rest seconds afterwards. --state keeps what has run;
+    a step that fails is listed and run again by a restart. At the end each build's runs are joined beside --state and compared."""
+    state_path = Path(args.state)
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else dict(done={}, failures=[])
+    groups = args.groups.split(",")
+    if args.scale == "full":
+        require(args.rounds >= 4 and args.rounds % 4 == 0, "The rounds must be a multiple of 4", args.rounds)
+    local = local_app_data()
+    for name, commit in ((args.old, args.expect_old), (args.new, args.expect_new)):
+        found = Instance(name, local).product["commit"]
+        require(found.startswith(commit), f"Instance {name} is not installed from {commit}", found)
+    root = Path(wsl(real_root(args.scale)), "pristine")
+    steps = []
+    if not (root / "manifest.json").exists():
+        steps.append(("fixtures-small", None, None))
+    if not (root / "big.SLDPRT").exists():
+        steps.append(("fixtures-big", None, None))
+    steps += [(f"{group}-{n}", group, n) for n in range(args.rounds) for group in groups]
+    monitor = Monitor()
+    # Also waited out under the lock: another measurer's SolidWorks, beside which the harness starts none.
+    open_ = lambda: ps("@(Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue).Count") != "0"
+    lock = MeasuringLock(wsl(LOCK), lambda: monitor.busy_now() or ("a SolidWorks is open" if open_() else ""), wait=4 * 3600,
+                         rest=args.rest)
+    try:
+        for name, group, n in steps:
+            if name in state["done"]:
+                continue
+
+            def work(ready, name=name, group=group, n=n):
+                builds = [args.new] if group is None else [args.old, args.new]
+                if group is not None and new_goes_first(n):
+                    builds.reverse()
+                common = dict(ready=ready, levels="1", rounds=1, warmup=0, work=r"C:\SwAgentBench", keep_files=group is None,
+                              unlocked=False, held_lock=lock, release=True, rest=0, plan=None, plan_skip=None, wait_for=None,
+                              set="real", scale=args.scale, quiet_gate=0, fixed_order=True, warm_pass=group is not None)
+                bench = Bench(argparse.Namespace(instance=builds, only=None if group is None else ",".join(SERIES_GROUPS[group]),
+                                                 without_big=name == "fixtures-small", first_round=n or 0, **common))
+                try:
+                    if group is None:
+                        bench.real_fixtures()
+                    else:
+                        for spec, result in bench.run().items():
+                            print(table(result))
+                    return bench.folder, sum(not s["ok"] for i in bench.instances for s in i.samples)
+                finally:
+                    bench.shutdown()
+
+            try:
+                with lock:
+                    print(f"{strftime('%H:%M:%S')} {name}: took the measuring lock", flush=True)
+                    folder, failed = held_solidworks(args.year, work)
+                    require(lock.ours(), "The measuring lock was lost during the step: it does not count")
+            except (Exception, subprocess.TimeoutExpired) as error:  # noqa: BLE001 - listed, and the other steps still run
+                state["failures"].append(dict(step=name, at=strftime("%H:%M:%S"), error=f"{type(error).__name__}: {error}"[:800]))
+                print(f"{strftime('%H:%M:%S')} {name}: FAILED: {state['failures'][-1]['error']}", flush=True)
+                state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+                if isinstance(error, LeftRunning):
+                    raise
+                require(name.split("-")[0] != "fixtures", "The fixtures could not be built", name)
+                require(len(state["failures"]) < 4, "Too many steps failed", [f["step"] for f in state["failures"]])
+            else:
+                print(f"{strftime('%H:%M:%S')} {name}: lock released, {failed} failed writes, {folder}", flush=True)
+                state["done"][name] = dict(folder=folder, failed=failed, group=group, round=n)
+            state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    finally:
+        monitor.close()
+    print(series_report(args, state, state_path.parent))
+    return 0
+
+
+def series_report(args, state, out):
+    """Every group run of each build joined by round number, checked for completeness, then compared; receipts that differ
+    between the builds, refusals got round, failed writes and failed set-ups are listed."""
+    groups = args.groups.split(",")
+    cells = [cell for cell in REAL_WEIGHTS if any(cell[1] in SERIES_GROUPS[group] for group in groups)]
+    joined, counts = {}, []
+    for name in (args.old, args.new):
+        results = []
+        for step in state["done"].values():
+            if step["group"]:
+                path = Path(wsl(step["folder"]), f"result-{name}.json")
+                require(path.exists(), "A finished step has no result for a build", [step["folder"], name])
+                results.append(json.loads(path.read_text(encoding="utf-8")))
+        require(results, "No result to join", name)
+        hashes = [result["meta"]["product"]["hashes"] for result in results]
+        require(all(h == hashes[0] for h in hashes), "The runs measured different installed binaries", name)
+        samples = [s for result in results for s in result["samples"]]
+        ids = [(s["level"], s["write"], s["round"]) for s in samples]
+        require(len(ids) == len(set(ids)), "The same write and round was run twice", name)
+        incomplete = []
+        for cell in cells:
+            found = sum(key(s) == cell for s in samples)
+            if found != args.rounds:
+                incomplete.append(f"{label(cell)}: {found} of {args.rounds} samples")
+        meta = dict(results[0]["meta"], only=None, rounds=args.rounds, incomplete=incomplete,
+                    pair=",".join(sorted(step["folder"] for step in state["done"].values() if step["group"])))
+        joined[name] = dict(meta=meta, summary=summarize(samples, "real"), samples=samples)
+        Path(out, f"result-{name}.json").write_text(json.dumps(joined[name], indent=1), encoding="utf-8")
+        for cell in cells:
+            taken = [s for s in samples if key(s) == cell]
+            how = [r.get("how") for s in taken for r in s.get("refused") or []]
+            counts.append(f"| {name} | {cell[0]} | {cell[1]} | {len(taken)} | {how.count('retried')} | {how.count('fell back')} | "
+                          f"{sum(not s['ok'] for s in taken)} |")
+    differ, shared = differences(joined[args.old]["samples"], joined[args.new]["samples"])
+    text = compare(joined[args.old], joined[args.new])
+    text += "\n\n| Build | Docs | Write | Samples | Refused, then retried | Fell back to unrestricted | Failed |\n|---|---|---|---|---|---|---|\n"
+    text += "\n".join(counts)
+    text += f"\n\nReceipts differ in {len(differ)} of {shared} old/new pairs: {differ[:30] or 'none'}."
+    # Planned before the run: the figure over all writes with and without dump/suppress on the large part, whose fixture rebuilds
+    # far more slowly than the real part did (the set is a stress set, not the owner's real writes).
+    text += "\n\nOver all writes, seconds (median / p90), old → new. A change under about 10 % is not told from noise in four rounds."
+    text += "\n\n| Writes | Total | Added |\n|---|---|---|"
+    for label_, left_out in (("all", ()), ("without dump/suppress on the large part", ("r-dump-suppress",))):
+        row = []
+        for part in ("total", "added"):
+            found = []
+            for name in (args.old, args.new):
+                chosen = [s for s in joined[name]["samples"] if s["write"] not in left_out]
+                pairs = sorted({key(s) for s in chosen} & set(REAL_WEIGHTS))
+                short = joined[name]["meta"]["incomplete"] or {c for c in REAL_WEIGHTS if c[1] not in left_out} - set(pairs)
+                figure = None if short or any(not s["ok"] for s in chosen) else weighted(chosen, pairs, None, "real")[part]
+                found.append("withheld" if figure is None else f"{number(figure['median'])} / {number(figure['p90'])}")
+            row.append(" → ".join(found))
+        text += f"\n| {label_} | {row[0]} | {row[1]} |"
+    text += "\n\n" + acceptance(joined[args.old])
+    failures = state.get("failures") or []
+    text += f"\n\nSteps that failed (set-up or lock): {len(failures)}."
+    text += "".join(f"\n- {f['step']} at {f['at']}: {f['error']}" for f in failures)
+    Path(out, "compare.md").write_text(text + "\n", encoding="utf-8")
+    return text
+
+
 def record_attempt(result):
     """Every acceptance run of the old build on the real set is kept, passed or not; the report lists them all."""
     passed, lines = judge(result)
@@ -1727,6 +1973,8 @@ class Bench:
         self.args = args
         self.ready = json.loads(Path(wsl(args.ready)).read_text(encoding="utf-8-sig"))
         self.pid, self.ticks = self.ready["pid"], self.ready["startTicks"]
+        # The temporary folder of that SolidWorks: the bridge, and so its worker, must see the same one.
+        self.temp = self.ready.get("temp")
         require(1 <= len(args.instance) <= 3, "Name one instance, or two or three to alternate")
         local = local_app_data()
         self.instances = [Instance(spec, local) for spec in args.instance]
@@ -1749,7 +1997,10 @@ class Bench:
         ps(f"New-Item -ItemType Directory -Force '{self.folder}\\out' | Out-Null")
         self.log = open(wsl(self.folder) + "/log.jsonl", "a", encoding="utf-8")
         self.monitor = Monitor()
-        self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), self.monitor.busy_now, rest=args.rest)
+        if getattr(args, "held_lock", None):
+            self.lock = Held(args.held_lock)
+        else:
+            self.lock = nullcontext() if args.unlocked else MeasuringLock(wsl(LOCK), self.monitor.busy_now, rest=args.rest)
         self.watching = True
         Thread(target=self.watch_memory_box, daemon=True).start()
 
@@ -1798,12 +2049,16 @@ class Bench:
             fast.write_text(instance.fast, encoding="utf-8")
         else:
             fast.unlink(missing_ok=True)
+        # Both builds run with their defaults, whatever an earlier run left set.
+        for setting in ("cheaper-reads.txt", "clean-documents.txt"):
+            Path(wsl(instance.data), setting).unlink(missing_ok=True)
         instance.bridge = Popen([instance.app + "/SwAgent.Bridge.exe", "--instance", instance.name, "--test-commands",
                                  "--test-approve-writes", "--sw-pid", str(self.pid), "--test-allow", f"{self.pid}@{self.ticks}"],
-                                stdin=PIPE, cwd=instance.app)
+                                stdin=PIPE, cwd=instance.app, env=harness().temp_environment(self.temp) if self.temp else None)
         sleep(2)
         instance.client = Shim(instance.shim, instance.name)
-        deadline = monotonic() + 600
+        # A first start with a new temporary folder can take long.
+        deadline = monotonic() + 1800
         while monotonic() < deadline:
             status = instance.client.call("sw_status")
             if status.get("state") == "ready" and (status.get("solidWorks") or {}).get("pid") == self.pid:
@@ -1883,14 +2138,16 @@ class Bench:
             # What an agent does with this refusal, which every build gives now and then: tries once more. Both attempts are timed.
             refused = []
             if STAMP_REFUSAL in json.dumps(result.get("error"), default=str):
-                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                refused.append(dict(how="retried", changeId=result.get("changeId"), seconds=monotonic() - started,
+                                    error=result.get("error")))
                 self.record("write.retried", instance=instance.spec, write=name, **refused[0])
                 result = self.finish(instance.client.call("sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, retry.", **arguments))
             # A checked STEP export of an open part has no waiver for geometry it cannot verify, although the refusal says
             # overridable: Auto has nothing to send, so the agent goes on with an unrestricted snippet.
             if (arguments.get("effects") == "writes-new-files" and "Kit.Docs.Export" in arguments["code"]
                     and (result.get("error") or {}).get("ruleId") == UNVERIFIABLE_RULE):
-                refused.append(dict(changeId=result.get("changeId"), seconds=monotonic() - started, error=result.get("error")))
+                refused.append(dict(how="fell back", changeId=result.get("changeId"), seconds=monotonic() - started,
+                                    error=result.get("error")))
                 self.record("write.fallback", instance=instance.spec, write=name, **refused[-1])
                 result = self.finish(instance.client.call(
                     "sw_run_snippet", purpose=f"SPEC/12 benchmark write {name}, unrestricted after a refusal.", effects="unrestricted",
@@ -2096,23 +2353,26 @@ class Bench:
     def real_round(self, n):
         self.close_documents()
         self.mirror(self.root + r"\pristine", self.root + r"\work")
-        out = rf"{self.folder}\out\{self.current.spec}\r{n}"
+        out = rf"{self.folder}\out\{self.current.spec}\r{n}" + ("-warm" if getattr(self, "warming", False) else "")
         ps(f"New-Item -ItemType Directory -Force '{out}\\export' | Out-Null")
         path = lambda name: self.files + "\\" + name
         guided = self.current.guided
         unsaved = [f"unsaved-{i}.SLDPRT:unsaved" for i in range(8)]
         drawing = dict(path=path("drawn.SLDDRW"), round=n)
-        self.real_context(1)
-        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
-        self.real_context(41, "drawn.SLDASM")
-        self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
-        if self.big:
+        want = lambda *names: not self.only or bool(self.only & set(names))
+        if want("r-drawing-pdf"):
+            self.real_context(1)
+            self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\alone.pdf"))
+            self.real_context(41, "drawn.SLDASM")
+            self.timed("r-drawing-pdf", n, code=REAL_DRAWING, params=dict(drawing, pdf=out + r"\open.pdf"))
+        if self.big and want("r-dump-suppress"):
             nine = ["big.SLDPRT"] + [f"small-{i:02d}.SLDPRT" for i in range(8)]
             self.real_context(9, *nine)
             self.timed("r-dump-suppress", n, code=REAL_DUMP, params=dict(path=path("big.SLDPRT")))
             if guided:
                 self.real_context(9, *nine)
                 self.timed("r-dump-suppress-guided", n, code=REAL_DUMP_GUIDED, params=dict(path=path("big.SLDPRT")))
+        if self.big and want("r-open-errors", "r-open-errors-unsaved"):
             opened = dict(path=path("big.SLDPRT"), round=n)
             self.real_context(1)
             self.timed("r-open-errors", n, code=REAL_OPEN_ERRORS, params=opened)
@@ -2121,9 +2381,10 @@ class Bench:
                 self.timed("r-open-errors-guided", n, code=REAL_OPEN_ERRORS_GUIDED, params=opened)
             self.real_context(2, "big2.SLDPRT:unsaved")
             self.timed("r-open-errors-unsaved", n, code=REAL_OPEN_ERRORS, params=opened)
-        self.real_context(6, *unsaved[:6])
-        self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
-        for windows in (1, 8) if not self.only or self.only & {"r-first-save", "r-export-step"} else ():
+        if want("r-tiny-unsaved"):
+            self.real_context(6, *unsaved[:6])
+            self.timed("r-tiny-unsaved", n, code=REAL_TINY, params=dict(path=path("unsaved-0.SLDPRT")))
+        for windows in (1, 8) if want("r-first-save", "r-export-step") else ():
             self.real_context(windows, *[f"small-{i:02d}.SLDPRT" for i in range(windows - 1)])
             made = self.finish(self.current.client.call("sw_run_snippet", purpose="SPEC/12 benchmark setup: a part of curve features and a loft.",
                                                         code=REAL_CURVES, effects="edits-open-document", newDocument="part",
@@ -2135,15 +2396,17 @@ class Bench:
                 self.timed("r-export-step", n, code='Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
                            effects="writes-new-files", targets=[out + r"\curves-1.SLDPRT"], outputFolder=out + r"\export",
                            params=dict(fileName="curves.step"))
-        for documents in (10, 33):
+        for documents in (10, 33) if want("r-loaded-dimension") else ():
             self.real_context(documents, f"asm-{documents}.SLDASM")
             self.timed("r-loaded-dimension", n, code=DIMENSION, effects="edits-open-document", targets=[path("mid-03.SLDPRT")], batch=True,
                        params=dict(metres=0.022 + 0.001 * (n % 2)))
-        self.real_context(1)
-        self.timed("r-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
-        self.real_context(10, "asm-10.SLDASM")
-        self.timed("r-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("asm-10.SLDASM")],
-                   batch=True, params=dict(component="mid-08-2"))
+        if want("r-create-part"):
+            self.real_context(1)
+            self.timed("r-create-part", n, code=s4b.BOX, effects="edits-open-document", newDocument="part", params=dict(width=0.05))
+        if want("r-assembly-suppress"):
+            self.real_context(10, "asm-10.SLDASM")
+            self.timed("r-assembly-suppress", n, code=ASSEMBLY_SUPPRESS, effects="edits-open-document", targets=[path("asm-10.SLDASM")],
+                       batch=True, params=dict(component="mid-08-2"))
 
     def real_fixtures(self):
         """Builds the real set's fixtures once, outside the repository; refuses without the disk room. Each file is built under a
@@ -2321,7 +2584,9 @@ class Bench:
                 self.context("part")
                 self.prove_probe()
                 self.close_documents()
-        done = dict.fromkeys(self.levels, 0)
+        if getattr(self.args, "warm_pass", False):
+            self.warm_pass(getattr(self.args, "first_round", 0))
+        done = dict.fromkeys(self.levels, getattr(self.args, "first_round", 0))
         for number_, (levels, rounds, optional) in enumerate(plan(self.args.plan, self.levels, self.args.warmup + self.args.rounds)):
             if optional and not any(unsettled([i.samples for i in self.instances], level) for level in levels):
                 self.record("segment.skipped", segment=number_, levels=levels, reason="every write at its level is settled")
@@ -2341,6 +2606,25 @@ class Bench:
                 self.screenshot(f"window-after-segment-{number_}.png")
         return self.write_results(meta)
 
+    def warm_pass(self, n):
+        """Every write of the run once on each build, untimed and not counted, so that no build's timed turn is the first to make
+        the new SolidWorks and the file cache do these writes. Both timed turns then start a fresh bridge."""
+        self.warming = True
+        try:
+            with self.lock:
+                for instance in self.instances:
+                    self.switch(instance)
+                    self.level = 0
+                    self.real_round(n)
+                    for sample in instance.measured + instance.unproven:
+                        self.record("warm", instance=instance.spec, write=sample["write"], ok=sample["ok"], total=sample["total"])
+                    instance.measured, instance.unproven, instance.outputs = [], [], {}
+                self.close_documents()
+                self.stop(self.current)
+                self.current = None
+        finally:
+            self.warming = False
+
     def pair_round(self, level, n):
         """One round at one level on every instance, the order alternating, all under one hold of the lock."""
         if self.args.set == "real":
@@ -2348,6 +2632,8 @@ class Bench:
         self.level = level
         # The order rotates from round to round.
         order = self.instances[n % len(self.instances):] + self.instances[:n % len(self.instances)]
+        if getattr(self.args, "fixed_order", False):
+            order = self.instances
         warm = not self.args.plan and n < self.args.warmup
         for attempt in range(1, 4):
             with self.lock:
@@ -2489,6 +2775,20 @@ def main(argv=None):
     fast.add_argument("--rest", type=int, default=0, help="seconds the lock is left free between holds")
     fast.add_argument("--no-install", action="store_true", help="the instance is already installed from --commit")
     fast.add_argument("--beside", action="store_true", help="run although another agent's SolidWorks is open")
+    held = commands.add_parser("hold", help="start a disposable SolidWorks through the harness and keep it until released")
+    held.add_argument("--year", default="2026", choices=["2024", "2026"])
+    held.add_argument("--parent", type=int, help="end the SolidWorks when this process is gone")
+    many = commands.add_parser("series", help="the real set, old and new alternating, one group of writes per hold of the lock")
+    many.add_argument("--state", required=True, help="a WSL path; what has run is kept there, and a restart goes on from it")
+    many.add_argument("--old", default="wsold")
+    many.add_argument("--new", default="wsnew")
+    many.add_argument("--rounds", type=int, default=4, help="a multiple of 4")
+    many.add_argument("--expect-old", default="7303395")
+    many.add_argument("--expect-new", default="c50e1e3d")
+    many.add_argument("--year", default="2026", choices=["2024", "2026"])
+    many.add_argument("--rest", type=int, default=200, help="seconds the lock is left free between groups")
+    many.add_argument("--groups", default=",".join(SERIES_GROUPS))
+    many.add_argument("--scale", default="full", choices=list(SCALES))
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
@@ -2501,6 +2801,10 @@ def main(argv=None):
     # A stopped run still releases the lock and closes what it opened.
     for number_ in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number_, lambda *_: sys.exit(1))
+    if args.command == "hold":
+        return hold(args)
+    if args.command == "series":
+        return series(args)
     if args.command == "fast-mode":
         return fast_mode(args)
     if args.command == "install":

@@ -18,7 +18,7 @@ Seconds, median / p90, unless said otherwise.
    them, real everyday writes are **16.8 / 65.9** (301 writes).
 4. **For a typical write, the gap is about half script and half SW-Agent.** Giving the 301 writes the benchmark's added time brings the
    median to 10.0; giving them the benchmark's script time brings it to 9.6 [D].
-5. **The planned work does not reach the target.** Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
+5. **The planned work does not reach the target.** (This projection, 8.9 / 30, is replaced by section 8.) Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
    and 45 to 61 % at 10 s or less [P]. Even with *no* added time at all, today's scripts alone take 6.0 / 27.4: 33 % within 3 s, 66 %
    within 10 s [M].
 6. **One large cost is in no plan yet:** the copy of each unsaved document before an unrestricted write. It costs about 0.4 s per
@@ -180,6 +180,9 @@ before using the set for any claim.
 
 ## 5. What the planned work can reach
 
+**The projection in this section (8.9 / 30) is replaced by section 8**, which starts from the records' own step times and the measured new
+build.
+
 Planned: repeated reads gone, the fast mode over our reads and the snippet, the notice rule, reuse of the first read, better scripts.
 Model [P]: our reads fall to 35 % (range 25 to 50), walk scripts to 40 % (25 to 60), other scripts to 85 % (70 to 100); copies of unsaved
 documents unchanged.
@@ -240,3 +243,86 @@ already. The choice: reuse the last copy when stamp and notices show no change a
 **Method notes.** The copy costs come from a weighted fit over the 110 unrestricted writes that list their copied files: 0.36 s, plus 0.21 per
 open document, 0.42 per unsaved document, 37 ms per unsaved MB and 3.3 ms per saved MB; it explains 96 % of the spread, with a median error of 0.6 s.
 Benchmark cells that were not run were filled from the nearest level. Batches were picked by hand from scripts that name or report five or more files.
+
+## 8. The floor: what the scripts alone take (added 2026-12-26, no new measurement)
+
+The same real everyday writes, split from their own change records into the stretch in which the script runs and everything else. The
+filter used here keeps 303 writes where section 1 has 301 (total 17.4 / 68.0 against 16.8 / 65.9). Seconds; medians do not add.
+
+| | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| (a) Total | 17.4 | 68.0 | 9 % | 33 % |
+| (b) Script stage, acting to verifying | 6.1 | 29.4 | 33 % | 65 % |
+| (b') Script stage less SW-Agent's own work in it (estimate) | 5.8 | 28.8 | 34 % | 66 % |
+| (c) SW-Agent, total less script stage | 8.8 | 43.7 | 32 % | 55 % |
+
+**With these scripts as written and run as they were, neither target is reachable for this work:** the script alone is over 3 s at the
+median and over 10 s at p90. This holds for the installed build's way of running a script. The test-only mode `reads+snippet`
+(SPEC/12 "CommandInProgress") holds that flag while the agent's script runs and could lower the floor; it is to be measured, and any
+figure that uses it is a projection.
+
+By route, (b'): checked (68 writes) 6.0 / 23.3; unrestricted (235) 5.4 / 32.6.
+
+### What the scripts do
+
+Text matches on each script; the groups overlap. (b') seconds.
+
+| Scripts | Writes | Median | p90 | At most 3 s | At most 10 s | Share of all script time |
+|---|---|---|---|---|---|---|
+| All | 303 | 5.8 | 28.8 | 34 % | 66 % | 100 % |
+| Open files | 124 | 10.0 | 50.0 | 9 % | 50 % | 57 % |
+| Force a rebuild | 77 | 10.0 | 49.8 | 6 % | 48 % | 37 % |
+| Both | 69 | 10.1 | 50.3 | 4 % | 46 % | 35 % |
+| Neither open files nor force a rebuild | 171 | 2.5 | 21.4 | 53 % | 77 % | 40 % |
+| Walk features, bodies or components | 132 | 7.7 | 50.4 | 32 % | 60 % | 58 % |
+| None of the three | 98 | 1.7 | 20.6 | 56 % | 79 % | 17 % |
+| Unrestricted that open, walk or rebuild | 181 | 8.5 | 46.9 | 18 % | 56 % | 80 % |
+
+Scripts that neither open files nor force a rebuild are under 3 s at the median. Their p90 is still about 21 s, so lighter scripts alone
+would not bring the slow end under 10 s. This compares different writes with each other, not one write before and after a change, so it
+does not say how much any one script would gain by being rewritten.
+
+### Method
+
+- Records: change records of `sw_run_snippet` that reached Acting and finished, 2026-12-07 to 2026-12-23, everyday writes as in section 2
+  (batches and extension jobs left out). `tools/classify-real-writes.py` reads them.
+- (b) is the time from the `acting` stage to the next of `verifying`, `needs_recovery`, `restore_pending` or `done`. (c) is the rest.
+- (b') subtracts, for checked writes only, the SW-Agent work inside that stretch as measured on a newer build with a phase log (export
+  1.2 s, new part 1.7 s, save 0.6 s, other kinds 0.8 s).
+- `python3 tools/classify-real-writes.py <data root> --floor` prints the tables of this section again.
+
+### How certain, and limits
+
+- **Unrestricted writes (78 %) are clean.** In the installed source the session capture and the copies run before `acting` begins and the
+  capture afterwards follows `verifying`, so the stretch is the script itself, with the handlers that veto saves.
+- **Checked writes (22 %) are less certain.** The stretch holds SW-Agent's own saves and their checks; the installed build logs no
+  phases, so (b') is an estimate.
+- `CommandInProgress`: no real script set it. The default `reads` mode sets it around SW-Agent's own reads only, not around the script.
+- Waiting is not the cause: queueing is 0 at the median.
+- The PC's load on those days was not recorded. 118 of the 303 ran on SolidWorks 2024, which is not split out here.
+- The groups are text matches, so a call inside a helper or a branch that did not run is counted too, and some are missed.
+
+### Projection with the new build's SW-Agent time (projection, not a measurement)
+
+**Median about 11 to 16 s, p90 about 35 to 55 s, about 8 to 14 % within 3 s and 32 to 45 % within 10 s**, against 17.4 / 68.0, 9 % and
+33 % as recorded. The range is a judgement, not a measured interval. Neither target comes within reach.
+
+It keeps each real record's script stage and scales its SW-Agent time by one ratio of new (c50e1e3d) to old (7303395) SW-Agent time
+per kind, from docs/spikes/write-speed-final.md: unrestricted 0.64, drawings 0.46, checked export 0.21, first save 0.15, new part 0.28,
+loaded-part dimension and small edits 0.61, assembly edit 0.08.
+
+| 303 real writes | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As recorded | 17.4 | 68.0 | 9 % | 33 % |
+| One ratio per kind | 12.6 | 40.4 | 11 % | 40 % |
+| Drawings 1.30 with nothing else open, 0.22 with more open | 12.6 | 40.4 | 11 % | 39 % |
+| No gain for unrestricted writes with unsaved copies | 14.4 | 50.0 | 10 % | 37 % |
+| Checked scripts faster too | 11.1 | 37.8 | 11 % | 43 % |
+
+Limits:
+
+- One ratio per kind hides wide differences. Drawings were 1.30 with nothing else open and 0.22 with 41 documents open.
+- Unrestricted writes beside a large unsaved part gained almost nothing (0.97), which the single unrestricted ratio does not show.
+- The gain is assumed to hold for files twice as heavy as the fixtures, and for SolidWorks 2024 (118 of the 303), which was not measured.
+- Checked scripts ran faster on the new build too; the first figures ignore that.
+- The fixtures behind the ratios are lighter than the real export part and unsaved documents.
