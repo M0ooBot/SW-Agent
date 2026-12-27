@@ -297,3 +297,17 @@ does not say how much any one script would gain by being rewritten.
 - Waiting is not the cause: queueing is 0 at the median.
 - The PC's load on those days was not recorded. 118 of the 303 ran on SolidWorks 2024, which is not split out here.
 - The groups are text matches, so a call inside a helper or a branch that did not run is counted too, and some are missed.
+
+### Projection with the new build's SW-Agent time (projection, not a measurement)
+
+Each real record keeps its script stage; its SW-Agent time is scaled by the ratio of new (c50e1e3d) to old (7303395) SW-Agent time for
+its kind, from docs/spikes/write-speed-final.md: unrestricted 0.64 (drawings 0.46), checked export 0.21, first save 0.15, new part
+0.28, loaded-part dimension and small edits 0.61, assembly edit 0.08.
+
+| 303 real writes | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As recorded | 17.4 | 68.0 | 9 % | 33 % |
+| Projected total | 12.6 | 40.4 | 11 % | 40 % |
+| Projected SW-Agent time | 4.1 | 16.2 | 41 % | 78 % |
+
+The ratios come from generated fixtures that are lighter than the real export part and unsaved documents, so the projection is rough.
