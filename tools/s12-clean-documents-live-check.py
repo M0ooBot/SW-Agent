@@ -108,6 +108,10 @@ Save(spare, "two.SLDASM");
 var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(Path("p1.SLDPRT"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 Save(drawing, "one.SLDDRW");
+// A drawing of an assembly that itself opens saved, which one of the mated assembly does not.
+var overview = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
+_ = ((DrawingDoc)overview).CreateDrawViewFromModelView3(Path("one.SLDASM"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
+Save(overview, "shown.SLDDRW");
 // Two parts held together by a distance mate, and a drawing of that assembly with its model's dimensions.
 var p2 = Path("p2.SLDPRT");
 var p3 = Path("p3.SLDPRT");
@@ -131,10 +135,6 @@ var sheet = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10
 _ = ((DrawingDoc)sheet).CreateDrawViewFromModelView3(Path("mated.SLDASM"), "*Right", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 _ = ((DrawingDoc)sheet).InsertModelAnnotations3(0, 32776, true, false, true, true);
 Save(sheet, "mated.SLDDRW");
-// The same view without the model's dimensions: a drawing that opens saved.
-var plain = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
-_ = ((DrawingDoc)plain).CreateDrawViewFromModelView3(Path("mated.SLDASM"), "*Right", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
-Save(plain, "plain.SLDDRW");
 // A part derived from p5, with a property linked to its mass.
 ctx.Sw.DocumentVisible(false, 1);
 try { _ = ctx.Sw.OpenDoc6(Path("p5.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p5 did not open."); }
@@ -169,6 +169,7 @@ EDIT = r'''
 var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
 depth.SetSystemValue3(depth.SystemValue + 0.001, 1, null);
 '''
+PROPERTY = '_ = ctx.Document!.Extension.get_CustomPropertyManager("").Add3("edited", 30, "x", 1);'
 INSERT = r'''
 _ = ((AssemblyDoc)ctx.Document!).AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
 '''
@@ -210,7 +211,9 @@ throw new InvalidOperationException("No distance mate.");
 '''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
-var loaded = (ModelDoc2)((Component2)((object[])((AssemblyDoc)ctx.Document!).GetComponents(true))[0]).GetModelDoc2();
+// p2 by name: the order of an assembly's components is not fixed.
+var named = Array.Find((object[])((AssemblyDoc)ctx.Document!).GetComponents(true), item => ((Component2)item).GetPathName().EndsWith("p2.SLDPRT", StringComparison.OrdinalIgnoreCase));
+var loaded = (ModelDoc2)((Component2)named!).GetModelDoc2();
 '''
 UNITS = r'''
 _ = {0}.Extension.SetUserPreferenceInteger((int)SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e.swUnitSystem, 0, 4);
@@ -590,11 +593,11 @@ def check(args, chosen, chosen_sizes):
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
             return result, lines
 
-        def matedit(label, code, inputs=(), drawing="mated.SLDDRW"):
+        def matedit(label, code, inputs=(), drawing=True):
             def attempt():
                 ps(f"Copy-Item -Force '{path('mated.SLDASM')}' '{path('mated-before.SLDASM')}'")
                 try:
-                    shown = [path(drawing)] if drawing else []
+                    shown = [path("mated.SLDDRW")] if drawing else []
                     open_only([*shown, path("mated.SLDASM")], [part(2), part(3)])
                     result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
                                                params=dict(input=inputs[0]) if inputs else {})
@@ -613,17 +616,26 @@ def check(args, chosen, chosen_sizes):
             expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
                    dict(named=named, lines=lines))
             # One that opens saved is read only because it shows the assembly.
-            result, lines = both("on: assembly edit with a drawing that opens saved",
-                                 matedit("saved drawing", MATE, drawing="plain.SLDDRW"))
+            def shown_assembly():
+                ps(f"Copy-Item -Force '{path('one.SLDASM')}' '{path('one-before.SLDASM')}'")
+                try:
+                    open_only([path("shown.SLDDRW"), path("one.SLDASM")], [part(0)])
+                    result, _, lines = r.write("saved drawing", PROPERTY, targets=[r.describe(path("one.SLDASM"))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('one-before.SLDASM')}' '{path('one.SLDASM')}'")
+
+            result, lines = both("on: assembly edit with a drawing that opens saved", shown_assembly, refused=False)
             named = result.get("unchangedByNotices") or []
-            expect("on: that drawing is read for what it shows", not any("plain.SLDDRW" in name for name in named)
+            expect("on: that drawing is read for what it shows", not any("shown.SLDDRW" in name for name in named)
                    and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
 
             # A declared part that is closed, which the worker opens: kept by the assembly, not kept, and mated. It is to succeed, off
             # and on; a tree without the input fix refuses both, which shows nothing about the rule.
             for label, name, code in (("input kept", "kept", INSERT), ("input not kept", "not kept", MATE),
                                       ("input mated", "mated", INSERT_MATED)):
-                both(f"on: closed declared part, {name}", matedit(label, code, inputs=[part(4)], drawing=None),
+                both(f"on: closed declared part, {name}", matedit(label, code, inputs=[part(4)], drawing=False),
                      must_succeed_once=INPUT_FIX)
 
             # A derived part whose base is closed: reading its dependencies must not load the base.
