@@ -81,8 +81,8 @@ def idle(args, run, out):
     out["built"] = driver(args, run, work, "--cycles", "1")
     part = work + r"\p2.SLDPRT"
     out["jobs"] = jobs = {}
-    jobs["verified read"] = brief(read(run, "verified read", READ, [work + r"\mated1.SLDASM"]))
     jobs["unrestricted write"] = brief(run.snippet("open the part", OPEN_PART, params=dict(part=part, pid=run.sw[0])))
+    jobs["verified read"] = brief(read(run, "verified read", READ, [part]))  # of the open part: a closed one is refused
     checked = run.call("sw_run_snippet", timeout=600, code=DIMENSION, purpose="Spike 14 live check: a checked edit.",
                        effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed", targets=[part])
     run.record("checked", result=checked)
