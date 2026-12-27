@@ -139,11 +139,72 @@ def dead(args, run, out):
     out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
 
 
-CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead)
+def holder(args, run, sink):
+    """A process that advises, and is killed by its own id: what it advised stays in SolidWorks."""
+    process = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", sink,
+                                "--hold-sink"], stdout=subprocess.PIPE, text=True)
+    own, advised = None, 0
+    for line in process.stdout:
+        advised += '"ev":"sink.advised"' in line
+        if '"ev":"held"' in line:
+            own = json.loads(line)["own"]
+            break
+    s2.require(own, "The holder did not advise.")
+    ps(f"Stop-Process -Id {own} -Force")
+    process.wait(timeout=60)
+    sleep(3)
+    return advised
+
+
+def deaddoc(args, run, out):
+    out["cycles"] = rows = []
+    for cycle in range(1, 3):
+        work = run.folder + rf"\cycle{cycle}"
+        built = driver(args, run, work, "--build-open")
+        row = dict(built=built["exit"], advised=holder(args, run, "document"))
+        row["close"] = driver(args, run, work, "--close-open")
+        rows.append(row)
+        if row["close"]["exit"] != 0:
+            break
+
+
+def killed(args, run, out):
+    """The unrestricted write advises the documents open at its start; its worker is killed while the snippet runs."""
+    out["cycles"] = rows = []
+    for cycle in range(1, 7):
+        work = run.folder + rf"\cycle{cycle}"
+        built = driver(args, run, work, "--build-open")
+        held = {}
+
+        def write():
+            try:
+                held["result"] = brief(run.call("sw_run_snippet", timeout=600, effects="unrestricted", targets=[],
+                                                purpose="Spike 14 live check: a write whose worker is killed.",
+                                                code="System.Threading.Thread.Sleep(20000); ctx.SetResult(1);"))
+            except Exception as error:  # noqa: BLE001 - the kill shows as a failed call
+                held["result"] = str(error)[:300]
+
+        thread = Thread(target=write)
+        thread.start()
+        sleep(8)
+        workers = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
+                     f"Where-Object {{ $_.CommandLine -match '{args.instance}' }} | ForEach-Object {{ $_.ProcessId }}").split()
+        for worker in workers:  # this test instance's own
+            ps(f"Stop-Process -Id {int(worker)} -Force")
+        thread.join()
+        sleep(5)
+        row = dict(built=built["exit"], killedWorkers=len(workers), write=held.get("result"))
+        row["close"] = driver(args, run, work, "--close-open")
+        rows.append(row)
+        if row["close"]["exit"] != 0:
+            break
+
+
+CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, killed=killed)
 
 
 def session(args, number):
-    bridged = args.case != "dead"
+    bridged = args.case not in ("dead", "deaddoc")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
@@ -185,7 +246,8 @@ def main():
             with open(args.summary, "a", encoding="utf-8") as file:
                 file.write(line + "\n")
         crashes += bool(out.get("gone"))
-        if crashes >= 2 or (not out.get("gone") and not out.get("error")):
+        # "deaddoc" runs every session asked for; the others stop at the first clean one.
+        if crashes >= 2 or (args.case != "deaddoc" and not out.get("gone") and not out.get("error")):
             break
 
 

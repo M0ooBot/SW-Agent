@@ -14,7 +14,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
-    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink",
+    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -134,13 +134,38 @@ try
         log.Event("sink.advised", new { sink, watched = watched.Count });
     }
     // --hold-sink: advise and then only wait, for the caller to kill this process (a sink whose owner died).
+    // --hold-sink --event-sink document: on every document open now.
     if (Flag("hold-sink"))
     {
         await sta.Run(() => Advise(true));
+        if (sink == "document")
+            await sta.Run(() =>
+            {
+                foreach (var model in (object[])app.GetDocuments()) Watch(model);
+            });
         log.Event("held", new { own = System.Environment.ProcessId, sink });
         await Task.Delay(Timeout.Infinite);
     }
     if (!reopen && unadvise is null) await sta.Run(() => Advise(true));
+    // --close-open: close the drawing and then the assembly that another run built and left open (--build-open).
+    if (Flag("close-open"))
+    {
+        await sta.Run(() =>
+        {
+            var open = ((object[])app.GetDocuments()).Cast<ModelDoc2>().ToArray();
+            // Drawings (type 3), then assemblies (type 2).
+            foreach (var model in open.Where(item => item.GetType() is 2 or 3).OrderByDescending(item => item.GetType()))
+                app.CloseDoc(model.GetTitle());
+        });
+        Step("closed");
+        if (!process.WaitForExit(settle))
+        {
+            _ = await sta.Run(() => { app.CloseAllDocuments(true); return app.GetDocumentCount(); });
+            if (!process.HasExited) log.Event("cycle.survived", new { cycle = 1 });
+        }
+        log.Event("result", new { gone = process.HasExited });
+        return process.HasExited ? 10 : 0;
+    }
     var parts = new[] { In("p2.SLDPRT"), In("p3.SLDPRT") };
     await sta.Run(() =>
     {
@@ -227,7 +252,7 @@ try
                 SaveAs(sheet, In($"mated{cycle}.SLDDRW"));
                 Watch(sheet);
                 if (unadvise == "before-close") Advise(false);
-                if (!Flag("assembly-first")) app.CloseDoc(sheet.GetTitle());
+                if (!Flag("assembly-first") && !Flag("build-open")) app.CloseDoc(sheet.GetTitle());
             });
             Step("drawing");
         }
@@ -240,6 +265,11 @@ try
         if (Flag("other-active"))
             await sta.Run(() => { _ = New(8); });
         if (pause > 0) await Task.Delay(pause);
+        if (Flag("build-open"))
+        {
+            log.Event("result", new { built = true, gone = process.HasExited });
+            return process.HasExited ? 10 : 0;
+        }
         await sta.Run(() => app.CloseDoc(mated!.GetTitle()));
         Step("assembly closed");
         if (Flag("assembly-first") && !Flag("no-drawing"))
