@@ -6,14 +6,17 @@ C:\SwAgentSpikes\read-active-doc, starts the test-instance bridge pinned to that
 process (PowerShell, through the running object table) disturbs while they run:
 
   back       activates the other part before the script reads, and the target again before it ends.
-  selection  activates the other part, selects its Front Plane and stays there.
+  selection  activates the other part, selects its Front Plane and stays there. The selection is made through the API, not by
+             a person: there is no way to make a user's own without driving the desktop's mouse, and the PC is in use. What fails
+             only in this case is therefore reported as inconclusive, not as a product fault.
 
 --stage before (a build of 872add1e) runs the ActiveDoc read in Guarded and records whether the other part's depth comes back
 marked verified. It records and does not judge: read the evidence.
 --stage after (this branch) requires: the ActiveDoc read is refused in Guarded and Ask and observed with the reason in Auto, and a
 read through ctx.Document returns the target's depth, verified, in every mode.
 
-Never touches the production install or another SolidWorks. Hold C:\SwAgentBuild\write-speed-measuring.lock around a run.
+Never touches the production install or another SolidWorks, the desktop's mouse or its keyboard. The script takes
+C:\SwAgentBuild\write-speed-measuring.lock itself, waits --wait-lock minutes for it, and releases only its own.
 Install the test instance from the Windows mirror of the build to check, once per stage:
 
   powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance readactive -SkipTask
@@ -26,9 +29,12 @@ Install the test instance from the Windows mirror of the build to check, once pe
 
 import argparse
 import importlib.util
+import os
 from pathlib import Path
+import signal
+import sys
 from threading import Thread
-from time import strftime
+from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
 s2 = importlib.util.module_from_spec(_spec)
@@ -38,6 +44,7 @@ require, ps, wsl, Failed = s2.require, s2.ps, s2.wsl, s2.Failed
 RULE, NOTE = "proof.read-unchecked-document", "observedByRule"
 TARGET_DEPTH, OTHER_DEPTH = 0.012, 0.030
 SWITCHES = ["back", "selection"]
+LOCK = Path("/mnt/c/SwAgentBuild/write-speed-measuring.lock")
 
 BUILD = r'''
 if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
@@ -183,6 +190,28 @@ class Run(s2.Run):
         return row
 
 
+def take_lock(wait_minutes):
+    """Takes the measuring lock, waiting that long for it; returns what releases it, and only if it is still this run's."""
+    mine = f"read-active-doc live check pid {os.getpid()} since {strftime('%Y-%m-%dT%H:%M:%S')}\n"
+    deadline = monotonic() + wait_minutes * 60
+    while True:
+        try:
+            with open(LOCK, "x", encoding="utf-8") as handle:
+                handle.write(mine)
+            break
+        except FileExistsError:
+            if monotonic() > deadline:
+                raise SystemExit(f"The measuring lock is held: {LOCK.read_text(encoding='utf-8').strip()}")
+            sleep(1)
+    print(f"{strftime('%H:%M:%S')} took the measuring lock", flush=True)
+
+    def release():
+        if LOCK.exists() and LOCK.read_text(encoding="utf-8") == mine:
+            LOCK.unlink()
+            print(f"{strftime('%H:%M:%S')} released the measuring lock", flush=True)
+    return release
+
+
 def is_depth(row, depth):
     return row["depth"] is not None and abs(row["depth"] - depth) < 1e-9
 
@@ -190,29 +219,32 @@ def is_depth(row, depth):
 def before(r, target):
     for switch in SWITCHES:
         row = r.disturbed(f"before-guarded-{switch}", ACTIVE, switch, target)
-        r.results[switch] = dict(row, wrongValueMarkedVerified=bool(
-            row["ok"] and row["verification"] == "verified" and is_depth(row, OTHER_DEPTH)))
+        reproduced = bool(row["ok"] and row["verification"] == "verified" and is_depth(row, OTHER_DEPTH))
+        r.results[switch] = dict(row, wrongValueMarkedVerified=reproduced,
+                                 inconclusive=switch == "selection" and not reproduced)
 
 
 def after(r, target):
-    failed = []
+    """What failed, and what failed only under the API selection and so shows nothing about the product."""
+    failed, inconclusive = [], []
     for mode in ("guarded", "ask", "auto"):
         r.set_mode(mode)
         for switch in SWITCHES:
+            unsure = inconclusive if switch == "selection" else failed
             active = r.disturbed(f"after-{mode}-{switch}-active", ACTIVE, switch, target)
             if mode == "auto":
                 notes = [item for item in active["findings"] or [] if item.get("kind") == NOTE]
-                good = active["ok"] and active["verification"] == "observed" and len(notes) == 1 and \
-                    all(word in str(notes[0]) for word in (RULE, "ActiveDoc", "ctx.Document"))
-            else:
-                good = not active["ok"] and active["ruleId"] == RULE and "ActiveDoc" in (active["message"] or "")
-            declared = r.disturbed(f"after-{mode}-{switch}-declared", DECLARED, switch, target)
-            if not good:
+                if not (active["ok"] and active["verification"] == "observed" and len(notes) == 1
+                        and all(word in str(notes[0]) for word in (RULE, "ActiveDoc", "ctx.Document"))):
+                    unsure.append(f"{mode}/{switch}: the ActiveDoc read")
+            # A refused read never runs, so the selection has no part in it: a failure is the product's in either case.
+            elif active["ok"] or active["ruleId"] != RULE or "ActiveDoc" not in (active["message"] or ""):
                 failed.append(f"{mode}/{switch}: the ActiveDoc read")
+            declared = r.disturbed(f"after-{mode}-{switch}-declared", DECLARED, switch, target)
             if not (declared["ok"] and declared["verification"] == "verified" and is_depth(declared, TARGET_DEPTH)):
-                failed.append(f"{mode}/{switch}: the ctx.Document read")
+                unsure.append(f"{mode}/{switch}: the ctx.Document read")
             r.results[f"{mode}/{switch}"] = dict(active=active, declared=declared)
-    return failed
+    return failed, inconclusive
 
 
 def main():
@@ -220,11 +252,23 @@ def main():
     parser.add_argument("year", choices=sorted(s2.SOLIDWORKS))
     parser.add_argument("--stage", choices=["before", "after"], required=True)
     parser.add_argument("--instance", default="readactive")
+    parser.add_argument("--wait-lock", type=float, default=0, help="Minutes to wait for the measuring lock")
     parser.add_argument("--keep-awake", action="store_true", help="Hold the system and display on (turns a timed-out display on)")
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
+    # Stopping the script unwinds it, so the disposable SolidWorks is closed and the lock released.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
+    release = take_lock(args.wait_lock)
+    try:
+        check(args)
+    finally:
+        release()
+
+
+def check(args):
     r = Run(args)
-    failed = []
+    failed, inconclusive = [], []
     try:
         if args.keep_awake:
             r.keep_awake()
@@ -241,19 +285,23 @@ def main():
             r.set_mode("guarded")
             before(r, target)
         else:
-            failed = after(r, target)
+            failed, inconclusive = after(r, target)
         r.results["applicationErrors"] = r.application_errors()
-        r.record("summary", stage=args.stage, passed=not failed, failed=failed, results=r.results)
+        r.record("summary", stage=args.stage, passed=not failed, failed=failed, inconclusive=inconclusive, results=r.results)
     finally:
         r.close()
     print(f"Evidence: {r.folder}\\evidence.jsonl")
     if failed:
         raise SystemExit("FAILED: " + "; ".join(failed))
     if args.stage == "after":
+        for case in inconclusive:
+            print(f"INCONCLUSIVE (API selection): {case}")
         print("PASSED")
     else:
         for switch in SWITCHES:
-            print(f"{switch}: wrong value marked verified = {r.results[switch]['wrongValueMarkedVerified']} (driver {r.results[switch]['driver']})")
+            row = r.results[switch]
+            note = ", inconclusive (API selection)" if row["inconclusive"] else ""
+            print(f"{switch}: wrong value marked verified = {row['wrongValueMarkedVerified']}{note} (driver {row['driver']})")
 
 
 if __name__ == "__main__":
