@@ -1,0 +1,190 @@
+"""Live checks of what stays exposed after the unrestricted write's sink went (spike 14), against disposable SolidWorks 2024.
+
+    python3 spikes/Spike14.CloseCrash/live.py <case> --exe <driver exe> [--instance wsold] [--summary file]
+
+idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a checked edit), then the driver builds and closes
+        the mated assembly and drawing from outside, 12 cycles.
+reads   12 verified reads that open a closed mated assembly and its drawing hidden, so SW-Agent closes them itself.
+beside  the driver closes assembly and drawing, 12 cycles, while one long verified read of another document runs.
+dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
+"""
+
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import signal
+import subprocess
+from threading import Thread
+from time import monotonic, sleep
+
+_spec = importlib.util.spec_from_file_location("drawing", Path(__file__).resolve().parents[2] / "tools" / "s12-drawing-live-check.py")
+drawing_check = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(drawing_check)
+s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
+
+READ = ('var files = ctx.Params.GetFiles("targets"); '
+        'ctx.SetResult(new { assembly = Kit.Read.FeatureTree(files[0]).Count, drawing = Kit.Read.FeatureTree(files[1]).Count });')
+LONG = ('var until = System.DateTime.UtcNow.AddSeconds(ctx.Params.GetInt("seconds")); '
+        'while (System.DateTime.UtcNow < until) { ctx.Cancel.ThrowIfCancellationRequested(); System.Threading.Thread.Sleep(100); } '
+        'ctx.SetResult(1);')
+OPEN_PART = drawing_check.GUARD + r'''
+int errors = 0, warnings = 0;
+var part = ctx.Sw.OpenDoc6(ctx.Params.GetString("part"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Not opened.");
+ctx.SetResult(part.GetTitle());
+'''
+CLOSE_ALL = drawing_check.GUARD + "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());"
+DIMENSION = r'''
+var doc = ctx.Document!;
+var depth = (Dimension)doc.Parameter("D1@Boss-Extrude1");
+using (Kit.Batch(doc))
+    depth.SetSystemValue3(0.015, 1, null);
+ctx.SetResult(depth.SystemValue);
+'''
+
+
+def driver(args, run, work, *rest):
+    """The driver to its end; its lines are kept beside the run."""
+    output = subprocess.run([wsl(args.exe), "--pid", str(run.sw[0]), "--work", work, "--settle-ms", "3000", *rest],
+                            capture_output=True, text=True, timeout=1500)
+    Path(wsl(run.folder) + f"/driver-{Path(work.replace(chr(92), '/')).name}.jsonl").write_text(output.stdout + output.stderr, encoding="utf-8")
+    if output.returncode == 2:
+        raise SystemExit(f"The driver refused its options: {output.stderr.strip()}")
+    return dict(exit=output.returncode, cycles=output.stdout.count('"cycle.survived"'))
+
+
+def brief(result):
+    """What a job answered, short."""
+    error = result.get("error") or {}
+    return {key: value for key, value in dict(ok=result.get("ok"), verification=result.get("verification"), code=error.get("code"),
+                                              rule=error.get("ruleId"), message=(error.get("message") or "")[:200]).items() if value}
+
+
+def read(run, label, code, targets, **params):
+    result = run.call("sw_run_snippet", timeout=600, code=code, purpose=f"Spike 14 live check: {label}.", effects="read-only",
+                      verification="verified", targets=targets, params=params, timeoutSeconds=300)
+    run.record("read", label=label, result=result)
+    return result
+
+
+def idle(args, run, out):
+    work = run.folder + r"\fixtures"
+    out["built"] = driver(args, run, work, "--cycles", "1")
+    part = work + r"\p2.SLDPRT"
+    out["jobs"] = jobs = {}
+    jobs["verified read"] = brief(read(run, "verified read", READ, [work + r"\mated1.SLDASM", work + r"\mated1.SLDDRW"]))
+    jobs["unrestricted write"] = brief(run.snippet("open the part", OPEN_PART, params=dict(part=part, pid=run.sw[0])))
+    checked = run.call("sw_run_snippet", timeout=600, code=DIMENSION, purpose="Spike 14 live check: a checked edit.",
+                       effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed", targets=[part])
+    run.record("checked", result=checked)
+    jobs["checked edit"] = brief(checked)
+    jobs["close"] = brief(run.snippet("close all", CLOSE_ALL, params=dict(pid=run.sw[0])))
+    sleep(10)
+    out["outside"] = driver(args, run, run.folder + r"\outside", "--cycles", "12")
+
+
+def reads(args, run, out):
+    work = run.folder + r"\fixtures"
+    out["built"] = driver(args, run, work, "--cycles", "1")
+    out["reads"] = rows = []
+    for cycle in range(1, 13):
+        result = brief(read(run, f"closed assembly and drawing {cycle}", READ, [work + r"\mated1.SLDASM", work + r"\mated1.SLDDRW"]))
+        sleep(3)
+        rows.append(dict(result, alive=run.alive()))
+        if not rows[-1]["alive"]:
+            break
+
+
+def beside(args, run, out):
+    work = run.folder + r"\fixtures"
+    out["built"] = driver(args, run, work, "--cycles", "1")
+    part = work + r"\p2.SLDPRT"
+    held = {}
+
+    def long_read():
+        began = monotonic()
+        try:
+            held["result"] = brief(read(run, "long read", LONG, [part], seconds=240))
+        except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+            held["result"] = str(error)[:300]
+        held["seconds"] = round(monotonic() - began)
+
+    thread = Thread(target=long_read)
+    thread.start()
+    sleep(30)
+    began = monotonic()
+    out["readStillRunningAtStart"] = thread.is_alive()
+    out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
+    out["readStillRunningAtEnd"], out["outsideSeconds"] = thread.is_alive(), round(monotonic() - began)
+    thread.join()
+    out["read"] = held
+
+
+def dead(args, run, out):
+    holder = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", "fileopen",
+                               "--hold-sink"], stdout=subprocess.PIPE, text=True)
+    own = None
+    for line in holder.stdout:
+        if '"ev":"held"' in line:
+            own = json.loads(line)["own"]
+            break
+    s2.require(own, "The holder did not advise.")
+    ps(f"Stop-Process -Id {own} -Force")  # our own driver process, by its id
+    holder.wait(timeout=60)
+    out["holderKilled"] = own
+    sleep(5)
+    out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
+
+
+CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead)
+
+
+def session(args, number):
+    bridged = args.case != "dead"
+    run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
+        s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
+    out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
+    try:
+        run.start_solidworks()
+        if bridged:
+            run.start_bridge("auto")
+        try:
+            CASES[args.case](args, run, out)
+        except Exception as error:  # noqa: BLE001 - whether SolidWorks is gone decides
+            out["error"] = str(error)[:600]
+        sleep(3)
+        out["gone"] = not run.alive()
+    finally:
+        try:
+            run.close()
+        finally:
+            out["crash"] = getattr(run, "crash", None)
+            out["folder"] = run.folder
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("case", choices=CASES)
+    parser.add_argument("--exe", required=True)
+    parser.add_argument("--year", choices=sorted(s2.SOLIDWORKS), default="2024")
+    parser.add_argument("--instance", default="wsold")
+    parser.add_argument("--sessions", type=int, default=1)
+    parser.add_argument("--summary", default=None)
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    crashes = 0
+    for number in range(1, args.sessions + 1):
+        out = session(args, number)
+        line = json.dumps(out)
+        print("SESSION " + line, flush=True)
+        if args.summary:
+            with open(args.summary, "a", encoding="utf-8") as file:
+                file.write(line + "\n")
+        crashes += bool(out.get("gone"))
+        if crashes >= 2 or (not out.get("gone") and not out.get("error")):
+            break
+
+
+if __name__ == "__main__":
+    main()

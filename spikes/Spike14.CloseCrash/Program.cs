@@ -14,7 +14,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
-    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen",
+    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -132,6 +132,13 @@ try
         else ((DDrawingDocEvents_Event)model).DestroyNotify2 += _ => { Interlocked.Increment(ref events); return 0; };
         watched.Add(model);
         log.Event("sink.advised", new { sink, watched = watched.Count });
+    }
+    // --hold-sink: advise and then only wait, for the caller to kill this process (a sink whose owner died).
+    if (Flag("hold-sink"))
+    {
+        await sta.Run(() => Advise(true));
+        log.Event("held", new { own = System.Environment.ProcessId, sink });
+        await Task.Delay(Timeout.Infinite);
     }
     if (!reopen && unadvise is null) await sta.Run(() => Advise(true));
     var parts = new[] { In("p2.SLDPRT"), In("p3.SLDPRT") };
