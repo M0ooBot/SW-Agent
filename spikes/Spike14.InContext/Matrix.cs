@@ -26,7 +26,7 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
         Console.WriteLine($"{name} {state} {(value is string text && text.Length > 160 ? text[..160] : value as string ?? "")}");
     }
 
-    public void Run(ISldWorks app, string name)
+    public void Run(ISldWorks app, string name, bool noise)
     {
         var (shape, where) = (name.Split(':')[0], name.Split(':')[1]);
         var tag = shape + "-" + where;
@@ -47,6 +47,11 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
 
         var (top, part) = Load();
         Record(app, name, "base", part, tag);
+        if (noise)
+        {
+            Noise(app, name, tag, assembly, follower, source, Load);
+            return;
+        }
         Record(app, name, "again", part, tag);
         top.ForceRebuild3(false);
         Record(app, name, "rebuilt", part, tag);
@@ -103,6 +108,173 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
         dimension.SystemValue = 3.5 * Mm;
         top.ForceRebuild3(false);
         Record(app, name, "offset-changed", part, tag);
+    }
+
+    /// <summary>States that leave the part's content alone, so every read must equal the first. Then the two relation deletions.</summary>
+    private void Noise(ISldWorks app, string name, string tag, string? assembly, string follower, string source,
+        Func<(ModelDoc2 Top, ModelDoc2 Part)> load)
+    {
+        void State(string state, Func<ModelDoc2, ModelDoc2, ModelDoc2?> act)
+        {
+            try
+            {
+                var (top, part) = load();
+                Record(app, name, state, act(top, part) ?? part, tag);
+            }
+            catch (Exception error) { Say(name, state + "-failed", error.Message); }
+        }
+        ModelDoc2 Window(string path)
+        {
+            var doc = Probe.Open(app, path);
+            Probe.Activate(app, doc);
+            return doc;
+        }
+        State("edit-rebuild", (top, _) => { top.EditRebuild3(); return null; });
+        State("force-rebuild", (top, _) => { top.ForceRebuild3(false); return null; });
+        State("saved", (top, part) => { Save(part); if (assembly is not null) Save(top); return null; });
+        State("drawing-open", (_, _) =>
+        {
+            var year = int.Parse(app.RevisionNumber().Split('.')[0], System.Globalization.CultureInfo.InvariantCulture) + 1992;
+            var template = Path.Combine(@"C:\ProgramData\SOLIDWORKS", $"SOLIDWORKS {year}", "templates", "Drawing.DRWDOT");
+            var drawing = (ModelDoc2)app.NewDocument(template, (int)swDwgPaperSizes_e.swDwgPaperA4size, 0, 0)
+                ?? throw new InvalidOperationException("No drawing template " + template);
+            SwAgent.Spikes.OwnDocuments.ClaimUntitled(app.GetProcessID(), drawing.GetTitle());
+            Say(name, "drawing-view", (((DrawingDoc)drawing).CreateDrawViewFromModelView3(assembly ?? source, "*Front", 0.1, 0.1, 0) is not null).ToString());
+            return null;
+        });
+        if (assembly is null)
+        {
+            State("part-hidden", (top, _) => { top.Visible = false; return null; });
+            return;
+        }
+        Component2 Src(ModelDoc2 top) => Component(top, tag + "-src");
+        State("follower-window", (_, _) => Window(follower));
+        State("source-window", (_, _) => { _ = Window(source); return null; });
+        State("assembly-closed", (top, _) =>
+        {
+            var alone = Window(follower);
+            app.QuitDoc(top.GetTitle());
+            return alone;
+        });
+        State("assembly-hidden", (top, _) => { _ = Window(follower); top.Visible = false; return null; });
+        State("source-hidden", (top, _) => { Src(top).Visible = (int)swComponentVisibilityState_e.swComponentHidden; return null; });
+        foreach (var (state, suppression, force) in new[]
+                 {
+                     ("source-lightweight", swComponentSuppressionState_e.swComponentLightweight, false),
+                     ("source-suppressed", swComponentSuppressionState_e.swComponentSuppressed, false),
+                     ("source-suppressed-forced", swComponentSuppressionState_e.swComponentSuppressed, true),
+                 })
+            State(state, (top, _) =>
+            {
+                var component = Src(top);
+                var result = component.SetSuppression2((int)suppression);
+                Say(name, state + "-result", $"{result} now {component.GetSuppression2()}");
+                if (force) top.ForceRebuild3(false);
+                else top.EditRebuild3();
+                return null;
+            });
+        State("source-moved-in-assembly", (top, _) =>
+        {
+            var component = Src(top);
+            top.ClearSelection2(true);
+            Probe.Require(component.Select4(false, null, false), "select the source");
+            ((AssemblyDoc)top).UnfixComponent();
+            var transform = component.Transform2;
+            var data = (double[])transform.ArrayData;
+            data[11] += 4 * Mm;
+            transform.ArrayData = data;
+            component.Transform2 = transform;
+            top.ForceRebuild3(false);
+            return null;
+        });
+        State("edited-in-context", (top, part) =>
+        {
+            InPart(top, Component(top, tag + "-fol"), () => Record(app, name, "during-in-context", part, tag));
+            return null;
+        });
+        foreach (var (state, group) in new[] { ("link-relation-deleted", false), ("group-relation-deleted", true) })
+            State(state, (top, part) =>
+            {
+                EditFollowerSketch(top, tag, part, "", "ctx", () =>
+                {
+                    var manager = ((Sketch)top.SketchManager.ActiveSketch).RelationManager;
+                    var relation = ((object[])manager.GetRelations((int)swSketchRelationFilterType_e.swAll)).Cast<SketchRelation>()
+                        .FirstOrDefault(r => (r.GetEntitiesCount() == 0) == group);
+                    if (relation is null) Say(name, state + "-absent", "no such relation");
+                    else Say(name, state + "-result", manager.DeleteRelation(relation).ToString());
+                });
+                return null;
+            });
+    }
+
+    /// <summary>The cost of one read of a part whose sketch has many link relations.</summary>
+    public void Cost(ISldWorks app, string kind)
+    {
+        var path = Path.Combine(probe.Folder, "cost-" + kind + ".SLDPRT");
+        var part = probe.NewPart(app);
+        Probe.Extrude(part, Probe.Plane(part, 0), sm =>
+        {
+            Probe.Rect(sm, 0, 0, 220, 110);
+            for (var i = 0; i < 50; i++)
+                Probe.Circle(sm, -90 + 20 * (i % 10), -40 + 20 * (i / 10), 4);
+        }, 10 * Mm);
+        part.EditRebuild3();
+        Probe.SaveAs(part, path);
+        var top = ((object[])((PartDoc)part).GetBodies2((int)swBodyType_e.swSolidBody, false)).Cast<Body2>()
+            .SelectMany(body => ((object[])body.GetFaces()).Cast<Face2>())
+            .Single(face => ((Surface)face.GetSurface()).IsPlane() && ((double[])face.Normal)[2] > 0.9);
+        part.ClearSelection2(true);
+        Probe.Require(Probe.Plane(part, 0).Select2(false, 0), "select Front");
+        var plane = (Feature)part.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance,
+            5 * Mm, 0, 0, 0, 0);
+        part.ClearSelection2(true);
+        Probe.Require(plane.Select2(false, 0), "select the offset plane");
+        part.SketchManager.InsertSketch(true);
+        part.ClearSelection2(true);
+        if (kind == "face")
+        {
+            Probe.Require(((Entity)top).Select4(false, null), "select the face");
+            Probe.Require(part.SketchManager.SketchUseEdge3(false, true), "convert the face");
+        }
+        else
+        {
+            foreach (var edge in ((object[])top.GetEdges()).Cast<Entity>())
+                Probe.Require(edge.Select4(true, null), "select an edge");
+            Probe.Require(part.SketchManager.SketchUseEdge3(false, false), "convert the edges");
+        }
+        part.SketchManager.InsertSketch(true);
+        part.EditRebuild3();
+        var sketch = (Sketch)SketchFeature(part, "same").GetSpecificFeature2();
+        var relations = sketch.RelationManager.GetRelationsCount((int)swSketchRelationFilterType_e.swAll);
+        var feature = SketchFeature(part, "same");
+        var list = ((object[])sketch.RelationManager.GetRelations((int)swSketchRelationFilterType_e.swAll)).Cast<SketchRelation>().ToArray();
+        void Time(string what, Action act)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            act();
+            Say("cost:" + kind, "member", $"{what} {clock.Elapsed.TotalMilliseconds:F1} ms over {list.Length} relations");
+        }
+        Time("GetRelations", () => _ = sketch.RelationManager.GetRelations((int)swSketchRelationFilterType_e.swAll));
+        Time("GetRelationType", () => { foreach (var r in list) _ = r.GetRelationType(); });
+        Time("GetEntities", () => { foreach (var r in list) _ = r.GetEntities(); });
+        Time("GetEntities+points", () =>
+        {
+            foreach (var r in list)
+                foreach (var line in (r.GetEntities() as object[] ?? []).OfType<SketchLine>())
+                    _ = ((SketchPoint)line.GetStartPoint2()).X + ((SketchPoint)line.GetEndPoint2()).X;
+        });
+        Time("GetDefinitionEntities2", () => { foreach (var r in list) _ = r.GetDefinitionEntities2(); });
+        Time("ListExternalFileReferencesCount", () => _ = feature.ListExternalFileReferencesCount());
+        var times = new List<double>();
+        var content = "";
+        for (var i = 0; i < 9; i++)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            content = reader.Read(part, Path.GetFileName(path));
+            times.Add(Math.Round(clock.Elapsed.TotalMilliseconds, 1));
+        }
+        var median = times.Skip(1).Order().ElementAt(4);
+        Say("cost:" + kind, "relations", $"{relations} relations, median {median} ms, {(content.StartsWith("REFUSED", StringComparison.Ordinal) ? content : "read")}, all {string.Join(" ", times)}");
     }
 
     private static string SketchName(string where) => where == "ctx" ? "Sketch1" : "Sketch2";
@@ -228,10 +400,16 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
             active.Sketch3DIntersections();
         else if (shape.StartsWith("offset", StringComparison.Ordinal))
             Probe.Require(active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true)
-                || active.SketchOffsetEntities2(2 * Mm, false, true), "offset it");
+                || active.SketchOffsetEntities2(2 * Mm, false, true) || OffsetEdges(active), "offset it");
         else
             Probe.Require(active.SketchManager.SketchUseEdge3(false, false), "convert it");
         active.ClearSelection2(true);
+    }
+
+    private static bool OffsetEdges(ModelDoc2 doc)
+    {
+        doc.SketchOffsetEdges(2 * Mm);
+        return ((Sketch)doc.SketchManager.ActiveSketch).GetSketchSegments() is object[] { Length: > 0 };
     }
 
     private static void EditFollowerSketch(ModelDoc2 top, string? tag, ModelDoc2 part, string shape, string where, Action act)

@@ -23,6 +23,7 @@ public sealed class SketchLinkRelationTests
         public int[] Status { get; init; } = [3];
         public string Entity { get; init; } = "Face of src<1>";
         public bool Group { get; init; } = true;
+        public bool SourceLoaded { get; init; } = true;
         public bool Lines { get; init; } = true;
         public int Type { get; init; } = Offset;
         public int GroupType { get; init; } = Offset;
@@ -35,8 +36,7 @@ public sealed class SketchLinkRelationTests
 
         Assert.Equal(first, Read(new Model()));
         Assert.Contains(first, row => row.EndsWith(LivePartStructure.NoEntitiesMarker, StringComparison.Ordinal));
-        Assert.Contains(first, row => row.Contains("|source|face|", StringComparison.Ordinal));
-        Assert.Contains(first, row => row.StartsWith("external-references|", StringComparison.Ordinal));
+                Assert.Contains(first, row => row.StartsWith("external-references|", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -45,8 +45,7 @@ public sealed class SketchLinkRelationTests
         var before = Read(new Model());
 
         Assert.NotEqual(before, Read(new Model { Width = 0.023 }));
-        Assert.NotEqual(before, Read(new Model { SourceWidth = 0.023 }));
-        Assert.NotEqual(before, Read(new Model { Entity = "Face of other<1>" }));
+                Assert.NotEqual(before, Read(new Model { Entity = "Face of other<1>" }));
         Assert.NotEqual(before, Read(new Model { Group = false }));        foreach (var status in new[]
                  {
                      swExternalReferenceStatus_e.swExternalReferenceBroken, swExternalReferenceStatus_e.swExternalReferenceLocked,
@@ -61,6 +60,25 @@ public sealed class SketchLinkRelationTests
     {
         Assert.Equal(Read(new Model()),
             Read(new Model { Status = [(int)swExternalReferenceStatus_e.swExternalReferenceOutOfContext] }));
+    }
+
+    // Seen on SolidWorks 2026: with the assembly closed or the referenced part suppressed, no definition entity and no component
+    // path are reported.
+    [Fact]
+    public void Unloading_the_referenced_part_changes_nothing()
+    {
+        Assert.Equal(Read(new Model()), Read(new Model { SourceLoaded = false }));
+    }
+
+    [Theory]
+    [InlineData(Offset, "|source|face|")]
+    [InlineData(Use, "|source|edge|")]
+    public void A_source_in_the_same_part_is_recorded_and_its_change_is_seen(int type, string marker)
+    {
+        var model = new Model { Type = type, Status = [], Group = false };
+
+        Assert.Contains(Read(model), row => row.Contains(marker, StringComparison.Ordinal));
+        Assert.NotEqual(Read(model), Read(model with { SourceWidth = 0.023 }));
     }
 
     [Theory]
@@ -99,10 +117,10 @@ public sealed class SketchLinkRelationTests
         var edge = StandIn.Create<Edge>(("GetCurve", _ => curve),
             ("GetCurveParams2", _ => (double[])[0, 0, 0.01, state.SourceWidth, 0, 0.01, 0, state.SourceWidth]));
         var face = StandIn.Create<Face2>(("GetSurface", _ => surface), ("GetArea", _ => state.SourceWidth * 0.01),
-            ("GetEdges", _ => new object[] { edge }));
+            ("GetEdgeCount", _ => 1), ("GetBox", _ => (double[])[0, 0, 0.01, state.SourceWidth, 0.01, 0.01]));
         var relations = new List<object>();
         if (state.Lines)
-            relations.Add(Relation(state.Type, [line], [state.Type == Intersection ? null! : face, line]));
+            relations.Add(Relation(state.Type, [line], state.SourceLoaded ? [state.Type == Use ? edge : face, line] : [line]));
         if (state.Group || !state.Lines)
             relations.Add(Relation(state.GroupType, [], []));
         var manager = StandIn.Create<SketchRelationManager>(("GetRelations", _ => relations.ToArray()),
@@ -119,7 +137,7 @@ public sealed class SketchLinkRelationTests
             {
                 string[] Each(string value) => [.. state.Status.Select(_ => value)];
                 args[0] = Each(@"C:\work\top.SLDASM");
-                args[1] = Each(@"C:\work\src.SLDPRT");
+                args[1] = Each(state.SourceLoaded ? @"C:\work\src.SLDPRT" : "");
                 args[2] = Each("Sketch1");
                 args[3] = Each("Convert Face");
                 args[4] = state.Status;
