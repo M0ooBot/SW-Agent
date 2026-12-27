@@ -14,7 +14,7 @@ var options = new Dictionary<string, string>(StringComparer.Ordinal);
 var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
-    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie",
+    "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -183,7 +183,7 @@ try
         Step("closed");
         if (!process.WaitForExit(settle))
         {
-            _ = await sta.Run(() => { app.CloseAllDocuments(true); return app.GetDocumentCount(); });
+            _ = await sta.Run(() => { if (!Flag("keep-others")) app.CloseAllDocuments(true); return app.GetDocumentCount(); });
             if (!process.HasExited) log.Event("cycle.survived", new { cycle = 1 });
         }
         log.Event("result", new { gone = process.HasExited });
@@ -301,7 +301,7 @@ try
 
         if (process.WaitForExit(settle)) break;
         // A call after the wait: a SolidWorks that holds its process open on a crash does not answer it.
-        var left = await sta.Run(() => { app.CloseAllDocuments(true); return app.GetDocumentCount(); });
+        var left = await sta.Run(() => { if (!Flag("keep-others")) app.CloseAllDocuments(true); return app.GetDocumentCount(); });
         if (process.HasExited) break;
         done = cycle;
         if (cycle > 0) log.Event("cycle.survived", new { cycle, left, events, ms = clock.ElapsedMilliseconds });

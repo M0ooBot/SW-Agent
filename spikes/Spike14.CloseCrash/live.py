@@ -5,7 +5,7 @@
 idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a checked edit), then the driver builds and closes
         the mated assembly and drawing from outside, 12 cycles.
 reads   12 verified reads that open a closed mated assembly hidden, so SW-Agent opens and closes it itself.
-beside  the driver closes assembly and drawing, 12 cycles, while one long verified read of another document runs.
+beside  the driver closes assembly and drawing, 12 cycles, while verified reads of another document run back to back.
 dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
 """
 
@@ -25,8 +25,18 @@ s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
 
 # The assembly alone: a verified read refuses the closed drawing on 2024 (scope.read-drawing).
 READ = 'ctx.SetResult(Kit.Read.FeatureTree(ctx.Params.GetFiles("targets")[0]).Count);'
-# A query, which unlike a snippet may be given more than half a minute: it reads the part over and over until its time is up.
-LONG = ('var n = 0; for (var i = 0; i < 1000000; i++) n += Kit.Read.FeatureTree(PATH).Count; return n;')
+SLEEP = 'System.Threading.Thread.Sleep(20000); ctx.SetResult(1);'
+OTHER = drawing_check.GUARD + r'''
+int errors = 0, warnings = 0;
+var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+part.SketchManager.InsertSketch(true);
+part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
+_ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.012, 0, false, false, false, false, 0, 0, false, false,
+    false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+if (!part.Extension.SaveAs3(ctx.Params.GetString("part"), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException("Not saved.");
+ctx.SetResult(1);
+'''
 OPEN_PART = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var part = ctx.Sw.OpenDoc6(ctx.Params.GetString("part"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Not opened.");
@@ -95,31 +105,34 @@ def reads(args, run, out):
 
 
 def beside(args, run, out):
+    """Verified reads that sleep, back to back, while the driver closes; a snippet's read may take 30 seconds."""
     work = run.folder + r"\fixtures"
-    out["built"] = driver(args, run, work, "--cycles", "1")
-    part = work + r"\p2.SLDPRT"
-    run.set_mode("guarded")  # a query's read is then the verified one
-    held = {}
+    ps(f"New-Item -ItemType Directory -Force '{work}' | Out-Null")
+    part = work + r"\other.SLDPRT"
+    s2.require(run.snippet("another part", OTHER, params=dict(part=part, pid=run.sw[0]), output=work).get("ok"), "No other part.")
+    rows, done = [], []
 
-    def long_read():
-        began = monotonic()
-        try:
-            result = run.call("sw_query", timeout=600, code=LONG.replace("PATH", json.dumps(part)), timeoutSeconds=170)
-            run.record("read", label="long read", result=result)
-            held["result"] = brief(result)
-        except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
-            held["result"] = str(error)[:300]
-        held["seconds"] = round(monotonic() - began)
+    def long_reads():
+        while not done:
+            began = monotonic()
+            try:
+                result = brief(read(run, "read beside", SLEEP, [part]))
+            except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+                result = dict(error=str(error)[:200])
+            rows.append(dict(result, seconds=round(monotonic() - began)))
+            sleep(0.5)
 
-    thread = Thread(target=long_read)
+    thread = Thread(target=long_reads)
     thread.start()
-    sleep(30)
+    sleep(5)
     began = monotonic()
-    out["readStillRunningAtStart"] = thread.is_alive()
-    out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--cycles", "12")
-    out["readStillRunningAtEnd"], out["outsideSeconds"] = thread.is_alive(), round(monotonic() - began)
-    thread.join()
-    out["read"] = held
+    try:
+        out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--keep-others", "--cycles", "12")
+    finally:
+        out["outsideSeconds"] = round(monotonic() - began)
+        done.append(True)
+        thread.join()
+        out["reads"] = rows
 
 
 def dead(args, run, out):
