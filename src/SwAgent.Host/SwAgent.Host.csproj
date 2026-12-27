@@ -88,6 +88,8 @@
     <InternalsVisibleTo Include="HiddenOpenCooperationProbe" />
     <!-- Smoke reuses the STA runner and the Running Object Table reader for its own SolidWorks. -->
     <InternalsVisibleTo Include="SwAgent.Smoke" />
+    <!-- SPEC/12 spike: runs the worker's event sink and full session comparison as they are. -->
+    <InternalsVisibleTo Include="Spike12.ChangeNotices" />
   </ItemGroup>
 
   <!-- The query compiler (SPEC/01 §8.2): Roslyn, the .NET 10 reference assemblies queries compile
