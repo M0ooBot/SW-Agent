@@ -204,8 +204,8 @@ def killed(args, run, out):
         sleep(8)
         workers = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
                      f"Where-Object {{ $_.CommandLine -match '{args.instance}' }} | ForEach-Object {{ $_.ProcessId }}").split()
-        for worker in workers:  # this test instance's own
-            ps(f"Stop-Process -Id {int(worker)} -Force")
+        if workers:  # this test instance's own; one kill may end another of them
+            ps(f"Stop-Process -Id {','.join(str(int(worker)) for worker in workers)} -Force -ErrorAction SilentlyContinue; exit 0")
         thread.join()
         sleep(5)
         row = dict(built=built["exit"], killedWorkers=len(workers), write=held.get("result"))
