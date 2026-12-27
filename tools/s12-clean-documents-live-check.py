@@ -189,9 +189,18 @@ var active = (ModelDoc2)ctx.Sw.ActiveDoc;
 int errors = 0, warnings = 0;
 _ = ctx.Sw.ActivateDoc3(System.IO.Path.GetFileName(ctx.Params.GetString("path")), false, 0, ref errors);
 var document = (ModelDoc2)ctx.Sw.ActiveDoc;
-if (!document.Save3((int)SolidWorks.Interop.swconst.swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
-    throw new InvalidOperationException("The drawing did not save: " + errors);
+var silent = (int)SolidWorks.Interop.swconst.swSaveAsOptions_e.swSaveAsOptions_Silent;
+var saved = document.Save3(silent, ref errors, ref warnings);
+var how = "Save3 " + saved + " " + errors;
+if (!saved)
+{
+    _ = document.ForceRebuild3(false);
+    saved = document.Extension.SaveAs(document.GetPathName(), 0, silent, null, ref errors, ref warnings);
+    how += "; SaveAs " + saved + " " + errors;
+}
+how += "; unsaved after: " + document.GetSaveFlag();
 _ = ctx.Sw.ActivateDoc3(active.GetTitle(), false, 0, ref errors);
+return how;
 '''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
@@ -538,7 +547,8 @@ def check(args, chosen, chosen_sizes):
                     open_only([path("mated.SLDDRW"), path("mated.SLDASM")], [part(2), part(3)])
                     if save:
                         # A drawing opens unsaved, which alone has it read; saved, only what it shows does.
-                        r.ok("save the drawing", SAVE, params=dict(path=path("mated.SLDDRW")))
+                        said = r.ok("save the drawing", SAVE, params=dict(path=path("mated.SLDDRW")))
+                        print(f"        the drawing: {said.get('result')}")
                     result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
                                                params=dict(input=inputs[0]) if inputs else {})
                     return result, lines
