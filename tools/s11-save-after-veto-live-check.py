@@ -6,7 +6,7 @@ After SW-Agent has refused one save, SolidWorks writes later saves to the docume
 disk copy holding the earlier file, and to say when SolidWorks still shows the document unsaved.
 
 A run in which SolidWorks did not keep the document unsaved after the save shows nothing about that receipt: it ends NOT
-REPRODUCED, never PASSED. Each save also reports the types SolidWorks gave it (swFileSaveTypes_e: 1 save, 2 save-as, 3 copy),
+REPRODUCED, never PASSED. The first save and the save-as also report the types SolidWorks gave them (swFileSaveTypes_e: 1 save, 2 save-as, 3 copy),
 including a first save of an untitled part and a save-as, each after a refusal.
 
 It starts its own disposable SolidWorks, builds two small parts under C:\SwAgentSpikes\save-after-veto and takes the
@@ -65,7 +65,12 @@ var path = document.GetPathName();
 part.FileSavePostNotify -= post;
 ctx.SetResult(new { ok, flag, path, types = seen });
 '''
-PLAIN = HOOKED.replace("__SAVE__", "document.Save3(1, ref errors, ref warnings)")
+# Without the hook: what the quirk steps save with, as in the two runs that first showed it.
+PLAIN = r'''var document = ctx.Document!;
+int errors = 0, warnings = 0;
+var ok = document.Save3(1, ref errors, ref warnings);
+ctx.SetResult(new { ok, flag = document.GetSaveFlag() });
+'''
 AND_CLOSE = PLAIN + 'ctx.Sw.CloseDoc(document.GetTitle());'
 AS = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 1, null, null, ref errors, ref warnings)')
 COPY = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 3, null, null, ref errors, ref warnings)')
@@ -91,15 +96,15 @@ def check(args):
 
     def quirk(result):
         said = result.get("result") or {}
-        return said.get("flag") is True and 3 in (said.get("types") or [])
+        return said.get("flag") is True
 
     def reproduced(name, result):
         said = result.get("result") or {}
-        print(f"        {name}: types {said.get('types')}, still unsaved {said.get('flag')}")
+        print(f"        {name}: still unsaved {said.get('flag')}")
         if quirk(result):
             return True
         r.record("case", name=name, verdict="not reproduced", evidence=result)
-        print(f"NOTSHOWN {name}: not reproduced, SolidWorks did not report a copy and keep the document unsaved")
+        print(f"NOTSHOWN {name}: not reproduced, SolidWorks did not keep the document unsaved")
         unshown.append(name)
         return False
 
