@@ -65,7 +65,7 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, int pid, CallerContex
 
     // SolidWorks leaves the extension out of a title when Windows hides extensions; the file name restores it. A drawing's title
     // ("Part1 - Sheet1") is not its file name, so it is never taken for the part of the same name.
-    private static bool IsExactTitle(string title, string path, string query)
+    internal static bool IsExactTitle(string title, string path, string query)
     {
         var file = System.IO.Path.GetFileName(path);
         var name = !HasModelExtension(title) && HasModelExtension(file) && Same(System.IO.Path.GetFileNameWithoutExtension(file), title)

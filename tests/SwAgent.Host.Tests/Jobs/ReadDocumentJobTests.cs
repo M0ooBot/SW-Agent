@@ -81,6 +81,16 @@ public sealed class ReadDocumentJobTests : IDisposable
     }
 
     [Fact]
+    public async Task An_observed_read_that_loses_SolidWorks_still_says_it_ran_observed()
+    {
+        await Attach(loseDocuments: true);
+        var (result, _) = await Run("ctx.SetResult(1);", ReadVerification.Observed, "doc:Part1");
+
+        Assert.False(result.Ok);
+        Assert.Equal(SafetyRules.ModeObservedRead, Assert.Single(result.Error!.Waivers!).RuleId);
+    }
+
+    [Fact]
     public async Task A_verified_read_does_not_choose_between_two_matching_documents()
     {
         await Attach();
@@ -165,12 +175,15 @@ public sealed class ReadDocumentJobTests : IDisposable
             : title.EndsWith(".SLDPRT", StringComparison.Ordinal) ? title : title + ".SLDPRT")))];
 
     // Untitled, empty parts; the active one is never a target.
-    private async Task Attach()
+    private async Task Attach(bool loseDocuments = false)
     {
         var other = Part("Other");
         object[] open = [Part("Part10"), Part("Part1"), Part("Part2"), other];
         var app = StandIn.Create<EventedApp>(
-            ("GetDocuments", _ => open.ToArray()),
+            // RPC_E_DISCONNECTED's sibling "the RPC server is unavailable": SolidWorks went away.
+            ("GetDocuments", _ => loseDocuments
+                ? throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x800706BA))!
+                : open.ToArray()),
             ("GetDocumentCount", _ => open.Length),
             ("get_ActiveDoc", _ => other),
             ("GetCurrentWorkingDirectory", _ => @"C:\"),

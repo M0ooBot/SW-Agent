@@ -18,6 +18,11 @@ public sealed class UncheckedDocumentAccessTests
     [InlineData("var yes = ctx.Sw is { ActiveDoc: ModelDoc2 d };", "ActiveDoc")]
     [InlineData("var yes = ctx is { Sw.IActiveDoc2: { } d };", "IActiveDoc2")]
     [InlineData("var d = ctx.Sw.GetType().InvokeMember(\"ActiveDoc\", System.Reflection.BindingFlags.GetProperty, null, ctx.Sw, null);", "ActiveDoc")]
+    [InlineData("var p = typeof(ISldWorks).GetProperty(\"ActiveDoc\");", "ActiveDoc")]
+    [InlineData("var m = ctx.Sw.GetType().GetMethod(\"OpenDoc6\");", "OpenDoc6")]
+    [InlineData("var m = typeof(ISldWorks)?.GetMethod(\"get_ActiveDoc\");", "ActiveDoc")]
+    [InlineData("const string Name = \"ActiveDoc\"; var p = typeof(ISldWorks).GetProperty(Name);", "ActiveDoc")]
+    [InlineData("void F() { const string name = \"IActiveDoc2\"; ctx.Sw.GetType().InvokeMember(name, flags, null, ctx.Sw, null); }", "IActiveDoc2")]
     // Activating.
     [InlineData("ctx.Sw.ActivateDoc3(t, false, 0, ref e);", "ActivateDoc3")]
     [InlineData("ctx.Sw.IActivateDoc2(t, false, ref e);", "IActivateDoc2")]
@@ -56,6 +61,9 @@ public sealed class UncheckedDocumentAccessTests
     [InlineData("var d = ctx.Sw.IGetOpenDocumentByName2(path); ctx.Sw.GetDocuments(); component.GetModelDoc2(); ctx.Sw.GetOpenDocSpec(p);")]
     [InlineData("Kit.Read.OpenDocuments(); Kit.Docs.ReadModel(ctx.Document!); ctx.SetResult(ctx.Document!.Extension.Document);")]
     [InlineData("target.InvokeMember(name, flags, null, ctx.Sw, null); ctx.SetResult(nameof(ctx));")]
+    // A constant nobody hands to reflection, a variable that is no constant, and reflection on an ordinary member.
+    [InlineData("const string Name = \"ActiveDoc\"; ctx.SetResult(Name); var p = type.GetProperty(\"Title\");")]
+    [InlineData("var name = \"ActiveDoc\"; var p = type.GetProperty(name);")]
     public void Comments_strings_own_names_and_ordinary_reads_are_not(string code) =>
         Assert.Empty(UncheckedDocumentAccess.Find(code));
 
@@ -123,6 +131,21 @@ public sealed class UncheckedDocumentAccessTests
         Assert.Same(untitled, ObservedReadExecutor.DeclaredDocument(app, ["doc:Part1"], CallerContext.Windows));
         Assert.Null(ObservedReadExecutor.DeclaredDocument(app, [@"C:\m\closed.SLDPRT"], CallerContext.Windows));
         Assert.Null(ObservedReadExecutor.DeclaredDocument(app, [@"C:\m\a.SLDPRT", "doc:Part1"], CallerContext.Windows));
+    }
+
+    [Fact]
+    public void An_untitled_document_and_a_saved_one_with_the_same_title_are_refused_by_name()
+    {
+        var saved = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\m\Part1.SLDPRT"), ("GetTitle", _ => "Part1"));
+        var untitled = StandIn.Create<ModelDoc2>(("GetPathName", _ => ""), ("GetTitle", _ => "Part1"));
+        var longer = StandIn.Create<ModelDoc2>(("GetPathName", _ => ""), ("GetTitle", _ => "Part10"));
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => new object[] { saved, longer, untitled }));
+
+        var error = Assert.ThrowsAny<ArgumentException>(() =>
+            ObservedReadExecutor.DeclaredDocument(app, ["doc:Part1"], CallerContext.Windows));
+
+        Assert.Contains(@"several open documents: C:\m\Part1.SLDPRT, Part1 (not saved).", error.Message, StringComparison.Ordinal);
+        Assert.Same(longer, ObservedReadExecutor.DeclaredDocument(app, ["doc:Part10"], CallerContext.Windows));
     }
 
     [Fact]

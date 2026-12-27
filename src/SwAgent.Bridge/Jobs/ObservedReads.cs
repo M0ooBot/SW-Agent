@@ -76,15 +76,21 @@ internal static class ObservedReads
 
     /// <summary>
     /// A read-only snippet's result with <c>verification</c> (SPEC/11 §6.1 item 5), and for an observed read its <c>waivers</c> and
-    /// <c>waived: true</c> (§9 item 2). Each waiver is recorded as the mode's own decision.
+    /// <c>waived: true</c> (§9 item 2). Each waiver is recorded as the mode's own decision. Only a result that succeeded says
+    /// <c>verified</c>: a failure says <c>observed</c> when it ran observed, and otherwise has no field, since nothing was verified.
     /// </summary>
     /// <param name="result">The result.</param>
     /// <param name="waivers">The worker's waivers.</param>
+    /// <param name="ranObserved">Whether the worker said the job runs observed, for a failure that carries no waiver.</param>
     /// <returns>The result.</returns>
-    internal static ToolResult WithVerification(ToolResult result, IReadOnlyList<SafetyWaiver>? waivers)
+    internal static ToolResult WithVerification(ToolResult result, IReadOnlyList<SafetyWaiver>? waivers, bool ranObserved)
     {
         if (!RanObserved(waivers))
-            return result.WithField(ReadVerifications.Field, JsonValue.Create("verified")!);
+        {
+            if (result.Ok)
+                return result.WithField(ReadVerifications.Field, JsonValue.Create("verified")!);
+            return ranObserved ? result.WithField(ReadVerifications.Field, JsonValue.Create("observed")!) : result;
+        }
         var rows = new JsonArray([.. waivers!.Select(waiver => (JsonNode?)JsonSerializer.SerializeToNode(
             ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto), JsonSerializerOptions.Web))]);
         return result.WithField(ReadVerifications.Field, JsonValue.Create("observed")!)

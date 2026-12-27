@@ -32,7 +32,8 @@ internal static partial class UncheckedDocumentAccess
 
     /// <summary>
     /// The listed members a script names: in a member access, a conditional access or a property pattern, or as the literal name
-    /// given to <c>InvokeMember</c>. Comments, other strings and the script's own variables and functions do not count.
+    /// given to <c>InvokeMember</c>, <c>GetProperty</c> or <c>GetMethod</c>, written there or as a string constant the script
+    /// declares. Comments, other strings and the script's own variables and functions do not count.
     /// </summary>
     /// <param name="code">The script's code.</param>
     /// <returns>The members, distinct and in source order.</returns>
@@ -41,13 +42,15 @@ internal static partial class UncheckedDocumentAccess
         if (string.IsNullOrWhiteSpace(code))
             return [];
         var tree = CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(LanguageVersion.Latest, kind: SourceCodeKind.Script));
+        var root = tree.GetRoot();
+        var constants = StringConstants(root);
         var found = new List<string>();
-        foreach (var node in tree.GetRoot().DescendantNodes())
+        foreach (var node in root.DescendantNodes())
         {
             var name = node switch
             {
                 SimpleNameSyntax member when IsMemberName(member) => member.Identifier.ValueText,
-                InvocationExpressionSyntax call => LateBound(call),
+                InvocationExpressionSyntax call => LateBound(call, constants),
                 _ => null,
             };
             if (name is not null && Listed().IsMatch(name))
@@ -97,7 +100,7 @@ internal static partial class UncheckedDocumentAccess
         _ => false,
     };
 
-    private static string? LateBound(InvocationExpressionSyntax call)
+    private static string? LateBound(InvocationExpressionSyntax call, ILookup<string, string> constants)
     {
         var invoked = call.Expression switch
         {
@@ -105,8 +108,32 @@ internal static partial class UncheckedDocumentAccess
             MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
             _ => null,
         };
-        return invoked == "InvokeMember" &&
-            call.ArgumentList.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax literal &&
-            literal.IsKind(SyntaxKind.StringLiteralExpression) ? literal.Token.ValueText : null;
+        if (invoked is not ("InvokeMember" or "GetProperty" or "GetMethod"))
+            return null;
+        var name = call.ArgumentList.Arguments.FirstOrDefault()?.Expression switch
+        {
+            LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression) => literal.Token.ValueText,
+            // Two blocks may declare the same name: any listed value counts.
+            IdentifierNameSyntax constant => constants[constant.Identifier.ValueText].Select(Bare).FirstOrDefault(Listed().IsMatch),
+            _ => null,
+        };
+        return name is null ? null : Bare(name);
+
+        // GetMethod can name a property by its accessor.
+        static string Bare(string name) => name.StartsWith("get_", StringComparison.Ordinal) ? name[4..] : name;
     }
+
+    // const string locals and fields set to a literal.
+    private static ILookup<string, string> StringConstants(SyntaxNode root) => root.DescendantNodes()
+        .Select(node => node switch
+        {
+            LocalDeclarationStatementSyntax { IsConst: true } local => local.Declaration,
+            FieldDeclarationSyntax field when field.Modifiers.Any(SyntaxKind.ConstKeyword) => field.Declaration,
+            _ => null,
+        })
+        .OfType<VariableDeclarationSyntax>()
+        .SelectMany(declaration => declaration.Variables)
+        .Where(variable => variable.Initializer?.Value is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
+        .ToLookup(variable => variable.Identifier.ValueText, variable => ((LiteralExpressionSyntax)variable.Initializer!.Value).Token.ValueText,
+            StringComparer.Ordinal);
 }

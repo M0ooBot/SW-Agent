@@ -2061,6 +2061,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { caller = CallerContext.FromCallerInfo(run.Caller); }
         catch (ArgumentException ex) { return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0); }
         var runtime = Runtime(run, instance, caller, findings, cancel);
+        // From here on a failure is an observed read's, and says so even when the executor never got to answer.
+        var observing = false;
         try
         {
             var app = (ISldWorks)instance.App;
@@ -2074,6 +2076,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 return ExecuteVerifiedScript(run, request, execute, findings, jobCancel);
             }
             services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
+            observing = true;
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
             services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
             // SPEC/11 §6.1 item 8: in Auto the agent did not choose this, so the result says why and how to verify.
@@ -2117,7 +2120,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             var lost = Lost(instance, error) || runtime.ReadVerificationLostConnection;
             services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
-            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+            var failure = JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
+            return Outcome.Failed(observing ? failure with { Waivers = [ObservedReadExecutor.Waiver(request.Targets)] } : failure,
+                clock.ElapsedMilliseconds, lost ? instance : null);
         }
 
         void RecordFinding(JobFinding finding)

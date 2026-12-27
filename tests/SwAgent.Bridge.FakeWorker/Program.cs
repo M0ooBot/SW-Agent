@@ -2277,6 +2277,11 @@ internal static class Program
                 }, JobTiming.Zero);
             return verification is null && !code.StartsWith("sleep:", StringComparison.Ordinal) ? null : Value(run, new { components = 6 });
         }
+        // A read that loses SolidWorks, with no waiver to say how it ran, and a worker that dies under one.
+        if (code == "lose")
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "SolidWorks went away."), JobTiming.Zero);
+        if (code == "die")
+            Environment.Exit(1);
         var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, targets, "The fake worker read without verification.");
         if (code == "save")
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "SolidWorks saved a document during the observed read.")
