@@ -31,7 +31,6 @@ internal sealed class UnrestrictedEvents : IDisposable
     internal const string Closed = "closed";
     internal const string Hidden = "hidden";
     internal const string Modified = "modified";
-    internal const string Opened = "opened";
 
     // swFileSaveTypes_e: a plain save, a save-as that renames the document, and the two copy kinds that leave it where it was.
     private const int PlainSave = 1;
@@ -55,8 +54,8 @@ internal sealed class UnrestrictedEvents : IDisposable
     }
 
     /// <summary>One notification.</summary>
-    /// <param name="DocumentRef">The document's worker reference; empty for an application notice (an open).</param>
-    /// <param name="Title">The window title when the job started, or the opened file's name.</param>
+    /// <param name="DocumentRef">The document's worker reference.</param>
+    /// <param name="Title">The window title when the job started.</param>
     /// <param name="Kind">One of the kinds above.</param>
     /// <param name="FileName">The file SolidWorks named, when it named one.</param>
     /// <param name="At">When it arrived.</param>
@@ -70,19 +69,16 @@ internal sealed class UnrestrictedEvents : IDisposable
     internal string[] ReleaseFailures { get { lock (_gate) return [.. _releaseFailures]; } }
 
     /// <summary>
-    /// Subscribes the application and every open document. <paramref name="veto"/> names the documents whose saves are refused.
+    /// Subscribes every open document, never the application (SPEC/11 §7.3 item 4). <paramref name="veto"/> names the documents whose saves are refused.
     /// A document whose events cannot be subscribed, or whose handler later fails, is reported through
     /// <paramref name="unobserved"/> (its display name and the error) and the job goes on.
     /// </summary>
-    internal static UnrestrictedEvents Subscribe(ISldWorks app, IReadOnlyList<AgentDocument> documents, IReadOnlySet<string> veto,
+    internal static UnrestrictedEvents Subscribe(IReadOnlyList<AgentDocument> documents, IReadOnlySet<string> veto,
         Func<string, bool> refusesOverwrite, Action<string, Exception> unobserved, TimeProvider? time = null)
     {
         var events = new UnrestrictedEvents(time ?? TimeProvider.System, refusesOverwrite);
         try
         {
-            events.Keep(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
-                [("FileOpenPostNotify", (Func<string, int>)(path => events.Record(new("", Path.GetFileName(path), Opened, path, events.Now))))],
-                failed: error => unobserved("(SolidWorks)", error)));
             foreach (var document in documents)
             {
                 var display = document.State.Path.Length != 0 ? document.State.Path : "doc:" + document.State.Title;

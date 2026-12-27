@@ -67,7 +67,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         {
             using var open = new OpenModels(AgentDocuments.OpenDocuments(_app));
             boundary(ChangeBoundary.Acting);
-            var events = UnrestrictedEvents.Subscribe(_app, open.Documents, veto, file => RefusesOverwrite(file, targetPaths),
+            var events = UnrestrictedEvents.Subscribe(open.Documents, veto, file => RefusesOverwrite(file, targetPaths),
                 (display, error) =>
                 {
                     lock (unobserved)
