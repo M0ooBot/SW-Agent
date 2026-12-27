@@ -4,6 +4,9 @@ r"""Live check of the clean-documents shadow (SPEC/12 "Clean documents"), throug
 It starts its own disposable SolidWorks and builds disposable files under C:\SwAgentSpikes\clean-documents. It never touches
 the installed SW-Agent, its data, or another SolidWorks.
 
+The fixtures are built once for each SolidWorks version and build snippet, in work\<year>, and kept in cache\; each group gets
+them copied back to work\<year>, the folder their references name. Every group ends with the test instance's settings removed.
+
 Install the test instance once, from a Windows mirror of the branch:
 
   powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\clean-documents\tools\dev-install.ps1 -Instance s12clean -SkipTask
@@ -24,8 +27,9 @@ Cases (each runs even when an earlier one fails):
   creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
   referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
   on           the rule on: an untouched session is left unread, and every tamper is refused as with the rule off.
-  edits        off against on: an assembly edit with its drawing open, with a closed declared part kept and not kept, an edit of
-               a part another is derived from, and changes of units and of a derived part.
+  edits        off against on: an assembly edit with its drawing open (one that opens unsaved, and one that opens saved and so
+               is read only for what it shows), with a closed declared part kept, not kept and mated, an edit beside a derived
+               part whose base is closed, an edit of a part another is derived from, and changes of units and of a derived part.
   parts        the protected parts' setting, off against on: an untouched assembly, a units change and a deleted sketch relation.
   tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
             send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
@@ -38,6 +42,7 @@ of an unchanged document, and on 2026 refused one that only discards an unsaved 
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -53,8 +58,11 @@ drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check
 
 CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts"]
 SIZES = [1, 15, 50]
+ROOT = r"C:\SwAgentSpikes\clean-documents"
+SETTINGS = ["clean-documents.txt", "clean-protected-parts.txt"]
 
-# Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects.
+# Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects. The mated assembly is left
+# open: SolidWorks 2024 has crashed after closing it, and this SolidWorks is ended as soon as the build is done.
 BUILD = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var folder = ctx.Params.GetString("folder");
@@ -100,6 +108,10 @@ Save(spare, "two.SLDASM");
 var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(Path("p1.SLDPRT"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 Save(drawing, "one.SLDDRW");
+// A drawing of an assembly that itself opens saved, which one of the mated assembly does not.
+var overview = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
+_ = ((DrawingDoc)overview).CreateDrawViewFromModelView3(Path("one.SLDASM"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
+Save(overview, "shown.SLDDRW");
 // Two parts held together by a distance mate, and a drawing of that assembly with its model's dimensions.
 var p2 = Path("p2.SLDPRT");
 var p3 = Path("p3.SLDPRT");
@@ -123,7 +135,6 @@ var sheet = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10
 _ = ((DrawingDoc)sheet).CreateDrawViewFromModelView3(Path("mated.SLDASM"), "*Right", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 _ = ((DrawingDoc)sheet).InsertModelAnnotations3(0, 32776, true, false, true, true);
 Save(sheet, "mated.SLDDRW");
-ctx.Sw.CloseDoc(mated.GetTitle());
 // A part derived from p5, with a property linked to its mass.
 ctx.Sw.DocumentVisible(false, 1);
 try { _ = ctx.Sw.OpenDoc6(Path("p5.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p5 did not open."); }
@@ -133,7 +144,6 @@ _ = ((PartDoc)derived).InsertPart3(Path("p5.SLDPRT"), 1, "Default") ?? throw new
 _ = derived.Extension.get_CustomPropertyManager("").Add3("mass", 30, "\"SW-Mass\"", 1);
 derived.ForceRebuild3(false);
 Save(derived, "derived.SLDPRT");
-ctx.Sw.CloseAllDocuments(true);
 ctx.SetResult(1);
 '''
 
@@ -159,9 +169,24 @@ EDIT = r'''
 var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
 depth.SetSystemValue3(depth.SystemValue + 0.001, 1, null);
 '''
+PROPERTY = '_ = ctx.Document!.Extension.get_CustomPropertyManager("").Add3("edited", 30, "x", 1);'
 INSERT = r'''
 _ = ((AssemblyDoc)ctx.Document!).AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component.");
 '''
+# The declared part inserted and held to the assembly by a distance mate.
+INSERT_MATED = r'''
+var assembly = ctx.Document!;
+var holder = (AssemblyDoc)assembly;
+var added = (Component2)(holder.AddComponent5(ctx.Params.GetString("input"), 0, "", false, "", 0, 0.1, 0) ?? throw new InvalidOperationException("No component."));
+assembly.ClearSelection2(true);
+var picked = assembly.Extension.SelectByID2("Front Plane@" + added.Name2 + "@" + System.IO.Path.GetFileNameWithoutExtension(assembly.GetTitle()), "PLANE", 0, 0, 0, false, 1, null, 0)
+    && assembly.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
+if (!picked || holder.AddMate5(5, 0, false, 0.05, 0.05, 0.05, 0, 0, 0, 0, 0, false, false, 0, out _) is null) throw new InvalidOperationException("No distance mate.");
+assembly.ClearSelection2(true);
+'''
+IS_OPEN = 'ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")) is null ? 0 : 1);'
+# SolidWorks keeps a document another one holds; the answer says whether it went.
+CLOSE = 'ctx.Sw.CloseDoc(System.IO.Path.GetFileName(ctx.Params.GetString("path")));\n' + IS_OPEN
 # A box in the created part.
 BOX = r'''
 var part = ctx.Document!;
@@ -186,7 +211,9 @@ throw new InvalidOperationException("No distance mate.");
 '''
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
-var loaded = (ModelDoc2)((Component2)((object[])((AssemblyDoc)ctx.Document!).GetComponents(true))[0]).GetModelDoc2();
+// p2 by name: the order of an assembly's components is not fixed.
+var named = Array.Find((object[])((AssemblyDoc)ctx.Document!).GetComponents(true), item => ((Component2)item).GetPathName().EndsWith("p2.SLDPRT", StringComparison.OrdinalIgnoreCase));
+var loaded = (ModelDoc2)((Component2)named!).GetModelDoc2();
 '''
 UNITS = r'''
 _ = {0}.Extension.SetUserPreferenceInteger((int)SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e.swUnitSystem, 0, 4);
@@ -314,6 +341,7 @@ def main():
         groups += [(["sizes"], [size]) for size in args.sizes]
     groups += [([case], []) for case in ("tamper", "on", "edits", "parts") if case in args.cases]
     failed = []
+    UNSHOWN.clear()
     for index, (cases, sizes) in enumerate(groups):
         if index:
             sleep(args.gap)
@@ -325,9 +353,18 @@ def main():
             failed.append(" ".join(cases))
         finally:
             release()
+    unshown = "nothing shown: " + ", ".join(UNSHOWN) if UNSHOWN else ""
     if failed:
-        raise SystemExit("FAILED: " + ", ".join(failed))
+        raise SystemExit("; ".join(filter(None, ["FAILED: " + ", ".join(failed), unshown])))
+    if unshown:
+        raise SystemExit("INCOMPLETE: " + unshown)
     print("PASSED")
+
+
+# Without the watch over the inputs SolidWorks opens, today's read refuses a declared closed part whatever the setting.
+INPUT_FIX = Path(__file__).resolve().parents[1] / "src" / "SwAgent.Host" / "Jobs" / "OpenedInputWatch.cs"
+# The cases of the last run that were refused both times and so showed nothing: neither passed nor failed.
+UNSHOWN = []
 
 
 def waited_lock():
@@ -344,7 +381,36 @@ def waited_lock():
             sleep(5)
 
 
+def fresh(folder):
+    ps(f"if (Test-Path '{folder}') {{ Remove-Item -Recurse -Force '{folder}' }}; New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+
+
+def fixtures_for(args):
+    """The folder with a fresh copy of the fixtures; builds them first, in a SolidWorks of its own, where no copy is kept."""
+    parts = max([50, *args.sizes])
+    work = rf"{ROOT}\work\{args.year}"
+    cache = rf"{ROOT}\cache\{args.year}-{hashlib.sha256(BUILD.encode()).hexdigest()[:12]}-{parts}"
+    complete = cache + r"\complete.txt"
+    # The harness ends its SolidWorks only when every document it holds is under a folder of the run's.
+    args.fixtures = work
+    if not Path(wsl(complete)).exists():
+        fresh(work)
+        r = Run(argparse.Namespace(**{**vars(args), "keep_solidworks": False}))
+        try:
+            r.start_solidworks()
+            r.start_bridge("auto")
+            r.ok("build the fixtures", BUILD, params=dict(folder=work, pid=r.sw[0], parts=parts), output=work)
+        finally:
+            r.close()
+        fresh(cache)
+        ps(f"Copy-Item -Recurse -Exclude '~$*' '{work}\\*' '{cache}'; New-Item -ItemType File '{complete}' | Out-Null")
+    fresh(work)
+    ps(f"Copy-Item -Recurse -Exclude 'complete.txt' '{cache}\\*' '{work}'")
+    return work
+
+
 def check(args, chosen, chosen_sizes):
+    fixtures = fixtures_for(args)
     r = Run(args)
     failed = []
 
@@ -358,10 +424,6 @@ def check(args, chosen, chosen_sizes):
     try:
         r.start_solidworks()
         r.start_bridge("auto")
-        fixtures = r.folder + r"\fixtures"
-        ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
-        parts = max([15 if "on" in chosen else 8, *chosen_sizes])
-        r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts), output=fixtures)
 
         def path(leaf):
             return fixtures + "\\" + leaf
@@ -505,8 +567,10 @@ def check(args, chosen, chosen_sizes):
                 expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
                        and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
 
-        def both(name, attempt, refused=None, file="clean-documents.txt"):
-            """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on."""
+        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None):
+            """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on.
+            A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused.
+            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case."""
             said = {}
             try:
                 for value in (None, "on"):
@@ -516,7 +580,18 @@ def check(args, chosen, chosen_sizes):
             finally:
                 r.setting(None, file)
             good = said[None] == said["on"] and not said["on"][1].startswith("InvalidOperationException")
-            expect(name, good and (refused is None or said["on"][0] is not refused), dict(off=said[None], on=said["on"], lines=lines))
+            # `lines` are the shadow lines of the last run, the one with the rule on.
+            if not lines or not all(line.endswith(" mode=on") for line in lines):
+                expect(name, False, dict(off=said[None], on=said["on"], lines=lines, problem="no log of the rule on (mode=on)"))
+            elif good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
+                r.record("case", name=name, verdict="nothing shown", evidence=dict(off=said[None], on=said["on"], lines=lines))
+                print(f"NOTHING {name}: refused in both, nothing shown")
+                UNSHOWN.append(name)
+            else:
+                if must_succeed_once is not None:
+                    good = good and said["on"][0]
+                expect(name, good and (refused is None or said["on"][0] is not refused),
+                       dict(off=said[None], on=said["on"], lines=lines))
             line = lines[-1] if lines else ""
             refusal = "" if said["on"][0] else f" (refused, off and on alike: {said['on'][1]})" if good else ""
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
@@ -541,16 +616,57 @@ def check(args, chosen, chosen_sizes):
             # Today's full read may itself refuse this: then the same refusal off and on is the right answer.
             result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE))
             named = result.get("unchangedByNotices") or []
-            # This drawing opens unsaved, which alone has it read. A drawing that opens saved is of a part, and an edit of a
-            # part with its drawing open is refused whatever the setting, so only the unit tests reach "shows-written" there.
+            # This drawing opens unsaved, which alone has it read.
             expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
                    dict(named=named, lines=lines))
+            # One that opens saved is read only because it shows the assembly.
+            def shown_assembly():
+                ps(f"Copy-Item -Force '{path('one.SLDASM')}' '{path('one-before.SLDASM')}'")
+                try:
+                    open_only([path("shown.SLDDRW"), path("one.SLDASM")], [part(0)])
+                    result, _, lines = r.write("saved drawing", PROPERTY, targets=[r.describe(path("one.SLDASM"))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('one-before.SLDASM')}' '{path('one.SLDASM')}'")
 
-            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept. Whatever today's full
-            # read says of it, the answer is to be the same off and on.
-            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False))
-            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False))
+            result, lines = both("on: assembly edit with a drawing that opens saved", shown_assembly, refused=False)
+            named = result.get("unchangedByNotices") or []
+            expect("on: that drawing is read for what it shows", not any("shown.SLDDRW" in name for name in named)
+                   and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
 
+            # A declared part that is closed, which the worker opens: kept by the assembly, not kept, and mated. It is to succeed, off
+            # and on; a tree without the input fix refuses both, which shows nothing about the rule.
+            for label, name, code in (("input kept", "kept", INSERT), ("input not kept", "not kept", MATE),
+                                      ("input mated", "mated", INSERT_MATED)):
+                both(f"on: closed declared part, {name}", matedit(label, code, inputs=[part(4)], drawing=False),
+                     must_succeed_once=INPUT_FIX)
+
+            # A derived part whose base is closed: reading its dependencies must not load the base.
+            loaded = []
+
+            def closed_base():
+                try:
+                    open_only([path("derived.SLDPRT"), part(0)])
+                    before = r.ok("close the base", CLOSE, params=dict(path=part(5)))["result"]
+                    result, _, lines = edit("beside a derived part")
+                    loaded.append((before, r.ok("is the base open", IS_OPEN, params=dict(path=part(5)))["result"]))
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+
+            name = "on: the base of a derived part stays closed"
+            _, lines = both("on: edit beside a derived part whose base is closed", closed_base, refused=False)
+            if any(before for before, _ in loaded):
+                r.record("case", name=name, verdict="nothing shown", evidence=dict(loaded=loaded))
+                print(f"NOTHING {name}: SolidWorks kept the base loaded")
+                UNSHOWN.append(name)
+            else:
+                expect(name, len(loaded) == 2 and not any(after for _, after in loaded)
+                       and "open-set" not in (lines[-1] if lines else "open-set"), dict(loaded=loaded, lines=lines))
+
+            # This edit targets the base, so the derived part is excluded as expected to change (the log says clean=0 and
+            # expected-to-change): the case does not exercise the rule that reads a document for depending on a written one.
             def derived():
                 ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
                 try:
@@ -596,6 +712,9 @@ def check(args, chosen, chosen_sizes):
             except Exception as error:  # noqa: BLE001
                 expect(case, False, dict(error=repr(error)))
     finally:
+        # However the group ended, the test instance keeps no setting.
+        for file in SETTINGS:
+            Path(wsl(r.data + "\\" + file)).unlink(missing_ok=True)
         r.close()
     print(f"Evidence: {r.folder}\\evidence.jsonl")
     return failed
