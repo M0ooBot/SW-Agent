@@ -29,16 +29,14 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
     /// compared.</summary>
     internal const string NoEntitiesMarker = "|entities-not-reported";
 
-    /// <summary>What a result says when a comparison held such relations, with how many there are.</summary>
-    internal static string[] UnreadRelationGap(params string[] contents)
-    {
-        var count = contents.Sum(content => content.Split(NoEntitiesMarker).Length - 1);
-        return count == 0 ? [] :
+    /// <summary>What a result says when a comparison held such relations. It gives no number: a sketch a feature uses is met twice
+    /// in the tree, so its rows are recorded twice.</summary>
+    internal static string[] UnreadRelationGap(params string[] contents) =>
+        !contents.Any(content => content.Contains(NoEntitiesMarker, StringComparison.Ordinal)) ? [] :
         [
-            FormattableString.Invariant($"SolidWorks reports no entities for {count} sketch relation(s) made by converting or offsetting model geometry, ") +
+            "SolidWorks reports no entities for one or more sketch relations made by converting or offsetting model geometry, " +
                 "so each was compared by its type and suppression only. The sketch's segments, points and other relations were compared.",
         ];
-    }
 
     /// <summary>Ends the feature row of a suppressed feature.</summary>
     internal const string SuppressedMarker = "|suppressed";

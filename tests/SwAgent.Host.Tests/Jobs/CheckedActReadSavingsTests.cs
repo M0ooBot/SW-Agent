@@ -615,6 +615,20 @@ public sealed partial class CheckedActRecheckTests
     });
 
     [Fact]
+    public Task An_assembly_edit_and_its_checkpoint_say_that_an_embedded_parts_relation_was_not_read() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", realPreflight: true, virtualComponent: true);
+        act.Component!.Part.Tree = SketchLinkRelationTests.ConvertedFaceSketch();
+        act.Assembly!.FreshlyOpened = true;
+
+        Assert.Null(act.RunThrough());
+
+        Assert.Single(act.Findings, finding => finding.Kind == "sketchRelationNotRead");
+        var checkpoint = Assert.Single(Directory.GetFiles(act.BackupDirectory, "checkpoint.json", SearchOption.AllDirectories));
+        Assert.Contains("one or more sketch relations", File.ReadAllText(checkpoint), StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task A_second_movement_of_the_update_stamp_is_refused() => OnSta(() =>
     {
         using var act = new ActHarness("empty-assembly", realPreflight: true);

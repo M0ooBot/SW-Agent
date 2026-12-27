@@ -72,22 +72,12 @@ public sealed class SketchLinkRelationTests
     }
 
     [Fact]
-    public void The_limit_says_how_many_relations_were_not_read()
-    {
-        var one = string.Join(",", Read(new Model()));
-
-        Assert.Contains("for 1 sketch relation(s)", Assert.Single(LivePartStructure.UnreadRelationGap(one)), StringComparison.Ordinal);
-        Assert.Contains("for 2 sketch relation(s)", Assert.Single(LivePartStructure.UnreadRelationGap(one, one)), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void An_embedded_part_with_an_unread_relation_is_listed_by_the_assembly_checkpoint()
     {
         AssemblyVirtualCheckpoint.PartContent Part(bool group) => new(string.Join(",", Read(new Model { Group = group })), 1);
         var parts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { ["a^top-1"] = Part(true), ["b^top-1"] = Part(false) };
 
-        Assert.Contains("for 1 sketch relation(s)", Assert.Single(AssemblyVirtualCheckpoint.ObservationGaps(parts)),
-            StringComparison.Ordinal);
+        Assert.Single(AssemblyVirtualCheckpoint.ObservationGaps(parts));
         parts.Remove("a^top-1");
         Assert.Empty(AssemblyVirtualCheckpoint.ObservationGaps(parts));
     }
@@ -112,7 +102,17 @@ public sealed class SketchLinkRelationTests
         Assert.Empty(LivePartStructure.UnreadRelationGap(string.Join(",", Read(new Model { Group = false }))));
     }
 
+    /// <summary>A sketch from a converted face, as a feature tree of its own, for a test of a whole act.</summary>
+    internal static Feature ConvertedFaceSketch() => SketchFeature(new Model());
+
     private static string[] Read(Model state)
+    {
+        var rows = new List<string>();
+        LivePartStructure.ReadSketch(SketchFeature(state), false, rows, CancellationToken.None);
+        return [.. rows];
+    }
+
+    private static Feature SketchFeature(Model state)
     {
         ILine Line(int id) => StandIn.Create<ILine>(("get_ConstructionGeometry", _ => false), ("GetID", _ => (int[])[1, id]),
             ("GetStartPoint2", _ => Point(0, id * 0.01)), ("GetEndPoint2", _ => Point(state.Width, id * 0.01)));
@@ -130,10 +130,10 @@ public sealed class SketchLinkRelationTests
                 ("get_ArrayData", _ => (double[])[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]))),
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => lines.Cast<object>().ToArray()),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
-        var feature = StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetSpecificFeature2", _ => sketch));
-        var rows = new List<string>();
-        LivePartStructure.ReadSketch(feature, false, rows, CancellationToken.None);
-        return [.. rows];
+        return StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetSpecificFeature2", _ => sketch),
+            ("GetTypeName2", _ => "ProfileFeature"), ("IsSuppressed2", _ => new bool[1]), ("IsSuppressed", _ => false),
+            ("GetFirstSubFeature", _ => null), ("GetNextFeature", _ => null), ("GetNextSubFeature", _ => null),
+            ("GetFirstDisplayDimension", _ => null));
     }
 
     private static SketchRelation Relation(int type, object[] entities, int? counted = null) =>
