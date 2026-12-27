@@ -54,6 +54,10 @@ of refusing.
 - **Auto** records each waiver and runs the change without asking. A read-only snippet that
   can't be verified runs as an observed read (`verification: "observed"`, its findings listed);
   send `verification: "observed"` to choose it up front.
+- **Read the declared document, not the active one.** A read-only script that names `ActiveDoc`, or a
+  call that opens, creates or activates a document (`OpenDoc6`, `ActivateDoc3`, `RunCommand`, …), is
+  never verified (`proof.read-unchecked-document`). Declare the document in `targets` and use
+  `ctx.Document` (one target) or `ctx.Sw.GetOpenDocumentByName(path)`.
 - **Unrestricted snippets replace raw COM.** When no route fits (Auto, or Ask with the user's
   answer), send `sw_run_snippet` with `effects: "unrestricted"`, `code`, `purpose`, and
   `targets` and `outputFolder` when known; no `writeContract` or `recoveryPolicy`. `ctx.Sw` is

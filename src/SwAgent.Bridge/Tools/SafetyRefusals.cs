@@ -170,6 +170,7 @@ internal static class SafetyRefusals
             SafetyMode.Ask => ObservedReadAsk,
             _ => ObservedReadAuto,
         },
+        SafetyRules.ProofReadUncheckedDocument => UncheckedDocumentFirst + ObservedReadStep(mode),
         SafetyRules.ScopeReadLightweight => LightweightInPlace,
         SafetyRules.FloorCleanupRebuildsBystander => CleanupRebuildsBystander,
         SafetyRules.ScopeAssemblyEditLoadedPart => mode == SafetyMode.Guarded ? AssemblyLoadedPartGuarded : AssemblyLoadedPartRelaxed,
@@ -243,6 +244,11 @@ internal static class SafetyRefusals
     private const string AssemblyLoadedPartTail =
         "If the message lists a part as not restored, tell the user what it says that part now holds (still the change, or the version on " +
         "disk), with the reason, and name the live copy if it gives one. If it says the part's own live edit refuses that part too (a read-only part), no safety mode makes the change: tell the user.";
+
+    // The way that stays verified comes first: the observed read only labels the same hazard.
+    internal const string UncheckedDocumentFirst =
+        "Declare the document as a target and read the declared one (ctx.Document, or ctx.Sw.GetOpenDocumentByName with its path) " +
+        "instead of the named member. Only where the script has to use it: ";
 
     internal const string LightweightInPlace =
         "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +

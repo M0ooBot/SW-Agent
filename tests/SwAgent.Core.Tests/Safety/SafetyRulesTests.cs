@@ -60,7 +60,7 @@ public sealed class SafetyRulesTests
             SafetyRules.ModeObservedRead, SafetyRules.ProofReadEmbeddedOwnership, SafetyRules.ProofReadOccurrenceEvidence,
             SafetyRules.ProofReadLightweightOccurrence, SafetyRules.ProofReadEmbeddedDependency, SafetyRules.ProofReadDependencyInventory,
             SafetyRules.ProofReadDependencyUnresolved, SafetyRules.ProofReadDependencyConfiguration, SafetyRules.ProofReadDependencyMalformed,
-            SafetyRules.ProofReadBaselineChanged, SafetyRules.ProofReadDiskObservation,
+            SafetyRules.ProofReadBaselineChanged, SafetyRules.ProofReadDiskObservation, SafetyRules.ProofReadUncheckedDocument,
             SafetyRules.ScopeReadClosedTarget, SafetyRules.ScopeReadDrawing, SafetyRules.ScopeReadLoadedInvisibly,
         ];
         Assert.Equal(covered.Order(StringComparer.Ordinal),
