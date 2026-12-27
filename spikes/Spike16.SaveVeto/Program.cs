@@ -146,9 +146,10 @@ try
                     var leaf = $"probe{probe++}.SLDPRT";
                     var model = Open(leaf, 1);
                     Change(model);
-                    var sink = SaveSink.Advise(model, new Answer(0, 0), Heard);
-                    var before = Stamp(In(leaf));
                     var how = parts.Length > 1 ? parts[1] : "save3";
+                    // "nosink": nothing is subscribed, as for a person's save with no SW-Agent job running.
+                    var sink = how == "nosink" ? null : SaveSink.Advise(model, new Answer(0, 0), Heard);
+                    var before = Stamp(In(leaf));
                     if (how == "copyfirst")
                     {
                         // As SW-Agent takes its live copy of an unsaved document before a write.
@@ -157,7 +158,7 @@ try
                     }
                     var call = Save(model, how, leaf);
                     var unsaved = model.GetSaveFlag();
-                    sink.Unadvise();
+                    sink?.Unadvise();
                     log.Event("probe", new { step, unsaved, written = Stamp(In(leaf)) != before, call, heard });
                     app.CloseDoc(model.GetTitle());
                     break;
@@ -211,6 +212,14 @@ try
                     switch (parts[0])
                     {
                         case "close-refused": app.CloseDoc(refused!.GetTitle()); break;
+                        case "close-holder": app.CloseDoc(((ModelDoc2)app.GetOpenDocumentByName(In("holder.SLDASM"))).GetTitle()); break;
+                        case "close-dirty":
+                        {
+                            var model = other();
+                            Change(model);
+                            app.CloseDoc(model.GetTitle());
+                            break;
+                        }
                         case "closeall": app.CloseAllDocuments(true); break;
                         case "allow-refused":
                         {
