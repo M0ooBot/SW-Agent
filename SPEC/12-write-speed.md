@@ -270,13 +270,17 @@ A document is taken as untouched at a later read only when all of these hold:
   opened or closed. A document opened during the write is subscribed and read first, and asked about from then on.
 - The write is not expected to change it: its target, an assembly referencing an edited part, a part with in-context references
   to an edited assembly and a created document keep today's comparison.
+- It does not depend, at any depth, on a document the write edits or rebuilds: a drawing shows its model's dimensions and a
+  derived part holds its base's, which can change with no flag, stamp or notice of its own. The dependencies are read at the
+  first read (`GetDependencies`, all levels); where they cannot be read (a drawing naming no model among them), and where a
+  written document has no path and the document is a drawing or an assembly, it is read in full.
 
 With `on`, the first read stands for a later one that is left out. After the last document of each session read, input,
 delivery, the active document and the open documents are looked at again, and where one of them no longer holds, what was left
 out is read in full after all. `on` can be stricter than `shadow`: what the write opened or closed is told to the rule after some
 session reads, so at the read itself it still counts as unexplained and the documents are read. A write that left something
-unread says so: `unchangedByNotices` in its result names those documents, and a `documentsJudgedUnchanged` finding does also
-when it failed.
+unread says so: `unchangedByNotices` in its result names the documents whose last read was left out, and a
+`documentsJudgedUnchanged` finding does also when it failed.
 
 ### What the session read compares, and what tells of a change
 
@@ -287,13 +291,10 @@ when it failed.
 | dimension names and values | the save flag; `DimensionChangeNotify` |
 | custom properties added or deleted | `AddCustomPropertyNotify`, `DeleteCustomPropertyNotify` (the flag stays false) |
 | custom properties changed in value, type or link | the save flag; `ChangeCustomPropertyNotify` |
-| a property's resolved value that follows the units (a linked mass, say) | `UnitsChangeNotify` (flag and stamp stay) |
-| a property's resolved value that follows geometry or material | the save flag or stamp |
 | the object replaced by a reload | `FileReloadPreNotify`, `FileReloadNotify` |
 
-Not covered by any of these: a property whose resolved value follows **another** document that changes while this one raises
-nothing and stays clean. The documents that reference the write's target are not judged by the rule (they are expected to
-change), but no run has shown that nothing else can be in that position.
+A custom property is compared as its text, not as the value it evaluates to, so today's read does not see a linked property's
+value change either. `UnitsChangeNotify` is subscribed although nothing in the session read follows the units.
 
 This rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
 separate and stay.

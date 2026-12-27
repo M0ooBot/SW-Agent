@@ -990,6 +990,24 @@ public sealed partial class CheckedActRecheckTests
         Assert.Null(CleanDocuments.Current);
     });
 
+    // The snippet changes a bystander that was left unread before it ran: the write is refused, and only the other is named.
+    [Fact]
+    public Task A_bystander_the_snippet_changed_after_a_read_left_out_is_not_named_as_unchanged() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 2, events: true) { CleanDocuments = "on" };
+        act.Snippet = () =>
+        {
+            act.Bystanders[0].Properties = ["Tampered"];
+            act.Bystanders[0].Raise("AddCustomPropertyNotify", "Tampered", "", "value", 30);
+        };
+
+        Assert.NotNull(act.RunThrough());
+
+        var named = Assert.Single(act.Findings, finding => finding.Kind == "documentsJudgedUnchanged").Detail;
+        Assert.DoesNotContain("Bystander0", named, StringComparison.Ordinal);
+        Assert.Contains("Bystander1", named, StringComparison.Ordinal);
+    });
+
     // What the act tells the shadow, through a whole act over documents that raise events. A document wrongly declared as
     // expected to change would file a real disagreement as that. The live edit leaves the part derived from its target as it is,
     // and the assembly edit opens its declared input itself.

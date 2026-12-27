@@ -389,6 +389,72 @@ public sealed class CleanDocumentsTests : IDisposable
         Assert.Empty(rule.Unchanged);
     });
 
+    // A drawing shows its model's dimensions and a derived part holds its base's: either can change with no sign of its own.
+    [Theory]
+    [InlineData("derived", "shows-written")]
+    [InlineData("through-another", "shows-written")]
+    [InlineData("drawing", "shows-written")]
+    [InlineData("unreadable", "dependencies-unread")]
+    [InlineData("drawing-without-model", "dependencies-unread")]
+    [InlineData("drawing-while-an-untitled-document-is-written", "shows-written")]
+    [InlineData("of-another", null)]
+    public Task A_document_that_shows_a_written_one_is_read_in_full(string kind, string? reason) => OnSta(() =>
+    {
+        const string written = @"C:\Work\written.sldprt", middle = @"C:\Work\middle.sldasm";
+        foreach (var mode in new[] { CleanDocumentMode.Shadow, CleanDocumentMode.On })
+        {
+            var session = new Session();
+            var target = session.Parts[1];
+            if (kind != "drawing-while-an-untitled-document-is-written")
+                target.Path = written;
+            var shown = session.Parts[0];
+            shown.Path = @"C:\Work\shown.sldprt";
+            switch (kind)
+            {
+                case "derived": shown.Dependencies = [written]; break;
+                case "through-another":
+                    shown.Dependencies = [middle];
+                    var between = session.Add("Middle");
+                    between.Path = middle;
+                    between.Dependencies = [written];
+                    break;
+                case "drawing": shown.Type = 3; shown.Dependencies = [written]; break;
+                case "unreadable": shown.FailDependencies = true; break;
+                case "drawing-without-model": shown.Type = 3; break;
+                case "drawing-while-an-untitled-document-is-written": shown.Type = 3; shown.Dependencies = [middle]; break;
+                default: shown.Dependencies = [@"C:\Work\other.sldprt"]; break;
+            }
+            using var rule = session.Enter(mode: mode);
+            rule.Exclude(session.Ui.Identify(target.Model).Identity);
+            session.Capture();
+            session.Capture();
+            var named = rule.Unchanged.ToArray();
+            rule.Dispose();
+
+            var line = Assert.Single(session.Lines);
+            if (reason is null)
+                Assert.Contains("would_skip=1 ", line, StringComparison.Ordinal);
+            else
+                Assert.Contains(reason + "=", line, StringComparison.Ordinal);
+            Assert.Equal(reason is null && mode == CleanDocumentMode.On, named.Contains(shown.Path));
+        }
+    });
+
+    // Left unread once, then changed: the name goes with the read that was made after all.
+    [Fact]
+    public Task Only_a_document_whose_last_read_was_left_out_is_named() => OnSta(() =>
+    {
+        var session = new Session();
+        using var rule = session.Enter(mode: CleanDocumentMode.On);
+        session.Capture();
+        session.Capture();
+        Assert.Equal(["Part1"], rule.Unchanged);
+        session.Parts[0].Raise("ModifyNotify");
+        session.Capture();
+
+        Assert.Empty(rule.Unchanged);
+    });
+
     // The protected parts' instance of the rule: the same conditions, with the sketch solve subscribed as well.
     [Theory]
     [InlineData(null, null)]
@@ -550,7 +616,11 @@ public sealed class CleanDocumentsTests : IDisposable
             var entity = new object();
             var extension = StandIn.Create<ModelDocExtension>(
                 ("get_CustomPropertyManager", args => PropertyManager((string)args[0]!)),
-                ("GetPersistReference3", _ => new byte[] { 1 }), ("IsSamePersistentID", _ => 1));
+                ("GetPersistReference3", _ => new byte[] { 1 }), ("IsSamePersistentID", _ => 1),
+                ("ListExternalFileReferencesCount", _ => 0),
+                ("GetDependencies", _ => FailDependencies
+                    ? throw new InvalidOperationException("busy")
+                    : Dependencies.SelectMany(path => new[] { "name", path }).ToArray()));
             var selection = StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => Picks),
                 ("GetSelectedObject6", _ => entity), ("GetSelectedObjectType3", _ => 2), ("GetSelectedObjectMark", _ => 0));
             var events = Events<DPartDocEvents_Event>(_handlers, () => FailSubscribe);
@@ -564,7 +634,7 @@ public sealed class CleanDocumentsTests : IDisposable
                     run?.Invoke();
                     return Path;
                 }),
-                ("GetType", _ => 1),
+                ("GetType", _ => Type),
                 ("get_Visible", _ => Visible),
                 ("GetSaveFlag", _ =>
                 {
@@ -590,6 +660,9 @@ public sealed class CleanDocumentsTests : IDisposable
 
         internal ModelDoc2 Model { get; }
         internal string Path { get; set; } = "";
+        internal int Type { get; set; } = 1;
+        internal string[] Dependencies { get; set; } = [];
+        internal bool FailDependencies { get; set; }
         internal string Configuration { get; set; } = "Default";
         internal string Property { get; set; } = "fixture";
         internal int Stamp { get; set; } = 106;

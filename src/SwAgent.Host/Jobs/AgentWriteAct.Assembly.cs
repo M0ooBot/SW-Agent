@@ -106,6 +106,11 @@ internal sealed partial class AgentWriteAct
             partsMode != CleanDocumentMode.Off
             ? CleanDocuments.ForParts(_app, hold, line => tell($"{request.ChangeId} route={_plan.Route} protected-parts {line}"), partsMode)
             : null;
+        // What the edit rebuilds: a part built from the assembly, or holding references into it, is read in full.
+        parts?.Exclude(target.Identity);
+        parts?.Exclude(live.State.Path, live.State.Title);
+        foreach (var path in inContextPaths)
+            parts?.Exclude(path);
         var reading = Stopwatch.StartNew();
         CaptureProtectedPartContent();
         // What the same pass costs again after the snippet, for the compute-time checks of a repeated capture.

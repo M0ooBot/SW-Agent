@@ -1990,6 +1990,10 @@ request; Guarded for extension and service changes). `consent` is null until the
 save from an unverified copy compares body count and solid only). A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
 columns; both are null for a record written before SPEC/11 and for an extension read.
 
+A checked write's result can list `unchangedByNotices` (SPEC/12 "clean documents", off by default): these documents were not
+read again after the write; SolidWorks reported no change. `bystandersPreserved: true` beside it still says the comparison
+passed, which for the listed documents rests on that report and the cheap reads, not on a second read of their content.
+
 ### 12.8 Undo
 
 `sw_undo_change(changeId, route)` is itself a gated write: preflight, a backup of the current

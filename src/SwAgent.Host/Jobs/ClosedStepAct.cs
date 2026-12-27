@@ -436,6 +436,7 @@ internal static class ClosedStepAct
                 var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
                 selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var visible = model.Visible;
+                CleanDocuments.Current?.Reading(selection.Document.Identity);
                 mark = Stopwatch.GetTimestamp();
                 var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel,
                     content: selection.Document.Identity != withoutContent));

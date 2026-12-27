@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
@@ -98,7 +99,7 @@ internal sealed class CleanDocuments : IDisposable
     internal CleanDocumentMode Mode { get; }
 
     private readonly bool _parts;
-    private readonly SortedSet<string> _unchanged = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, string> _unchanged = [];
     private readonly ISldWorks _app;
     private readonly IWriteInputHold _hold;
     private readonly Action<string> _log;
@@ -176,8 +177,13 @@ internal sealed class CleanDocuments : IDisposable
     internal static CleanDocuments ForParts(ISldWorks app, IWriteInputHold hold, Action<string> log, CleanDocumentMode mode,
         Func<object, IDisposable>? retain = null) => new(app, hold, log, retain ?? Retain, mode, parts: true);
 
-    /// <summary>The documents left unread because the rule judged them unchanged, by path, or title while they have none.</summary>
-    internal IReadOnlyCollection<string> Unchanged => _unchanged;
+    /// <summary>
+    /// The documents whose last read was left out because the rule judged them unchanged, by path, or title while they have none.
+    /// </summary>
+    internal IReadOnlyCollection<string> Unchanged => [.. _unchanged.Values.Order(StringComparer.OrdinalIgnoreCase)];
+
+    /// <summary>A document is being read in full: whatever was left out before, its last read was not.</summary>
+    internal void Reading(Guid identity) => _unchanged.Remove(identity);
 
     /// <summary>A document the write is expected to change: it keeps today's comparison.</summary>
     internal void Exclude(Guid identity) => _excluded.Add(identity);
@@ -200,7 +206,65 @@ internal sealed class CleanDocuments : IDisposable
     // something else than the write.
     private string? Refusal(Guid identity, string key, string? own, string? everyone, bool unexplained) =>
         _excluded.Contains(identity) || _excludedPaths.Contains(key) ? "expected-to-change"
-        : own ?? everyone ?? (unexplained ? "open-set" : null);
+        : own ?? everyone ?? Shows(identity) ?? (unexplained ? "open-set" : null);
+
+    // A drawing shows dimensions of its model, and a derived part holds its base's: what is displayed or held can change with no
+    // flag, stamp or notice of its own. So a document that depends, directly or through another, on one the write edits or
+    // rebuilds is read in full, as is one whose dependencies could not be read.
+    private string? Shows(Guid identity)
+    {
+        if (!_documents.TryGetValue(identity, out var document))
+            return null;
+        if (document.Dependencies is not { } dependencies)
+            return "dependencies-unread";
+        var written = new HashSet<string>(_excludedPaths.Where(key => !key.StartsWith("doc:", StringComparison.Ordinal)),
+            PathIdentity.Comparer);
+        // A written document without a path cannot be found among dependencies, which are paths.
+        var untitled = _excludedPaths.Any(key => key.StartsWith("doc:", StringComparison.Ordinal));
+        foreach (var id in _excluded)
+        {
+            if (_documents.TryGetValue(id, out var excluded) && excluded.Path.Length != 0)
+                written.Add(excluded.Path);
+            else if (_firstOpen?.Contains(id) == true)
+                untitled = true;
+        }
+        if (untitled && document.MayShow)
+            return "shows-written";
+        if (written.Count == 0)
+            return null;
+        var seen = new HashSet<string>(PathIdentity.Comparer);
+        var next = new Stack<string>(dependencies);
+        while (next.TryPop(out var path))
+        {
+            if (written.Contains(path))
+                return "shows-written";
+            if (!seen.Add(path))
+                continue;
+            foreach (var held in _documents.Values.Where(held => PathIdentity.Comparer.Equals(held.Path, path)))
+            {
+                if (held.Dependencies is not { } deeper)
+                    return "dependencies-unread";
+                foreach (var item in deeper)
+                    next.Push(item);
+            }
+        }
+        return null;
+    }
+
+    // Every file the document depends on, at any depth; null when that cannot be established. A drawing names its model, and a
+    // document with external references names them, so an empty answer from either is no answer.
+    private static string[]? Dependencies(ModelDoc2 model)
+    {
+        var extension = model.Extension;
+        try
+        {
+            var pairs = ComObjects.AsStrings(extension.GetDependencies(true, false, false, true, false));
+            string[] paths = [.. pairs.Where((_, index) => (index & 1) == 1)];
+            return paths.Length != 0 || (model.GetType() != (int)swDocumentTypes_e.swDocDRAWING &&
+                extension.ListExternalFileReferencesCount() == 0) ? paths : null;
+        }
+        finally { ComObjects.Release(extension); }
+    }
 
     private bool Unexplained(HashSet<Guid> open) => _firstOpen is { } firstOpen &&
         (firstOpen.Except(open).Except(_closed).Except(_opened).Any() || open.Except(firstOpen).Except(_opened).Any());
@@ -271,7 +335,7 @@ internal sealed class CleanDocuments : IDisposable
         if (Mode != CleanDocumentMode.On || question is not { Reason: null } || _broken is not null)
             return false;
         question.At.Verdicts.Add(new(question.Identity, question.Key, null, null, 0, Skipped: true));
-        _unchanged.Add(Name(question.Key));
+        _unchanged[question.Identity] = Name(question.Key);
         return true;
     }
 
@@ -421,6 +485,9 @@ internal sealed class CleanDocuments : IDisposable
     {
         internal string Path = "";
         internal string Key = "";
+        internal string[]? Dependencies;
+        /// <summary>A drawing or an assembly, which can show a document that has no path.</summary>
+        internal bool MayShow;
         internal string? Ineligible;
         internal long Notices;
         internal long PartSelections;
@@ -524,7 +591,7 @@ internal sealed class CleanDocuments : IDisposable
                 if (reason is null && shadow._broken is null)
                 {
                     Verdicts.Add(new(probe.Identity, key, null, null, 0, Skipped: true));
-                    shadow._unchanged.Add(Name(key));
+                    shadow._unchanged[probe.Identity] = Name(key);
                     continue;
                 }
                 var refused = probe with { Reason = reason ?? "cheap-read-failed" };
@@ -608,12 +675,19 @@ internal sealed class CleanDocuments : IDisposable
             try
             {
                 _held.Add(_retain(model));
+                watched.MayShow = model.GetType() != (int)swDocumentTypes_e.swDocPART;
                 Subscribing(() => notices.Track(_app, model, identity, allModelItems: true, reloads: true, sketchSolves: _parts));
                 watched.Notices = notices.ModelEpoch(identity.Identity);
                 watched.PartSelections = notices.PartSample(identity.Identity)?.UserSelectionNotices ?? 0;
             }
             catch (Exception) { watched.Ineligible = "subscribe-failed"; }
 #pragma warning restore CA1031
+            var clock = Stopwatch.StartNew();
+#pragma warning disable CA1031 // Dependencies that cannot be read mean the full read.
+            try { watched.Dependencies = Dependencies(model); }
+            catch (Exception) { watched.Dependencies = null; }
+#pragma warning restore CA1031
+            _cheapMs += clock.Elapsed.TotalMilliseconds;
         }
     }
 
