@@ -9,7 +9,9 @@ dies within a few cycles of: two parts, an assembly of them with a distance mate
 annotations, close the drawing, close the assembly. SW-Agent is not needed. SW-Agent contributes because it advises such sinks during
 writes and during reads.
 
-The event does not have to fire, the sink's answer does not matter, and document sinks alone are harmless.
+The event does not have to fire, the sink's answer does not matter, and document sinks alone are harmless. Ordinary work is exposed:
+opening an existing saved assembly and its drawing and closing them is enough, without building anything. **Reads are exposed as well as
+writes**, because verified reads advise application events. 2026 did not fault (0 of 21 cycles with the sink).
 
 ## Signatures
 
@@ -44,8 +46,8 @@ its first crash.
 | minimal | application sink removed before the drawing and assembly are closed | 0 / 12 |
 | minimal | application sink removed after the two part opens | 0 / 12 |
 | minimal | document sinks on the parts, assembly and drawing; no application sink | 0 / 12 |
-| minimal | 2026, sink FileOpenPostNotify | TBD_2026 |
-| minimal | reopen a saved assembly and drawing and close them, sink FileOpenPostNotify | TBD_REOPEN |
+| minimal | 2026, sink FileOpenPostNotify | 0 / 21 |
+| minimal | reopen a saved assembly and drawing and close them, sink FileOpenPostNotify | 3 / 6 (all 3 sessions) |
 | full | write-speed head, one snippet | 7 / 18 |
 | full | installed commit `73033956` (instance `wsold`), one snippet | 2 / 10 |
 | full | patched worker: unchanged (control) | 3 / 9 |
@@ -136,4 +138,4 @@ were not varied, so nothing says this sequence is the only one that faults.
 > `DSldWorksEvents` (a .NET `+=` on `SldWorks`, or `IConnectionPoint.Advise`), closing a drawing of a mated assembly and then the
 > assembly can fault `sldasmu.dll` (`+0x34741b`) or `slduiu.dll` a couple of seconds later. The event need not fire and the sink's
 > answer does not matter. Unadvise before closing documents, or do not subscribe application events on 2024. Document events
-> were not affected. Verified on 2024 (32.5.0); see the status for 2026 above.
+> were not affected. Opening and closing existing files is enough. Verified on 2024 (32.5.0); 2026 did not fault in 21 cycles.
