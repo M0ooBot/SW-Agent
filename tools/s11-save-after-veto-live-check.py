@@ -6,8 +6,8 @@ After SW-Agent has refused one save, SolidWorks writes later saves to the docume
 disk copy holding the earlier file, and to say when SolidWorks still shows the document unsaved.
 
 A run in which SolidWorks did not keep the document unsaved after the save shows nothing about that receipt: it ends NOT
-REPRODUCED, never PASSED. The first save and the save-as also report the types SolidWorks gave them (swFileSaveTypes_e: 1 save, 2 save-as, 3 copy),
-including a first save of an untitled part and a save-as, each after a refusal.
+REPRODUCED, never PASSED. It also makes a first save of an untitled part and a save-as, each after a refusal, says whether
+SolidWorks kept those unsaved, and saves once more to show whether the session was still affected.
 
 It starts its own disposable SolidWorks, builds two small parts under C:\SwAgentSpikes\save-after-veto and takes the
 measuring lock. Install the test instance first, then from WSL:
@@ -72,7 +72,9 @@ var ok = document.Save3(1, ref errors, ref warnings);
 ctx.SetResult(new { ok, flag = document.GetSaveFlag() });
 '''
 AND_CLOSE = PLAIN + 'ctx.Sw.CloseDoc(document.GetTitle());'
-AS = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 1, null, null, ref errors, ref warnings)')
+# Also without the hook, which may be what kept SolidWorks from leaving these unsaved: the flag right after tells.
+AS = PLAIN.replace("document.Save3(1, ref errors, ref warnings)", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 1, null, null, ref errors, ref warnings)').replace(
+    "flag = document.GetSaveFlag() }", "flag = document.GetSaveFlag(), path = document.GetPathName() }")
 COPY = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 3, null, null, ref errors, ref warnings)')
 NEW = r'''
 var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
@@ -195,11 +197,11 @@ def check(args):
         result = r.ok("the first save of an untitled part", AS, params=dict(path=title, to=first), targets=["doc:" + title], output=out)
         said = result.get("result") or {}
         saved, copies, warnings = receipt(result)
-        print(f"        first save: types {said.get('types')}, still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
+        print(f"        first save: still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
               f"saved {saved}, savedAs {row(result).get('savedAs')}, copies {copies}")
         expect("first save of an untitled part: saved under its new name, not a copy",
                saved == [title] and not copies and str(row(result).get("savedAs")).lower() == first.lower()
-               and bool(warnings) == (said.get("flag") is True and 3 in said.get("types", [])), result)
+               and bool(warnings) == (said.get("flag") is True), result)
 
         r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
         r.ok("open again", OPEN, params=dict(path=target))
@@ -209,12 +211,17 @@ def check(args):
         said = result.get("result") or {}
         saved, copies, warnings = receipt(result)
         moved = str(said.get("path")).lower() == renamed.lower()
-        print(f"        save-as: types {said.get('types')}, still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
+        print(f"        save-as: still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
               f"saved {saved}, savedAs {row(result).get('savedAs')}, copies {copies}")
         expect("save-as: saved under the new name if the document took it, else a copy",
                (saved == ["target.SLDPRT"] and not copies and str(row(result).get("savedAs")).lower() == renamed.lower()) if moved
                else (not saved and copies == ["target.SLDPRT"]), result)
 
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("open again", OPEN, params=dict(path=target))
+        change(target)
+        result, _, _ = save("a last save, to see that the session is still affected")
+        reproduced("a last save after the first save and the save-as", result)
         r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
         r.ok("open again", OPEN, params=dict(path=target))
         elsewhere = out + r"\copy.SLDPRT"
