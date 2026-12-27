@@ -20,7 +20,7 @@ Exception `0xC0000005` in the SolidWorks main thread, in its message loop, about
 | Module + offset | Seen |
 | --- | --- |
 | `sldasmu.dll+0x34741b` | nearly all |
-| `sldasmu.dll+0x34740f`, `+0x347423` | occasional. `+0x34740f` is in none of this spike's session summaries: it is from one of the fixture-build faults that started the spike (dump of the session started 2026-12-27 01:12:59, in `CXPA\20261227011725_32.5.0.0048.zip`) |
+| `sldasmu.dll+0x34740f`, `+0x347423` | occasional. `+0x34740f` is in none of this spike's session summaries: it is from one of the fixture-build faults that started the spike (dump of the session started 2026-12-27 01:12:59, in `CXPA\20261227011725_32.5.0.0048.zip`, read on the night of 26-27 December, when it showed `sldasmu.dll+0x34740f`; the zip has since been removed from the `CXPA` folder) |
 | `slduiu.dll+0xe36ab8` | occasional |
 | address 0 | once |
 
