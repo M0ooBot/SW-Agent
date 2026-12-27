@@ -273,7 +273,9 @@ A document is taken as untouched at a later read only when all of these hold:
 - It does not depend, at any depth, on a document the write edits or rebuilds: a drawing shows its model's dimensions and a
   derived part holds its base's, which can change with no flag, stamp or notice of its own. The dependencies are read at the
   first read (`GetDependencies`, all levels); where they cannot be read (a drawing naming no model among them), and where a
-  written document has no path and the document is a drawing or an assembly, it is read in full.
+  written document has no path and the document is a drawing or an assembly, it is read in full. A dependency with a written
+  document's file name counts as that document whatever its folder, since a copied project's drawing can still list the old
+  one; this only adds full reads.
 
 With `on`, the first read stands for a later one that is left out. After the last document of each session read, input,
 delivery, the active document and the open documents are looked at again, and where one of them no longer holds, what was left
