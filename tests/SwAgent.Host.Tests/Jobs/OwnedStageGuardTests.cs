@@ -132,6 +132,9 @@ public sealed class OwnedStageGuardTests : IDisposable
             WaitTime = new FakeTimeProvider(),
             Sleep = (_, _) =>
             {
+                Assert.False(resumed, "The guard slept again after the resume.");
+                var paused = CleanupTimingJournal.Read(_root.FullName, job, out _)!["guardStages"]![0]!;
+                Assert.Equal(60_000, paused["allowanceMs"]?.GetValue<int>()); // the pause was recorded before the resume
                 resumed = true;
                 clock.Apply(StageClock(job, time.GetUtcNow(), revision: 2, paused: false));
             },
