@@ -8,22 +8,21 @@ using SwAgent.Spikes.Spike14;
 
 // Sketch relations whose entities are not all in the sketch (Convert Entities, Offset Entities, Intersection Curve).
 // One disposable SolidWorks, generated files only. The caller holds the measuring lock.
-//   Spike14.InContext <2024|2026> --host <SwAgent.Host.dll> [--cases a,b] [--no-tamper] [--run-beside-existing-solidworks]
+// A case is shape:where, or shape:where:noise for the states that leave the part alone.
+//   Spike14.InContext <2024|2026> --host <label>=<SwAgent.Host.dll> [--host ...] [--cases a,b] [--no-tamper] [--run-beside-existing-solidworks]
 var version = SwInstalls.Parse(args[0]);
 var policy = ForeignInstancePolicy.Refuse;
-string? host = null;
+var hosts = new List<(string Label, string Dll)>();
 var cases = Matrix.Names;
 var tamper = true;
-var noise = false;
 for (var i = 1; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "--host": host = args[++i]; break;
+        case "--host" when args[++i].Split('=', 2) is [var label, var dll]: hosts.Add((label, dll)); break;
         case "--cases": cases = args[++i].Split(','); break;
         case "--no-tamper": tamper = false; break;
-        case "--noise": noise = true; break;
-        case "--run-beside-existing-solidworks": policy = ForeignInstancePolicy.RunBesideConfirmedByUser; break;
+                case "--run-beside-existing-solidworks": policy = ForeignInstancePolicy.RunBesideConfirmedByUser; break;
         default: Console.Error.WriteLine($"Unknown option {args[i]}."); return 2;
     }
 }
@@ -37,7 +36,7 @@ using var cancelled = new CancellationTokenSource(TimeSpan.FromMinutes(22));
 using var watch = new DialogWatch(log);
 using var sta = new Sta("spike14-sta", log, TimeSpan.FromSeconds(10));
 Console.WriteLine($"run {runFolder}");
-var reader = new ContentReader(host!);
+var readers = hosts.Select(h => new ContentReader(h.Label, h.Dll)).ToList();
 SwSession? session = null;
 try
 {
@@ -46,7 +45,7 @@ try
     OwnDocuments.ClaimFolder(Path.Combine(Path.GetTempPath(), $"swx{session.Pid}"));
     Console.WriteLine($"SolidWorks {session.Revision} pid {session.Pid}");
     var probe = new Probe(session, log, watch, folder, runFolder, cancelled.Token);
-    var matrix = new Matrix(probe, reader, tamper);
+    var matrix = new Matrix(probe, readers, tamper);
     foreach (var name in cases)
     {
         cancelled.Token.ThrowIfCancellationRequested();
@@ -56,7 +55,7 @@ try
             await probe.Run(name, app =>
             {
                 if (name.StartsWith("cost:", StringComparison.Ordinal)) matrix.Cost(app, name[5..]);
-                else matrix.Run(app, name, noise);
+                else matrix.Run(app, name);
             }, 8);
         }
         catch (Exception error) when (error is not (TimeoutException or OperationCanceledException))

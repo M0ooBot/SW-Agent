@@ -8,7 +8,7 @@ using SwAgent.Spikes.Spike11;
 namespace SwAgent.Spikes.Spike14;
 
 /// <summary>Case names are shape:where; shape is what is converted, where is "ctx" (another part, in context) or "same".</summary>
-internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
+internal sealed class Matrix(Probe probe, IReadOnlyList<ContentReader> readers, bool tamper)
 {
     public static readonly string[] Names =
     [
@@ -26,10 +26,11 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
         Console.WriteLine($"{name} {state} {(value is string text && text.Length > 160 ? text[..160] : value as string ?? "")}");
     }
 
-    public void Run(ISldWorks app, string name, bool noise)
+    public void Run(ISldWorks app, string name)
     {
         var (shape, where) = (name.Split(':')[0], name.Split(':')[1]);
-        var tag = shape + "-" + where;
+        var noise = name.EndsWith(":noise", StringComparison.Ordinal);
+        var tag = shape + "-" + where + (noise ? "-n" : "");
         var source = Path.Combine(probe.Folder, tag + "-src.SLDPRT");
         var follower = where == "ctx" ? Path.Combine(probe.Folder, tag + "-fol.SLDPRT") : source;
         var assembly = where == "ctx" ? Path.Combine(probe.Folder, tag + ".SLDASM") : null;
@@ -210,6 +211,11 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
     /// <summary>The cost of one read of a part whose sketch has many link relations.</summary>
     public void Cost(ISldWorks app, string kind)
     {
+        if (kind == "ctx")
+        {
+            CostInContext(app);
+            return;
+        }
         var path = Path.Combine(probe.Folder, "cost-" + kind + ".SLDPRT");
         var part = probe.NewPart(app);
         Probe.Extrude(part, Probe.Plane(part, 0), sm =>
@@ -265,16 +271,91 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
         });
         Time("GetDefinitionEntities2", () => { foreach (var r in list) _ = r.GetDefinitionEntities2(); });
         Time("ListExternalFileReferencesCount", () => _ = feature.ListExternalFileReferencesCount());
-        var times = new List<double>();
-        var content = "";
-        for (var i = 0; i < 9; i++)
+        Time("ListExternalFileReferences2", () => feature.ListExternalFileReferences2(out _, out _, out _, out _, out _, out _, out _, out _, out _));
+        Time("Extension.ListExternalFileReferences", () => part.Extension.ListExternalFileReferences(out _, out _, out _, out _, out _, out _, out _, out _, out _));
+        var segments = (sketch.GetSketchSegments() as object[] ?? []).Cast<SketchSegment>().ToArray();
+        Time("segment.GetID", () => { foreach (var s in segments) _ = s.GetID(); });
+        Time("segment.ConstructionGeometry", () => { foreach (var s in segments) _ = s.ConstructionGeometry; });
+        Time("arc/line geometry", () =>
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            content = reader.Read(part, Path.GetFileName(path));
-            times.Add(Math.Round(clock.Elapsed.TotalMilliseconds, 1));
+            foreach (var s in segments)
+                if (s is SketchArc arc)
+                {
+                    _ = arc.IsCircle() + arc.GetRadius() + ((SketchPoint)arc.GetCenterPoint2()).X;
+                }
+                else if (s is SketchLine line)
+                    _ = ((SketchPoint)line.GetStartPoint2()).X + ((SketchPoint)line.GetEndPoint2()).X;
+        });
+        Measure(kind, part, Path.GetFileName(path), $"{relations} relations");
+        var reader = readers[^1];
+        Time("structure without relations", () => reader.Structure(part, false));
+        Time("structure with relations", () => reader.Structure(part, true));
+        Time("content read", () => _ = reader.Read(part, Path.GetFileName(path)));
+    }
+
+    /// <summary>Median of eight reads for each build, the builds taking turns so that drift falls on all of them.</summary>
+    private void Measure(string kind, ModelDoc2 model, string file, string what)
+    {
+        var times = readers.ToDictionary(reader => reader.Label, _ => new List<double>());
+        var outcomes = new Dictionary<string, string>();
+        for (var i = 0; i < 9; i++)
+            foreach (var reader in readers)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var content = reader.Read(model, file);
+                times[reader.Label].Add(Math.Round(clock.Elapsed.TotalMilliseconds, 1));
+                outcomes[reader.Label] = content.StartsWith("REFUSED", StringComparison.Ordinal) ? "refused" : "read";
+            }
+        foreach (var (label, all) in times)
+            Say("cost:" + kind, "median", $"{label}: {what}, {outcomes[label]}, median {all.Skip(1).Order().ElementAt(4)} ms, all {string.Join(" ", all)}");
+    }
+
+    /// <summary>The same 54 edges converted into another part in context, so the sketch holds 54 external references.</summary>
+    private void CostInContext(ISldWorks app)
+    {
+        var source = Path.Combine(probe.Folder, "cost-ctx-src.SLDPRT");
+        var follower = Path.Combine(probe.Folder, "cost-ctx-fol.SLDPRT");
+        var part = probe.NewPart(app);
+        Probe.Extrude(part, Probe.Plane(part, 0), sm =>
+        {
+            Probe.Rect(sm, 0, 0, 220, 110);
+            for (var i = 0; i < 50; i++)
+                Probe.Circle(sm, -90 + 20 * (i % 10), -40 + 20 * (i / 10), 4);
+        }, 10 * Mm);
+        part.EditRebuild3();
+        Probe.SaveAs(part, source);
+        Probe.SaveAs(probe.NewPart(app), follower);
+        var top = probe.NewAssembly(app);
+        Probe.Activate(app, top);
+        var components = new List<Component2>();
+        foreach (var file in new[] { source, follower })
+        {
+            Probe.Open(app, file);
+            Probe.Activate(app, top);
+            components.Add(Probe.Add((AssemblyDoc)top, file, 0, 0, 0));
         }
-        var median = times.Skip(1).Order().ElementAt(4);
-        Say("cost:" + kind, "relations", $"{relations} relations, median {median} ms, {(content.StartsWith("REFUSED", StringComparison.Ordinal) ? content : "read")}, all {string.Join(" ", times)}");
+        Probe.SaveAs(top, Path.Combine(probe.Folder, "cost-ctx.SLDASM"));
+        var face = ((object[])components[0].GetBodies3((int)swBodyType_e.swSolidBody, out _)).Cast<Body2>()
+            .SelectMany(body => ((object[])body.GetFaces()).Cast<Face2>())
+            .Single(f => ((Surface)f.GetSurface()).IsPlane() && ((double[])f.Normal)[2] > 0.9);
+        InPart(top, components[1], () =>
+        {
+            Probe.Require(((Feature)components[1].FeatureByName("Front Plane")).Select2(false, 0), "select the follower's plane");
+            top.SketchManager.InsertSketch(true);
+            top.ClearSelection2(true);
+            foreach (var edge in ((object[])face.GetEdges()).Cast<Entity>())
+                Probe.Require(edge.Select4(true, null), "select an edge");
+            Probe.Require(top.SketchManager.SketchUseEdge3(false, false), "convert the edges");
+            top.SketchManager.InsertSketch(true);
+        });
+        top.ForceRebuild3(false);
+        var model = (ModelDoc2)components[1].GetModelDoc2();
+        Measure("ctx", model, "cost-ctx-fol.SLDPRT", "54 converted edges in context");
+        var feature = SketchFeature(model, "ctx");
+        var one = System.Diagnostics.Stopwatch.StartNew();
+        var count = feature.ListExternalFileReferencesCount();
+        feature.ListExternalFileReferences2(out _, out _, out _, out _, out _, out _, out _, out _, out _);
+        Say("cost:ctx", "references", $"{count} external references, both calls {one.Elapsed.TotalMilliseconds:F1} ms");
     }
 
     private static string SketchName(string where) => where == "ctx" ? "Sketch1" : "Sketch2";
@@ -393,23 +474,56 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
         return (Entity)top;
     }
 
-    private static void Convert(ModelDoc2 active, string shape, Entity entity)
+    private void Convert(ModelDoc2 active, string shape, Entity entity)
     {
-        Probe.Require(entity.Select4(false, null), "select what to convert");
+        bool Made() => (((Sketch?)active.SketchManager.ActiveSketch)?.GetSketchSegments() as object[])?.Length > 0;
+        bool Select()
+        {
+            active.ClearSelection2(true);
+            return entity.Select4(false, null);
+        }
+        Probe.Require(Select(), "select what to convert");
         if (shape == "intersect")
             active.Sketch3DIntersections();
-        else if (shape.StartsWith("offset", StringComparison.Ordinal))
-            Probe.Require(active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true)
-                || active.SketchOffsetEntities2(2 * Mm, false, true) || OffsetEdges(active), "offset it");
-        else
+        else if (!shape.StartsWith("offset", StringComparison.Ordinal))
             Probe.Require(active.SketchManager.SketchUseEdge3(false, false), "convert it");
+        else
+        {
+            // Which call offsets model geometry is not documented plainly: each is tried, and judged by what it made.
+            var ways = new (string Name, Func<bool> Make)[]
+            {
+                ("SketchOffset2 chain", () => active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true)),
+                ("SketchOffset2 inward", () => active.SketchManager.SketchOffset2(-2 * Mm, false, true, 0, 0, true)),
+                ("SketchOffset2 no dimension", () => active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, false)),
+                ("SketchOffsetEntities2", () => active.SketchOffsetEntities2(2 * Mm, false, true)),
+                ("SketchOffsetEdges", () => { active.SketchOffsetEdges(2 * Mm); return true; }),
+                ("face edges selected", () =>
+                {
+                    active.ClearSelection2(true);
+                    foreach (var edge in entity is Face2 face ? ((object[])face.GetEdges()).Cast<Entity>() : [entity])
+                        _ = edge.Select4(true, null);
+                    return active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true);
+                }),
+                ("converted, then offset", () =>
+                {
+                    _ = active.SketchManager.SketchUseEdge3(false, false);
+                    var segments = (object[])((Sketch)active.SketchManager.ActiveSketch).GetSketchSegments();
+                    active.ClearSelection2(true);
+                    foreach (var segment in segments.Cast<SketchSegment>())
+                        _ = segment.Select4(true, null);
+                    return active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true);
+                }),
+            };
+            foreach (var (way, make) in ways)
+            {
+                _ = Select();
+                var answered = make();
+                Say(shape, "offset-way", $"{way}: returned {answered}, made segments {Made()}");
+                if (Made()) break;
+            }
+            Probe.Require(Made(), "offset it");
+        }
         active.ClearSelection2(true);
-    }
-
-    private static bool OffsetEdges(ModelDoc2 doc)
-    {
-        doc.SketchOffsetEdges(2 * Mm);
-        return ((Sketch)doc.SketchManager.ActiveSketch).GetSketchSegments() is object[] { Length: > 0 };
     }
 
     private static void EditFollowerSketch(ModelDoc2 top, string? tag, ModelDoc2 part, string shape, string where, Action act)
@@ -465,17 +579,21 @@ internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
     {
         var where = name.Split(':')[1];
         var dirty = part.GetSaveFlag();
-        var content = reader.Read(part, Path.GetFileName(part.GetPathName()));
-        var hash = System.Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)))[..12];
-        if (state == "base") _first[name] = content;
         object? dump = null;
         try { dump = Dump(SketchFeature(part, where)); }
         catch (Exception error) { dump = error.ToString(); }
-        var text = content.StartsWith("REFUSED", StringComparison.Ordinal) ? content
-            : $"{hash} {(content == _first.GetValueOrDefault(name) ? "same" : "DIFFERENT")}";
-        File.AppendAllText(Path.Combine(probe.RunFolder, "content.txt"), $"== {name} {state}\n{content}\n");
-        File.AppendAllText(_results, JsonSerializer.Serialize(new { name, state, read = text, dirtyBefore = dirty, dirtyAfter = part.GetSaveFlag(), dump }) + "\n");
-        Console.WriteLine($"{name} {state} {(text.Length > 200 ? text[..200] : text)}");
+        foreach (var reader in readers)
+        {
+            var content = reader.Read(part, Path.GetFileName(part.GetPathName()));
+            var hash = System.Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)))[..12];
+            var key = name + reader.Label;
+            if (state == "base") _first[key] = content;
+            var text = content.StartsWith("REFUSED", StringComparison.Ordinal) ? content
+                : $"{hash} {(content == _first.GetValueOrDefault(key) ? "same" : "DIFFERENT")}";
+            File.AppendAllText(Path.Combine(probe.RunFolder, "content.txt"), $"== {name} {state} {reader.Label}\n{content}\n");
+            File.AppendAllText(_results, JsonSerializer.Serialize(new { name, state, build = reader.Label, read = text, dirtyBefore = dirty, dirtyAfter = part.GetSaveFlag(), dump }) + "\n");
+            Console.WriteLine($"{name} {state} {reader.Label} {(text.Length > 90 ? text[..90] : text)}");
+        }
     }
 
     private static object Dump(Feature feature)
