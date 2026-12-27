@@ -1087,10 +1087,11 @@ internal static class Tamper
         ["follow-suppress"] = c => Suppression(c.Named("mfollow"), "Boss-Extrude1", true),
         ["follow-incontext-dim"] = c => new(() => Dimension(c.Named("mfollow"), "D1@Boss-Extrude1"), () =>
         {
-            SelectComponent(c.Doc, "mfollow");
+            // "mfollow-": mfollow2 and mfollow3 start the same way.
+            SelectComponent(c.Doc, "mfollow-");
             var information = 0;
             ((AssemblyDoc)c.Doc).EditPart2(true, false, ref information);
-            try { SetDimension((ModelDoc2)Component(c.Doc, "mfollow").GetModelDoc2(), "D1@Boss-Extrude1", 1.3); }
+            try { SetDimension((ModelDoc2)Component(c.Doc, "mfollow-").GetModelDoc2(), "D1@Boss-Extrude1", 1.3); }
             finally
             {
                 c.Doc.ClearSelection2(true);
