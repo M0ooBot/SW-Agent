@@ -326,3 +326,72 @@ Limits:
 - The gain is assumed to hold for files twice as heavy as the fixtures, and for SolidWorks 2024 (118 of the 303), which was not measured.
 - Checked scripts ran faster on the new build too; the first figures ignore that.
 - The fixtures behind the ratios are lighter than the real export part and unsaved documents.
+
+### `reads+snippet` against `reads` (added 2026-12-27)
+
+New build (c50e1e3d), SolidWorks 2026, the writes of the set that open files, walk the model or force a rebuild (64.8 % of the
+weight). Both modes ran in every hold, in the order reads first, then reads+snippet first. Stopped after 2 of 4 planned rounds, as the
+difference was within 10 %, the rule of thumb used here for what two identical builds may differ by (never measured). 10 pairs, no failed write, no write timed beside a build.
+
+| Write | Docs | Total s, reads → reads+snippet | Script s (logged) |
+|---|---|---|---|
+| Drawing edit and PDF | 1 | 7.5 → 7.1 | 7.1 → 6.7 |
+| Drawing edit and PDF, assembly open | 41 | 8.1 → 7.7 | 5.9 → 5.5 |
+| Dump, suppress, rebuild, large part | 9 | 210.8 → 206.4 | 208.4 → 203.8 |
+| Open large part, read errors | 1 | 10.1 → 9.5 | 9.8 → 9.2 |
+| The same, another large part unsaved | 2 | 12.6 → 11.5 | 10.3 → 9.2 |
+| Weighted median / p90 | | 11.2 / 211.1 → 10.4 / 206.8 | 10.9 / 208.7 → 10.1 / 204.2 |
+
+- **The gain is small: at the medians the script is 2 to 10 % faster; single pairs run about 2 to 12 %.** All 10 pairs went the same
+  way, so it is probably real, but it is not larger than the 10 % rule of thumb. The forced rebuild gains almost nothing (2 %). The
+  weighted p90 rests on one kind of write (dump, suppress, rebuild), measured twice per mode.
+- Receipts and a digest of what each script read were equal in all 10 pairs. Change notices and vetoed saves of the timed writes did not
+  differ. A save of an undeclared unsaved document was vetoed in all 8 checks. **The declared save that followed left the document
+  unsaved in 5 of 8 checks**, under both modes: it was recorded as a written copy, not as a save. The cause is the veto, not the mode
+  (below).
+- No write left the flag set.
+- Not covered: the user-busy check, the dialog watchdog, screenshots and UI commands that SPEC/12 asks for before the mode could be
+  switched on. With 2 rounds, the saving round of the open-and-read-errors writes ran `reads` first.
+
+**Floor with this factor (projection, not a measurement).** Scaling the script of the 181 real writes the mode could touch:
+
+| 303 real writes, script stage | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As measured | 5.8 | 28.8 | 34 % | 66 % |
+| Times 0.98 | 5.7 | 28.8 | 34 % | 67 % |
+| Times 0.94 | 5.6 | 28.1 | 35 % | 67 % |
+| Times 0.90 | 5.5 | 27.9 | 35 % | 70 % |
+
+The mode does not change what section 8 says: the scripts alone miss both targets. On the projected total it moves 12.6 / 40.4 s to
+between 12.5 / 40.4 s (times 0.98) and 11.8 / 39.3 s (times 0.90).
+
+### After a vetoed save, later saves do not clear the unsaved state (found 2026-12-27)
+
+SolidWorks 2026, small disposable parts, `tools/save-after-veto-probe.py`. Every "declared save" below is `Save3` of a declared
+unsaved part by an unrestricted snippet.
+
+| Before the save | Build | Document stayed unsaved |
+|---|---|---|
+| No refused save in the session | c50e1e3d | 0 of 22 (10 plain, 6 with the notifications read, 6 after another unsaved part was read) |
+| No refused save in the session | 7303395 | 0 of 10 |
+| A refused save just before each | c50e1e3d | 15 of 16 |
+| A refused save just before each (same SolidWorks as the row above's first run) | 7303395 | 9 of 10 |
+| One refused save, then 8 freshly opened parts with none | c50e1e3d | 8 of 8 |
+| A refused save before each, saving with `swCommands_Save` | c50e1e3d | 8 of 8 |
+
+- "Refused" is SW-Agent's own veto: an undeclared unsaved document's `FileSaveNotify` returns 1 (`floor.save-writes-bystanders`).
+- **SolidWorks does write the file.** Its time and content change, and reopening it shows the change. SolidWorks reports the save as
+  type 3 (`swFileSaveAsCopy`) instead of 1, and the save flag is still set immediately after `Save3` returns, so nothing made the
+  document dirty afterwards. A second save does the same. `Save3` returns true with no error or warning.
+- It outlasted the refusing job: one veto, then 16 saves on 8 freshly opened parts. A new SolidWorks was clean. Twice a later save in
+  an affected session was normal; why is not known.
+- **The receipt does not tell this plainly.** `saved` is empty and the summary says "saved 0"; the user's own path is listed under
+  `wroteCopies`; nothing says the file was overwritten or that SolidWorks still shows the document unsaved.
+- Not from the write-speed work: 7303395 shows it, and the veto code is the same in both builds. One of 305 unrestricted records of
+  everyday use (2026-12-08) has the same signature, after a veto in the same SolidWorks: four documents "copied" onto their own paths,
+  none "saved".
+- Not tested: SolidWorks 2024, a save by keyboard, a save by a person with no SW-Agent job running.
+- Smallest fix proposed (not made): in the unrestricted act, treat a written copy whose path is the document's own path as a save
+  of the file (list it under `saved` with its earlier copies) and, when the flag is still set, warn that the file was written but
+  SolidWorks still shows it unsaved until it is restarted. It does not change the veto. Keeping SolidWorks from entering the state
+  needs its own spike.
