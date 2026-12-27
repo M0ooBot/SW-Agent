@@ -156,6 +156,41 @@ public sealed partial class SolidWorksEventGuardTests
         });
     }
 
+    // These owners read their documents' own notices and nothing of the application, so they advise nothing on it (spike 14).
+    [Theory]
+    [InlineData("LivePartReleaseWitness")]
+    [InlineData("QualifiedCreatedDocumentObservation")]
+    [InlineData("LivePartWriteAct")]
+    [InlineData("OpenConfigurationSplitSource")]
+    [InlineData("CleanDocuments")]
+    public void An_owner_of_document_notices_only_asks_for_no_application_events(string name)
+    {
+        var created = File.ReadAllLines(Path.Combine(RepoRoot(), "src", "SwAgent.Host", "Jobs", name + ".cs"))
+            .Where(line => line.Contains("new ReadSessionNotices(", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(created);
+        Assert.All(created, line => Assert.Contains("applicationEvents: false", line, StringComparison.Ordinal));
+    }
+
+    // Every file that may name the application's event interface. A new one is a new application subscription, which on
+    // SolidWorks 2024 can crash SolidWorks when documents are closed (spike 14).
+    [Fact]
+    public void Only_the_listed_files_name_the_application_event_interface()
+    {
+        var root = Path.Combine(RepoRoot(), "src");
+        var named = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !path.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))
+            .Where(path => Regex.IsMatch(File.ReadAllText(path), @"\bDSldWorksEvents\b"))
+            .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
+            .Order(StringComparer.Ordinal);
+
+        Assert.Equal(
+            [
+                "SwAgent.Host/Documents/HiddenOpenPresentation.cs",
+                "SwAgent.Host/Documents/PartUiObservation.cs",
+                "SwAgent.Host/Verification/ReadSessionNotices.cs",
+            ], named);
+    }
+
     private static string RepoRoot()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

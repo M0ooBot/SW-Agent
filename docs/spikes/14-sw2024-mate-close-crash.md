@@ -77,25 +77,37 @@ SW-Agent's are agile and are called on RPC threads.
 
 ## Where SW-Agent advises application events
 
-| Subscriber | Events | Alive | What the application sink is for | Lost without it |
-| --- | --- | --- | --- | --- |
-| `UnrestrictedEvents` (**removed**, option 1) | FileOpenPostNotify | the write job | recorded "opened" notices that **nothing read**: the receipt's `opened` is the difference between the open documents before and after | nothing |
-| `ReadSessionNotices` (session tracking) in `VerifiedReadExecutor` | ActiveDocChangeNotify, FileOpenPostNotify | each verified read | a transient open or activation voids the comparison and reports `inventoryChanged` | a document opened and closed again, or a window switched and switched back, between two samples |
-| same, in `LivePartReleaseWitness` | same | **after the job**, until the dirty result is released | nothing app-wide is read; only the model's own notices | nothing (needs a code change: session tracking also holds the model notice list) |
-| same, in `QualifiedCreatedDocumentObservation` | same | **after the job**, while the created part's lease lasts | as above | as above |
-| same, in `LivePartBystander`, `OpenConfigurationSplitSource`, `PairedStandaloneObservation` (2026 only), `LivePartWriteAct` (upgrade) | same | the job (paired: review to act) | the epoch check that nothing changed during a capture | the same transients |
-| `CleanDocumentShadow` | same | the write job; off unless `clean-documents.txt` says shadow | a shadow measurement only | nothing that decides |
-| `HiddenOpenPresentation` | ActiveDocChangeNotify | only while a hidden open shows another document that appeared invisibly (reads and writes) | decides whether the previous window may be activated again | a window switched and switched back: SW-Agent could override the user's choice of window |
-| `PartUiObservation` | ActiveDocChangeNotify (plus part selection events) | with each tracked part, as long as its owner | tells the user's own window switch or pick from SW-Agent's | the same attribution across transients |
+After the two changes below. "Alive" is when the sink is advised.
+
+| Subscriber | Events | Alive | On 2024 | What the application sink is for | Lost without it |
+| --- | --- | --- | --- | --- | --- |
+| `ReadSessionNotices` in `VerifiedReadExecutor` | ActiveDocChangeNotify, FileOpenPostNotify | each verified read | yes | an open voids the comparison and reports `inventoryChanged`; a window switch moves the count that the preflight and the final passes check. Not every switch is caught: during the script a switch only raises a counter that is never compared with its value before the script | a document opened and closed again between two samples |
+| `PartUiObservation` | ActiveDocChangeNotify (plus part selection events) | with every part that verified reads track (clean documents tracks parts too and asks for no application event; on 2026 the bystander does) | yes | tells the user's own window switch or pick from SW-Agent's | the same attribution across transients |
+| `HiddenOpenPresentation` | ActiveDocChangeNotify | only while a hidden open shows another document that appeared invisibly (reads and writes) | yes | decides whether the previous window may be activated again | a window switched and switched back: SW-Agent could override the user's choice of window |
+| `ReadSessionNotices` in `LivePartBystander`; `PairedStandaloneObservation` | same as the first | the job (paired: review to act) | no: routes verified on 2026 only | the check that nothing changed during a capture | the same transients |
+| `UiOwnershipProbeJob` (Debug builds only) | through `PartUiObservation` | the probe job | test instances | evidence for the window rules | nothing in a product build |
+| a snippet | whatever it subscribes | until it unsubscribes, or the worker's end | yes | the snippet's own | not SW-Agent's to remove |
+
+A trap for later changes: `trackSession: false` also drops the notice list, which verified reads and the witnesses read. An
+owner that wants no application sink passes `applicationEvents: false`.
+
+Removed, because nothing read them: the unrestricted write job's FileOpenPostNotify sink (the receipt's `opened` is the difference
+between the open documents before and after), and the application sinks of `LivePartReleaseWitness`,
+`QualifiedCreatedDocumentObservation`, `OpenConfigurationSplitSource`, the version-save watch of `LivePartWriteAct` and
+`CleanDocuments`, which read their documents' own notices only. On 2024 only the unrestricted job's and clean documents' changes
+have any effect: the others belong to routes that `StepRevisionQualification` allows on 2026 only, so on 2026 removing their sinks
+is tidying.
 
 Document sinks only, so not exposed by this finding: the measurement witness, owned created-document witnesses (alive while idle),
 assembly-create bystanders, `AssemblyRebuildSubscription`, and the unrestricted job's save vetoes and close/modify notices.
 
-**Idle:** a freshly attached worker advises nothing (0 / 18 with it attached). After the two writes marked above, an application sink
-stays advised while SolidWorks is idle, so the user's own closes on 2024 are exposed until it is released.
+**Idle:** after a job that ended normally, failed or was cancelled, SW-Agent keeps no application sink of its own on 2024, also at
+`73033956`, and a freshly attached worker advises nothing (0 / 18 with it attached). The two witnesses that do outlive their job
+belong to routes refused on 2024 (`revision.unverified`). On 2026 the configuration split's watch also stays between plan and act,
+up to 11 minutes. The exception: a worker killed or crashed during a job may leave a dead sink advised in SolidWorks (tested
+below).
 
-The unrestricted job's application sink feeds no backup, no refusal rule and no receipt field. SPEC/11 §7.3 item 4 does ask for open
-notifications, so removing it needs that sentence changed.
+SPEC/11 §7.3 item 4 used to ask for open notifications and now says what the job records instead.
 
 ## Options
 
@@ -109,9 +121,8 @@ notifications, so removing it needs that sentence changed.
 | 4. Subscribe a different application event, or answer differently | n/a | n/a | does not work: any advise triggers it |
 | 5. Option 2 on 2024 only | yes, on 2024 | as 2, on 2024 only | two code paths |
 
-**Recommended:** option 1, then option 2 limited to 2024 (option 5), including the two idle witnesses. Option 2 gives up a check, so
-the owner decides it. Option 1 is done (the unrestricted job advises no application event, SPEC/11 §7.3 item 4); nothing else has
-changed.
+**Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
+done, and the sinks nothing read are gone; nothing else has changed.
 
 ## How to repeat
 

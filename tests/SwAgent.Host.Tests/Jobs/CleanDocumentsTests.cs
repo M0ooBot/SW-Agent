@@ -82,8 +82,11 @@ public sealed class CleanDocumentsTests : IDisposable
                     // A failure that belongs to no document moves no document's count.
                     case "delivery-failed": session.Shadow!.Notices!.Lost(null, new InvalidOperationException("undecodable")); break;
                     case "overflow":
+                        // On a document the rule does not watch, so that only the overflow speaks of the clean one.
+                        session.Shadow!.Notices!.Track(session.App, (ModelDoc2)session.Parts[1].Model,
+                            new UiDocument(@"C:\Work\other.sldprt", "Other", Guid.NewGuid()), trackPartUi: false);
                         for (var index = 0; index <= 512; index++)
-                            session.Raise("FileOpenPostNotify", index.ToString(CultureInfo.InvariantCulture));
+                            session.Parts[1].Raise("FileSavePostNotify", 1, index.ToString(CultureInfo.InvariantCulture));
                         break;
                     case "input-released": session.Hold.Released = true; break;
                     // While the other document is read, which is after this one was asked about.
@@ -298,14 +301,16 @@ public sealed class CleanDocumentsTests : IDisposable
     [Fact]
     public Task A_shadow_that_cannot_work_leaves_the_session_read_as_it_was() => OnSta(() =>
     {
-        var session = new Session { FailAppSubscribe = true };
-        using var shadow = session.Enter();
+        var session = new Session();
+        using var shadow = session.Enter(retain: _ => throw new InvalidOperationException("No subscription."));
 
         Assert.Equal(2, session.Capture().Count);
         Assert.Equal(2, session.Capture().Count);
         shadow.Dispose();
 
-        Assert.Contains(" failed=", Assert.Single(session.Lines), StringComparison.Ordinal);
+        var line = Assert.Single(session.Lines);
+        Assert.Contains(" would_skip=0 ", line, StringComparison.Ordinal);
+        Assert.Contains("subscribe-failed=", line, StringComparison.Ordinal);
     });
 
     [Fact]
@@ -318,6 +323,8 @@ public sealed class CleanDocumentsTests : IDisposable
         var shadow = session.Enter();
         session.Capture();
         Assert.NotEqual(0, session.Subscriptions);
+        // Its rule reads each document's own notices: nothing is advised on the application (spike 14).
+        Assert.Equal(0, session.ApplicationSubscriptions);
         shadow.Dispose();
 
         Assert.Equal(0, session.Subscriptions);
@@ -567,7 +574,7 @@ public sealed class CleanDocumentsTests : IDisposable
         internal Session()
         {
             Parts = [new FakePart("Part1"), new FakePart("Other") { Dirty = true }];
-            var events = Events<DSldWorksEvents_Event>(_handlers, () => FailAppSubscribe);
+            var events = Events<DSldWorksEvents_Event>(_handlers, static () => false);
             App = StandIn.Create<IShadowApp>(
             [
                 ("get_ActiveDoc", _ => Parts[Active].Model),
@@ -581,12 +588,12 @@ public sealed class CleanDocumentsTests : IDisposable
         internal ISldWorks App { get; }
         internal List<FakePart> Parts { get; }
         internal int Active { get; set; }
-        internal bool FailAppSubscribe { get; set; }
         internal Holding Hold { get; } = new();
         internal UiDocumentScope Ui { get; } = new();
         internal List<string> Lines { get; } = [];
         internal CleanDocuments? Shadow { get; private set; }
-        internal int Subscriptions => _handlers.Values.Sum(list => list.Count) + Parts.Sum(part => part.Subscriptions);
+        internal int ApplicationSubscriptions => _handlers.Values.Sum(list => list.Count);
+        internal int Subscriptions => ApplicationSubscriptions + Parts.Sum(part => part.Subscriptions);
 
         internal CleanDocuments Enter(Func<object, IDisposable>? retain = null, CleanDocumentMode mode = CleanDocumentMode.Shadow) =>
             Shadow = CleanDocuments.Enter(App, Hold, Lines.Add, retain, mode);
