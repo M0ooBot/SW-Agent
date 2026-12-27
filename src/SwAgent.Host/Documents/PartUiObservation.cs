@@ -9,7 +9,7 @@ namespace SwAgent.Host.Documents;
 /// </summary>
 internal sealed class PartUiObservation : IDisposable
 {
-    private readonly IDisposable _app;
+    private readonly IDisposable? _app;
     private readonly IDisposable _part;
     private readonly object _gate = new();
     private long _sequence;
@@ -20,10 +20,12 @@ internal sealed class PartUiObservation : IDisposable
     private long _selectionNotices;
     private long _userSelectionNotices;
 
-    internal PartUiObservation(ISldWorks app, PartDoc part)
+    /// <param name="app">SolidWorks, to count window switches; null for an owner that reads only the part's selections.</param>
+    /// <param name="part">The part.</param>
+    internal PartUiObservation(ISldWorks? app, PartDoc part)
     {
         // Through the worker's shared sinks (#51), with the part's other subscribers.
-        _app = SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActivation)]);
+        _app = app is null ? null : SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActivation)]);
         try
         {
             _part = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
@@ -31,7 +33,7 @@ internal sealed class PartUiObservation : IDisposable
         }
         catch
         {
-            _app.Dispose();
+            _app?.Dispose();
             throw;
         }
     }
@@ -71,6 +73,6 @@ internal sealed class PartUiObservation : IDisposable
     public void Dispose()
     {
         try { _part.Dispose(); }
-        finally { _app.Dispose(); }
+        finally { _app?.Dispose(); }
     }
 }

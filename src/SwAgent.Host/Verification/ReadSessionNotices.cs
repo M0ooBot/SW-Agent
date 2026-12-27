@@ -26,12 +26,22 @@ internal sealed class ReadSessionNotices : IDisposable
     private bool _overflowed;
     private string? _lost;
 
-    internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
+    private readonly bool _applicationEvents;
+
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="trackSession">Whether to keep the notices and hear of opens and window switches; false keeps only counts.</param>
+    /// <param name="applicationEvents">False for an owner that reads only its documents' notices: nothing is advised on the
+    /// application, for the session or for a tracked part. On SolidWorks 2024 such a sink can crash SolidWorks when documents
+    /// are closed (spike 14).</param>
+    internal ReadSessionNotices(ISldWorks app, bool trackSession = true, bool applicationEvents = true)
     {
         // Long-lived model witnesses need only per-model epochs, with no app-wide subscriptions or retained history.
         if (!trackSession)
             return;
         _notices = [];
+        _applicationEvents = applicationEvents;
+        if (!applicationEvents)
+            return;
         _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
             [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
             error => Lost(null, error)).Dispose);
@@ -112,7 +122,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
         if (trackPartUi && events == typeof(DPartDocEvents) && model is PartDoc part)
         {
-            var observer = new PartUiObservation(app, part);
+            var observer = new PartUiObservation(_applicationEvents ? app : null, part);
             _detach.Add(observer.Dispose);
             _parts.Add(identity.Identity, observer);
         }

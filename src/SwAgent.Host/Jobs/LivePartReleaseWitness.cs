@@ -38,7 +38,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
                 !PathIdentity.Comparer.Equals(model.GetPathName(), path))
                 throw new IOException("The dirty result no longer has its expected writable model.");
             var identity = scope.Identify(model);
-            notices = new ReadSessionNotices(app);
+            notices = new ReadSessionNotices(app, applicationEvents: false);
             var stamp = model.GetUpdateStamp();
             var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp, expected, saved, recoveryOnly);
             notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPreparedSaveNotice);
