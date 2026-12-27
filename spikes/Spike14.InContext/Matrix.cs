@@ -1,0 +1,367 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Spikes.Spike11;
+
+namespace SwAgent.Spikes.Spike14;
+
+/// <summary>Case names are shape:where; shape is what is converted, where is "ctx" (another part, in context) or "same".</summary>
+internal sealed class Matrix(Probe probe, ContentReader reader, bool tamper)
+{
+    public static readonly string[] Names =
+    [
+        .. new[] { "face", "edge", "circle", "darc", "offsetface", "offsetedge", "intersect" }
+            .SelectMany(shape => new[] { shape + ":ctx", shape + ":same" }),
+    ];
+
+    private const double Mm = Probe.Mm;
+    private readonly string _results = Path.Combine(probe.RunFolder, "results.jsonl");
+    private readonly Dictionary<string, string> _first = [];
+
+    public void Say(string name, string state, object? value)
+    {
+        File.AppendAllText(_results, JsonSerializer.Serialize(new { name, state, value }) + "\n");
+        Console.WriteLine($"{name} {state} {(value is string text && text.Length > 160 ? text[..160] : value as string ?? "")}");
+    }
+
+    public void Run(ISldWorks app, string name)
+    {
+        var (shape, where) = (name.Split(':')[0], name.Split(':')[1]);
+        var tag = shape + "-" + where;
+        var source = Path.Combine(probe.Folder, tag + "-src.SLDPRT");
+        var follower = where == "ctx" ? Path.Combine(probe.Folder, tag + "-fol.SLDPRT") : source;
+        var assembly = where == "ctx" ? Path.Combine(probe.Folder, tag + ".SLDASM") : null;
+        Build(app, shape, where, source, follower, assembly);
+
+        (ModelDoc2 Top, ModelDoc2 Part) Load()
+        {
+            Probe.CloseAllOwn(app, probe.Log);
+            var top = Probe.Open(app, assembly ?? source);
+            Probe.Activate(app, top);
+            var part = assembly is null ? top : (ModelDoc2)Component(top, tag + "-fol").GetModelDoc2();
+            top.ForceRebuild3(false);
+            return (top, part);
+        }
+
+        var (top, part) = Load();
+        Record(app, name, "base", part, tag);
+        Record(app, name, "again", part, tag);
+        top.ForceRebuild3(false);
+        Record(app, name, "rebuilt", part, tag);
+        if (assembly is not null)
+        {
+            part.LockAllExternalReferences();
+            top.ForceRebuild3(false);
+            Record(app, name, "locked", part, tag);
+            part.UnlockAllExternalReferences();
+            Probe.CloseAllOwn(app, probe.Log);
+            var alone = Probe.Open(app, follower);
+            Record(app, name, "alone", alone, tag);
+        }
+        if (!tamper) return;
+
+        (top, part) = Load();
+        MoveSource(app, top, assembly is null ? null : tag, shape);
+        Record(app, name, "moved", part, tag);
+
+        (top, part) = Load();
+        EditFollowerSketch(top, assembly is null ? null : tag, part, shape, where, () =>
+        {
+            var sketch = (Sketch)top.SketchManager.ActiveSketch ?? throw new InvalidOperationException("No active sketch.");
+            var segment = (SketchSegment)((object[])sketch.GetSketchSegments())[0];
+            top.ClearSelection2(true);
+            Probe.Require(segment.Select4(false, null), "select a converted segment");
+            top.EditDelete();
+        });
+        Record(app, name, "deleted", part, tag);
+
+        (top, part) = Load();
+        if (assembly is not null)
+            part.Extension.BreakAllExternalFileReferences2(false);
+        else
+            EditFollowerSketch(top, null, part, shape, where, () =>
+            {
+                var sketch = (Sketch)top.SketchManager.ActiveSketch;
+                var manager = sketch.RelationManager;
+                foreach (var relation in ((object[])manager.GetRelations((int)swSketchRelationFilterType_e.swAll)).Cast<SketchRelation>()
+                             .Where(r => r.GetRelationType() is (int)swConstraintType_e.swConstraintType_OFFSETEDGE
+                                 or (int)swConstraintType_e.swConstraintType_USEEDGE
+                                 or (int)swConstraintType_e.swConstraintType_INTERSECTION).ToArray())
+                    manager.DeleteRelation(relation);
+            });
+        top.ForceRebuild3(false);
+        Record(app, name, "broken", part, tag);
+
+        if (!shape.StartsWith("offset", StringComparison.Ordinal)) return;
+        (top, part) = Load();
+        var feature = SketchFeature(part, where);
+        var display = (DisplayDimension)feature.GetFirstDisplayDimension()
+            ?? throw new InvalidOperationException("No offset dimension.");
+        var dimension = (Dimension)display.GetDimension2(0);
+        dimension.SystemValue = 3.5 * Mm;
+        top.ForceRebuild3(false);
+        Record(app, name, "offset-changed", part, tag);
+    }
+
+    private static string SketchName(string where) => where == "ctx" ? "Sketch1" : "Sketch2";
+
+    private static Feature SketchFeature(ModelDoc2 part, string where)
+    {
+        for (var feature = part.FirstFeature() as Feature; feature is not null; feature = feature.GetNextFeature() as Feature)
+        {
+            if (feature.Name == SketchName(where)) return feature;
+            for (var sub = feature.GetFirstSubFeature() as Feature; sub is not null; sub = sub.GetNextSubFeature() as Feature)
+                if (sub.Name == SketchName(where)) return sub;
+        }
+        throw new InvalidOperationException("No follower sketch.");
+    }
+
+    private static Component2 Component(ModelDoc2 assembly, string name) =>
+        ((object[])((AssemblyDoc)assembly).GetComponents(true)).Cast<Component2>()
+            .Single(component => component.Name2.StartsWith(name + "-", StringComparison.OrdinalIgnoreCase));
+
+    private void Build(ISldWorks app, string shape, string where, string source, string follower, string? assembly)
+    {
+        var part = probe.NewPart(app);
+        Probe.Extrude(part, Probe.Plane(part, 0), sm =>
+        {
+            if (shape == "circle")
+                Probe.Circle(sm, 0, 0, 8);
+            else if (shape == "darc")
+            {
+                sm.CreateLine(0, -10 * Mm, 0, -15 * Mm, -10 * Mm, 0);
+                sm.CreateLine(-15 * Mm, -10 * Mm, 0, -15 * Mm, 10 * Mm, 0);
+                sm.CreateLine(-15 * Mm, 10 * Mm, 0, 0, 10 * Mm, 0);
+                sm.CreateArc(0, 0, 0, 0, -10 * Mm, 0, 0, 10 * Mm, 0, 1);
+            }
+            else
+                Probe.Rect(sm, 0, 0, 40, 30);
+        }, 10 * Mm);
+        part.EditRebuild3();
+        Probe.SaveAs(part, source);
+        if (assembly is null)
+        {
+            part.ClearSelection2(true);
+            Probe.Require(Probe.Plane(part, 0).Select2(false, 0), "select Front");
+            var plane = (Feature)part.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance,
+                5 * Mm, 0, 0, 0, 0) ?? throw new InvalidOperationException("No plane.");
+            var picked = Pick(((object[])((PartDoc)part).GetBodies2((int)swBodyType_e.swSolidBody, false)), shape);
+            part.ClearSelection2(true);
+            Probe.Require(plane.Select2(false, 0), "select the offset plane");
+            part.SketchManager.InsertSketch(true);
+            part.ClearSelection2(true);
+            Convert(part, shape, picked);
+            part.SketchManager.InsertSketch(true);
+            part.EditRebuild3();
+            Save(part);
+            return;
+        }
+        var empty = probe.NewPart(app);
+        Probe.SaveAs(empty, follower);
+        var top = probe.NewAssembly(app);
+        Probe.Activate(app, top);
+        Probe.Open(app, source);
+        Probe.Activate(app, top);
+        var sourceComponent = Probe.Add((AssemblyDoc)top, source, 0, 0, 0);
+        Probe.Open(app, follower);
+        Probe.Activate(app, top);
+        var followerComponent = Probe.Add((AssemblyDoc)top, follower, 0, 0, 0);
+        Probe.SaveAs(top, assembly);
+        var entity = Pick((object[])sourceComponent.GetBodies3((int)swBodyType_e.swSolidBody, out _), shape);
+        InPart(top, followerComponent, () =>
+        {
+            Probe.Require(((Feature)followerComponent.FeatureByName("Front Plane")).Select2(false, 0), "select the follower's plane");
+            top.SketchManager.InsertSketch(true);
+            top.ClearSelection2(true);
+            Convert(top, shape, entity);
+            top.SketchManager.InsertSketch(true);
+        });
+        top.ForceRebuild3(false);
+        Save((ModelDoc2)followerComponent.GetModelDoc2());
+        Save(top);
+    }
+
+    private static void Save(ModelDoc2 model)
+    {
+        int errors = 0, warnings = 0;
+        Probe.Require(model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), $"save ({errors})");
+    }
+
+    private static void InPart(ModelDoc2 top, Component2 component, Action act)
+    {
+        var assembly = (AssemblyDoc)top;
+        top.ClearSelection2(true);
+        Probe.Require(component.Select4(false, null, false), "select the follower");
+        var information = 0;
+        var status = assembly.EditPart2(true, false, ref information);
+        Probe.Require(status == (int)swEditPartCommandStatus_e.swEditPartSuccessful, $"edit the follower ({status}, {information})");
+        try
+        {
+            top.ClearSelection2(true);
+            act();
+        }
+        finally
+        {
+            top.ClearSelection2(true);
+            assembly.EditAssembly();
+        }
+    }
+
+    private static Entity Pick(object[] bodies, string shape)
+    {
+        var faces = bodies.Cast<Body2>().SelectMany(body => ((object[])body.GetFaces()).Cast<Face2>())
+            .Where(face => ((Surface)face.GetSurface()).IsPlane()).ToList();
+        if (shape == "intersect")
+            return (Entity)faces.First(face => ((double[])face.Normal)[0] > 0.9);
+        var top = faces.Where(face => ((double[])face.Normal)[2] > 0.9).OrderByDescending(face => face.GetArea()).First();
+        if (shape is "edge" or "offsetedge" or "circle")
+            return (Entity)((object[])top.GetEdges())[0];
+        return (Entity)top;
+    }
+
+    private static void Convert(ModelDoc2 active, string shape, Entity entity)
+    {
+        Probe.Require(entity.Select4(false, null), "select what to convert");
+        if (shape == "intersect")
+            active.Sketch3DIntersections();
+        else if (shape.StartsWith("offset", StringComparison.Ordinal))
+            Probe.Require(active.SketchManager.SketchOffset2(2 * Mm, false, true, 0, 0, true)
+                || active.SketchOffsetEntities2(2 * Mm, false, true), "offset it");
+        else
+            Probe.Require(active.SketchManager.SketchUseEdge3(false, false), "convert it");
+        active.ClearSelection2(true);
+    }
+
+    private static void EditFollowerSketch(ModelDoc2 top, string? tag, ModelDoc2 part, string shape, string where, Action act)
+    {
+        void Edit(Func<bool> select)
+        {
+            top.ClearSelection2(true);
+            Probe.Require(select(), "select the sketch");
+            top.EditSketch();
+            top.ClearSelection2(true);
+            act();
+            top.ClearSelection2(true);
+            top.SketchManager.InsertSketch(true);
+        }
+        if (tag is null)
+            Edit(() => SketchFeature(part, where).Select2(false, 0));
+        else
+        {
+            var component = Component(top, tag + "-fol");
+            InPart(top, component, () => Edit(() => ((Feature)component.FeatureByName(SketchName(where))).Select2(false, 0)));
+        }
+        top.ForceRebuild3(false);
+    }
+
+    private static void MoveSource(ISldWorks app, ModelDoc2 top, string? tag, string shape)
+    {
+        var part = tag is null ? top : (ModelDoc2)Component(top, tag + "-src").GetModelDoc2();
+        if (tag is not null) Probe.Activate(app, Probe.Open(app, part.GetPathName()));
+        part.ClearSelection2(true);
+        var feature = (Feature)((PartDoc)part).FeatureByName("Sketch1") ?? throw new InvalidOperationException("No source sketch.");
+        Probe.Require(feature.Select2(false, 0), "select the source sketch");
+        part.EditSketch();
+        var sketch = (Sketch)part.SketchManager.ActiveSketch;
+        var points = ((object[])sketch.GetSketchPoints2()).Cast<SketchPoint>().Select(p => (Point: p, p.X, p.Y, p.Z)).ToList();
+        if (shape == "circle")
+        {
+            var center = (SketchPoint)((SketchArc)((object[])sketch.GetSketchSegments())[0]).GetCenterPoint2();
+            Probe.Require(center.SetCoords(center.X + 3 * Mm, center.Y, 0), "move the center");
+        }
+        else
+        {
+            var most = points.Max(p => p.X);
+            foreach (var p in points.Where(p => p.X > most - 1e-9))
+                Probe.Require(p.Point.SetCoords(p.X + 3 * Mm, p.Y, p.Z), "move a point");
+        }
+        part.SketchManager.InsertSketch(true);
+        part.ForceRebuild3(false);
+        if (tag is not null) Probe.Activate(app, top);
+        top.ForceRebuild3(false);
+    }
+
+    private void Record(ISldWorks app, string name, string state, ModelDoc2 part, string tag)
+    {
+        var where = name.Split(':')[1];
+        var dirty = part.GetSaveFlag();
+        var content = reader.Read(part, Path.GetFileName(part.GetPathName()));
+        var hash = System.Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)))[..12];
+        if (state == "base") _first[name] = content;
+        object? dump = null;
+        try { dump = Dump(SketchFeature(part, where)); }
+        catch (Exception error) { dump = error.ToString(); }
+        var text = content.StartsWith("REFUSED", StringComparison.Ordinal) ? content
+            : $"{hash} {(content == _first.GetValueOrDefault(name) ? "same" : "DIFFERENT")}";
+        File.AppendAllText(Path.Combine(probe.RunFolder, "content.txt"), $"== {name} {state}\n{content}\n");
+        File.AppendAllText(_results, JsonSerializer.Serialize(new { name, state, read = text, dirtyBefore = dirty, dirtyAfter = part.GetSaveFlag(), dump }) + "\n");
+        Console.WriteLine($"{name} {state} {(text.Length > 200 ? text[..200] : text)}");
+    }
+
+    private static object Dump(Feature feature)
+    {
+        var sketch = (Sketch)feature.GetSpecificFeature2();
+        var manager = sketch.RelationManager;
+        var relations = (manager.GetRelations((int)swSketchRelationFilterType_e.swAll) as object[] ?? [])
+            .Cast<SketchRelation>().Select(relation => new
+            {
+                type = relation.GetRelationType(),
+                relation.Suppressed,
+                count = relation.GetEntitiesCount(),
+                entities = Each(() => relation.GetEntities()),
+                types = Try(() => relation.GetEntitiesType()),
+                definition = Each(() => relation.GetDefinitionEntities2()),
+            }).ToArray();
+        object? references = Try(() =>
+        {
+            feature.ListExternalFileReferences2(out var models, out var components, out var features, out var data, out var status,
+                out var entities, out var featureComponents, out var option, out var configuration);
+            return new
+            {
+                count = feature.ListExternalFileReferencesCount(),
+                models = Leaves(models), components = Leaves(components), features = Leaves(features), data = Leaves(data),
+                status, entities = Leaves(entities), featureComponents = Leaves(featureComponents), option, configuration,
+            };
+        });
+        return new
+        {
+            segments = (sketch.GetSketchSegments() as object[] ?? []).Select(Describe).ToArray(),
+            relations,
+            references,
+        };
+    }
+
+    private static object? Leaves(object? values) =>
+        (values as System.Collections.IEnumerable)?.Cast<object?>().Select(v => v is string s ? Path.GetFileName(s) : v).ToArray() ?? values;
+
+    private static object? Try(Func<object?> read)
+    {
+        try { return read(); }
+        catch (Exception error) { return "threw " + error.GetType().Name + " " + error.Message; }
+    }
+
+    private static object? Each(Func<object?> read) => Try(() =>
+        read() is { } values ? values is object[] array ? array.Select(Describe).ToArray() : values.GetType().Name : "null");
+
+    private static object? Describe(object? entity) => Try(() =>
+    {
+        static string N(double v) => Math.Round(v * 1000, 4).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        static string At(SketchPoint p) => $"{N(p.X)},{N(p.Y)},{N(p.Z)}";
+        var component = entity is Entity owner ? Try(() => ((Component2?)owner.GetComponent())?.Name2) : null;
+        return entity switch
+        {
+            null => "null",
+            Face2 face => $"face area={face.GetArea():R} box={string.Join(",", ((double[])face.GetBox()).Select(N))} component={component}",
+            Edge edge => $"edge {string.Join(",", ((double[])edge.GetCurveParams2()).Take(6).Select(N))} component={component}",
+            SketchPoint point => $"point {At(point)} id={string.Join("/", (int[])point.GetID())}",
+            SketchLine line => $"line {At((SketchPoint)line.GetStartPoint2())} {At((SketchPoint)line.GetEndPoint2())} id={string.Join("/", (int[])((SketchSegment)entity).GetID())}",
+            SketchArc arc => $"arc c={At((SketchPoint)arc.GetCenterPoint2())} r={N(arc.GetRadius())} id={string.Join("/", (int[])((SketchSegment)entity).GetID())}",
+            SketchSegment segment => "segment " + segment.GetType(),
+            Feature f => "feature " + f.GetTypeName2() + " " + f.Name,
+            Vertex vertex => "vertex " + string.Join(",", ((double[])vertex.GetPoint()).Select(N)),
+            _ => "other " + entity.GetType().Name,
+        };
+    });
+}

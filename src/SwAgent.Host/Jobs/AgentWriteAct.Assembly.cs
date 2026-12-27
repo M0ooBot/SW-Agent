@@ -638,8 +638,10 @@ internal sealed partial class AgentWriteAct
                     var inContext = inContextPaths.Contains(part.Path);
                     // Subscribed before the first read of its content, as the rule needs.
                     parts?.WatchPart(ui, current.Model);
-                    protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
-                        ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext)), inContext,
+                    var first = ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext));
+                    foreach (var gap in LivePartStructure.UnreadRelationGap(first.Content))
+                        report(new("sketchRelationNotRead", part.Path, gap));
+                    protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty, first, inContext,
                         workerOpenedPaths.Contains(part.Path)));
                 }
             }
