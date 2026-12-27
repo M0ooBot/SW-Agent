@@ -119,31 +119,36 @@ public sealed class OwnedStageGuardTests : IDisposable
     }
 
     [Fact]
-    public async Task A_paused_acknowledgement_can_resume_the_same_stage()
+    public void A_paused_acknowledgement_can_resume_the_same_stage()
     {
-        var cancel = TestContext.Current.CancellationToken;
         var job = JobId.New();
         var time = new FakeTimeProvider();
-        var clock = new BridgeJobClock(job, 30_000, time);
+        var resumed = false;
+        BridgeJobClock clock = null!;
+        // The bridge's resume arrives while the guard sleeps in its refresh window, and that window's clock stands still: sent
+        // from a second thread, it had to beat the one-second window on the real clock.
+        clock = new BridgeJobClock(job, 30_000, time)
+        {
+            WaitTime = new FakeTimeProvider(),
+            Sleep = (_, _) =>
+            {
+                Assert.False(resumed, "The guard slept again after the resume.");
+                var paused = CleanupTimingJournal.Read(_root.FullName, job, out _)!["guardStages"]![0]!;
+                Assert.Equal(60_000, paused["allowanceMs"]?.GetValue<int>()); // the pause was recorded before the resume
+                resumed = true;
+                clock.Apply(StageClock(job, time.GetUtcNow(), revision: 2, paused: false));
+            },
+        };
         using var journal = new CleanupTimingJournal(_root.FullName, job, 60_000, staged: true, maxGuardStages: 1);
-        var acknowledged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var guard = new OwnedStageGuard(job, clock, journal, _ =>
-        {
-            clock.Apply(StageClock(job, time.GetUtcNow(), revision: 1, paused: true));
-            acknowledged.SetResult();
-        }, cancel, default);
+        using var guard = new OwnedStageGuard(job, clock, journal,
+            _ => clock.Apply(StageClock(job, time.GetUtcNow(), revision: 1, paused: true)),
+            TestContext.Current.CancellationToken, default);
 
-        var start = Task.Run(() => guard.Start("backup"), cancel);
-        await acknowledged.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel);
-        var elapsed = Stopwatch.StartNew();
-        while (CleanupTimingJournal.Read(_root.FullName, job, out _)?["guardStages"]?[0]?["allowanceMs"] is null)
-        {
-            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), "The worker failed to record the paused acknowledgement.");
-            await Task.Delay(10, cancel);
-        }
+        guard.Start("backup");
 
-        clock.Apply(StageClock(job, time.GetUtcNow(), revision: 2, paused: false));
-        await start.WaitAsync(TimeSpan.FromSeconds(5), cancel);
+        Assert.True(resumed, "the guard did not wait for the pause to end");
+        var row = Assert.Single(CleanupTimingJournal.Read(_root.FullName, job, out _)!["guardStages"]!.AsArray())!;
+        Assert.Equal(60_000, row["allowanceMs"]!.GetValue<int>());
     }
 
     [Fact]

@@ -2,7 +2,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Journal;
@@ -49,36 +48,21 @@ internal static class CheapReadsJob
             ["title"] = model.GetTitle(), ["path"] = model.GetPathName(), ["type"] = type.ToString(),
         };
 
-        // The capture's content: the tree walk, and the listed top level.
-        // As a write's capture decides it: a drawing keeps the tree walk.
-        var listed = ReadModelContent.ListsTopLevel(type);
-        row["featureList"] = Attempt(() => Both(
-            () => Serialized(ReadModelContent.Capture(model, configuration, cancel)),
-            () => Serialized(ReadModelContent.Capture(model, configuration, cancel, topLevelList: listed))));
-        row["featureList"]!["listed"] = listed;
-        row["topLevel"] = Attempt(() => TopLevel(model));
+        row["kinds"] = Attempt(() => Kinds(model, cancel));
         if (type == DocType.Part && configuration is not null)
         {
             row["oneWalk"] = Attempt(OneWalk);
             row["sketchArrays"] = Attempt(SketchArrays);
         }
-
-        if (type == DocType.Assembly)
-        {
-            row["mateTable"] = Attempt(MateTable);
-            // Again with every face end sent to the part's face list, both readers alike.
-            AgentAssemblySnapshot.SearchFaceLists = true;
-            try { row["mateTableFaces"] = Attempt(MateTable); }
-            finally { AgentAssemblySnapshot.SearchFaceLists = false; }
-        }
-
         return row;
 
         // A walk that gave way to the two walks read nothing of its own, so where the two walks read the document that fails.
         JsonObject OneWalk()
         {
             var before = AgentDocuments.OneWalkFallbacks;
-            var result = Both(() => Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
+            var old = "";
+            var result = Both(() => old = Checkpoint(CheaperRead.None), () => Checkpoint(CheaperRead.OneWalk));
+            result["movedSinceLast"] = MovedSinceLast(model.GetPathName(), old);
             var fellBack = AgentDocuments.OneWalkFallbacks - before;
             result["fellBack"] = fellBack;
             if (fellBack != 0 && result["refused"] is null)
@@ -86,33 +70,10 @@ internal static class CheapReadsJob
             return result;
         }
 
-        JsonObject MateTable()
-        {
-            // Only the table's own reads are counted: the old reader searches the faces too.
-            var searches = 0;
-            var result = Both(() => Snapshot(CheaperRead.None), () =>
-            {
-                var before = AgentAssemblySnapshot.FaceListSearches;
-                var read = Snapshot(CheaperRead.MateTable);
-                searches += AgentAssemblySnapshot.FaceListSearches - before;
-                return read;
-            });
-            result["faceListSearches"] = searches;
-            return result;
-        }
-
         string Checkpoint(CheaperRead reader)
         {
             using var use = CheaperReads.Use(reader);
             return AgentDocuments.ReadCheckpointContent(model, configuration!, cancel, ownedArtifact: true);
-        }
-
-        string Snapshot(CheaperRead reader)
-        {
-            using var use = CheaperReads.Use(reader);
-            var snapshot = AgentAssemblySnapshot.Read(model, cancel);
-            // The bytes the fingerprint is taken of.
-            return JsonSerializer.Serialize(snapshot, AgentWritePreflight.Wire);
         }
 
         // The array reading writes its rows in another form, so it is not compared with the object reading as text. The report
@@ -156,35 +117,46 @@ internal static class CheapReadsJob
         }
     }
 
-    // Where the listed top level and the walk's own differ, by name: what explains a difference of the two readings.
-    private static JsonObject TopLevel(ModelDoc2 model)
+    // What the reader in use last read of each saved part in this worker, to name a value that moves between two comparisons.
+    private static readonly Dictionary<string, string> LastRead = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string? MovedSinceLast(string path, string read)
     {
-        var walked = new List<string>();
-        for (var item = model.FirstFeature() as Feature; item is not null;)
+        if (path.Length == 0 || Refused(read))
+            return null;
+        var moved = LastRead.TryGetValue(path, out var last) && last != read
+            ? AgentDocuments.FirstContentDifference(last, read, includeSketchName: true)
+            : null;
+        LastRead[path] = read;
+        return moved;
+    }
+
+    // Which kinds of thing the document holds, so that a live run can require each kind to have been compared.
+    private static JsonObject Kinds(ModelDoc2 model, CancellationToken cancel)
+    {
+        var types = new SortedSet<string>(StringComparer.Ordinal);
+        Walk(model.FirstFeature(), sub: false, depth: 0);
+        var row = new JsonObject { ["featureTypes"] = new JsonArray([.. types.Select(type => (JsonNode)type)]) };
+        if (model is PartDoc part)
         {
-            walked.Add(item.Name);
-            var next = item.GetNextFeature() as Feature;
-            ComObjects.Release(item);
-            item = next;
+            var sheets = ComObjects.AsArray(part.GetBodies2((int)SolidWorks.Interop.swconst.swBodyType_e.swSheetBody, false));
+            row["surfaceBodies"] = sheets.Length;
+            foreach (var body in sheets)
+                ComObjects.Release(body);
         }
 
-        var manager = model.FeatureManager;
-        object?[] listed = [];
-        try
+        return row;
+
+        void Walk(object? current, bool sub, int depth)
         {
-            listed = ComObjects.AsArray(manager.GetFeatures(true));
-            var names = listed.OfType<Feature>().Select(feature => feature.Name).ToList();
-            return new JsonObject
+            while (current is Feature feature && depth < 64)
             {
-                ["walkOnly"] = new JsonArray([.. walked.Except(names, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
-                ["listOnly"] = new JsonArray([.. names.Except(walked, StringComparer.Ordinal).Select(name => (JsonNode)name)]),
-            };
-        }
-        finally
-        {
-            foreach (var item in listed)
-                ComObjects.Release(item);
-            ComObjects.Release(manager);
+                cancel.ThrowIfCancellationRequested();
+                types.Add(feature.GetTypeName2());
+                Walk(feature.GetFirstSubFeature(), sub: true, depth + 1);
+                current = sub ? feature.GetNextSubFeature() : feature.GetNextFeature();
+                ComObjects.Release(feature);
+            }
         }
     }
 
@@ -196,8 +168,6 @@ internal static class CheapReadsJob
             return new JsonObject { ["error"] = error.Message };
         }
     }
-
-    private static string Serialized(ReadModelContent content) => JsonSerializer.Serialize(content);
 
     // Old and new in turn, twice; the best time of each, so what SolidWorks does once on a first read is not counted.
     private static JsonObject Both(Func<string> old, Func<string> cheaper)

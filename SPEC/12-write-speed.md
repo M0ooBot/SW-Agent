@@ -200,18 +200,32 @@ Run it for SolidWorks 2024 too if installed.
 ## Cheaper reads with the same proof
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
-same two effects. Four readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
-**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26). Off: `feature-list`, which matched on the
-generated documents of both but is not yet compared on weldments and cut lists, surface and imported bodies, component
-folders and patterns, suppressed components or a realistic file, and has no measured gain of its own; and `mate-table`, which
-agreed with the old reader on every document, also with every face end sent to the part's face list by the comparison job,
-but no live fixture has made SolidWorks refuse a face translation, so its face list has not run on its natural path.
+same two effects. Two readers replace one each, and each is on only once the comparison below has passed live on 2024 and 2026.
+**On by default: `one-walk` and `sketch-arrays`** (passed on both by 2026-12-26).
+
+**Over SolidWorks' sample files** (2026-12-26) both readers were also run on 30 parts: part files, two imported neutral files,
+and the parts a drawing and three small assemblies load. Where both read, they matched. **12 of the 30 were refused by both
+readers**, which shows only that both refuse alike. Read and compared: weldments, one with a cut list, parts with surface bodies,
+imported bodies and a multibody part. **No mould part was read**: the one sample (`telephone.sldprt`) was refused. The 2024 run
+was complete. The 2026 run was stopped by hand before its coverage check (its kinds were counted from its records afterwards),
+and the larger sample assemblies were then dropped from the list.
+
+**Removed: a mate source table** for the assembly read (the planes, origin and faces of each mate end's source document found
+once per read). It agreed with the old reader on every generated document of 2024 and 2026, also with every face end sent to
+the part's face list by the comparison job, but it saved little: in the comparison job's paired reads of one assembly, about
+0.05 s of 0.6 to 0.8 s with 16 plane mates, about 0.2 s of 1.3 to 1.6 s with mates on faces, so about 0.3 to 2 s a write
+(derived), against about 8 to 9 s projected. No live fixture ever made SolidWorks refuse a face translation, so its face list
+never ran on its natural path.
+
+**Removed: a feature-list reader for the captures** (`GetFeatures(true)` for the top level of the tree). It matched the walk on
+the generated documents of 2024 and 2026 and gave no measurable gain (2026-12-26, 2026, two rounds beside other load, default
+readers without it and with it): large suppression 54.6 and 55.1 s against 57.9 and 55.2 s; suppression in a two-part assembly
+6.6 and 6.3 against 6.3 and 6.5; loaded-part dimension with 33 documents 19.1 and 19.1 against 18.5 and 19.1; first save with
+8 windows 7.6 and 5.6 against 7.9 and 7.2.
 
 | Name | What it replaces | With it |
 |---|---|---|
-| `mate-table` | The source document's planes, origin and faces found again for every mate end | One table per assembly read, keyed by COM identity; mapping into the occurrence and the "exactly one maps" tests stay per end. Same bytes, same fingerprint |
 | `sketch-arrays` | A protected part's sketch geometry read one value per call | `GetLines2`, `GetArcs2`, `GetUserPoints2`, and each segment's kind and construction flag. Relations as before. A sketch is read as before when it is 3D, holds a segment that is neither line nor arc, has lines (or arcs and circles) that differ in the construction flag, has a count that does not match, or has a sketch point that is not an end, a centre or a user point. A part that already has unsaved changes, and one with in-context references, is read as before |
-| `feature-list` | One `GetNextFeature` per top-level feature in the capture of a part or assembly | `GetFeatures(true)`; sub-features walked as before. A drawing keeps the tree walk, and so does a document the list answers nothing for |
 | `one-walk` | Two tree walks for a part's checkpoint content | One. Same JSON; a refusal falls back to the two walks, which name it |
 
 The arrays carry no construction flag, and nothing says they are in the order of the segments, which do. They are used only
@@ -231,39 +245,75 @@ A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` 
 as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
 `tools/s12-assembly-reads-live-check.py` runs it on generated files.
 
-## Clean documents (shadow only, awaiting the owner's decision)
+## Clean documents (built, off by default, awaiting the owner's decision)
 
 A checked agent-v1 write reads every open document's full content before it starts and reads it again, usually twice, to prove
 the documents it did not target untouched. docs/spikes/12-change-notices.md (branch `write-speed-notices`) measured a rule
-under which the later reads of a document that was clean at the start could be skipped. **Skipping is not approved. Nothing is
-skipped, and no setting skips.** The rule is built to run beside the full reads, which run and decide as before, to show on
-real writes how often it would skip, what that would save, and whether it would ever have been wrong.
+under which the later reads of a document that was clean at the start can be left out. **The owner has not switched it on; the
+default is `off`.**
 
-The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file) or `shadow`;
-anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line; a value that is neither, or a file
-that cannot be read, is logged once by each worker. The worker reads it once.
+The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
+`on`; anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line. A value that is none of the
+three, or a file that cannot be read, is logged once by each worker. The worker reads it once. The rule reads each document's own
+notices, and nothing is subscribed on the application (`docs/spikes/14-sw2024-mate-close-crash.md`). In `shadow` the full reads run and
+decide as before and the rule only says what it would have done; `on` leaves out the reads the rule answers for. Both ask one
+function, so what shadow runs show holds for `on`.
 
-A document would be taken as untouched at a later read only when all of these hold; otherwise it counts as read in full:
+A document is taken as untouched at a later read only when all of these hold:
 
 - Its save flag was false at the write's first read, under the input hold, with its events already subscribed
-  (`ReadSessionNotices.Track` with all model items, and both reload events). The order is: subscribe, take the document's notice
-  count, read.
+  (`ReadSessionNotices.Track` with all model items, both reload events and `UnitsChangeNotify`). The order is: subscribe, take
+  the document's notice count, read. That first read included the content.
 - At the later read, the cheap values first and the notice count last: the save flag is still false, and the update stamp,
   active configuration, visibility, selection and path are unchanged; no notice arrived on the document; no event delivery
   failed or overflowed anywhere; a cheap read that fails means a full read.
-- The input hold is still on, also after the documents were read; the active document is unchanged; the set of open documents
-  changed only by what the write itself opened or closed. A document opened during the write is subscribed and read first, and
-  asked about from then on.
+- The input hold is still on; the active document is unchanged; the set of open documents changed only by what the write itself
+  opened or closed. A document opened during the write is subscribed and read first, and asked about from then on.
 - The write is not expected to change it: its target, an assembly referencing an edited part, a part with in-context references
   to an edited assembly and a created document keep today's comparison.
+- It does not depend, at any depth, on a document the write edits or rebuilds: a drawing shows its model's dimensions and a
+  derived part holds its base's, which can change with no flag, stamp or notice of its own. The dependencies are read at the
+  first read (`GetDependencies`, all levels); where they cannot be read (a drawing naming no model among them), and where a
+  written document has no path and the document is a drawing or an assembly, it is read in full.
 
-The rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
+With `on`, the first read stands for a later one that is left out. After the last document of each session read, input,
+delivery, the active document and the open documents are looked at again, and where one of them no longer holds, what was left
+out is read in full after all. `on` can be stricter than `shadow`: what the write opened or closed is told to the rule after some
+session reads, so at the read itself it still counts as unexplained and the documents are read. A write that left something
+unread says so: `unchangedByNotices` in its result names the documents whose last read was left out, and a
+`documentsJudgedUnchanged` finding does also when it failed.
+
+### What the session read compares, and what tells of a change
+
+| Compared | Told by |
+|---|---|
+| update stamp, save flag, active configuration, visibility, selection | read again, cheaply |
+| feature names and their number | the save flag on a clean document (a rename raises no event); add and delete notices |
+| dimension names and values | the save flag; `DimensionChangeNotify` |
+| custom properties added or deleted | `AddCustomPropertyNotify`, `DeleteCustomPropertyNotify` (the flag stays false) |
+| custom properties changed in value, type or link | the save flag; `ChangeCustomPropertyNotify` |
+| the object replaced by a reload | `FileReloadPreNotify`, `FileReloadNotify` |
+
+A custom property is compared as its text, not as the value it evaluates to, so today's read does not see a linked property's
+value change either. `UnitsChangeNotify` is subscribed although nothing in the session read follows the units.
+
+This rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
 separate and stay.
 
+### Protected parts of an assembly edit (Debug builds only, off by default)
+
+A live assembly edit reads each part it protects twice. `clean-protected-parts.txt` in the data root (`off`, `shadow`, `on`),
+read by Debug builds alone, applies the same rule to the second read, with `SketchSolveNotify` subscribed as well (deleting a
+sketch relation with no sketch open changes what the read reads and raises nothing else). Only the content read is ever left
+out. The settings read (unit preferences, every configuration's material, the appearance) is made as before: a unit-system change
+leaves flag and stamp as they were and raises only `UnitsChangeNotify`, and no spike tried materials or appearance. The restore
+pass after a failure reads in full. After a `ForceRebuild3` every part raises notices and is read. The result names the parts
+left unread in `protectedPartsUnchangedByNotices`; the log line says `protected-parts`.
+
 One worker log line per write (`job.cleanShadow`, or `job.cleanShadow.DISAGREEMENT`) gives the documents and how many were
-clean, the later reads, how many the rule would have skipped, why the others fell back, every disagreement (the rule said
-untouched and the full read differs, by kind), the time of the later full reads and of those that could be skipped, and the
-time the cheap checks and the subscriptions took. It names no document and no path. A shadow that cannot work says so in its
-line, after whatever it had found by then; it never changes or fails a write. A document the rule would have skipped whose full
-read then failed is a disagreement of kind `read-failed`. The active document and the open set are checked again after the
-documents are read. Each subscribed document's COM reference is kept until the subscriptions have ended.
+clean, the later reads, how many were or would have been left out, why the others fell back, every disagreement (the rule said
+untouched and the full read differs, by kind; with `on` a read left out is not compared), the time of the later full reads and
+of those that could be left out, and the time the cheap checks and the subscriptions took; it ends `mode=on` when on. It names no
+document and no path. A rule that cannot work says so in its line, after whatever it had found by then, and leaves nothing
+more unread; it never fails a write. A document the rule would have skipped whose full read then failed is a disagreement of
+kind `read-failed`. Each subscribed document's COM reference is kept until the subscriptions have ended.

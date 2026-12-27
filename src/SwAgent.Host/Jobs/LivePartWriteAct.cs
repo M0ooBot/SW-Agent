@@ -160,7 +160,7 @@ internal static class LivePartWriteAct
                     throw new IOException("The exact open-part save requires an active input hold.");
                 using var exactUi = upgrade ? new UiDocumentScope() : null;
                 var upgradeIdentity = exactUi?.Identify(model);
-                using var upgradeNotices = upgrade ? new ReadSessionNotices(app) : null;
+                using var upgradeNotices = upgrade ? new ReadSessionNotices(app, applicationEvents: false) : null;
                 var executingOwnSave = false;
                 if (upgradeNotices is not null)
                     upgradeNotices.Track(app, model, upgradeIdentity!, allModelItems: true, preparedSave: (kind, savedPath) =>

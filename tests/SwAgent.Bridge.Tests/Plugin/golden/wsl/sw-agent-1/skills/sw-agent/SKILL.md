@@ -119,6 +119,8 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
+- `unchangedByNotices` in a write's result: those documents were not read again after the write; SolidWorks reported no
+  change. `bystandersPreserved` rests on that for them.
 - **A SolidWorks user option (`swUserPreference...`) you need changed for a moment:** use
   `Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { })` around the calls that need it,
   with the option declared in `params.preferences`.
@@ -134,7 +136,9 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   names its live copy if it has one: tell the user. Avoid `GetModelDoc2`, `GetDocuments`, `EditPart2` and the like
   in assembly snippets: they cost live copies of parts with unsaved changes. A result's `dirtiedReferencing` lists
   parts with in-context references the edit left unsaved. Edit a loaded part through its own live edit, and never
-  use the assembly route as a way around a refusal of the part's own edit.
+  use the assembly route as a way around a refusal of the part's own edit. A checked part edit is also
+  refused while a drawing of the part is open: ask the user to close the drawing, saving it first if needed (keep the part open),
+  then submit again. Never close it yourself: its unsaved changes would be lost. In Ask and Auto the refusal also offers the unrestricted snippet.
 - **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
   and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
   `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part

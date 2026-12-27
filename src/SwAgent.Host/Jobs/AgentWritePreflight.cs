@@ -576,11 +576,19 @@ internal static class AgentWritePreflight
                 return (loaded, reparse, new LoadedPartEdit([], dependents, rebuildOrder));
             return (loaded, reparse, new LoadedPartEdit([], dependents, LeaveDependents: true));
         }
-        var derivedText = dependents.Length == 0 ? "" :
-            $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
-        var observed = $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
         if (scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
-            throw Block("live-part", observed, SafetyRules.FloorForeignInstance);
+            throw Block("live-part", Observed(), SafetyRules.FloorForeignInstance);
+        // Before any relaxed path of the edit route: none of them takes a drawing (a Guarded refusal must not offer one).
+        if (liveEdit is not null && ownership.Problems.Length == 0)
+            LoadedPartEdit.RefuseDrawingHolders(name, parents, () => AgentDocuments.Inventory((ISldWorks)instance.App),
+                liveEdit.Allows(SafetyRules.ProofLiveTargetReferenced));
+        string Observed()
+        {
+            var derivedText = dependents.Length == 0 ? "" :
+                $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
+            return $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
+        }
+        var observed = Observed();
         // Only a part a visible document loads may be exported from its loaded model or edited in place; an invisible document
         // nothing visible references stays on the floor (SW File Manager's, DESIGN §12.1).
         if ((export is not null && loaded || hiddenEdit) && scope.State is DocumentWritePreflight.State.Hidden or DocumentWritePreflight.State.Unknown)
