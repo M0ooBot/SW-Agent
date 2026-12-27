@@ -126,7 +126,49 @@ public sealed class ObservedReadTests
         Assert.Equal((SafetyRules.ProofReadEmbeddedOwnership, "proof"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
         Assert.True(error["overridable"]!.GetValue<bool>());
         Assert.Equal(nextStep, error["nextStep"]!.GetValue<string>());
-        Assert.Equal("verified", result["verification"]!.GetValue<string>());
+        // Nothing was verified, so the result must not say it was.
+        Assert.Null(result["verification"]);
+    }
+
+    // SPEC/11 §6.1 item 8: the worker refuses a verified read that names the active document; the fake stands in for that refusal.
+    [Theory]
+    [InlineData(SafetyMode.Guarded, "verified", SafetyRefusals.ObservedReadGuarded)]
+    [InlineData(SafetyMode.Ask, null, SafetyRefusals.ObservedReadAsk)]
+    [InlineData(SafetyMode.Auto, "verified", SafetyRefusals.ObservedReadAuto)]
+    public async Task A_verified_read_refused_for_naming_the_active_document_says_to_declare_it(SafetyMode mode, string? verification, string step)
+    {
+        await using var bridge = await Ready(mode);
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet",
+            Read(PartTarget, verification, "refuse:" + SafetyRules.ProofReadUncheckedDocument)));
+        var error = result["error"]!;
+        Assert.Equal((SafetyRules.ProofReadUncheckedDocument, "proof"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
+        Assert.True(error["overridable"]!.GetValue<bool>());
+        Assert.Equal(SafetyRefusals.UncheckedDocumentFirst + step, error["nextStep"]!.GetValue<string>());
+        Assert.False(result["ok"]!.GetValue<bool>());
+        Assert.Null(result["verification"]);
+    }
+
+    [Fact]
+    public async Task A_read_announced_as_observed_is_never_labelled_verified()
+    {
+        await using var bridge = await Ready(SafetyMode.Auto);
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed", "nowaiver")));
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal("observed", result["verification"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("lose")]
+    [InlineData("die")]
+    public async Task A_failed_observed_read_without_a_waiver_is_still_labelled_observed(string code)
+    {
+        await using var bridge = await Ready(SafetyMode.Auto);
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed", code)));
+        Assert.False(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal("observed", result["verification"]!.GetValue<string>());
     }
 
     [Theory]

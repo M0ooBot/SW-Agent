@@ -192,11 +192,11 @@ public sealed class SolidWorksEventsTests
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         point.FailAdvise = true;
-        var before = SolidWorksEvents.ConnectionCount;
 
         Assert.Throws<COMException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]));
 
-        Assert.Equal(before, SolidWorksEvents.ConnectionCount);
+        // A connection left behind would be reused below without an advise. This looks at this source only: a count of all
+        // connections would move with tests that subscribe in parallel.
         point.FailAdvise = false;
         using var retried = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]);
         Assert.Equal(1, point.Advised);
