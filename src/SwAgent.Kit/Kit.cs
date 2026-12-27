@@ -358,7 +358,10 @@ public static partial class Kit
             return KitReader.Model(document, parts, filter);
         }
 
-        /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
+        /// <summary>
+        /// Finds an open document by a case-insensitive title substring. A verified read searches its verified scope and refuses a
+        /// substring that matches more than one document; an observed read searches every open document, the active one first.
+        /// </summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
         /// <entry id="connect-07-find-open-document" />

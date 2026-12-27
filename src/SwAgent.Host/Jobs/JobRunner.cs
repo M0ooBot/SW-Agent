@@ -2076,6 +2076,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
             services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            // SPEC/11 §6.1 item 8: in Auto the agent did not choose this, so the result says why and how to verify.
+            if (request.Verification == ReadVerification.Auto && UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+                RecordFinding(new(UncheckedDocumentAccess.AutoNoteKind, "(session)", UncheckedDocumentAccess.AutoNote(reach)));
             var outcome = executor.Execute(request.Targets, scoped =>
             {
                 var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)

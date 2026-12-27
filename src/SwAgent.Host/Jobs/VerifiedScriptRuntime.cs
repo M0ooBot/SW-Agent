@@ -18,46 +18,28 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, int pid, CallerContex
     private readonly List<(ModelDoc2 Model, Feature Feature)> _borrowedFeatures = [];
     private readonly TemporaryPartUi _ui = new(app, pid, scope.UiIdentities, scope.Notices, report, cancel);
 
-    public ModelDoc2? FindOpenDocument(string titleSubstring)
+    // Never by the active window: it is the user's, so with two matches it would decide which document a verified read reads.
+    public ModelDoc2? FindOpenDocument(string titleSubstring) => WithInventory(open =>
     {
-        cancel.ThrowIfCancellationRequested();
-        var active = App.ActiveDoc;
-        try
+        var matches = new List<(ModelDoc2 Model, string Title)>();
+        foreach (var (key, model) in scope.LiveModels)
         {
-            if (active is ModelDoc2 current && Matches(current))
-                return current;
+            if (!open.Any(item => ReferenceEquals(item, model)))
+                continue;
+            RequireIdentity(key, model);
+            var title = model.GetTitle();
+            if (title.Contains(titleSubstring, StringComparison.OrdinalIgnoreCase))
+                matches.Add((model, title));
         }
-        finally { ComObjects.Release(active); }
-
-        var item = App.GetFirstDocument();
-        try
+        if (matches.Count > 1)
         {
-            for (var visited = 0; item is ModelDoc2 model && visited < 200; visited++)
-            {
-                cancel.ThrowIfCancellationRequested();
-                if (Matches(model))
-                    return model;
-
-                var next = model.GetNext();
-                ComObjects.Release(item);
-                item = next;
-            }
-            return null;
+            throw new KitArgumentException(
+                $"'{titleSubstring}' matches several documents in the verified scope: " +
+                $"{string.Join(", ", matches.Select(match => match.Title).Order(StringComparer.OrdinalIgnoreCase))}. " +
+                "Use more of the title, or ctx.Sw.GetOpenDocumentByName with the path.", nameof(titleSubstring));
         }
-        finally { ComObjects.Release(item); }
-
-        bool Matches(ModelDoc2 model)
-        {
-            foreach (var (key, scoped) in scope.LiveModels)
-            {
-                if (!ReferenceEquals(scoped, model))
-                    continue;
-                RequireIdentity(key, model);
-                return model.GetTitle().Contains(titleSubstring, StringComparison.OrdinalIgnoreCase);
-            }
-            return false;
-        }
-    }
+        return matches.Count == 0 ? null : matches[0].Model;
+    });
 
     public Feature? FindFeature(ModelDoc2 document, string name)
     {

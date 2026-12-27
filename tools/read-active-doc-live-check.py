@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+r"""Live check of SPEC/11 §6.1 item 8: a verified read must not take its value from whichever window is active.
+
+Starts a disposable SolidWorks, builds two disposable parts (target: 12 mm deep, other: 30 mm) under
+C:\SwAgentSpikes\read-active-doc, starts the test-instance bridge pinned to that process and runs read snippets that a second
+process (PowerShell, through the running object table) disturbs while they run:
+
+  back       activates the other part before the script reads, and the target again before it ends.
+  selection  activates the other part, selects its Front Plane and stays there.
+
+--stage before (a build of 872add1e) runs the ActiveDoc read in Guarded and records whether the other part's depth comes back
+marked verified. It records and does not judge: read the evidence.
+--stage after (this branch) requires: the ActiveDoc read is refused in Guarded and Ask and observed with the reason in Auto, and a
+read through ctx.Document returns the target's depth, verified, in every mode.
+
+Never touches the production install or another SolidWorks. Hold C:\SwAgentBuild\write-speed-measuring.lock around a run.
+Install the test instance from the Windows mirror of the build to check, once per stage:
+
+  powershell.exe -ExecutionPolicy Bypass -File C:\SwAgentBuild\<mirror>\tools\dev-install.ps1 -Instance readactive -SkipTask
+
+(<mirror> holds 872add1e for "before", this branch for "after".) Then, from WSL, 2026 first and then 2024:
+
+  python3 tools/read-active-doc-live-check.py 2026 --stage before     python3 tools/read-active-doc-live-check.py 2024 --stage before
+  python3 tools/read-active-doc-live-check.py 2026 --stage after      python3 tools/read-active-doc-live-check.py 2024 --stage after
+"""
+
+import argparse
+import importlib.util
+from pathlib import Path
+from threading import Thread
+from time import strftime
+
+_spec = importlib.util.spec_from_file_location("s2", Path(__file__).with_name("s11-s2-acceptance.py"))
+s2 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(s2)
+require, ps, wsl, Failed = s2.require, s2.ps, s2.wsl, s2.Failed
+
+RULE, NOTE = "proof.read-unchecked-document", "observedByRule"
+TARGET_DEPTH, OTHER_DEPTH = 0.012, 0.030
+SWITCHES = ["back", "selection"]
+
+BUILD = r'''
+if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
+int errors = 0, warnings = 0;
+var folder = ctx.Params.GetString("folder");
+string Part(string leaf, double depth)
+{
+    var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+    part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    part.SketchManager.InsertSketch(true);
+    part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.04, 0.02, 0);
+    part.SketchManager.InsertSketch(true);
+    _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, depth, 0, false, false, false, false, 0, 0, false, false,
+        false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+    part.ClearSelection2(true);
+    var path = System.IO.Path.Combine(folder, leaf);
+    if (!part.Extension.SaveAs3(path, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{leaf} was not saved ({errors}).");
+    return path;
+}
+var target = Part("target.SLDPRT", ctx.Params.GetDouble("targetDepth"));
+var other = Part("other.SLDPRT", ctx.Params.GetDouble("otherDepth"));
+ctx.SetResult(new[] { target, other });
+'''
+
+# The script tells the driver where it is through files, and waits with Join, which lets the STA take SolidWorks' event calls.
+READ = r'''
+var signals = ctx.Params.GetString("signals");
+void Signal(string name) => System.IO.File.WriteAllText(System.IO.Path.Combine(signals, name), "");
+void Wait(string name)
+{
+    for (var i = 0; i < 600 && !System.IO.File.Exists(System.IO.Path.Combine(signals, name)); i++) System.Threading.Thread.CurrentThread.Join(100);
+    if (!System.IO.File.Exists(System.IO.Path.Combine(signals, name))) throw new InvalidOperationException("The driver did not signal " + name);
+}
+Signal("ready");
+Wait("away");
+var doc = __DOCUMENT__;
+var result = new { title = doc.GetTitle(), depth = ((Dimension)doc.Parameter("D1@Boss-Extrude1")).SystemValue };
+Signal("read");
+if (ctx.Params.GetString("switch") == "back") Wait("back");
+ctx.SetResult(result);
+'''
+ACTIVE = READ.replace("__DOCUMENT__", "(ModelDoc2)ctx.Sw.ActiveDoc")
+DECLARED = READ.replace("__DOCUMENT__", "ctx.Document!")
+
+# The second process. SWITCH is reset, back or selection; it gives up when the run writes "stop" (the read was refused).
+DRIVER = r"""
+$ErrorActionPreference = 'Stop'
+$interop = Join-Path (Split-Path 'EXE') 'SolidWorks.Interop.sldworks.dll'
+[void][Reflection.Assembly]::LoadFrom($interop)
+Add-Type -ReferencedAssemblies $interop -TypeDefinition @'
+using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
+using SolidWorks.Interop.sldworks;
+public static class Driver {
+  [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
+  [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx context);
+  static object Find(string name) {
+    IRunningObjectTable table; GetRunningObjectTable(0, out table); IEnumMoniker all; table.EnumRunning(out all);
+    IBindCtx context; CreateBindCtx(0, out context); var one = new IMoniker[1];
+    while (all.Next(1, one, IntPtr.Zero) == 0) {
+      string shown; one[0].GetDisplayName(context, null, out shown);
+      if (shown == name) { object found; table.GetObject(one[0], out found); return found; }
+    }
+    return null;
+  }
+  static bool Wait(string folder, string name) {
+    for (var i = 0; i < 900; i++) {
+      if (File.Exists(Path.Combine(folder, name))) return true;
+      if (File.Exists(Path.Combine(folder, "stop"))) return false;
+      Thread.Sleep(100);
+    }
+    return false;
+  }
+  static void Activate(ISldWorks sw, string title) {
+    var errors = 0; sw.ActivateDoc3(title, false, 0, ref errors);
+    var active = (ModelDoc2)sw.ActiveDoc;
+    if (!String.Equals(Path.GetFileName(active.GetPathName()), title, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidOperationException("Not activated: " + title);
+  }
+  public static string Run(int pid, string how, string folder) {
+    var sw = (ISldWorks)Find("SolidWorks_PID_" + pid);
+    if (how == "reset") {
+      Activate(sw, "other.SLDPRT"); ((ModelDoc2)sw.ActiveDoc).ClearSelection2(true);
+      Activate(sw, "target.SLDPRT"); ((ModelDoc2)sw.ActiveDoc).ClearSelection2(true);
+      return "reset";
+    }
+    if (!Wait(folder, "ready")) return "notRun";
+    Activate(sw, "other.SLDPRT");
+    if (how == "selection" && !((ModelDoc2)sw.ActiveDoc).Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+      throw new InvalidOperationException("Nothing was selected.");
+    File.WriteAllText(Path.Combine(folder, "away"), "");
+    if (how == "selection") return "stayed";
+    if (!Wait(folder, "read")) return "notRead";
+    Activate(sw, "target.SLDPRT");
+    File.WriteAllText(Path.Combine(folder, "back"), "");
+    return "returned";
+  }
+}
+'@
+[Driver]::Run(PID, 'SWITCH', 'SIGNALS')
+"""
+
+
+class Run(s2.Run):
+    def __init__(self, args):
+        super().__init__(args)
+        require(Path(self.shim).exists() and Path(self.app + "/SwAgent.Bridge.exe").exists(),
+                f"Test instance '{self.instance}' is not installed (see this script's header)")
+        self.evidence.close()
+        self.folder = rf"C:\SwAgentSpikes\read-active-doc\{strftime('%Y%m%d-%H%M%S')}-{args.year}-{args.stage}"
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
+
+    def driver(self, how, signals=""):
+        return ps(DRIVER.replace("EXE", s2.SOLIDWORKS[self.args.year]).replace("PID", str(self.sw[0]))
+                  .replace("SWITCH", how).replace("SIGNALS", signals), timeout=180)
+
+    def disturbed(self, label, code, switch, target):
+        """One read with the second process switching windows under it: the answer, and what the driver did."""
+        self.driver("reset")
+        signals = rf"{self.folder}\{label}"
+        ps(f"New-Item -ItemType Directory -Force '{signals}' | Out-Null")
+        done = {}
+
+        def drive():
+            try:
+                done["driver"] = self.driver(switch, signals)
+            except Exception as error:  # noqa: BLE001 - reported with the case
+                done["driver"] = f"failed: {error}"
+
+        thread = Thread(target=drive)
+        thread.start()
+        try:
+            answer = self.call("sw_run_snippet", code=code, purpose=f"Read the part's depth ({label}).", effects="read-only",
+                               targets=[target], params=dict(signals=signals, switch=switch))
+        finally:
+            Path(wsl(signals) + "/stop").write_text("", encoding="utf-8")
+            thread.join(200)
+        value = answer.get("value", answer.get("result")) or {}
+        row = dict(ok=answer.get("ok"), verification=answer.get("verification"), title=value.get("title"), depth=value.get("depth"),
+                   ruleId=(answer.get("error") or {}).get("ruleId"), message=(answer.get("error") or {}).get("message"),
+                   findings=answer.get("findings"), driver=done.get("driver"))
+        self.record("case", name=label, **row, answer=answer)
+        return row
+
+
+def is_depth(row, depth):
+    return row["depth"] is not None and abs(row["depth"] - depth) < 1e-9
+
+
+def before(r, target):
+    for switch in SWITCHES:
+        row = r.disturbed(f"before-guarded-{switch}", ACTIVE, switch, target)
+        r.results[switch] = dict(row, wrongValueMarkedVerified=bool(
+            row["ok"] and row["verification"] == "verified" and is_depth(row, OTHER_DEPTH)))
+
+
+def after(r, target):
+    failed = []
+    for mode in ("guarded", "ask", "auto"):
+        r.set_mode(mode)
+        for switch in SWITCHES:
+            active = r.disturbed(f"after-{mode}-{switch}-active", ACTIVE, switch, target)
+            if mode == "auto":
+                notes = [item for item in active["findings"] or [] if item.get("kind") == NOTE]
+                good = active["ok"] and active["verification"] == "observed" and len(notes) == 1 and \
+                    all(word in str(notes[0]) for word in (RULE, "ActiveDoc", "ctx.Document"))
+            else:
+                good = not active["ok"] and active["ruleId"] == RULE and "ActiveDoc" in (active["message"] or "")
+            declared = r.disturbed(f"after-{mode}-{switch}-declared", DECLARED, switch, target)
+            if not good:
+                failed.append(f"{mode}/{switch}: the ActiveDoc read")
+            if not (declared["ok"] and declared["verification"] == "verified" and is_depth(declared, TARGET_DEPTH)):
+                failed.append(f"{mode}/{switch}: the ctx.Document read")
+            r.results[f"{mode}/{switch}"] = dict(active=active, declared=declared)
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("year", choices=sorted(s2.SOLIDWORKS))
+    parser.add_argument("--stage", choices=["before", "after"], required=True)
+    parser.add_argument("--instance", default="readactive")
+    parser.add_argument("--keep-awake", action="store_true", help="Hold the system and display on (turns a timed-out display on)")
+    parser.add_argument("--keep-solidworks", action="store_true")
+    args = parser.parse_args()
+    r = Run(args)
+    failed = []
+    try:
+        if args.keep_awake:
+            r.keep_awake()
+        r.start_solidworks()
+        status = r.start_bridge("auto")
+        r.results["revision"] = status["solidWorks"]["revision"]
+        fixtures = r.folder + r"\fixtures"
+        ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
+        built = r.snippet("build the fixtures", BUILD, output=fixtures, params=dict(
+            folder=fixtures, pid=r.sw[0], targetDepth=TARGET_DEPTH, otherDepth=OTHER_DEPTH))
+        require(built.get("ok"), "The fixtures were not built", built)
+        target = built["result"][0]
+        if args.stage == "before":
+            r.set_mode("guarded")
+            before(r, target)
+        else:
+            failed = after(r, target)
+        r.results["applicationErrors"] = r.application_errors()
+        r.record("summary", stage=args.stage, passed=not failed, failed=failed, results=r.results)
+    finally:
+        r.close()
+    print(f"Evidence: {r.folder}\\evidence.jsonl")
+    if failed:
+        raise SystemExit("FAILED: " + "; ".join(failed))
+    if args.stage == "after":
+        print("PASSED")
+    else:
+        for switch in SWITCHES:
+            print(f"{switch}: wrong value marked verified = {r.results[switch]['wrongValueMarkedVerified']} (driver {r.results[switch]['driver']})")
+
+
+if __name__ == "__main__":
+    main()

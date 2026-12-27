@@ -73,6 +73,16 @@ internal static partial class UncheckedDocumentAccess
         "or the file it opens was never checked. The script did not run. Declare the document as a target and use the declared one: " +
         "ctx.Document when exactly one target is declared, otherwise ctx.Sw.GetOpenDocumentByName with that target's path.";
 
+    /// <summary>The finding kind of <see cref="AutoNote"/>.</summary>
+    internal const string AutoNoteKind = "observedByRule";
+
+    /// <summary>What the result of a read says when Auto ran it observed because of the members: the rule, the names and the verified way.</summary>
+    /// <param name="members">What <see cref="Find"/> returned; not empty.</param>
+    internal static string AutoNote(IReadOnlyList<string> members) =>
+        $"{SafetyRules.ProofReadUncheckedDocument}: Auto ran this read observed, not verified, because the script names " +
+        $"{string.Join(", ", members)}: the document read may be whichever window was active, or a file SW-Agent never checked. For a " +
+        "verified read, declare the document as a target and use ctx.Document (one target) or ctx.Sw.GetOpenDocumentByName with its path.";
+
     /// <summary>What the worker log says of a hit: the rule and the member names, never the code.</summary>
     internal static string LogLine(IReadOnlyList<string> members) =>
         $"{SafetyRules.ProofReadUncheckedDocument}: {string.Join(", ", members)}";

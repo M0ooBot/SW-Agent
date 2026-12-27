@@ -1,0 +1,160 @@
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Query;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>A stand-in application whose events a verified read can subscribe to.</summary>
+internal interface EventedApp : ISldWorks, DSldWorksEvents_Event;
+
+/// <summary>SPEC/11 §6.1 item 8 through the job runner: the refusal, the observed note and a read's ctx.Document.</summary>
+public sealed class ReadDocumentJobTests : IDisposable
+{
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
+    private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
+    private readonly FakeFinder _finder = new();
+    private readonly TestLog _log = new();
+    private readonly QueryCache _cache = new(Query.Queries.Compiler);
+    private readonly SolidWorksConnection _connection;
+
+    public ReadDocumentJobTests() => _connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, _) => null);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose()
+    {
+        _connection.Dispose();
+        _sta.Dispose();
+        _cache.Dispose();
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    [Fact]
+    public async Task A_verified_read_that_names_the_active_document_is_refused_before_it_runs()
+    {
+        await Attach();
+        var (result, sent) = await Run("ctx.SetResult(((ModelDoc2)ctx.Sw.ActiveDoc).GetTitle());", ReadVerification.Verified, "doc:Part1");
+
+        Assert.Equal(ErrorCode.PreflightFailed, result.Error?.Code);
+        Assert.Equal(SafetyRules.ProofReadUncheckedDocument, result.Error?.RuleId);
+        Assert.Equal(UncheckedDocumentAccess.Refusal(["ActiveDoc"]), result.Error?.Message);
+        Assert.DoesNotContain(sent.OfType<PhaseMessage>(), phase => phase.Phase == JobPhase.Acting);
+    }
+
+    [Theory]
+    [InlineData(ReadVerification.Verified)]
+    [InlineData(ReadVerification.Observed)]
+    public async Task A_read_s_ctx_Document_is_the_declared_one_not_the_active_one(ReadVerification verification)
+    {
+        await Attach();
+        var (result, _) = await Run("ctx.SetResult(ctx.Document!.GetTitle());", verification, "doc:Part1");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Contains("Part1", result.Value!.Value.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_read_Auto_ran_observed_for_the_rule_says_so()
+    {
+        await Attach();
+        var (result, sent) = await Run("ctx.SetResult(((ModelDoc2)ctx.Sw.ActiveDoc).GetTitle() + \"|\" + ctx.Document!.GetTitle());",
+            ReadVerification.Auto, "doc:Part1");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Contains("Other|Part1", result.Value!.Value.GetRawText(), StringComparison.Ordinal);
+        var note = Assert.Single(sent.OfType<FindingMessage>(), message => message.Finding.Kind == UncheckedDocumentAccess.AutoNoteKind);
+        Assert.Equal(UncheckedDocumentAccess.AutoNote(["ActiveDoc"]), note.Finding.Detail);
+    }
+
+    [Fact]
+    public async Task A_verified_read_does_not_choose_between_two_matching_documents()
+    {
+        await Attach();
+        var (result, _) = await Run("ctx.SetResult(Kit.Docs.FindOpenDocument(\"Part\")?.GetTitle());", ReadVerification.Verified,
+            "doc:Part1", "doc:Part2");
+
+        Assert.False(result.Ok);
+        Assert.Contains("matches several documents in the verified scope: Part1, Part2.", result.Error!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_verified_read_still_finds_the_one_matching_document()
+    {
+        await Attach();
+        var (result, _) = await Run("ctx.SetResult(Kit.Docs.FindOpenDocument(\"art1\")!.GetTitle());", ReadVerification.Verified,
+            "doc:Part1", "doc:Part2");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Contains("Part1", result.Value!.Value.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // Three untitled, empty parts; the active one is never a target.
+    private async Task Attach()
+    {
+        var other = Part("Other");
+        object[] open = [Part("Part1"), Part("Part2"), other];
+        var app = StandIn.Create<EventedApp>(
+            ("GetDocuments", _ => open.ToArray()),
+            ("GetDocumentCount", _ => open.Length),
+            ("get_ActiveDoc", _ => other),
+            ("GetCurrentWorkingDirectory", _ => @"C:\"),
+            ("GetDocumentVisible", _ => true));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+    }
+
+    private static ModelDoc2 Part(string title) => StandIn.Create<MeasuredPart>(
+        ("get_ConfigurationManager", _ => StandIn.Create<ConfigurationManager>(
+            ("get_ActiveConfiguration", _ => StandIn.Create<Configuration>(("get_Name", _ => "Default"))))),
+        ("get_Extension", _ => StandIn.Create<ModelDocExtension>(
+            ("GetDependencies", _ => null),
+            ("get_CustomPropertyManager", _ => StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0))))),
+        ("FirstFeature", _ => null),
+        ("get_SelectionManager", _ => StandIn.Create<SelectionMgr>(("GetSelectedObjectCount2", _ => 0))),
+        ("GetPathName", _ => ""),
+        ("GetTitle", _ => title),
+        ("GetType", _ => 1),
+        ("get_Visible", _ => true),
+        ("GetSaveFlag", _ => false),
+        ("GetUpdateStamp", _ => 1));
+
+    private async Task<(ResultMessage Result, List<IpcMessage> Sent)> Run(string code, ReadVerification verification, params string[] targets)
+    {
+        var sent = new List<IpcMessage>();
+        var dataRoot = new DataRoot(_root);
+        var states = new InstanceStateProvider(dataRoot, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, new Dictionary<string, IToolHandler>(), _log,
+            TimeProvider.System, dataRoot, message =>
+            {
+                lock (sent)
+                    sent.Add(message);
+            })
+        {
+            Queries = _cache,
+        });
+        var payload = new Dictionary<string, object>
+        {
+            ["code"] = code, ["purpose"] = "Read a title", ["effects"] = "read-only", ["targets"] = targets,
+        };
+        if (verification != ReadVerification.Verified)
+            payload["verification"] = verification.ToWire();
+        var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Snippet, JsonSerializer.SerializeToElement(payload),
+            CallerInfo.Windows, new JobDeadlines(60_000, 600_000)), Ct).WaitAsync(Generous, Ct);
+        lock (sent)
+            return (result, [.. sent]);
+    }
+}
