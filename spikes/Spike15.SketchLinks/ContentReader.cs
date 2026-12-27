@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using SolidWorks.Interop.sldworks;
 
-namespace SwAgent.Spikes.Spike14;
+namespace SwAgent.Spikes.Spike15;
 
 /// <summary>SW-Agent's own part content read, taken from a built SwAgent.Host.dll, so one probe compares builds in one
 /// SolidWorks. Each build loads in a context of its own; the interop assemblies are the probe's.</summary>

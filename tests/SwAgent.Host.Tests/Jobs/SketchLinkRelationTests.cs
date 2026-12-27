@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -22,6 +23,8 @@ public sealed class SketchLinkRelationTests
         public int Relations { get; init; } = 2;
         public bool Group { get; init; } = true;
         public int GroupType { get; init; } = Offset;
+        public int? Returned { get; init; }
+        public int Counted { get; init; }
     }
 
     [Fact]
@@ -56,6 +59,52 @@ public sealed class SketchLinkRelationTests
         Assert.Contains("could not be verified", error.Message, StringComparison.Ordinal);
     }
 
+    // SolidWorks reports 2 entities and returns none, or fewer than it counts: neither is the group relation.
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(1, 2)]
+    [InlineData(1, 0)]
+    public void A_relation_whose_entities_disagree_with_its_count_is_refused(int returned, int counted)
+    {
+        var error = Assert.Throws<IOException>(() => Read(new Model { Returned = returned, Counted = counted }));
+
+        Assert.Contains("could not be verified", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_limit_says_how_many_relations_were_not_read()
+    {
+        var one = string.Join(",", Read(new Model()));
+
+        Assert.Contains("for 1 sketch relation(s)", Assert.Single(LivePartStructure.UnreadRelationGap(one)), StringComparison.Ordinal);
+        Assert.Contains("for 2 sketch relation(s)", Assert.Single(LivePartStructure.UnreadRelationGap(one, one)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_embedded_part_with_an_unread_relation_is_listed_by_the_assembly_checkpoint()
+    {
+        AssemblyVirtualCheckpoint.PartContent Part(bool group) => new(string.Join(",", Read(new Model { Group = group })), 1);
+        var parts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { ["a^top-1"] = Part(true), ["b^top-1"] = Part(false) };
+
+        Assert.Contains("for 1 sketch relation(s)", Assert.Single(AssemblyVirtualCheckpoint.ObservationGaps(parts)),
+            StringComparison.Ordinal);
+        parts.Remove("a^top-1");
+        Assert.Empty(AssemblyVirtualCheckpoint.ObservationGaps(parts));
+    }
+
+    [Fact]
+    public void An_embedded_part_with_an_unread_relation_is_reported_by_the_assembly_edit()
+    {
+        var findings = new List<JobFinding>();
+
+        AgentWriteAct.ReportUnreadRelations("a^top-1", string.Join(",", Read(new Model())), findings.Add);
+        AgentWriteAct.ReportUnreadRelations("b^top-1", string.Join(",", Read(new Model { Group = false })), findings.Add);
+        AgentWriteAct.ReportUnreadRelations("c^top-1", null, findings.Add);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal(("sketchRelationNotRead", "a^top-1"), (finding.Kind, finding.Path));
+    }
+
     [Fact]
     public void The_unread_relation_is_reported_as_a_limit_only_where_there_is_one()
     {
@@ -71,6 +120,8 @@ public sealed class SketchLinkRelationTests
         var relations = lines.Take(state.Relations).Select(line => Relation(Offset, [line])).ToList();
         if (state.Group)
             relations.Add(Relation(state.GroupType, []));
+        if (state.Returned is { } returned)
+            relations.Add(Relation(Offset, [.. lines.Take(returned)], state.Counted));
         var manager = StandIn.Create<SketchRelationManager>(("GetRelations", _ => relations.ToArray()),
             ("GetRelationsCount", _ => relations.Count));
         var sketch = StandIn.Create<Sketch>(
@@ -85,9 +136,9 @@ public sealed class SketchLinkRelationTests
         return [.. rows];
     }
 
-    private static SketchRelation Relation(int type, object[] entities) =>
+    private static SketchRelation Relation(int type, object[] entities, int? counted = null) =>
         StandIn.Create<SketchRelation>(("GetRelationType", _ => type), ("get_Suppressed", _ => false),
-            ("GetEntities", _ => entities.Length == 0 ? null : entities), ("GetEntitiesCount", _ => entities.Length));
+            ("GetEntities", _ => entities.Length == 0 ? null : entities), ("GetEntitiesCount", _ => counted ?? entities.Length));
 
     private static SketchPoint Point(double x, double y) =>
         StandIn.Create<SketchPoint>(("get_X", _ => x), ("get_Y", _ => y), ("get_Z", _ => 0.0));

@@ -2,7 +2,7 @@
   <Import Project="..\SolidWorksInterop.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <RootNamespace>SwAgent.Spikes.Spike14</RootNamespace>
+    <RootNamespace>SwAgent.Spikes.Spike15</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />

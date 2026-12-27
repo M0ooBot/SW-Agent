@@ -19,6 +19,13 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct
 {
+    /// <summary>Says which of a part's sketch relations the edit's comparison of it could not read.</summary>
+    internal static void ReportUnreadRelations(string part, string? content, Action<JobFinding> report)
+    {
+        foreach (var gap in LivePartStructure.UnreadRelationGap(content ?? ""))
+            report(new("sketchRelationNotRead", part, gap));
+    }
+
     private JsonObject EditAssembly(OutputDirectory work)
     {
         const SplineRecord splines = SplineRecord.Exact;
@@ -41,6 +48,9 @@ internal sealed partial class AgentWriteAct
             throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
             .ToDictionary(item => item.Name, item => BindPart(item, captureEmbeddedContent: true), StringComparer.Ordinal);
+        // Embedded parts have no saved path, so their findings name the occurrence.
+        foreach (var (name, binding) in virtualBefore)
+            ReportUnreadRelations(name, binding.EmbeddedContent, report);
         var embeddedIds = virtualBefore.Values.Select(binding => binding.Document.Identity).ToHashSet();
         if (!embeddedIds.IsSubsetOf(beforeSession.Models.Keys))
             throw new IOException("A loaded virtual component is absent from the protected live document inventory.");
@@ -639,8 +649,7 @@ internal sealed partial class AgentWriteAct
                     // Subscribed before the first read of its content, as the rule needs.
                     parts?.WatchPart(ui, current.Model);
                     var first = ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext));
-                    foreach (var gap in LivePartStructure.UnreadRelationGap(first.Content))
-                        report(new("sketchRelationNotRead", part.Path, gap));
+                    ReportUnreadRelations(part.Path, first.Content, report);
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty, first, inContext,
                         workerOpenedPaths.Contains(part.Path)));
                 }

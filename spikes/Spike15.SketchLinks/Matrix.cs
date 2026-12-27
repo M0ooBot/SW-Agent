@@ -5,7 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Spikes.Spike11;
 
-namespace SwAgent.Spikes.Spike14;
+namespace SwAgent.Spikes.Spike15;
 
 /// <summary>Case names are shape:where; shape is what is converted, where is "ctx" (another part, in context) or "same".</summary>
 internal sealed class Matrix(Probe probe, IReadOnlyList<ContentReader> readers, bool tamper)

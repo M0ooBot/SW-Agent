@@ -25,15 +25,20 @@ internal enum SplineRecord
 /// <summary>Records sketch geometry that a dimension or final solid comparison would miss.</summary>
 internal sealed partial record LivePartStructure(string[] Features, string[] Sketches)
 {
-    /// <summary>Ends the row of a relation for which SolidWorks reports no entities: its type is all that is compared.</summary>
+    /// <summary>Ends the row of a relation for which SolidWorks reports no entities: its type and suppression are all that is
+    /// compared.</summary>
     internal const string NoEntitiesMarker = "|entities-not-reported";
 
-    /// <summary>What a result says when a comparison held such a relation.</summary>
-    internal static string[] UnreadRelationGap(string content) => !content.Contains(NoEntitiesMarker, StringComparison.Ordinal) ? [] :
-    [
-        "SolidWorks reports no entities for a face conversion relation in a sketch, so that relation was compared by its type only. " +
-            "The sketch's segments, points and other relations were compared.",
-    ];
+    /// <summary>What a result says when a comparison held such relations, with how many there are.</summary>
+    internal static string[] UnreadRelationGap(params string[] contents)
+    {
+        var count = contents.Sum(content => content.Split(NoEntitiesMarker).Length - 1);
+        return count == 0 ? [] :
+        [
+            FormattableString.Invariant($"SolidWorks reports no entities for {count} sketch relation(s) made by converting or offsetting model geometry, ") +
+                "so each was compared by its type and suppression only. The sketch's segments, points and other relations were compared.",
+        ];
+    }
 
     /// <summary>Ends the feature row of a suppressed feature.</summary>
     internal const string SuppressedMarker = "|suppressed";
@@ -279,8 +284,8 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             try
             {
                 var items = ComObjects.AsArray(entities);
-                // Converting a whole face makes one relation for each segment and one more that SolidWorks reports no
-                // entities for. Its type is recorded; its segments, their source and status are read through the others.
+                // Converting a face, or offsetting a face or an edge, makes one relation for each segment and one more that
+                // SolidWorks reports no entities for. Its type and suppression are recorded; the segments are read as ever.
                 if (items.Length == 0 && type == OffsetEdge && relation.GetEntitiesCount() == 0 && HasOffsetEdgeEntities())
                     return new($"relation|{type}|{relation.Suppressed}{NoEntitiesMarker}");
                 if (items.Length == 0 || items.Length != relation.GetEntitiesCount())

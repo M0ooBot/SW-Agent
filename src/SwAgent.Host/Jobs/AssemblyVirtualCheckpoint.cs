@@ -27,6 +27,10 @@ internal static class AssemblyVirtualCheckpoint
         }
     }
 
+    /// <summary>What the embedded parts' content reads did not compare.</summary>
+    internal static string[] ObservationGaps(IReadOnlyDictionary<string, PartContent> parts) =>
+        LivePartStructure.UnreadRelationGap([.. parts.Values.Select(part => part.NativeContent)]);
+
     internal static EmbeddedChildren ReadParts(ModelDoc2 model, AgentAssemblySnapshot snapshot, UiDocumentScope identities,
         bool retainGeometry, SplineRecord splines, CancellationToken cancel, bool reopenedCopy = false)
     {
