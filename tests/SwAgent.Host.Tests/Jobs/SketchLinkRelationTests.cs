@@ -22,6 +22,7 @@ public sealed class SketchLinkRelationTests
         public int Relations { get; init; } = 2;
         public bool Group { get; init; } = true;
         public int GroupType { get; init; } = Offset;
+        public int[] Status { get; init; } = [3];
     }
 
     [Fact]
@@ -42,6 +43,23 @@ public sealed class SketchLinkRelationTests
         Assert.NotEqual(before, Read(new Model { Segments = 1 }));
         Assert.NotEqual(before, Read(new Model { Relations = 1 }));
         Assert.NotEqual(before, Read(new Model { Group = false }));
+    }
+
+    [Theory]
+    [InlineData(swExternalReferenceStatus_e.swExternalReferenceBroken)]
+    [InlineData(swExternalReferenceStatus_e.swExternalReferenceLocked)]
+    public void A_broken_or_locked_external_reference_is_seen(swExternalReferenceStatus_e status)
+    {
+        Assert.NotEqual(Read(new Model()), Read(new Model { Status = [(int)status] }));
+    }
+
+    // In and out of context follow which documents are open, and a suppressed source can leave a reference dangling.
+    [Theory]
+    [InlineData(swExternalReferenceStatus_e.swExternalReferenceOutOfContext)]
+    [InlineData(swExternalReferenceStatus_e.swExternalReferenceDangling)]
+    public void Other_states_of_an_external_reference_change_nothing(swExternalReferenceStatus_e status)
+    {
+        Assert.Equal(Read(new Model()), Read(new Model { Status = [(int)status] }));
     }
 
     [Theory]
@@ -79,7 +97,13 @@ public sealed class SketchLinkRelationTests
                 ("get_ArrayData", _ => (double[])[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]))),
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => lines.Cast<object>().ToArray()),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
-        var feature = StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetSpecificFeature2", _ => sketch));
+        var feature = StandIn.Create<Feature>(("get_Name", _ => "Sketch1"), ("GetSpecificFeature2", _ => sketch),
+            ("ListExternalFileReferencesCount", _ => state.Status.Length),
+            ("ListExternalFileReferences2", args =>
+            {
+                args[4] = state.Status;
+                return null;
+            }));
         var rows = new List<string>();
         LivePartStructure.ReadSketch(feature, false, rows, CancellationToken.None);
         return [.. rows];

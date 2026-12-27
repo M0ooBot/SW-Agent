@@ -210,7 +210,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
 #endif
                 }
                 if (compareRelations)
-                    AddRows(ReadRelations(sketch, is3D, modelSpace, feature.Name, splines, evidence, cancel));
+                    AddRows(ReadRelations(feature, sketch, is3D, modelSpace, splines, evidence, cancel));
             }
             finally
             {
@@ -249,9 +249,11 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         internal string TiltedCopyRow => TiltedCopy ?? CanonicalRow;
     }
 
-    private static GeometryRow[] ReadRelations(Sketch sketch, bool is3D, bool modelSpace, string name, SplineRecord splines,
+    private static GeometryRow[] ReadRelations(Feature feature, Sketch sketch, bool is3D, bool modelSpace, SplineRecord splines,
         NativeCurveEvidence? evidence, CancellationToken cancel)
     {
+        var name = feature.Name;
+        var linked = false;
         var manager = sketch.RelationManager;
         object? values = null;
         try
@@ -261,7 +263,10 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             var relations = ComObjects.AsArray(values);
             if (manager is null || relations.Length != manager.GetRelationsCount(all))
                 throw new IOException($"The complete relation inventory of sketch '{name}' could not be read.");
-            return relations.Select(Relation).ToArray();
+            var rows = relations.Select(Relation).ToList();
+            if (linked && BrokenOrLocked(feature, name) is { } state)
+                rows.Add(new(state));
+            return [.. rows];
         }
         finally
         {
@@ -275,6 +280,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             if (value is not SketchRelation relation)
                 throw new IOException($"Sketch '{name}' contains an unrecognized relation.");
             var type = relation.GetRelationType();
+            linked |= type is UseEdge or OffsetEdge or IntersectionCurve;
             var entities = relation.GetEntities();
             try
             {
@@ -312,7 +318,26 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             .Any(value => value is SketchRelation other && other.GetRelationType() == OffsetEdge && other.GetEntitiesCount() > 0);
     }
 
+    private const int UseEdge = (int)swConstraintType_e.swConstraintType_USEEDGE;
     private const int OffsetEdge = (int)swConstraintType_e.swConstraintType_OFFSETEDGE;
+    private const int IntersectionCurve = (int)swConstraintType_e.swConstraintType_INTERSECTION;
+
+    /// <summary>How many of the sketch's external references are broken and how many locked, from one call for the whole sketch;
+    /// null when none is. Nothing else about a reference is compared: its path, its items and whether it is in or out of context
+    /// follow which documents are loaded.</summary>
+    private static string? BrokenOrLocked(Feature feature, string name)
+    {
+        var count = feature.ListExternalFileReferencesCount();
+        if (count == 0)
+            return null;
+        feature.ListExternalFileReferences2(out _, out _, out _, out _, out var status, out _, out _, out _, out _);
+        var states = ComObjects.AsArray(status);
+        if (states.Length != count || states.Any(state => state is not int))
+            throw new IOException($"The external reference status of sketch '{name}' could not be verified.");
+        var broken = states.Count(state => (int)state! == (int)swExternalReferenceStatus_e.swExternalReferenceBroken);
+        var locked = states.Count(state => (int)state! == (int)swExternalReferenceStatus_e.swExternalReferenceLocked);
+        return broken + locked == 0 ? null : FormattableString.Invariant($"external-references|broken|{broken}|locked|{locked}");
+    }
 
     internal static string RelationName(int type) => Enum.IsDefined((swConstraintType_e)type)
         ? ((swConstraintType_e)type).ToString()["swConstraintType_".Length..].ToLowerInvariant()
