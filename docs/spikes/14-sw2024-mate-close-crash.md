@@ -104,10 +104,61 @@ assembly-create bystanders, `AssemblyRebuildSubscription`, and the unrestricted 
 **Idle:** after a job that ended normally, failed or was cancelled, SW-Agent keeps no application sink of its own on 2024, also at
 `73033956`, and a freshly attached worker advises nothing (0 / 18 with it attached). The two witnesses that do outlive their job
 belong to routes refused on 2024 (`revision.unverified`). On 2026 the configuration split's watch also stays between plan and act,
-up to 11 minutes. The exception: a worker killed or crashed during a job may leave a dead sink advised in SolidWorks (tested
-below).
+up to 11 minutes. The exception: a worker killed or crashed during a job may leave a dead sink advised in SolidWorks (second finding below).
 
 SPEC/11 §7.3 item 4 used to ask for open notifications and now says what the job records instead.
+
+## A sink whose process died (second finding)
+
+**An application sink left advised by a process that no longer exists crashes SolidWorks 2024 at the next assembly-and-drawing
+close.** Tested: the driver advises FileOpenPostNotify with its own sink and is killed; another run of the driver then builds, closes
+and reopens. SolidWorks died in 2 of 2 sessions at the first close (`slduiu.dll+0xe36ac4`; `ucrtbase.dll+0xa527e`, a fail-fast
+`0xC0000409`). It does not matter that the owner of the sink is gone: SolidWorks stays exposed until it is restarted or the sink is
+removed.
+
+**Document sinks left behind are harmless here.** The same, with sinks on two parts, their assembly and its drawing: 0 crashes in 12
+closes over 6 sessions. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
+the closes: 0 in 6. So the write fix holds after a killed worker.
+
+## Closes while a verified read runs
+
+A verified read refuses a closed file before anything is advised (`scope.read-closed-target`; a drawing `scope.read-drawing`), so
+SW-Agent's reads do not open and close files themselves. The exposure is a close by someone else while a read is in flight, and it is
+real on the installed build (`73033956`): verified reads of another open part, back to back (20 s sleeping snippets), while the driver
+closed a mated assembly and its drawing. **2 of 2 sessions crashed** (`sldasmu.dll+0x34741b`), at the first and third close cycle.
+
+Idle after jobs is safe: an unrestricted write, a verified read of an open part and a checked agent-v1 edit on the installed build,
+then 12 build-and-close cycles from outside: 0 crashes.
+
+## When SW-Agent's worker ends without removing its sinks
+
+| End | Unadvises? |
+| --- | --- |
+| a job's own end, failure or cancel | yes |
+| deadline passed: the worker is killed | **no** |
+| tray **Stop now** / **Force stop**: killed (an owned-document act is asked to cancel first) | **no** when killed |
+| recycle (memory or script count, **Restart worker**, extension change), tray quit, update: asked to shut down, killed only if it does not exit | a job in flight is cancelled and ends first, so its sinks are removed; long-lived **document** sinks (measurement and owned-artifact witnesses) are not removed by a shutdown |
+| the bridge dies: the job object kills the worker | **no** |
+| **Esc Esc** | releases the input hold; the worker goes on |
+
+So a dead **application** sink needs a kill while a job holding one runs: on 2024 today a verified read, or a hidden open while it shows
+another document. In the owner's logs (2026-11-20 to 2026-12-27, counts only): 33 worker starts; 12 recorded ends, of which 4 were
+kills, all for a passed deadline, and 8 clean exits; 3 recycles; no **Stop now**. Other starts ended with no record. **Nobody is told to
+restart SolidWorks after a kill:** the call's error says a new worker is starting and restores SolidWorks.
+
+## Removing a dead sink by its cookie
+
+Tested once: a process advises, logs its cookie and is killed; another process calls `Unadvise(cookie)` on the application's
+connection point; SolidWorks accepts it, and 12 close cycles run clean (without the removal: a crash at the first).
+
+**It is only safe with care.** SolidWorks hands a freed cookie out again at once (removed 8, the next two `Advise` calls got 8). So
+a recorded cookie may be used once, against the same SolidWorks process (PID and start time), by a worker that knows its predecessor
+never removed it, and the record must be deleted afterwards. A second use would silently remove whoever advised next, another
+add-in's sink included; the cookie says nothing about its owner. While the dead sink is still advised its cookie cannot be handed to
+anyone else. Not tested: whether SolidWorks ever drops a dead sink by itself before being asked.
+
+Against option 5: with no application sink on 2024 there is nothing to remove and no close during a read to crash. The cookie file
+covers only the killed-worker case, not closes during a read.
 
 ## Options
 

@@ -67,7 +67,8 @@ public sealed class ScriptContext
 
     /// <summary>
     /// The worker-created document or the negotiated route's exact live or private part.
-    /// For isolated agent-v1 creation, this is the new part to edit. In an unrestricted snippet it is the first declared target
+    /// For isolated agent-v1 creation, this is the new part to edit. In a read-only snippet or packaged script with exactly one
+    /// declared target it is that document, never the active one. In an unrestricted snippet it is the first declared target
     /// when that is open, or the active document when no target is declared. It is <see langword="null"/>
     /// when the route supplies no document.
     /// </summary>
