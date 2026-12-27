@@ -52,7 +52,9 @@ FIND = 'var document = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetStr
 CHANGE = FIND + '((Dimension)document.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;\ndocument.EditRebuild3();\nctx.SetResult(document.GetSaveFlag());'
 SAVE = FIND + 'int errors = 0, warnings = 0;\nctx.SetResult(document.Save3(1, ref errors, ref warnings));'
 # A save that says what SolidWorks reported of it: the types of its notices, and the document's flag and path right after.
-HOOKED = FIND + r'''var seen = new System.Collections.Generic.List<int>();
+# ctx.Document is the declared target, which for an untitled part no path or title lookup finds.
+HOOKED = r'''var document = ctx.Document!;
+var seen = new System.Collections.Generic.List<int>();
 var part = (PartDoc)document;
 DPartDocEvents_FileSavePostNotifyEventHandler post = (int type, string file) => { seen.Add(type); return 0; };
 part.FileSavePostNotify += post;
@@ -87,10 +89,14 @@ def check(args):
     failed = []
     unshown = []
 
+    def quirk(result):
+        said = result.get("result") or {}
+        return said.get("flag") is True and 3 in (said.get("types") or [])
+
     def reproduced(name, result):
         said = result.get("result") or {}
         print(f"        {name}: types {said.get('types')}, still unsaved {said.get('flag')}")
-        if said.get("flag") is True and 3 in (said.get("types") or []):
+        if quirk(result):
             return True
         r.record("case", name=name, verdict="not reproduced", evidence=result)
         print(f"NOTSHOWN {name}: not reproduced, SolidWorks did not report a copy and keep the document unsaved")
@@ -142,15 +148,20 @@ def check(args):
         expect("control: saved, no copy, no warning", saved == ["target.SLDPRT"] and not copies and not warnings and before != after
                and disk_copy_holds(result, before), result)
 
-        change(other)
-        refused = r.ok("an undeclared save", SAVE, params=dict(path=other))
-        expect("the undeclared save is refused", len(refused.get("vetoedSaves") or []) == 1, refused)
-
-        # Reopened, as in tools/save-after-veto-probe.py: a document open since before the refusal saved normally.
-        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-        r.ok("open again", OPEN, params=dict(path=target))
-        change(target)
-        result, before, after = save("a declared save after the refused one")
+        # SolidWorks does not do it after every refusal: up to three, each followed by a declared save.
+        for attempt in range(1, 4):
+            change(other)
+            refused = r.ok("an undeclared save", SAVE, params=dict(path=other))
+            expect("the undeclared save is refused", len(refused.get("vetoedSaves") or []) == 1, refused)
+            # Reopened, as in tools/save-after-veto-probe.py: a document open since before the refusal saved normally.
+            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+            for path in (other, target):
+                r.ok("open again", OPEN, params=dict(path=path))
+            change(target)
+            result, before, after = save("a declared save after the refused one")
+            print(f"        refusal {attempt}: {result.get('result')}")
+            if quirk(result):
+                break
         saved, copies, warnings = receipt(result)
         print(f"        summary: {result.get('summary')}")
         if reproduced("a declared save after the refused one", result):
