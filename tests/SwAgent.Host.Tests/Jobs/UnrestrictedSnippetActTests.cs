@@ -179,18 +179,40 @@ public sealed class UnrestrictedSnippetActTests
         Assert.Equal(["other.SLDPRT"], Titles(receipt, "wroteCopies"));
     }
 
+    // Closed after the write, the receipt is the one a plain save and a close give, whole: the declared target, and the
+    // bystander whose unsaved changes the veto was to keep unsaved, with and without an after-check.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_document_closed_in_the_job_stays_listed_as_a_copy_and_the_write_to_its_file_is_said(bool afterCheck)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void A_write_to_the_own_path_before_a_close_is_reported_as_a_save_before_a_close(bool bystander, bool afterCheck)
     {
-        var receipt = Receipt(SessionOf(Target, Other), afterCheck ? SessionOf(Target) : null,
-            [Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path), Notice(Other, UnrestrictedEvents.Closed)]);
+        var closed = bystander ? Bystander : Other;
+        JsonObject Closing(string kind) => Receipt(SessionOf(Target, closed), afterCheck ? SessionOf(Target) : null,
+            [Notice(closed, kind, closed.Path), Notice(closed, UnrestrictedEvents.Closed)]);
 
-        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
-        Assert.Equal(["other.SLDPRT"], Titles(receipt, "wroteCopies"));
-        Assert.Equal(@"C:\Work\other.SLDPRT: a copy was written to the document's own path, so that file was written. The document was closed in the job, so it is listed under wroteCopies.",
-            Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>());
+        var plain = Closing(UnrestrictedEvents.Saved);
+        var reported = Closing(UnrestrictedEvents.WroteCopy);
+
+        Assert.Equal([closed.Title], Titles(reported, "saved"));
+        Assert.Empty(reported["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(reported["warnings"]);
+        Assert.Equal(plain.ToJsonString(), reported.ToJsonString());
+    }
+
+    // The write came first, so the path was still the document's.
+    [Fact]
+    public void A_write_to_the_own_path_before_a_rename_is_a_save()
+    {
+        var renamed = Other with { Path = @"C:\Work\renamed.SLDPRT" };
+        var receipt = Receipt(SessionOf(Other), SessionOf(renamed),
+            [Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path), Notice(Other, UnrestrictedEvents.SavedAs, renamed.Path)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal(renamed.Path, saved["savedAs"]!.GetValue<string>());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(receipt["warnings"]);
     }
 
     [Fact]

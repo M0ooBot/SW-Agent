@@ -638,23 +638,20 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             var current = now?.GetValueOrDefault(reference);
             var isClosed = now is not null ? current is null : own.Any(notice => notice.Kind == UnrestrictedEvents.Closed);
             // After a refused save SolidWorks writes later saves to the document's own file but reports them as copies
-            // (docs/spikes/write-real-gap.md, branch write-speed-bench), so a "copy" to that path is a save of the document. Not
-            // where the path may no longer be the document's: it was renamed, or closed, during the job.
-            var moved = own.Any(notice => notice.Kind == UnrestrictedEvents.SavedAs) ||
-                current is not null && !PathIdentity.Comparer.Equals(current.State.Path, state.Path);
-            var ontoOwnFile = moved ? [] : own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy &&
-                IsOwnFile(state.Path, notice.FileName)).ToArray();
-            UnrestrictedEvents.Notice[] ownSaves = isClosed ? [] : ontoOwnFile;
+            // (docs/spikes/write-real-gap.md, branch write-speed-bench), so a "copy" to that path is a save of the document, also
+            // of one closed later. Not once it was renamed, nor where its path changed with no save-as notice to say when.
+            var rename = Array.FindIndex(own, notice => notice.Kind == UnrestrictedEvents.SavedAs);
+            var moved = rename < 0 && current is not null && !PathIdentity.Comparer.Equals(current.State.Path, state.Path);
+            var ownSaves = moved ? [] : own.Where((notice, index) => notice.Kind == UnrestrictedEvents.WroteCopy &&
+                (rename < 0 || index < rename) && IsOwnFile(state.Path, notice.FileName)).ToArray();
             var saves = own.Where(notice => notice.Kind is UnrestrictedEvents.Saved or UnrestrictedEvents.SavedAs ||
                 ownSaves.Contains(notice)).ToArray();
-            if (ownSaves.Length != 0 && current?.State.Dirty == true)
+            if (ownSaves.Length != 0 && rename < 0 && current?.State.Dirty == true)
             {
                 report(new("savedStillShownUnsaved", Display(state),
                     "Written to its own path, but SolidWorks still shows it as unsaved."));
                 warnings.Add($"{Display(state)}: the file was written, but SolidWorks still shows the document as unsaved, and may until it is restarted.");
             }
-            else if (isClosed && ontoOwnFile.Length != 0)
-                warnings.Add($"{Display(state)}: a copy was written to the document's own path, so that file was written. The document was closed in the job, so it is listed under wroteCopies.");
             foreach (var copy in own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy && !ownSaves.Contains(notice)))
             {
                 var row = Row(state, null);

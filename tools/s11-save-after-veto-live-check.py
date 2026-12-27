@@ -121,10 +121,10 @@ def check(args):
         result, before, after = save("a save and close after the refused one", SAVE_AND_CLOSE)
         saved, copies, warnings = receipt(result)
         closed = [row.get("title") for row in (result.get("documents") or {}).get("closed", [])]
-        quirk = copies == ["target.SLDPRT"]
         print(f"        save and close: saved {saved}, copies {copies}, warnings {warnings}")
-        expect("save and close: the write is said", closed == ["target.SLDPRT"] and before != after and
-               ((quirk and any("that file was written" in line for line in warnings)) or (saved == ["target.SLDPRT"] and not quirk)), result)
+        expect("save and close: listed as saved and closed, not as a copy, with no warning", closed == ["target.SLDPRT"]
+               and saved == ["target.SLDPRT"] and not copies and not warnings and before != after, result)
+        expect("save and close: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
 
         r.ok("open again", OPEN, params=dict(path=target))
         elsewhere = r.folder + r"\out\copy.SLDPRT"
