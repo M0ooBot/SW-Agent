@@ -29,7 +29,7 @@ public sealed class LoadedPartEditTests
         Assert.StartsWith(@"live-edit: The drawing 'C:\m\bracket.slddrw' is open and shows 'C:\m\bracket.SLDPRT'.", refusal.Message,
             StringComparison.Ordinal);
         Assert.Contains("nothing was changed", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("Close the drawing", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Ask the user to close the drawing, saving it first if needed", refusal.Message, StringComparison.Ordinal);
         Assert.Equal(unrestricted, refusal.Message.Contains("unrestricted", StringComparison.Ordinal));
         Assert.Equal(SafetyRules.ProofLiveTargetReferenced, SafetyRules.RuleOf(refusal));
         Assert.True(SafetyRules.HasNoRelaxedPath(refusal));

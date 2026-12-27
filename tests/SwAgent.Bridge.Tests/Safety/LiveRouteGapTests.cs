@@ -171,7 +171,7 @@ public sealed class LiveRouteGapTests
         var message = error["message"]!.GetValue<string>();
         Assert.Contains(@"The drawing 'C:\Work\part.SLDDRW' is open", message, StringComparison.Ordinal);
         Assert.Contains("nothing was changed", message, StringComparison.Ordinal);
-        Assert.Contains("Close the drawing", message, StringComparison.Ordinal);
+        Assert.Contains("Ask the user to close the drawing, saving it first if needed", message, StringComparison.Ordinal);
         Assert.Equal(unrestricted, message.Contains("unrestricted", StringComparison.Ordinal));
         Assert.Equal(SafetyRules.ProofLiveTargetReferenced, error["ruleId"]!.GetValue<string>());
         Assert.False(error["overridable"]!.GetValue<bool>());

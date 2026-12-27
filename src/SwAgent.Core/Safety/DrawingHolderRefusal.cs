@@ -18,7 +18,8 @@ public static class DrawingHolderRefusal
         var named = string.Join(", ", drawings.Select(drawing => $"'{drawing}'"));
         var text = $"The {(one ? "drawing" : "drawings")} {named} {(one ? "is" : "are")} open and {(one ? "shows" : "show")} '{part}'. " +
             "A checked edit cannot check how a drawing rebuilds, so it was refused and nothing was changed. " +
-            $"Close the {(one ? "drawing" : "drawings")}, keeping the part open in its own window, and submit the edit again.";
+            $"Ask the user to close the {(one ? "drawing" : "drawings")}, saving {(one ? "it" : "them")} first if needed (keep the part open " +
+            "in its own window), then submit again.";
         return unrestrictedOffered
             ? text + " Or leave " + (one ? "it" : "them") + " open and make the change with an unrestricted snippet " +
               "(effects \"unrestricted\"), which this safety mode allows: SW-Agent then keeps recovery copies but does not check the result."
