@@ -165,7 +165,7 @@ def check(args):
             refused = r.ok("an undeclared save", SAVE, params=dict(path=other))
             expect("the undeclared save is refused", len(refused.get("vetoedSaves") or []) == 1, refused)
             # Reopened, as in tools/save-after-veto-probe.py: a document open since before the refusal saved normally.
-            # The target alone: with the other document open again as well, three refusals in a row showed nothing.
+            # The target alone, as the probe does; SolidWorks does it after some refusals and not others.
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             r.ok("open again", OPEN, params=dict(path=target))
             change(target)
