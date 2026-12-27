@@ -30,7 +30,7 @@ internal sealed partial class AgentWriteAct
         using var ui = new UiDocumentScope();
         var model = live.Model;
         var target = ui.Identify(model);
-        CleanDocumentShadow.Current?.Exclude(target.Identity);
+        CleanDocuments.Current?.Exclude(target.Identity);
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
             throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
@@ -67,7 +67,7 @@ internal sealed partial class AgentWriteAct
             dependencies.Where(node => node.Dependencies.Contains(live.State.Path, PathIdentity.Comparer))
                 .Select(node => node.State.Path).Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
         foreach (var path in inContextPaths)
-            CleanDocumentShadow.Current?.Exclude(path);
+            CleanDocuments.Current?.Exclude(path);
         // The components' parts and everything they load, a base part held only through a reference among them: what an edit that
         // removes a component can close.
         var unloadable = Unloadable(baseline.Components.Where(item => !item.Virtual).Select(item => item.Path),
@@ -101,6 +101,16 @@ internal sealed partial class AgentWriteAct
         var protectedContent = new Dictionary<Guid, ProtectedPart>();
         // The protected parts' content as the verification read it after the snippet, so the restore pass reads each part once.
         var postContent = new Dictionary<Guid, PartRead>();
+        // SPEC/12 "clean documents", its own setting: may the second read of a protected part's content be left out?
+        using var parts = ShadowLog is { } tell && CleanDocumentSetting.ProtectedParts(data, tell) is var partsMode &&
+            partsMode != CleanDocumentMode.Off
+            ? CleanDocuments.ForParts(_app, hold, line => tell($"{request.ChangeId} route={_plan.Route} protected-parts {line}"), partsMode)
+            : null;
+        // What the edit rebuilds: a part built from the assembly, or holding references into it, is read in full.
+        parts?.Exclude(target.Identity);
+        parts?.Exclude(live.State.Path, live.State.Title);
+        foreach (var path in inContextPaths)
+            parts?.Exclude(path);
         var reading = Stopwatch.StartNew();
         CaptureProtectedPartContent();
         // What the same pass costs again after the snippet, for the compute-time checks of a repeated capture.
@@ -216,7 +226,10 @@ internal sealed partial class AgentWriteAct
                 AgentAssemblyCreate.OpenInput(_app, input, ui, opened, report);
             }
             foreach (var document in opened)
-                CleanDocumentShadow.Current?.Opened(document.Identity);
+            {
+                CleanDocuments.Current?.Opened(document.Identity);
+                parts?.Opened(document.Identity);
+            }
             Activate(target);
             foreach (var input in opened)
             {
@@ -358,6 +371,9 @@ internal sealed partial class AgentWriteAct
                 if (dirtiedInContext.Count != 0)
                     receipt["dirtiedReferencing"] = new JsonArray([.. dirtiedInContext.Distinct(PathIdentity.Comparer).Select(path => (JsonNode?)JsonValue.Create(path))]);
                 ForgetUnneededCopies(lost);
+                if (parts is { Unchanged.Count: > 0 })
+                    receipt["protectedPartsUnchangedByNotices"] =
+                        new JsonArray([.. parts.Unchanged.Select(name => (JsonNode?)JsonValue.Create(name))]);
                 completed = true;
                 return receipt;
             }
@@ -620,6 +636,8 @@ internal sealed partial class AgentWriteAct
                 if (current.Model is PartDoc)
                 {
                     var inContext = inContextPaths.Contains(part.Path);
+                    // Subscribed before the first read of its content, as the rule needs.
+                    parts?.WatchPart(ui, current.Model);
                     protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
                         ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext)), inContext,
                         workerOpenedPaths.Contains(part.Path)));
@@ -1075,11 +1093,17 @@ internal sealed partial class AgentWriteAct
             }
             if (!expected.SetEquals(current.Models.Keys))
                 throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
-            // What the edit loaded and unloaded, and was just accepted, is its own doing for the shadow as well.
+            // What the edit loaded and unloaded, and was just accepted, is its own doing for the clean-documents rule as well.
             foreach (var identity in admitted)
-                CleanDocumentShadow.Current?.Opened(identity);
+            {
+                CleanDocuments.Current?.Opened(identity);
+                parts?.Opened(identity);
+            }
             foreach (var identity in beforeSession.Models.Keys.Where(identity => !current.Models.ContainsKey(identity)))
-                CleanDocumentShadow.Current?.Closed(identity);
+            {
+                CleanDocuments.Current?.Closed(identity);
+                parts?.Closed(identity);
+            }
             using (var reads = new AssemblyReads())
             {
                 var extension = reads.Keep(model.Extension);
@@ -1127,8 +1151,19 @@ internal sealed partial class AgentWriteAct
                 var state = observed.State;
                 if (protectedContent.TryGetValue(identity, out var protectedPart))
                 {
-                    var actual = ReadProtectedPart(bystander, protectedPart.Read.Arrays);
-                    postContent[identity] = actual;
+                    var question = parts?.AskPart(ui, bystander.Model);
+                    PartRead actual;
+                    if (parts?.Skip(question) == true)
+                        // Only the content read is left out. Units, materials and appearance can change with no sign at all, or with
+                        // one no spike tried, so they are read as before. Nothing is kept for the restore pass, which reads in full.
+                        actual = protectedPart.Read with { Settings = ProtectedPartSettings.Read(bystander.Model) };
+                    else
+                    {
+                        var clock = Stopwatch.StartNew();
+                        actual = ReadProtectedPart(bystander, protectedPart.Read.Arrays);
+                        postContent[identity] = actual;
+                        parts?.Read(question, actual.Content != protectedPart.Read.Content, clock.Elapsed.TotalMilliseconds);
+                    }
                     // The content read (features, the active configuration's dimensions and properties, the unit preferences, every
                     // configuration's material, the appearance), and the save flag: a part that was clean and now has unsaved changes was
                     // changed, unless it has in-context references to this assembly and the snippet names no way to reach its document.
