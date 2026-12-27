@@ -23,6 +23,10 @@ Cases (each runs even when an earlier one fails):
   assembly  a checked assembly edit among clean bystanders: the same.
   creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
   referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
+  on           the rule on: an untouched session is left unread, and every tamper is refused as with the rule off.
+  edits        off against on: an assembly edit with its drawing open, with a closed declared part kept and not kept, an edit of
+               a part another is derived from, and changes of units and of a derived part.
+  parts        the protected parts' setting, off against on: an untouched assembly, a units change and a deleted sketch relation.
   tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
             send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
             verdict, recorded.
@@ -47,7 +51,7 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper"]
+CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts"]
 SIZES = [1, 15, 50]
 
 # Each saved document is closed, so that the fixtures do not run SolidWorks out of GDI objects.
@@ -96,6 +100,39 @@ Save(spare, "two.SLDASM");
 var drawing = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)drawing).CreateDrawViewFromModelView3(Path("p1.SLDPRT"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 Save(drawing, "one.SLDDRW");
+// Two parts held together by a distance mate, and a drawing of that assembly with its model's dimensions.
+var p2 = Path("p2.SLDPRT");
+var p3 = Path("p3.SLDPRT");
+var mated = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var matedTitle = mated.GetTitle();
+ctx.Sw.DocumentVisible(false, 1);
+try { foreach (var path in new[] { p2, p3 }) _ = ctx.Sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{path} did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 1); }
+ctx.Sw.ActivateDoc3(matedTitle, false, 0, ref errors);
+var holder = (AssemblyDoc)mated;
+_ = holder.AddComponent5(p2, 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+var second = (Component2)(holder.AddComponent5(p3, 0, "", false, "", 0, 0, 0.1) ?? throw new InvalidOperationException("No component."));
+mated.ClearSelection2(true);
+var picked = mated.Extension.SelectByID2("Front Plane@" + second.Name2 + "@" + System.IO.Path.GetFileNameWithoutExtension(matedTitle), "PLANE", 0, 0, 0, false, 1, null, 0)
+    && mated.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, true, 1, null, 0);
+if (!picked || holder.AddMate5(5, 0, false, 0.05, 0.05, 0.05, 0, 0, 0, 0, 0, false, false, 0, out _) is null) throw new InvalidOperationException("No distance mate.");
+mated.ClearSelection2(true);
+mated.ForceRebuild3(false);
+if (!mated.Extension.SaveAs3(Path("mated.SLDASM"), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"mated.SLDASM was not saved ({errors}).");
+var sheet = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
+_ = ((DrawingDoc)sheet).CreateDrawViewFromModelView3(Path("mated.SLDASM"), "*Right", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
+_ = ((DrawingDoc)sheet).InsertModelAnnotations3(0, 32776, true, false, true, true);
+Save(sheet, "mated.SLDDRW");
+ctx.Sw.CloseDoc(mated.GetTitle());
+// A part derived from p5, with a property linked to its mass.
+ctx.Sw.DocumentVisible(false, 1);
+try { _ = ctx.Sw.OpenDoc6(Path("p5.SLDPRT"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("p5 did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 1); }
+var derived = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+_ = ((PartDoc)derived).InsertPart3(Path("p5.SLDPRT"), 1, "Default") ?? throw new InvalidOperationException("The base part was not inserted.");
+_ = derived.Extension.get_CustomPropertyManager("").Add3("mass", 30, "\"SW-Mass\"", 1);
+derived.ForceRebuild3(false);
+Save(derived, "derived.SLDPRT");
 ctx.Sw.CloseAllDocuments(true);
 ctx.SetResult(1);
 '''
@@ -134,6 +171,34 @@ part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
 _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false,
     false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
 '''
+# The distance of mated.SLDASM's mate: a dimension its drawing shows.
+MATE = r'''
+for (var feature = (Feature)ctx.Document!.FirstFeature(); feature is not null; feature = (Feature)feature.GetNextFeature())
+    for (var mate = (Feature)feature.GetFirstSubFeature(); mate is not null; mate = (Feature)mate.GetNextSubFeature())
+    {
+        if (mate.GetTypeName2() != "MateDistanceDim") continue;
+        var distance = (Dimension)((DisplayDimension)mate.GetFirstDisplayDimension()).GetDimension2(0);
+        distance.SystemValue += 0.001;
+        ctx.Document!.EditRebuild3();
+        return;
+    }
+throw new InvalidOperationException("No distance mate.");
+'''
+# The loaded part of the assembly's first component, which an assembly edit protects.
+LOADED = r'''
+var loaded = (ModelDoc2)((Component2)((object[])((AssemblyDoc)ctx.Document!).GetComponents(true))[0]).GetModelDoc2();
+'''
+UNITS = r'''
+_ = {0}.Extension.SetUserPreferenceInteger((int)SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e.swUnitSystem, 0, 4);
+if (!{0}.Extension.SetUserPreferenceInteger((int)SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e.swUnitsLinear, 0, 3))
+    throw new InvalidOperationException("The unit was not set.");
+'''
+# Without opening the sketch: the save flag and the stamp stay, and only the sketch solve is raised.
+RELATION = r'''
+var sketch = (Sketch)((Feature)((PartDoc)loaded).FeatureByName("Sketch1")).GetSpecificFeature2();
+var relations = (object[])sketch.RelationManager.GetRelations(0);
+if (!sketch.RelationManager.DeleteRelation((SketchRelation)relations[0])) throw new InvalidOperationException("No relation was deleted.");
+'''
 OTHER = 'var other = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));\n'
 SAVE_OTHER = 'if (!other.Save3(1, ref e, ref w)) throw new InvalidOperationException($"Not saved ({e}).");'
 # name: (which bystander, what the snippet does to it)
@@ -164,7 +229,12 @@ if (status != 0) throw new InvalidOperationException($"Not reloaded ({status})."
     "drawing-property": ("drawing", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
     "drawing-note": ("drawing", '_ = other.InsertNote("tamper") ?? throw new InvalidOperationException("No note.");'),
 }
-BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW"}
+# Changes of a bystander that today's full read may or may not refuse: the rule on must answer as with it off.
+MORE = {
+    "units": ("part", UNITS.replace("{0}", "other")),
+    "derived-property": ("derived", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
+}
+BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW", "derived": "derived.SLDPRT"}
 # The reasons that show the changed document itself was noticed. "open-set" and "active-document" send every document to the full
 # read, so they show nothing about the change.
 CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path"]
@@ -178,10 +248,10 @@ class Run(flag_check.Run):
         self.evidence.close()
         self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
 
-    def setting(self, value):
+    def setting(self, value, file="clean-documents.txt"):
         """Read once per worker, so the bridge is restarted."""
         self.stop_bridge()
-        path = Path(wsl(self.data + r"\clean-documents.txt"))
+        path = Path(wsl(self.data + "\\" + file))
         if value is None:
             path.unlink(missing_ok=True)
         else:
@@ -242,8 +312,7 @@ def main():
     groups = [(short, [])] if short else []
     if "sizes" in args.cases:
         groups += [(["sizes"], [size]) for size in args.sizes]
-    if "tamper" in args.cases:
-        groups.append((["tamper"], []))
+    groups += [([case], []) for case in ("tamper", "on", "edits", "parts") if case in args.cases]
     failed = []
     for index, (cases, sizes) in enumerate(groups):
         if index:
@@ -291,7 +360,7 @@ def check(args, chosen, chosen_sizes):
         r.start_bridge("auto")
         fixtures = r.folder + r"\fixtures"
         ps(f"New-Item -ItemType Directory -Force '{fixtures}' | Out-Null")
-        parts = max([8, *chosen_sizes])
+        parts = max([15 if "on" in chosen else 8, *chosen_sizes])
         r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0], parts=parts), output=fixtures)
 
         def path(leaf):
@@ -329,14 +398,14 @@ def check(args, chosen, chosen_sizes):
 
         def sizes():
             for size in chosen_sizes:
-                for value in (None, "shadow"):
+                for value in (None, "on"):
                     r.setting(value)
                     open_only([part(0)], [part(index) for index in range(1, size)])
                     result, seconds, lines = edit(f"{size} documents {value or 'off'}")
                     if value:
-                        passed(f"{size} documents", result, lines, size, seconds)
+                        passed(f"{size} documents on", result, lines, size, seconds)
                     else:
-                        print(f"        {size} documents with the shadow off: {seconds:.1f} s (ok {result.get('ok')})")
+                        print(f"        {size} documents with the rule off: {seconds:.1f} s (ok {result.get('ok')})")
 
         def assembly():
             r.setting("shadow")
@@ -348,7 +417,11 @@ def check(args, chosen, chosen_sizes):
             passed("assembly edit", result, lines, 9, seconds)
 
         def creation():
-            r.setting("shadow")
+            for value in ("shadow", "on"):
+                created(value)
+
+        def created(value):
+            r.setting(value)
             # The created document takes the active window, so bystanders are read in full after it: what is checked is that the
             # write's own documents are told apart, with nothing unexplained and no disagreement.
             for name, code, arguments in (
@@ -360,26 +433,37 @@ def check(args, chosen, chosen_sizes):
                 why = reasons(line)
                 good = (bool(result.get("ok")) and counted(line, "disagreements") == 0 and "open-set" not in why
                         and why.get("expected-to-change", 0) > 0)
-                expect(name, good, dict(result=result, shadow=lines))
+                expect(f"{name} {value}", good, dict(result=result, shadow=lines))
                 print(f"        {seconds:.1f} s; fallbacks {why}; {line.split(' route=')[-1]}")
 
         def referencing():
-            r.setting("shadow")
-            open_only([path("two.SLDASM"), part(1)], [part(index) for index in range(2, 5)])
-            result, seconds, lines = r.write("referencing", EDIT, targets=[r.describe(part(1))])
-            # The edited part and the assembly that loads it are the write's to change; three more are bystanders.
-            passed("referencing assembly", result, lines, 5, seconds, excluded=2)
+            for value in ("shadow", "on"):
+                r.setting(value)
+                open_only([path("two.SLDASM"), part(1)], [part(index) for index in range(2, 5)])
+                result, seconds, lines = r.write("referencing", EDIT, targets=[r.describe(part(1))])
+                # The edited part and the assembly that loads it are the write's to change; three more are bystanders.
+                passed(f"referencing assembly {value}", result, lines, 5, seconds, excluded=2)
+
+        def tampered(name):
+            """One tamper, made by the snippet of a checked edit beside the bystander it changes; its result and lines."""
+            kind, code = {**TAMPERS, **MORE}[name]
+            bystander = path(BYSTANDERS[kind])
+            # Shown: a reload, a drawing and a selection need a window. The target is opened last, so it is active.
+            ps(f"Copy-Item -Force '{path('p1.SLDPRT')}' '{path('p1-before.SLDPRT')}'")
+            try:
+                open_only([bystander, part(0)])
+                result, _, lines = edit(f"tamper {name}", OTHER + code + EDIT, other=bystander, changed=path("p1-changed.SLDPRT"))
+                return result, lines
+            finally:
+                # A tamper that saved or replaced p1 must not carry into the next one.
+                r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
 
         def tamper():
             r.setting("shadow")
-            for name, (kind, code) in TAMPERS.items():
+            for name in TAMPERS:
                 try:
-                    bystander = path(BYSTANDERS[kind])
-                    # Shown: a reload, a drawing and a selection need a window. The target is opened last, so it is active.
-                    ps(f"Copy-Item -Force '{path('p1.SLDPRT')}' '{path('p1-before.SLDPRT')}'")
-                    open_only([bystander, part(0)])
-                    result, _, lines = edit(f"tamper {name}", OTHER + code + EDIT, other=bystander,
-                                            changed=path("p1-changed.SLDPRT"))
+                    result, lines = tampered(name)
                     line = lines[0] if len(lines) == 1 else ""
                     why = reasons(line)
                     # A tamper the write was never checked against (refused before any later read) shows nothing.
@@ -391,12 +475,120 @@ def check(args, chosen, chosen_sizes):
                     print(f"        refused by the full read: {not result.get('ok')}; fallbacks {why}")
                 except Exception as error:  # noqa: BLE001
                     expect(f"tamper {name}", False, dict(error=repr(error)))
-                finally:
-                    # A tamper that saved or replaced p1 must not carry into the next one.
-                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-                    ps(f"Copy-Item -Force '{path('p1-before.SLDPRT')}' '{path('p1.SLDPRT')}'")
 
-        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper)
+        def on():
+            # An untouched session first: the reads are left out, and the receipt says of which documents.
+            seconds_by = {}
+            for value in (None, "on"):
+                r.setting(value)
+                open_only([part(0)], [part(index) for index in range(1, 15)])
+                result, seconds, lines = edit(f"15 documents {value or 'off'}")
+                seconds_by[value] = seconds
+            line = lines[0] if len(lines) == 1 else ""
+            later = 3 if result.get("checkpointRepeated") else 2
+            named = result.get("unchangedByNotices") or []
+            expect("on: untouched documents", bool(result.get("ok")) and line.endswith(" mode=on") and len(named) == 14
+                   and counted(line, "would_skip") == later * 14, dict(result=result, shadow=lines))
+            print(f"        15 documents: off {seconds_by[None]:.1f} s, on {seconds_by['on']:.1f} s; {line.split(' route=')[-1]}")
+            # Then every tamper, with the rule off and on: refused, and in the same words.
+            refusals = {}
+            for value in (None, "on"):
+                r.setting(value)
+                for name in TAMPERS:
+                    try:
+                        result, _ = tampered(name)
+                        refusals[name, value] = (bool(result.get("ok")), str((result.get("error") or {}).get("message")))
+                    except Exception as error:  # noqa: BLE001
+                        refusals[name, value] = (None, repr(error))
+            for name in TAMPERS:
+                off_said, on_said = refusals[name, None], refusals[name, "on"]
+                expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
+                       and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
+
+        def both(name, attempt, refused=None, file="clean-documents.txt"):
+            """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on."""
+            said = {}
+            try:
+                for value in (None, "on"):
+                    r.setting(value, file)
+                    result, lines = attempt()
+                    said[value] = (bool(result.get("ok")), str((result.get("error") or {}).get("message")))
+            finally:
+                r.setting(None, file)
+            good = said[None] == said["on"] and not said["on"][1].startswith("InvalidOperationException")
+            expect(name, good and (refused is None or said["on"][0] is not refused), dict(off=said[None], on=said["on"], lines=lines))
+            line = lines[-1] if lines else ""
+            refusal = "" if said["on"][0] else f" (refused, off and on alike: {said['on'][1]})" if good else ""
+            print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
+            return result, lines
+
+        def matedit(label, code, inputs=(), drawing=True):
+            def attempt():
+                ps(f"Copy-Item -Force '{path('mated.SLDASM')}' '{path('mated-before.SLDASM')}'")
+                try:
+                    shown = [path("mated.SLDDRW")] if drawing else []
+                    open_only([*shown, path("mated.SLDASM")], [part(2), part(3)])
+                    result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
+                                               params=dict(input=inputs[0]) if inputs else {})
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('mated-before.SLDASM')}' '{path('mated.SLDASM')}'")
+            return attempt
+
+        def edits():
+            # A drawing of the edited assembly is open and shows the mate dimension the snippet changes: it is read in full.
+            # Today's full read may itself refuse this: then the same refusal off and on is the right answer.
+            result, lines = both("on: assembly edit with its drawing open", matedit("drawing", MATE))
+            named = result.get("unchangedByNotices") or []
+            # This drawing opens unsaved, which alone has it read. A drawing that opens saved is of a part, and an edit of a
+            # part with its drawing open is refused whatever the setting, so only the unit tests reach "shows-written" there.
+            expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
+                   dict(named=named, lines=lines))
+
+            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept. Whatever today's full
+            # read says of it, the answer is to be the same off and on.
+            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False))
+            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False))
+
+            def derived():
+                ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
+                try:
+                    open_only([path("derived.SLDPRT"), part(5)])
+                    result, _, lines = r.write("derived from the target", EDIT, targets=[r.describe(part(5))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('p5-before.SLDPRT')}' '{part(5)}'")
+
+            result, lines = both("on: edit of a part another is derived from", derived)
+            named = result.get("unchangedByNotices") or []
+            line = lines[-1] if lines else ""
+            expect("on: the derived part is not judged unchanged", not any("derived" in name for name in named)
+                   and ("shows-written=" in line or "expected-to-change=" in line), dict(named=named, lines=lines))
+            for name in MORE:
+                _, lines = both(f"on: tamper {name}", lambda: tampered(name))
+                if name == "derived-property":
+                    # Reading dependencies must load nothing: a document it loaded would be an unexplained open one.
+                    expect("on: reading dependencies opened nothing", "open-set" not in (lines[-1] if lines else "open-set"),
+                           dict(lines=lines))
+
+        def parts():
+            r.setting(None)
+            file = "clean-protected-parts.txt"
+            result, _ = both("parts on: untouched assembly", matedit("untouched parts", MATE), refused=False, file=file)
+            r.setting("on", file)
+            result, lines = matedit("untouched parts, on", MATE)()
+            named = result.get("protectedPartsUnchangedByNotices") or []
+            expect("parts on: both untouched parts are left unread", bool(result.get("ok")) and len(named) == 2,
+                   dict(result=result, lines=lines))
+            both("parts on: a protected part's units", matedit("parts units", LOADED + UNITS.replace("{0}", "loaded") + MATE),
+                 refused=True, file=file)
+            both("parts on: a protected part's sketch relation", matedit("parts relation", LOADED + RELATION + MATE),
+                 refused=True, file=file)
+
+        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on,
+                     edits=edits, parts=parts)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
             try:
