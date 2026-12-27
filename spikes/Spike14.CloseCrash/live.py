@@ -25,9 +25,9 @@ s2, ps, wsl = drawing_check.s2, drawing_check.ps, drawing_check.wsl
 
 READ = ('var files = ctx.Params.GetFiles("targets"); '
         'ctx.SetResult(new { assembly = Kit.Read.FeatureTree(files[0]).Count, drawing = Kit.Read.FeatureTree(files[1]).Count });')
-LONG = ('var until = System.DateTime.UtcNow.AddSeconds(ctx.Params.GetInt("seconds")); '
-        'while (System.DateTime.UtcNow < until) { ctx.Cancel.ThrowIfCancellationRequested(); System.Threading.Thread.Sleep(100); } '
-        'ctx.SetResult(1);')
+# A query, which unlike a snippet may be given more than half a minute.
+LONG = ('var until = System.DateTime.UtcNow.AddSeconds(100); while (System.DateTime.UtcNow < until) System.Threading.Thread.Sleep(100); '
+        'Kit.Read.FeatureTree(PATH).Count')
 OPEN_PART = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
 var part = ctx.Sw.OpenDoc6(ctx.Params.GetString("part"), 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("Not opened.");
@@ -62,7 +62,7 @@ def brief(result):
 
 def read(run, label, code, targets, **params):
     result = run.call("sw_run_snippet", timeout=600, code=code, purpose=f"Spike 14 live check: {label}.", effects="read-only",
-                      verification="verified", targets=targets, params=params, timeoutSeconds=300)
+                      verification="verified", targets=targets, params=params)
     run.record("read", label=label, result=result)
     return result
 
@@ -99,12 +99,15 @@ def beside(args, run, out):
     work = run.folder + r"\fixtures"
     out["built"] = driver(args, run, work, "--cycles", "1")
     part = work + r"\p2.SLDPRT"
+    run.set_mode("guarded")  # a query's read is then the verified one
     held = {}
 
     def long_read():
         began = monotonic()
         try:
-            held["result"] = brief(read(run, "long read", LONG, [part], seconds=240))
+            result = run.call("sw_query", timeout=600, code=LONG.replace("PATH", json.dumps(part)), timeoutSeconds=300)
+            run.record("read", label="long read", result=result)
+            held["result"] = brief(result)
         except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
             held["result"] = str(error)[:300]
         held["seconds"] = round(monotonic() - began)
