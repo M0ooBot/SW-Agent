@@ -71,7 +71,8 @@ internal sealed class Observer : IDisposable
     /// <summary>Subscribes the application (rows named <c>(app)</c>) and every open document, named by its file name.</summary>
     public void Watch(ISldWorks app, bool application = true)
     {
-        if (application)
+        // SPIKE12_NO_APP_SINK=1: document sinks only (SolidWorks 2024 has crashed with an application sink from outside it).
+        if (application && System.Environment.GetEnvironmentVariable("SPIKE12_NO_APP_SINK") != "1")
             _subscriptions.Add(Subscribe(app, typeof(DSldWorksEvents), name => Record("(app)", name)));
         foreach (var model in Documents(app))
         {

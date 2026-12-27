@@ -677,7 +677,7 @@ public sealed class SwSession
         System.Environment.SetEnvironmentVariable("TEMP", own.Temp);
         System.Environment.SetEnvironmentVariable("TMP", own.Tmp);
         log.Event("stop.temporaryFiles", new { pid, what = keep
-            ? $"{own.Folder} left: another SolidWorks appeared and may be using it"
+            ? $"{own.Folder} left: another SolidWorks appeared and may be using it, or it ended by itself"
             : DisposableSolidWorks.RemoveTempFolder(own.Folder) });
     }
 
@@ -744,7 +744,8 @@ public sealed class SwSession
         var process = _process!;
         bool exited = process.HasExited;
         if (exited)
-            EndTemp(_log, Pid);
+            // One that ended by itself may have crashed: its folder is kept, with whatever it wrote there.
+            EndTemp(_log, Pid, keep: !_endedByStop && !_gracefulOnly);
         if (exited || !_gracefulOnly)
         {
             OwnedInstances.Remove(Pid);

@@ -469,7 +469,8 @@ internal static class Tamper
     private static void CloseCycle(Context c)
     {
         var path = c.Doc.GetPathName();
-        for (var i = 0; i < 20; i++)
+        var cycles = int.TryParse(System.Environment.GetEnvironmentVariable("SPIKE12_CLOSES"), out var asked) ? asked : 20;
+        for (var i = 0; i < cycles; i++)
         {
             var asm = c.Doc;
             using var sinks = new Observer();
@@ -1107,6 +1108,9 @@ internal static class Tamper
         // The mated assembly closed and reopened many times with a sink on every open document, half of them inside
         // CommandInProgress: SolidWorks 2024 has crashed closing such an assembly during a write.
         ["mated-close-cycle"] = c => new(() => closes.ToString(CultureInfo.InvariantCulture), () => CloseCycle(c)),
+        // mfollow2 converts a whole plain face (four edges), mfollow3 one edge, mfollow a face with a hole in it.
+        ["follow2-prop"] = c => new(() => Properties(c.Named("mfollow2")),
+            () => c.Named("mfollow2").Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
         ["follow3-prop"] = c => new(() => Properties(c.Named("mfollow3")),
             () => c.Named("mfollow3").Extension.get_CustomPropertyManager("").Add3("Tamper", Text, "x", ReplaceValue)),
     };

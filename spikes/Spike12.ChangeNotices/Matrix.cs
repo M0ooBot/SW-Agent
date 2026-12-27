@@ -94,6 +94,11 @@ internal sealed class Matrix(Probe p, Fixtures12 fixtures, ChildProcess child, s
             {
                 observer = new Observer();
                 observer.Watch(app);
+                p.Log.Event("sinks", new
+                {
+                    application = System.Environment.GetEnvironmentVariable("SPIKE12_NO_APP_SINK") != "1",
+                    documents = Observer.Documents(app).Count - observer.Failures.Count,
+                });
             });
             // Whatever the opening still has to say arrives before the change, not as a notice of it.
             await Task.Delay(500, p.Cancel);
