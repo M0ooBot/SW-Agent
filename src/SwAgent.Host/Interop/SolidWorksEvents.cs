@@ -44,9 +44,6 @@ internal static class SolidWorksEvents
     private static readonly object Gate = new();
     private static readonly Dictionary<Key, Connection> Connections = [];
 
-    /// <summary>The live connection points (one per source and interface), for tests and diagnostics.</summary>
-    internal static int ConnectionCount { get { lock (Gate) return Connections.Count; } }
-
     /// <summary>The document event interface of a part, assembly or drawing, or null for anything else. Asks for the
     /// document interfaces (plain QueryInterface), never for the <c>_Event</c> interfaces (FindConnectionPoint).</summary>
     internal static Type? DocumentInterface(object model) => model switch
