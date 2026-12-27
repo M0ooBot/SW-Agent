@@ -377,20 +377,25 @@ unsaved part by an unrestricted snippet.
 | A refused save just before each | c50e1e3d | 15 of 16 |
 | A refused save just before each (same SolidWorks as the row above's first run) | 7303395 | 9 of 10 |
 | One refused save, then 8 freshly opened parts with none | c50e1e3d | 8 of 8 |
-| A refused save before each, saving with `swCommands_Save` | c50e1e3d | 8 of 8 |
+| A refused save before each, saving with `swCommands_Save`, in an already affected SolidWorks | c50e1e3d | 8 of 8 |
 
 - "Refused" is SW-Agent's own veto: an undeclared unsaved document's `FileSaveNotify` returns 1 (`floor.save-writes-bystanders`).
-- **SolidWorks does write the file.** Its time and content change, and reopening it shows the change. SolidWorks reports the save as
+- The `swCommands_Save` row ran after the row above it in the same SolidWorks: it shows that the command does not avoid the state, not
+  that each of its refused saves caused it.
+- **SolidWorks does write the file.** Its time and content changed with the first save in all 40 affected cases whose file was read.
+  Reopening showed the change in the 21 cases that were reopened, each after a second save; none was reopened after the first save
+  alone. SolidWorks reports the save as
   type 3 (`swFileSaveAsCopy`) instead of 1, and the save flag is still set immediately after `Save3` returns, so nothing made the
   document dirty afterwards. A second save does the same. `Save3` returns true with no error or warning.
 - It outlasted the refusing job: one veto, then 16 saves on 8 freshly opened parts. A new SolidWorks was clean. Twice a later save in
   an affected session was normal; why is not known.
 - **The receipt does not tell this plainly.** `saved` is empty and the summary says "saved 0"; the user's own path is listed under
   `wroteCopies`; nothing says the file was overwritten or that SolidWorks still shows the document unsaved.
-- Not from the write-speed work: 7303395 shows it, and the veto code is the same in both builds. One of 305 unrestricted records of
-  everyday use (2026-12-08) has the same signature, after a veto in the same SolidWorks: four documents "copied" onto their own paths,
-  none "saved".
-- Not tested: SolidWorks 2024, a save by keyboard, a save by a person with no SW-Agent job running.
+- Not from the write-speed work. The proof is one of 305 unrestricted records of everyday use, of 2026-12-08, before the new build
+  existed: the same signature after a veto in the same SolidWorks, four documents "copied" onto their own paths, none "saved". The veto
+  code is also the same in both builds. The 7303395 row is weaker: it ran after the new build's vetoes in the same SolidWorks.
+- That record is from SolidWorks 2024 (32.5.0), so this has been seen there, though the probe did not test 2024.
+- Not tested by the probe: SolidWorks 2024, a save by keyboard, a save by a person with no SW-Agent job running.
 - Smallest fix proposed (not made): in the unrestricted act, treat a written copy whose path is the document's own path as a save
   of the file (list it under `saved` with its earlier copies) and, when the flag is still set, warn that the file was written but
   SolidWorks still shows it unsaved until it is restarted. It does not change the veto. Keeping SolidWorks from entering the state
