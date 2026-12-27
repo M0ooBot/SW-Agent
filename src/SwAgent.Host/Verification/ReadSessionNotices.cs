@@ -26,12 +26,22 @@ internal sealed class ReadSessionNotices : IDisposable
     private bool _overflowed;
     private string? _lost;
 
-    internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
+    private readonly bool _applicationEvents;
+
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="trackSession">Whether to keep the notices and hear of opens and window switches; false keeps only counts.</param>
+    /// <param name="applicationEvents">False for an owner that reads only its documents' notices: nothing is advised on the
+    /// application, for the session or for a tracked part. On SolidWorks 2024 such a sink can crash SolidWorks when documents
+    /// are closed (spike 14).</param>
+    internal ReadSessionNotices(ISldWorks app, bool trackSession = true, bool applicationEvents = true)
     {
         // Long-lived model witnesses need only per-model epochs, with no app-wide subscriptions or retained history.
         if (!trackSession)
             return;
         _notices = [];
+        _applicationEvents = applicationEvents;
+        if (!applicationEvents)
+            return;
         _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
             [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
             error => Lost(null, error)).Dispose);
@@ -81,7 +91,7 @@ internal sealed class ReadSessionNotices : IDisposable
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
         Func<int, string, bool>? preparedSave = null,
         Func<string, string, string, string, int, bool>? preparedDrawingProperty = null, bool trackPartUi = true,
-        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false)
+        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false, bool sketchSolves = false)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         var events = SolidWorksEvents.DocumentInterface(model)
@@ -106,19 +116,24 @@ internal sealed class ReadSessionNotices : IDisposable
             ("NewSelectionNotify", (Func<int>)Changed),
             ("DestroyNotify2", (Func<int, int>)Destroyed),
         ];
-        // Only for a witness that asks to hear of a reload: the object may stay and hold another state afterwards.
+        // Only for a witness that judges a document unchanged by its silence: after a reload the object may stay and hold another
+        // state, and a change of units changes what is read of it (a property linked to the mass, say) without marking it changed.
         if (reloads)
         {
             handlers.Add(("FileReloadPreNotify", (Func<int>)ContentChanged));
             handlers.Add(("FileReloadNotify", (Func<int>)ContentChanged));
+            handlers.Add(("UnitsChangeNotify", (Func<int>)ContentChanged));
         }
+        // Deleting a sketch relation with no sketch open changes what the part-content read reads and raises nothing else.
+        if (sketchSolves)
+            handlers.Add(("SketchSolveNotify", (Func<string, int>)SketchSolved));
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
         _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
 
         if (trackPartUi && events == typeof(DPartDocEvents) && model is PartDoc part)
         {
-            var observer = new PartUiObservation(app, part);
+            var observer = new PartUiObservation(_applicationEvents ? app : null, part);
             _detach.Add(observer.Dispose);
             _parts.Add(identity.Identity, observer);
         }
@@ -128,6 +143,7 @@ internal sealed class ReadSessionNotices : IDisposable
         int ContentChanged() => Attributed(ReadNoticeKind.Content);
         int ConfigurationChanged() => Attributed(ReadNoticeKind.Configuration);
         int DimensionChanged(object _) => ContentChanged();
+        int SketchSolved(string _) => ContentChanged();
         int PropertyChanged(string name, string configuration, string _oldValue, string _newValue, int _type) =>
             preparedNativeProperty?.Invoke(name, configuration) == true ? 0 : ContentChanged();
         int PropertyAddedOrDeleted(string name, string configuration, string _value, int _type) =>
