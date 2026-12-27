@@ -124,6 +124,30 @@ SPEC/11 §7.3 item 4 used to ask for open notifications and now says what the jo
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
 done, and the sinks nothing read are gone; nothing else has changed.
 
+## Option 5: each application sink on 2024, before coding
+
+Not built. 2024 only; 2026 keeps today's sinks. Document and part sinks stay everywhere. "Samples" are the open-document list and
+the active document, read where the job already stops to look. **No row lets a write report something as checked that was not**:
+every content, file and document-notice comparison a write rests on comes from document sinks, samples or the disk, not from an
+application event. Three application sinks remain on 2024, all for reads and window restoring:
+
+| Sink (who holds it) | What it catches today | Replaced on 2024 by | What would go unnoticed, for example | Worst consequence |
+| --- | --- | --- | --- | --- |
+| `ReadSessionNotices` of `VerifiedReadExecutor` | an open (`inventoryChanged`), and window switches as far as the count is compared: the preflight refuses, the final passes repeat. **Not every switch**: during the script a switch only raises a counter that is never compared with its value before the script, so a script using `ActiveDoc` can already return another document's value, on 2026 too | samples before and after arming the watch, at dispatch and in each verification pass | a read-only script that itself opens X, changes or reads it, and closes it again; the same done by the user while the read runs | **such a read comes back verified**, where today the open notice fails it |
+| `PartUiObservation` of every part a verified read tracks | that the user switched window or picked, and whether SW-Agent's own activation was the only one | samples of the active document around each of SW-Agent's own activations; the "exactly one activation" test has to go | the user switches to another window and back between two samples | SW-Agent takes the window for untouched and restores its own earlier window or selection over the user's. A real switch that stays is still seen but can no longer be told from an unexplained one, so the read fails instead of keeping the user's window. No file or model changes |
+| `HiddenOpenPresentation`, only while a hidden open shows another document that appeared invisibly (reads and writes) | a window switch during that moment | samples of the active document before and after | the user switches away and back meanwhile | the earlier window is activated over the user's choice. No file or model changes |
+
+Nothing changes on 2024 for these, because their routes are allowed on 2026 only: `LivePartBystander`, both witnesses that outlive a
+job, `OpenConfigurationSplitSource` (its watch also stays between plan and act, up to 11 minutes), the version-save watch and
+`PairedStandaloneObservation`. The sinks that nothing read (the witnesses, the split, the version save, clean documents) are
+already gone. Also advising: `UiOwnershipProbeJob` (Debug builds only), and a snippet can subscribe itself, which SW-Agent cannot
+remove.
+
+A trap for whoever builds this: do not pass `trackSession: false`. It also drops the notice list and would blind verified reads;
+`applicationEvents: false` keeps it.
+
+Cost per sample (one `GetDocuments` walk with identification, one `ActiveDoc`): to be measured on a real SolidWorks.
+
 ## How to repeat
 
 On a PC with no SolidWorks running, from WSL; the harness starts each SolidWorks with a temporary folder of its own and ends it when
