@@ -20,7 +20,7 @@ Exception `0xC0000005` in the SolidWorks main thread, in its message loop, about
 | Module + offset | Seen |
 | --- | --- |
 | `sldasmu.dll+0x34741b` | nearly all |
-| `sldasmu.dll+0x34740f`, `+0x347423` | occasional |
+| `sldasmu.dll+0x34740f`, `+0x347423` | occasional. `+0x34740f` is in none of this spike's session summaries: it is from one of the fixture-build faults that started the spike (dump of the session started 2026-12-27 01:12:59, in `CXPA\20261227011725_32.5.0.0048.zip`) |
 | `slduiu.dll+0xe36ab8` | occasional |
 | address 0 | once |
 
@@ -116,9 +116,15 @@ and reopens. SolidWorks died in 2 of 2 sessions at the first close (`slduiu.dll+
 `0xC0000409`). It does not matter that the owner of the sink is gone: SolidWorks stays exposed until it is restarted or the sink is
 removed.
 
-**Document sinks left behind are harmless here.** The same, with sinks on two parts, their assembly and its drawing: 0 crashes in 12
-closes over 6 sessions. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
-the closes: 0 in 6. So the write fix holds after a killed worker.
+**Document sinks left behind are harmless here.** With sinks on two parts, their assembly and its drawing, and the documents built by
+one process, advised by a second and closed by a third: 0 crashes in 12 closes over 6 sessions. The control for that split sequence
+crashes with an application sink, one session each: left by a killed process, at the second close
+(`slduiu.dll+0xe36ab8`; the first ran clean); held by a process still running, at the first. So the zeros are not a property of the
+sequence. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
+the closes: 0 in 6. So the write fix holds after a killed worker. That is one session of six cycles on one PC. The driver of that
+time did not log what it closed. The change records list, for each cycle, that cycle's assembly and drawing as open and no earlier
+cycle's, so the documents of cycles 1 to 5 were closed; that cycle 6's were closed rests on timing. That the killed worker had
+subscribed the documents is known from the code only.
 
 ## Closes while a verified read runs
 
@@ -174,6 +180,34 @@ covers only the killed-worker case, not closes during a read.
 
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
 done, and the sinks nothing read are gone; nothing else has changed.
+
+### What the run records do not show
+
+The session summaries are in `14-sw2024-mate-close-crash-evidence.jsonl`, one line per session with the arm in `source`. Six
+sessions were discarded and are not in it (folder times of 2026-12-27; their lines were removed from the scratch files before the
+arm was run again):
+
+| Session | Case | Why discarded |
+| --- | --- | --- |
+| 08:48:43 | idle | the verified read was refused: the script passed `timeoutSeconds`, which `sw_run_snippet` does not take. The write and the checked edit ran, and 12 outside cycles were clean |
+| 08:52:55 | reads | the same argument, all 12 reads refused |
+| 09:02:41 | beside | the long query did not parse, so no read ran; 12 outside cycles clean |
+| 10:49:36 | reads | every read of the closed assembly was refused (`scope.read-closed-target`). This is the run behind that statement above; later idle reads of the closed assembly were refused the same way |
+| 10:51:57 | beside | the looping query described below |
+| 11:29:13 | killed | the script failed ending the worker (`Stop-Process` on a process already gone), before any close |
+
+- **The patched arm (0 of 18).** No record survives that the setting reached the worker: the file the patch wrote it to was deleted,
+  and the receipts of the two arms do not differ. It is supported by the control arm of the same build and rounds (crashes) and by
+  the fixed build (0 of 18).
+- **The killed worker had document sinks.** This comes from the code (`UnrestrictedEvents` subscribes every document open at the
+  job's start); no record of that run shows the sinks. The arm is one session of six cycles; its driver did not log its closes. The
+  change records show each cycle's assembly and drawing, and only that cycle's, open at the write, so cycles 1 to 5 were closed;
+  cycle 6 rests on timing.
+- **The outside closes beside a verified read** took four tries. In the first two the read never ran (the query did not parse; then
+  `System.DateTime` was not on the query allow list), so their 12 clean cycles say nothing about reads. In the third a looping
+  query ran: the outside build got `RPC_E_SERVERFAULT` (SolidWorks did not crash; not investigated), the query passed its deadline
+  and its worker was killed, and the run's SolidWorks was left open with one unsaved document, later closed without saving. The
+  fourth, with back-to-back sleeping snippets, is the 2 of 2 above.
 
 ## How to repeat
 
