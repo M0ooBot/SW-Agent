@@ -5,6 +5,10 @@ After SW-Agent has refused one save, SolidWorks writes later saves to the docume
 (docs/spikes/write-real-gap.md on write-speed-bench). The receipt is to list such a write as a save of the document, with its
 disk copy holding the earlier file, and to say when SolidWorks still shows the document unsaved.
 
+A run in which SolidWorks did not keep the document unsaved after the save shows nothing about that receipt: it ends NOT
+REPRODUCED, never PASSED. Each save also reports the types SolidWorks gave it (swFileSaveTypes_e: 1 save, 2 save-as, 3 copy),
+including a first save of an untitled part and a save-as, each after a refusal.
+
 It starts its own disposable SolidWorks, builds two small parts under C:\SwAgentSpikes\save-after-veto and takes the
 measuring lock. Install the test instance first, then from WSL:
 
@@ -47,9 +51,31 @@ FIND = 'var document = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetStr
 # A dimension: adding a custom property leaves the save flag as it was.
 CHANGE = FIND + '((Dimension)document.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;\ndocument.EditRebuild3();\nctx.SetResult(document.GetSaveFlag());'
 SAVE = FIND + 'int errors = 0, warnings = 0;\nctx.SetResult(document.Save3(1, ref errors, ref warnings));'
-SAVE_AND_CLOSE = SAVE + '\nctx.Sw.CloseDoc(document.GetTitle());'
-COPY = FIND + r'''int errors = 0, warnings = 0;
-ctx.SetResult(document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 3, null, null, ref errors, ref warnings));'''
+# A save that says what SolidWorks reported of it: the types of its notices, and the document's flag and path right after.
+HOOKED = FIND + r'''var seen = new System.Collections.Generic.List<int>();
+var part = (PartDoc)document;
+DPartDocEvents_FileSavePostNotifyEventHandler post = (int type, string file) => { seen.Add(type); return 0; };
+part.FileSavePostNotify += post;
+int errors = 0, warnings = 0;
+var ok = __SAVE__;
+var flag = document.GetSaveFlag();
+var path = document.GetPathName();
+part.FileSavePostNotify -= post;
+ctx.SetResult(new { ok, flag, path, types = seen });
+'''
+PLAIN = HOOKED.replace("__SAVE__", "document.Save3(1, ref errors, ref warnings)")
+AND_CLOSE = PLAIN + 'ctx.Sw.CloseDoc(document.GetTitle());'
+AS = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 1, null, null, ref errors, ref warnings)')
+COPY = HOOKED.replace("__SAVE__", 'document.Extension.SaveAs3(ctx.Params.GetString("to"), 0, 3, null, null, ref errors, ref warnings)')
+NEW = r'''
+var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+part.SketchManager.InsertSketch(true);
+part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.03, 0.02, 0);
+_ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.012, 0, false, false, false, false, 0, 0, false, false,
+    false, false, true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+ctx.SetResult(part.GetTitle());
+'''
 
 
 def check(args):
@@ -59,6 +85,17 @@ def check(args):
     r.evidence.close()
     r.evidence = open(wsl(r.folder) + "/evidence.jsonl", "a", encoding="utf-8")
     failed = []
+    unshown = []
+
+    def reproduced(name, result):
+        said = result.get("result") or {}
+        print(f"        {name}: types {said.get('types')}, still unsaved {said.get('flag')}")
+        if said.get("flag") is True and 3 in (said.get("types") or []):
+            return True
+        r.record("case", name=name, verdict="not reproduced", evidence=result)
+        print(f"NOTSHOWN {name}: not reproduced, SolidWorks did not report a copy and keep the document unsaved")
+        unshown.append(name)
+        return False
 
     def expect(name, ok, evidence=None):
         r.record("case", name=name, verdict="ok" if ok else "FAIL", evidence=None if ok else evidence)
@@ -86,10 +123,13 @@ def check(args):
             changed = r.ok("change", CHANGE, params=dict(path=path), targets=[path])
             expect("the change left the document unsaved", changed.get("result") is True, changed)
 
-        def save(label, code=SAVE):
+        def save(label, code=PLAIN):
             before = r.sha(target)
             result = r.ok(label, code, params=dict(path=target), targets=[target])
             return result, before, r.sha(target)
+
+        def row(result):
+            return ((result.get("documents") or {}).get("saved") or [{}])[0]
 
         def disk_copy_holds(result, before):
             rows = (result.get("documents") or {}).get("saved", [])
@@ -112,30 +152,60 @@ def check(args):
         change(target)
         result, before, after = save("a declared save after the refused one")
         saved, copies, warnings = receipt(result)
-        shown = any("still shows the document as unsaved" in line for line in warnings)
-        print(f"        SolidWorks still shows it unsaved after the save: {shown}; summary: {result.get('summary')}")
-        expect("after a refusal: listed as saved, not as a copy", saved == ["target.SLDPRT"] and not copies and before != after, result)
-        expect("after a refusal: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
+        print(f"        summary: {result.get('summary')}")
+        if reproduced("a declared save after the refused one", result):
+            expect("after a refusal: listed as saved, not as a copy", saved == ["target.SLDPRT"] and not copies and before != after, result)
+            expect("after a refusal: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
+            expect("after a refusal: the receipt says it is still marked unsaved",
+                   any("still marks the document as unsaved" in line for line in warnings), result)
 
         change(target)
-        result, before, after = save("a save and close after the refused one", SAVE_AND_CLOSE)
+        result, before, after = save("a save and close after the refused one", AND_CLOSE)
         saved, copies, warnings = receipt(result)
-        closed = [row.get("title") for row in (result.get("documents") or {}).get("closed", [])]
+        closed = [item.get("title") for item in (result.get("documents") or {}).get("closed", [])]
         print(f"        save and close: saved {saved}, copies {copies}, warnings {warnings}")
-        expect("save and close: listed as saved and closed, not as a copy, with no warning", closed == ["target.SLDPRT"]
-               and saved == ["target.SLDPRT"] and not copies and not warnings and before != after, result)
-        expect("save and close: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
+        if reproduced("a save and close after the refused one", result):
+            expect("save and close: listed as saved and closed, not as a copy, with no warning", closed == ["target.SLDPRT"]
+                   and saved == ["target.SLDPRT"] and not copies and not warnings and before != after, result)
+            expect("save and close: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
 
+        out = r.folder + r"\out"
+        title = r.ok("an untitled part", NEW)["result"]
+        first = out + r"\first.SLDPRT"
+        result = r.ok("the first save of an untitled part", AS, params=dict(path=title, to=first), targets=["doc:" + title], output=out)
+        said = result.get("result") or {}
+        saved, copies, warnings = receipt(result)
+        print(f"        first save: types {said.get('types')}, still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
+              f"saved {saved}, savedAs {row(result).get('savedAs')}, copies {copies}")
+        expect("first save of an untitled part: saved under its new name, not a copy",
+               saved == [title] and not copies and str(row(result).get("savedAs")).lower() == first.lower()
+               and bool(warnings) == (said.get("flag") is True and 3 in said.get("types", [])), result)
+
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
         r.ok("open again", OPEN, params=dict(path=target))
-        elsewhere = r.folder + r"\out\copy.SLDPRT"
-        result = r.ok("a copy to another path", COPY, params=dict(path=target, to=elsewhere), targets=[target], output=r.folder + r"\out")
+        change(target)
+        renamed = out + r"\renamed.SLDPRT"
+        result = r.ok("a save-as", AS, params=dict(path=target, to=renamed), targets=[target], output=out)
+        said = result.get("result") or {}
+        saved, copies, warnings = receipt(result)
+        moved = str(said.get("path")).lower() == renamed.lower()
+        print(f"        save-as: types {said.get('types')}, still unsaved {said.get('flag')}, path after {said.get('path')!r}; "
+              f"saved {saved}, savedAs {row(result).get('savedAs')}, copies {copies}")
+        expect("save-as: saved under the new name if the document took it, else a copy",
+               (saved == ["target.SLDPRT"] and not copies and str(row(result).get("savedAs")).lower() == renamed.lower()) if moved
+               else (not saved and copies == ["target.SLDPRT"]), result)
+
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("open again", OPEN, params=dict(path=target))
+        elsewhere = out + r"\copy.SLDPRT"
+        result = r.ok("a copy to another path", COPY, params=dict(path=target, to=elsewhere), targets=[target], output=out)
         saved, copies, warnings = receipt(result)
         expect("a copy elsewhere stays a copy", not saved and copies == ["target.SLDPRT"] and not warnings, result)
         r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
     finally:
         r.close()
     print(f"Evidence: {r.folder}\\evidence.jsonl")
-    return failed
+    return failed, unshown
 
 
 def main():
@@ -148,11 +218,14 @@ def main():
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
     release = flag_check.take_lock()
     try:
-        failed = check(args)
+        failed, unshown = check(args)
     finally:
         release()
+    not_shown = "NOT REPRODUCED: " + ", ".join(unshown) if unshown else ""
     if failed:
-        raise SystemExit("FAILED: " + ", ".join(failed))
+        raise SystemExit("; ".join(filter(None, ["FAILED: " + ", ".join(failed), not_shown])))
+    if not_shown:
+        raise SystemExit(not_shown)
     print("PASSED")
 
 
