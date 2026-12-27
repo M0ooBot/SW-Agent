@@ -36,6 +36,7 @@ namespace SwAgent.FakeWorker;
 /// study slot starts SolidWorks, the program only stays: the stand-in for it.</item>
 /// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
+/// <item><c>--fake-agent-write drawing-holder</c>: every agent preflight is refused as for a part an open drawing shows.</item>
 /// <item><c>--fake-hang-extension</c>: an extension's own job waits, as with <c>holdoff</c>.</item>
 /// <item><c>--fake-loaded-restore</c>: restores a native batch of closed parts in place under a loaded assembly.</item>
 /// <item><c>--fake-hang-write backup|acting|verifying|exit-on-cancel|checkpoint|recovery</c>: <c>checkpoint</c> stalls a
@@ -2303,6 +2304,15 @@ internal static class Program
 
     private static ResultMessage? FakeRuleRefusal(RunMessage run)
     {
+        // "drawing-holder": the worker's refusal of a part an open drawing shows (SPEC/11 §6.4 item 8), in its own words.
+        if (_agentWriteMode == "drawing-holder")
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "live-edit: " + DrawingHolderRefusal.Message(
+                @"C:\Work\part.SLDPRT", [@"C:\Work\part.SLDDRW"],
+                SafetyWaivers.Allows(AgentWriteRequest.Parse(run.Payload).Waivable, SafetyRules.ProofLiveTargetReferenced)))
+            {
+                RuleId = SafetyRules.ProofLiveTargetReferenced,
+                NoRelaxedPath = true,
+            }, JobTiming.Zero);
         if (_agentWriteMode?.Split(':', 2) is not [var kind and ("refuse" or "refuse-once" or "refuse-fixed"), var rule] ||
             kind == "refuse-once" && Interlocked.Increment(ref _ruleRefusals) > 1)
             return null;
