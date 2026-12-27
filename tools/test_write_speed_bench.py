@@ -690,6 +690,56 @@ class Warm(unittest.TestCase):
         self.assertEqual((one.measured, two.measured, one.samples, b.current, b.warming), ([], [], [], None, False))
 
 
+class Modes(Series):
+    def setUp(self):
+        self.kept = bench.modes_report
+        super().setUp()
+        self.addCleanup(setattr, bench, "modes_report", self.kept)
+        bench.modes_report = lambda *_: "report"
+
+    def test_the_modes_of_one_build_take_turns_on_the_writes_that_open_walk_or_rebuild(self):
+        self.args.modes, self.args.groups = "reads,reads+snippet", None
+        self.run_series()
+        self.assertEqual(len(self.made), 8)
+        for args in self.made:
+            self.assertEqual(sorted(args.instance), ["wsnew:reads", "wsnew:reads+snippet"])
+            self.assertTrue(args.warm_pass)
+        ran = {write for args in self.made for write in args.only.split(",")}
+        self.assertEqual(ran, {"r-drawing-pdf", "r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"})
+        firsts = {(a.first_round % 2, a.instance[0]) for a in self.made if "r-open-errors" in a.only}
+        self.assertEqual(len(firsts), 4)
+
+    def test_the_report_names_what_differs_between_the_modes(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        bench.wsl = lambda path: str(root / path)
+        cells = [c for c in bench.REAL_WEIGHTS if c[1] == "r-drawing-pdf"]
+        (root / "run").mkdir()
+        for name, veto, read in (("wsnew-reads", [], "a"), ("wsnew-reads-snippet", ['{"call": "save"}'], "b")):
+            result = real_result(cells)
+            for s in result["samples"]:
+                s.update(changeId=f"{name}-{s['level']}-{s['round']}", snippet=4.0, receipt=dict(result=dict(digest=read)),
+                         notices=dict(vetoedSaves=veto), flagAfter=dict(flag=False))
+            result["checks"] = {"edit and rebuild": dict(ok=True, flag=False, notices=dict(vetoedSaves=veto))}
+            (root / "run" / f"result-{name}.json").write_text(json.dumps(result))
+        args = SimpleNamespace(new="wsnew", modes="reads,reads+snippet", groups="drawing", rounds=4)
+        text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
+        self.assertIn("differ in 8 of 8 pairs", text)
+        self.assertIn("vetoedSaves", text)
+        self.assertIn("edit and rebuild: DIFFERENT", text)
+        self.assertIn("| reads+snippet | 8 | 0 | 0 | 0 |", text)
+        self.assertIn("20.3 %", text)
+
+
+class Notices(unittest.TestCase):
+    def test_identifiers_are_left_out_and_the_stamps_movement_kept(self):
+        report = lambda ref, stamp: dict(documents=dict(changed=[dict(documentRef=ref, path=r"C:\a\p.SLDPRT", dirty=[False, True],
+                                                                     stamp=stamp)]), findings=[dict(kind="copiesPruned")])
+        self.assertEqual(bench.notices(report("x", [1, 5])), bench.notices(report("y", [11, 15])))
+        self.assertNotEqual(bench.notices(report("x", [1, 5])), bench.notices(report("x", [1, 6])))
+
+
 class KeptFixtures(unittest.TestCase):
     def test_a_second_build_keeps_the_pristine_fixtures_and_takes_nothing_from_work(self):
         folder = tempfile.TemporaryDirectory()
