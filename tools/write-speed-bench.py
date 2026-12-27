@@ -1596,7 +1596,7 @@ $r = New-Object BenchSee.W+RECT
 "$was $([BenchSee.W]::IsIconic($window)) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
 """
 
-SAVE_UNDECLARED = r"""
+SAVE_DOCUMENT = r"""
 var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
 int errors = 0, warnings = 0;
 var saved = doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
@@ -1867,6 +1867,12 @@ def series(args):
     require(len(arms) == 2, "A series compares two", arms)
     args.groups = args.groups or ",".join(table_of)
     groups = args.groups.split(",")
+    # What the state is the state of: another comparison's finished steps must not be taken for this one's.
+    this = dict(scale=args.scale, modes=modes, builds=[args.expect_new] if modes else [args.expect_old, args.expect_new],
+                rounds=args.rounds, year=args.year, groups=groups)
+    require(state.get("run", this if not state["done"] else None) == this,
+            "The --state file is of another run; give this one its own", dict(state=state.get("run"), asked=this))
+    state["run"] = this
     if args.scale == "full":
         require(args.rounds >= 4 and args.rounds % 4 == 0, "The rounds must be a multiple of 4", args.rounds)
     local = local_app_data()
@@ -2074,7 +2080,17 @@ def modes_report(args, state, out):
     for check in sorted({check for run in (first, second) for found in run["checks"] for check in found}):
         seen = [sorted({json.dumps(found[check], sort_keys=True) for found in run["checks"] if check in found})
                 for run in (first, second)]
-        lines.append(f"- {check}: {'SAME' if seen[0] == seen[1] else 'DIFFERENT'}")
+        verdict_ = "SAME" if seen[0] == seen[1] else "DIFFERENT"
+        answers = [found[check] for run in (first, second) for found in run["checks"] if check in found]
+        if any("checkFailed" in answer for answer in answers):
+            verdict_ = "CHECK DID NOT WORK (it failed)"
+        elif check == "save of an undeclared unsaved document" and not any(
+                found[check].get("notices", {}).get("vetoedSaves") for found in first["checks"] if check in found):
+            verdict_ = f"CHECK DID NOT WORK (no save was vetoed under {modes[0]})"
+        elif check == "save of a declared unsaved document" and not any(
+                found[check].get("notices", {}).get("saved") for found in first["checks"] if check in found):
+            verdict_ = f"CHECK DID NOT WORK (no save was recorded under {modes[0]})"
+        lines.append(f"- {check}: {verdict_}")
         lines += [f"  - {mode}: {row}" for mode, rows in zip(modes, seen) for row in rows]
     lines += ["", "| Mode | Writes counted | Without proof of the mode or with the flag left set | Flag set after a write | Failed |",
               "|---|---|---|---|---|"]
@@ -2178,7 +2194,7 @@ class Bench:
 
     def mirror(self, source, target):
         """Makes target a copy of source. Robocopy's exit codes under 8 are successes."""
-        ps(f"robocopy '{source}' '{target}' /MIR /NFL /NDL /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) "
+        ps(f"robocopy '{source}' '{target}' /MIR /R:2 /W:2 /NFL /NDL /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) "
            "{ Write-Error \"robocopy $LASTEXITCODE\"; exit 1 }; exit 0", timeout=1800)
 
     def start(self, instance):
@@ -2758,18 +2774,28 @@ class Bench:
         return self.write_results(meta)
 
     def mode_checks(self, instance):
-        """Untimed, per mode: a save of an unsaved document the write did not declare, and an edit of another with a rebuild."""
+        """Untimed, per mode: a save of an unsaved document the write did not declare (to be vetoed), a save of one it did declare,
+        and an edit with a rebuild. A check that fails is that check's result: it costs the timed writes nothing."""
         work = self.root + r"\work"
-        for name, part, code in (("save of an undeclared unsaved document", "small-00.SLDPRT:unsaved", SAVE_UNDECLARED),
-                                 ("edit and rebuild", "small-01.SLDPRT", EDIT_AND_REBUILD)):
-            self.mirror(self.root + r"\pristine", work)
-            self.real_context(1, part)
-            result = self.finish(instance.client.call("sw_run_snippet", effects="unrestricted", code=code,
-                                                      purpose=f"SPEC/12 benchmark check: {name}.",
-                                                      params=dict(path=work + "\\" + part.partition(":")[0])))
-            record = json.loads(Path(wsl(instance.data + rf"\changes\{result.get('changeId')}.json")).read_text(encoding="utf-8-sig"))
-            instance.checks[name] = dict(ok=result.get("ok"), result=result.get("result"),
-                                         notices=notices(record.get("report") or {}), flag=self.unstick(name, "after")["flag"])
+        for name, part, code, declared in (
+                ("save of an undeclared unsaved document", "small-00.SLDPRT:unsaved", SAVE_DOCUMENT, False),
+                ("save of a declared unsaved document", "small-02.SLDPRT:unsaved", SAVE_DOCUMENT, True),
+                ("edit and rebuild", "small-01.SLDPRT", EDIT_AND_REBUILD, False)):
+            try:
+                # Closed first: a file the last check saved and left open could not be restored.
+                self.close_documents()
+                self.mirror(self.root + r"\pristine", work)
+                self.real_context(1, part)
+                path = work + "\\" + part.partition(":")[0]
+                result = self.finish(instance.client.call("sw_run_snippet", effects="unrestricted", code=code,
+                                                          purpose=f"SPEC/12 benchmark check: {name}.", params=dict(path=path),
+                                                          **(dict(targets=[path]) if declared else {})))
+                record = json.loads(Path(wsl(instance.data + rf"\changes\{result.get('changeId')}.json"))
+                                    .read_text(encoding="utf-8-sig"))
+                instance.checks[name] = dict(ok=result.get("ok"), result=result.get("result"),
+                                             notices=notices(record.get("report") or {}), flag=self.unstick(name, "after")["flag"])
+            except (Exception, subprocess.TimeoutExpired) as error:  # noqa: BLE001 - said as the check's result
+                instance.checks[name] = dict(checkFailed=f"{type(error).__name__}: {error}"[:600])
             self.record("check", instance=instance.spec, check=name, **instance.checks[name])
 
     def warm_pass(self, n):
@@ -2832,18 +2858,21 @@ class Bench:
         finished = datetime.now().astimezone().isoformat(timespec="seconds")
         results = {}
         for instance in self.instances:
-            if not instance.samples:
+            # Also written when no sample counted, so that a report can say why.
+            if not instance.samples and not instance.unproven:
                 continue
             loads = [s["cpu"] for s in instance.samples if s.get("cpu") is not None]
             own = dict(meta, finished=finished, instance=instance.spec, product=instance.product, productDirty=False,
                        cpu=dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None),
                                 max=max(loads, default=None)))
-            result = dict(meta=own, summary=summarize(instance.samples, self.args.set), samples=instance.samples, warmup=instance.warmup,
+            result = dict(meta=own, summary=summarize(instance.samples, self.args.set) if instance.samples else None,
+                          samples=instance.samples, warmup=instance.warmup,
                           unproven=instance.unproven, checks=instance.checks)
             folder = Path(wsl(self.folder))
             (folder / f"result-{instance.spec}.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
-            (folder / f"result-{instance.spec}.md").write_text(table(result) + "\n", encoding="utf-8")
-            results[instance.spec] = result
+            if instance.samples:
+                (folder / f"result-{instance.spec}.md").write_text(table(result) + "\n", encoding="utf-8")
+                results[instance.spec] = result
         return results
 
     def close_documents(self):

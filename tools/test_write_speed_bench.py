@@ -590,6 +590,12 @@ class Series(unittest.TestCase):
             self.assertTrue(args.held_lock.ours() is False)  # released after the step
         self.assertFalse((self.root / "lock").exists())
 
+    def test_the_state_of_another_run_is_refused(self):
+        self.run_series()
+        self.args.rounds = 8
+        with self.assertRaises(bench.Failed):
+            self.run_series()
+
     def test_rounds_that_do_not_balance_are_refused(self):
         self.args.rounds = 5
         with self.assertRaises(bench.Failed):
@@ -730,6 +736,18 @@ class Modes(Series):
         self.assertIn("edit and rebuild: DIFFERENT", text)
         self.assertIn("| reads+snippet | 8 | 0 | 0 | 0 |", text)
         self.assertIn("20.3 %", text)
+        for name in ("wsnew-reads", "wsnew-reads-snippet"):
+            path = root / "run" / f"result-{name}.json"
+            result = json.loads(path.read_text())
+            result["checks"] = {"save of an undeclared unsaved document": dict(ok=True, notices=dict(vetoedSaves=[])),
+                                "save of a declared unsaved document": dict(checkFailed="x")}
+            result["samples"], result["unproven"] = [], result["samples"]
+            path.write_text(json.dumps(result))
+        text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
+        self.assertIn("CHECK DID NOT WORK (no save was vetoed under reads)", text)
+        self.assertIn("CHECK DID NOT WORK (it failed)", text)
+        self.assertIn("INCOMPLETE", text)
+        self.assertIn("| reads | 0 | 8 |", text)
 
 
 class Notices(unittest.TestCase):
