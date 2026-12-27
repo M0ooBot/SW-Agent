@@ -978,7 +978,7 @@ class Instance:
         require(installed_hashes(self.app) == self.product["hashes"], "The instance changed since it was installed", self.name)
         self.bridge = self.client = None
         self.samples, self.warmup, self.measured, self.unproven = [], [], [], []
-        self.outputs = {}
+        self.outputs, self.checks = {}, {}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -1214,16 +1214,23 @@ try
     var drawing = (DrawingDoc)doc;
     var view = (View)((View)drawing.GetFirstView()).GetNextView();
     var position = (double[])view.Position;
+    // What the script read, kept as a digest so that two runs of the write can be compared.
+    var read = new List<string> { position[0].ToString("G9") + "," + position[1].ToString("G9") };
     position[0] += ctx.Params.GetInt("round") % 2 == 0 ? 0.002 : -0.002;
     view.Position = position;
     for (var v = (View?)drawing.GetFirstView(); v is not null; v = (View?)v.GetNextView())
     {
         for (var note = (Note?)v.GetFirstNote(); note is not null; note = (Note?)note.GetNext())
-            if (note.GetText().StartsWith("Benchmark note")) note.SetText("Benchmark note " + ctx.Params.GetInt("round"));
+        {
+            var text = note.GetText();
+            read.Add(text);
+            if (text.StartsWith("Benchmark note")) note.SetText("Benchmark note " + ctx.Params.GetInt("round"));
+        }
         foreach (var table in (object[]?)v.GetTableAnnotations() ?? [])
         {
             var annotation = ((TableAnnotation)table).GetAnnotation();
             var at = (double[])annotation.GetPosition();
+            read.Add(at[0].ToString("G9") + "," + at[1].ToString("G9"));
             annotation.SetPosition2(at[0], at[1] - 0.001, 0);
         }
     }
@@ -1232,7 +1239,9 @@ try
     var pdf = ctx.Params.GetString("pdf");
     if (doc.SaveAs3(pdf, 0, (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy)) != 0)
         throw new InvalidOperationException("PDF export failed.");
-    ctx.SetResult(new { bytes = new System.IO.FileInfo(pdf).Length });
+    var digest = 14695981039346656037UL;
+    foreach (var c in string.Join("\n", read)) digest = unchecked((digest ^ c) * 1099511628211UL);
+    ctx.SetResult(new { bytes = new System.IO.FileInfo(pdf).Length, read = read.Count, digest = digest.ToString("x16") });
 }
 finally { ctx.Sw.CloseDoc(doc.GetTitle()); }
 """
@@ -1256,7 +1265,7 @@ List<string> Dump()
         }
     }
     foreach (var body in ((object[])((PartDoc)doc).GetBodies2(0, false)).Cast<Body2>())
-        rows.Add(body.Name + " faces " + body.GetFaceCount() + " volume " + ((double[])body.GetMassProperties(1))[3]);
+        rows.Add(body.Name + " faces " + body.GetFaceCount() + " volume " + ((double[])body.GetMassProperties(1))[3].ToString("G9"));
     return rows;
 }
 var before = Dump();
@@ -1266,7 +1275,13 @@ doc.ForceRebuild3(false);
 var after = Dump();
 cut.SetSuppression2(1, 1, null);
 doc.ForceRebuild3(false);
-ctx.SetResult(new { before = before.Count, after = after.Count });
+string Digest(List<string> rows)
+{
+    var digest = 14695981039346656037UL;
+    foreach (var c in string.Join("\n", rows)) digest = unchecked((digest ^ c) * 1099511628211UL);
+    return digest.ToString("x16");
+}
+ctx.SetResult(new { before = before.Count, after = after.Count, beforeDigest = Digest(before), afterDigest = Digest(after) });
 """
 
 # Guidance-style work, not the same work: one bounded read, EditRebuild3, and a narrow second read instead of the full dumps.
@@ -1288,13 +1303,16 @@ REAL_OPEN_ERRORS = r"""
 var errors = 0; var warnings = 0;
 var doc = (ModelDoc2)(ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 0, "", ref errors, ref warnings)
     ?? throw new InvalidOperationException("Open " + errors));
-var broken = new List<string>();
+var broken = new List<string>(); var walked = 0;
 for (var f = (Feature?)doc.FirstFeature(); f is not null; f = (Feature?)f.GetNextFeature())
+{
+    walked++;
     if (f.GetErrorCode2(out var warning) != 0) broken.Add(f.Name);
+}
 if (ctx.Params.GetInt("round") % 2 == 0 && !doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
     throw new InvalidOperationException("Save " + errors);
 ctx.Sw.CloseDoc(doc.GetTitle());
-ctx.SetResult(broken);
+ctx.SetResult(new { walked, broken });
 """
 
 REAL_OPEN_ERRORS_GUIDED = r"""
@@ -1578,6 +1596,21 @@ $r = New-Object BenchSee.W+RECT
 "$was $([BenchSee.W]::IsIconic($window)) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
 """
 
+SAVE_DOCUMENT = r"""
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+int errors = 0, warnings = 0;
+var saved = doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+ctx.SetResult(new { saved, errors, warnings, stillDirty = doc.GetSaveFlag() });
+"""
+
+EDIT_AND_REBUILD = r"""
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var cut = (Feature)((PartDoc)doc).FeatureByName("Cut-Extrude1");
+var suppressed = cut.SetSuppression2(0, 1, null);
+var rebuilt = doc.EditRebuild3();
+ctx.SetResult(new { suppressed, rebuilt, dirty = doc.GetSaveFlag() });
+"""
+
 STAMP_REFUSAL = "update stamp changed during checkpoint capture"
 
 UNVERIFIABLE_RULE = "backup.checkpoint-unverifiable-geometry"
@@ -1793,6 +1826,11 @@ SERIES_GROUPS = dict(
     big=("r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"))
 
 
+# reads against reads+snippet, one build: the unrestricted writes whose scripts open files, walk the model or force a rebuild
+# (the read of one value with unsaved parts open does none of these).
+MODE_GROUPS = dict(drawing=("r-drawing-pdf",), large=("r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"))
+
+
 class LeftRunning(Failed):
     """A disposable SolidWorks may still be running: nothing more starts, as the next step would wait for it holding the lock."""
 
@@ -1823,11 +1861,22 @@ def series(args):
     a step that fails is listed and run again by a restart. At the end each build's runs are joined beside --state and compared."""
     state_path = Path(args.state)
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else dict(done={}, failures=[])
+    modes = getattr(args, "modes", None)
+    table_of = MODE_GROUPS if modes else SERIES_GROUPS
+    arms = [f"{args.new}:{mode}" for mode in modes.split(",")] if modes else [args.old, args.new]
+    require(len(arms) == 2, "A series compares two", arms)
+    args.groups = args.groups or ",".join(table_of)
     groups = args.groups.split(",")
+    # What the state is the state of: another comparison's finished steps must not be taken for this one's.
+    this = dict(scale=args.scale, modes=modes, builds=[args.expect_new] if modes else [args.expect_old, args.expect_new],
+                rounds=args.rounds, year=args.year, groups=groups)
+    require(state.get("run", this if not state["done"] else None) == this,
+            "The --state file is of another run; give this one its own", dict(state=state.get("run"), asked=this))
+    state["run"] = this
     if args.scale == "full":
         require(args.rounds >= 4 and args.rounds % 4 == 0, "The rounds must be a multiple of 4", args.rounds)
     local = local_app_data()
-    for name, commit in ((args.old, args.expect_old), (args.new, args.expect_new)):
+    for name, commit in (((args.new, args.expect_new),) if modes else ((args.old, args.expect_old), (args.new, args.expect_new))):
         found = Instance(name, local).product["commit"]
         require(found.startswith(commit), f"Instance {name} is not installed from {commit}", found)
     root = Path(wsl(real_root(args.scale)), "pristine")
@@ -1846,15 +1895,25 @@ def series(args):
         for name, group, n in steps:
             if name in state["done"]:
                 continue
+            # While a file "pause" lies beside the state, no further step takes the lock.
+            while state_path.with_name("pause").exists():
+                sleep(20)
+            # A file "stop" beside the state ends the series between two steps, for a comparison that is already clear.
+            if group is not None and state_path.with_name("stop").exists():
+                args.rounds = 1 + max((s["round"] for s in state["done"].values() if s["group"]), default=-1)
+                require(all(f"{g}-{r}" in state["done"] for g in groups for r in range(args.rounds)),
+                        "Stopped with a round unfinished", list(state["done"]))
+                break
 
             def work(ready, name=name, group=group, n=n):
-                builds = [args.new] if group is None else [args.old, args.new]
-                if group is not None and new_goes_first(n):
+                builds = [args.new] if group is None else list(arms)
+                # The modes go A, B, B, A, so that a comparison stopped after two rounds has had each mode first once.
+                if group is not None and (((n + 1) // 2) % 2 == 1 if modes else new_goes_first(n)):
                     builds.reverse()
                 common = dict(ready=ready, levels="1", rounds=1, warmup=0, work=r"C:\SwAgentBench", keep_files=group is None,
                               unlocked=False, held_lock=lock, release=True, rest=0, plan=None, plan_skip=None, wait_for=None,
                               set="real", scale=args.scale, quiet_gate=0, fixed_order=True, warm_pass=group is not None)
-                bench = Bench(argparse.Namespace(instance=builds, only=None if group is None else ",".join(SERIES_GROUPS[group]),
+                bench = Bench(argparse.Namespace(instance=builds, only=None if group is None else ",".join(table_of[group]),
                                                  without_big=name == "fixtures-small", first_round=n or 0, **common))
                 try:
                     if group is None:
@@ -1885,7 +1944,7 @@ def series(args):
             state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
     finally:
         monitor.close()
-    print(series_report(args, state, state_path.parent))
+    print((modes_report if modes else series_report)(args, state, state_path.parent))
     return 0
 
 
@@ -1948,6 +2007,126 @@ def series_report(args, state, out):
     text += f"\n\nSteps that failed (set-up or lock): {len(failures)}."
     text += "".join(f"\n- {f['step']} at {f['at']}: {f['error']}" for f in failures)
     Path(out, "compare.md").write_text(text + "\n", encoding="utf-8")
+    return text
+
+
+SCRIPT_PHASES = ("snippet", "snippet/save", "snippet/rebuild", "snippet/kit")
+
+
+def logged_script(data, ids):
+    """Seconds of each change's script with its saves and rebuilds, from the instance's phase log."""
+    found = {}
+    for path in Path(wsl(data), "logs").glob("timing-*.jsonl"):
+        for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("changeId") in ids and str(entry.get("workerTool")).endswith("_act"):
+                found[entry["changeId"]] = sum(p["ms"] for p in entry.get("phases") or [] if p["name"] in SCRIPT_PHASES) / 1000
+    return found
+
+
+def modes_report(args, state, out):
+    """The two modes of one build over the same writes: total, script and SW-Agent time by write and over them, then everything
+    that differed between the modes (receipts, what the scripts read, change notices, the checks), and the flag after writes."""
+    modes = args.modes.split(",")
+    names = [f"{args.new}:{mode}".replace(":", "-").replace("+", "-") for mode in modes]
+    groups = args.groups.split(",")
+    cells = [cell for cell in REAL_WEIGHTS if any(cell[1] in MODE_GROUPS[group] for group in groups)]
+    runs, short = {}, []
+    for name in names:
+        found = []
+        for step in state["done"].values():
+            if step["group"]:
+                path = Path(wsl(step["folder"]), f"result-{name}.json")
+                require(path.exists(), "A finished step has no result for a mode", [step["folder"], name])
+                found.append(json.loads(path.read_text(encoding="utf-8")))
+        require(found, "No result to join", name)
+        require(all(r["meta"]["product"]["hashes"] == found[0]["meta"]["product"]["hashes"] for r in found),
+                "The runs measured different installed binaries", name)
+        runs[name] = dict(product=found[0]["meta"]["product"], samples=[s for r in found for s in r["samples"]],
+                          unproven=[s for r in found for s in r.get("unproven", [])], checks=[r.get("checks") or {} for r in found])
+        ids = [(s["level"], s["write"], s["round"]) for s in runs[name]["samples"]]
+        require(len(ids) == len(set(ids)), "The same write and round was run twice", name)
+        for cell in cells:
+            count = sum(key(s) == cell for s in runs[name]["samples"])
+            if count != args.rounds:
+                short.append(f"{name} {label(cell)}: {count} of {args.rounds} samples")
+    script = logged_script(local_app_data() + rf"\SwAgentData-{args.new}", {s["changeId"] for r in runs.values() for s in r["samples"]})
+    first, second = (runs[name] for name in names)
+    lines = [f"# {modes[0]} against {modes[1]}, build {first['product']['commit'][:8]}", ""]
+    lines += [f"WARNING: INCOMPLETE {line}" for line in short]
+    lines += [f"Seconds, median, {modes[0]} → {modes[1]}. Script (stage) is Acting to Verifying; script (log) is the snippet with "
+              "its saves and rebuilds.", "",
+              "| Docs | Write | Samples | Total | Script (stage) | Script (log) | SW-Agent | Log script ratio |",
+              "|---|---|---|---|---|---|---|---|"]
+    values = lambda run, cell, get: [get(s) for s in run["samples"] if key(s) == cell and s["ok"] and get(s) is not None]
+    getters = (lambda s: s["total"], lambda s: s.get("snippet"), lambda s: script.get(s["changeId"]), lambda s: s.get("added"))
+    for cell in cells:
+        pair = [[quantile(values(run, cell, get), 0.5) for run in (first, second)] for get in getters]
+        ratio = "-" if not pair[2][0] or pair[2][1] is None else f"{pair[2][1] / pair[2][0]:.2f}"
+        lines.append(f"| {cell[0]} | {cell[1]} | {len(values(first, cell, getters[0]))} / {len(values(second, cell, getters[0]))} | "
+                     + " | ".join(f"{number(a)} → {number(b)}" for a, b in pair) + f" | {ratio} |")
+    lines += ["", f"Weighted over these writes only ({100 * sum(REAL_WEIGHTS[c] for c in cells) / sum(REAL_WEIGHTS.values()):.1f} % "
+              "of real everyday writes), median / p90:", "", "| | Total | Script (log) | SW-Agent |", "|---|---|---|---|"]
+    for mode, run in zip(modes, (first, second)):
+        row = []
+        for get in (getters[0], getters[2], getters[3]):
+            pairs = [(v, REAL_WEIGHTS[c] / len(values(run, c, get))) for c in cells for v in values(run, c, get)]
+            complete = not short and all(values(run, c, get) for c in cells) and all(s["ok"] for s in run["samples"])
+            row.append(f"{number(weighted_quantile(pairs, 0.5))} / {number(weighted_quantile(pairs, 0.9))}" if complete else "withheld")
+        lines.append(f"| {mode} | " + " | ".join(row) + " |")
+    differ, shared = differences(first["samples"], second["samples"])
+    lines += ["", f"Receipts and results (with a digest of what each script read) differ in {len(differ)} of {shared} pairs: "
+              f"{differ[:30] or 'none'}."]
+    index = lambda run: {(s["level"], s["write"], s["round"]): s for s in run["samples"]}
+    a, b = index(first), index(second)
+    changed = [(at, field, a[at]["notices"].get(field), b[at]["notices"].get(field)) for at in sorted(set(a) & set(b), key=str)
+               for field in a[at]["notices"] if a[at]["notices"].get(field) != b[at]["notices"].get(field)]
+    lines += ["", f"Change notices and vetoed saves of the timed writes differ in {len(changed)} field(s):"]
+    lines += [f"- {at}: {field}: {one} → {two}" for at, field, one, two in changed[:60]] or ["- none"]
+    lines += ["", "Checks, the two modes compared hold by hold (a hold is one SolidWorks, which both modes used):"]
+    holds = [name for name, step in state["done"].items() if step["group"]]
+    for check in sorted({check for run in (first, second) for found in run["checks"] for check in found}):
+        rows = [(hold, one.get(check), two.get(check)) for hold, one, two in zip(holds, first["checks"], second["checks"])]
+        apart = [hold for hold, one, two in rows if json.dumps(one, sort_keys=True) != json.dumps(two, sort_keys=True)]
+        verdict_ = f"DIFFERENT in {len(apart)} of {len(rows)} holds ({', '.join(apart)})" if apart else f"SAME in {len(rows)} holds"
+        answers = [answer for _, one, two in rows for answer in (one, two) if answer is not None]
+        if len(answers) < 2 * len(rows) or any("checkFailed" in answer for answer in answers):
+            verdict_ = "CHECK DID NOT WORK (it failed or did not run)"
+        elif check == "save of an undeclared unsaved document" and not any(
+                one.get("notices", {}).get("vetoedSaves") for _, one, _ in rows):
+            verdict_ = f"CHECK DID NOT WORK (no save was vetoed under {modes[0]})"
+        elif check == "save of a declared unsaved document":
+            dirty = sum(bool((answer.get("result") or {}).get("stillDirty")) for answer in answers)
+            if dirty:
+                verdict_ += f"; THE DOCUMENT STAYED UNSAVED in {dirty} of {len(answers)} checks"
+        lines.append(f"- {check}: {verdict_}")
+        lines += [f"  - {hold} {mode}: {json.dumps(answer, sort_keys=True)}"
+                  for hold, one, two in rows for mode, answer in zip(modes, (one, two))]
+    lines += ["", "| Mode | Writes counted | Without proof of the mode or with the flag left set | Flag set after a write | Failed |",
+              "|---|---|---|---|---|"]
+    for mode, run in zip(modes, (first, second)):
+        taken = run["samples"] + run["unproven"]
+        lines.append(f"| {mode} | {len(run['samples'])} | {len(run['unproven'])} | "
+                     f"{sum(bool((s.get('flagAfter') or {}).get('flag')) for s in taken)} | {sum(not s['ok'] for s in taken)} |")
+    stuck = []
+    for step in state["done"].values():
+        log = Path(wsl(step["folder"]), "log.jsonl")
+        if step["group"] and log.exists():
+            stuck += [line for line in log.read_text(encoding="utf-8").splitlines() if '"ev": "flag.stuck"' in line]
+    lines += ["", f"Flag found left set anywhere, warm pass and checks included: {len(stuck)} time(s)."]
+    lines += [f"- {line}" for line in stuck[:30]]
+    loaded = [f"{mode}: {label(key(s))} round {s['round']}" for mode, run in zip(modes, (first, second))
+              for s in run["samples"] + run["unproven"] if s.get("buildsDuring") or s.get("otherSolidWorks")]
+    lines += ["", f"Writes timed while a build ran or another SolidWorks was open: {len(loaded)}."]
+    lines += [f"- {line}" for line in loaded[:30]]
+    failures = state.get("failures") or []
+    lines += ["", f"Steps that failed (set-up or lock): {len(failures)}."]
+    lines += [f"- {f['step']} at {f['at']}: {f['error']}" for f in failures]
+    text = "\n".join(lines)
+    Path(out, "modes.md").write_text(text + "\n", encoding="utf-8")
     return text
 
 
@@ -2032,7 +2211,7 @@ class Bench:
 
     def mirror(self, source, target):
         """Makes target a copy of source. Robocopy's exit codes under 8 are successes."""
-        ps(f"robocopy '{source}' '{target}' /MIR /NFL /NDL /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) "
+        ps(f"robocopy '{source}' '{target}' /MIR /R:2 /W:2 /NFL /NDL /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) "
            "{ Write-Error \"robocopy $LASTEXITCODE\"; exit 1 }; exit 0", timeout=1800)
 
     def start(self, instance):
@@ -2181,6 +2360,7 @@ class Bench:
         if instance.fast:
             jobs = [(job.get("jobId"), job.get("changeStage")) for job in record.get("queueJobs") or []]
             sample["mode"] = mode_proof(self.worker_lines(instance, jobs), jobs, instance.fast)
+            sample["notices"] = notices(record.get("report") or {})
             sample["flagAfter"] = self.unstick(name, "after")
             if sample["ok"] and sample["flagAfter"]["flag"]:
                 instance.unproven.append(sample)
@@ -2581,7 +2761,11 @@ class Bench:
             with self.lock:
                 self.switch(self.instances[0])
                 self.level = self.levels[0]
-                self.context("part")
+                if self.args.set == "real":
+                    self.mirror(self.root + r"\pristine", self.root + r"\work")
+                    self.real_context(1, "small-00.SLDPRT")
+                else:
+                    self.context("part")
                 self.prove_probe()
                 self.close_documents()
         if getattr(self.args, "warm_pass", False):
@@ -2606,6 +2790,31 @@ class Bench:
                 self.screenshot(f"window-after-segment-{number_}.png")
         return self.write_results(meta)
 
+    def mode_checks(self, instance):
+        """Untimed, per mode: a save of an unsaved document the write did not declare (to be vetoed), a save of one it did declare,
+        and an edit with a rebuild. A check that fails is that check's result: it costs the timed writes nothing."""
+        work = self.root + r"\work"
+        for name, part, code, declared in (
+                ("save of an undeclared unsaved document", "small-00.SLDPRT:unsaved", SAVE_DOCUMENT, False),
+                ("save of a declared unsaved document", "small-02.SLDPRT:unsaved", SAVE_DOCUMENT, True),
+                ("edit and rebuild", "small-01.SLDPRT", EDIT_AND_REBUILD, False)):
+            try:
+                # Closed first: a file the last check saved and left open could not be restored.
+                self.close_documents()
+                self.mirror(self.root + r"\pristine", work)
+                self.real_context(1, part)
+                path = work + "\\" + part.partition(":")[0]
+                result = self.finish(instance.client.call("sw_run_snippet", effects="unrestricted", code=code,
+                                                          purpose=f"SPEC/12 benchmark check: {name}.", params=dict(path=path),
+                                                          **(dict(targets=[path]) if declared else {})))
+                record = json.loads(Path(wsl(instance.data + rf"\changes\{result.get('changeId')}.json"))
+                                    .read_text(encoding="utf-8-sig"))
+                instance.checks[name] = dict(ok=result.get("ok"), result=result.get("result"),
+                                             notices=notices(record.get("report") or {}), flag=self.unstick(name, "after")["flag"])
+            except (Exception, subprocess.TimeoutExpired) as error:  # noqa: BLE001 - said as the check's result
+                instance.checks[name] = dict(checkFailed=f"{type(error).__name__}: {error}"[:600])
+            self.record("check", instance=instance.spec, check=name, **instance.checks[name])
+
     def warm_pass(self, n):
         """Every write of the run once on each build, untimed and not counted, so that no build's timed turn is the first to make
         the new SolidWorks and the file cache do these writes. Both timed turns then start a fresh bridge."""
@@ -2619,6 +2828,8 @@ class Bench:
                     for sample in instance.measured + instance.unproven:
                         self.record("warm", instance=instance.spec, write=sample["write"], ok=sample["ok"], total=sample["total"])
                     instance.measured, instance.unproven, instance.outputs = [], [], {}
+                    if instance.fast:
+                        self.mode_checks(instance)
                 self.close_documents()
                 self.stop(self.current)
                 self.current = None
@@ -2664,18 +2875,21 @@ class Bench:
         finished = datetime.now().astimezone().isoformat(timespec="seconds")
         results = {}
         for instance in self.instances:
-            if not instance.samples:
+            # Also written when no sample counted, so that a report can say why.
+            if not instance.samples and not instance.unproven:
                 continue
             loads = [s["cpu"] for s in instance.samples if s.get("cpu") is not None]
             own = dict(meta, finished=finished, instance=instance.spec, product=instance.product, productDirty=False,
                        cpu=dict(median=quantile(loads, 0.5), p90=quantile(loads, 0.9), min=min(loads, default=None),
                                 max=max(loads, default=None)))
-            result = dict(meta=own, summary=summarize(instance.samples, self.args.set), samples=instance.samples, warmup=instance.warmup,
-                          unproven=instance.unproven)
+            result = dict(meta=own, summary=summarize(instance.samples, self.args.set) if instance.samples else None,
+                          samples=instance.samples, warmup=instance.warmup,
+                          unproven=instance.unproven, checks=instance.checks)
             folder = Path(wsl(self.folder))
             (folder / f"result-{instance.spec}.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
-            (folder / f"result-{instance.spec}.md").write_text(table(result) + "\n", encoding="utf-8")
-            results[instance.spec] = result
+            if instance.samples:
+                (folder / f"result-{instance.spec}.md").write_text(table(result) + "\n", encoding="utf-8")
+                results[instance.spec] = result
         return results
 
     def close_documents(self):
@@ -2716,6 +2930,30 @@ class Bench:
             except BaseException as error:  # noqa: BLE001 - each step is reported and the rest still run
                 self.record("shutdown.failed", step=name, error=str(error))
         self.log.close()
+
+
+def notices(report):
+    """What the change record says SolidWorks announced and SW-Agent refused, without identifiers: the documents saved, dirtied and
+    changed (with how far each one's update stamp moved), vetoed saves, and health, session and floor entries."""
+    documents = report.get("documents") or {}
+    leaf = lambda row: str(row.get("path") or row.get("title")).rsplit("\\", 1)[-1]
+    def plain(row):
+        text = json.dumps(row, sort_keys=True, default=str)
+        text = re.sub(r'"documentRef": "[^"]*",? ?', "", text)
+        text = re.sub(r'"at": "[^"]*",? ?', "", text)
+        return re.sub(r"c_[0-9A-Z]{26}|wsnew-reads-snippet|wsnew-reads", "<id>", text)
+    found = {name: sorted(leaf(row) for row in documents.get(name) or [])
+             for name in ("saved", "savedOrDiscarded", "wroteCopies", "closed", "opened", "dirtied")}
+    changed = documents.get("changed") or []
+    found["changed"] = sorted(f"{leaf(row)} dirty {row.get('dirty')}" for row in changed)
+    found["stampMoved"] = sorted(f"{leaf(row)} {row['stamp'][1] - row['stamp'][0]}" for row in changed if row.get("stamp"))
+    for name in ("vetoedSaves", "floorBreached", "healthChanges", "sessionChanges"):
+        found[name] = sorted(plain(row) for row in report.get(name) or [])
+    found["findings"] = sorted({str(f.get("kind")) for f in report.get("findings") or []} - {"copiesPruned"})
+    observation = report.get("observation") or {}
+    found["unobserved"] = sorted(plain(row) for row in observation.get("unobservedDocuments") or [])
+    found["overflowed"] = bool(observation.get("notificationsOverflowed"))
+    return found
 
 
 def receipt(report, result):
@@ -2787,7 +3025,8 @@ def main(argv=None):
     many.add_argument("--expect-new", default="c50e1e3d")
     many.add_argument("--year", default="2026", choices=["2024", "2026"])
     many.add_argument("--rest", type=int, default=200, help="seconds the lock is left free between groups")
-    many.add_argument("--groups", default=",".join(SERIES_GROUPS))
+    many.add_argument("--groups", help="default: every group of the comparison")
+    many.add_argument("--modes", help="compare two CommandInProgress modes of --new, such as reads,reads+snippet, instead of --old")
     many.add_argument("--scale", default="full", choices=list(SCALES))
     two = commands.add_parser("compare")
     two.add_argument("before")

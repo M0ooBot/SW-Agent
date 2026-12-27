@@ -590,6 +590,12 @@ class Series(unittest.TestCase):
             self.assertTrue(args.held_lock.ours() is False)  # released after the step
         self.assertFalse((self.root / "lock").exists())
 
+    def test_the_state_of_another_run_is_refused(self):
+        self.run_series()
+        self.args.rounds = 8
+        with self.assertRaises(bench.Failed):
+            self.run_series()
+
     def test_rounds_that_do_not_balance_are_refused(self):
         self.args.rounds = 5
         with self.assertRaises(bench.Failed):
@@ -688,6 +694,86 @@ class Warm(unittest.TestCase):
         b.warm_pass(2)
         self.assertEqual(ran, ["one", "two"])
         self.assertEqual((one.measured, two.measured, one.samples, b.current, b.warming), ([], [], [], None, False))
+
+
+class Modes(Series):
+    def setUp(self):
+        self.kept = bench.modes_report
+        super().setUp()
+        self.addCleanup(setattr, bench, "modes_report", self.kept)
+        bench.modes_report = lambda *_: "report"
+
+    def test_the_modes_of_one_build_take_turns_on_the_writes_that_open_walk_or_rebuild(self):
+        self.args.modes, self.args.groups = "reads,reads+snippet", None
+        self.run_series()
+        self.assertEqual(len(self.made), 8)
+        for args in self.made:
+            self.assertEqual(sorted(args.instance), ["wsnew:reads", "wsnew:reads+snippet"])
+            self.assertTrue(args.warm_pass)
+        ran = {write for args in self.made for write in args.only.split(",")}
+        self.assertEqual(ran, {"r-drawing-pdf", "r-dump-suppress", "r-open-errors", "r-open-errors-unsaved"})
+        firsts = {(a.first_round % 2, a.instance[0]) for a in self.made if "r-open-errors" in a.only}
+        self.assertEqual(len(firsts), 4)
+
+    def test_two_rounds_have_each_mode_first_once_and_a_stop_file_ends_between_steps(self):
+        self.args.modes, self.args.groups = "reads,reads+snippet", None
+        first = bench.Bench.shutdown
+
+        def stopping(self_):
+            if self_.args.first_round == 1 and "r-open-errors" in self_.args.only:
+                (self.root / "stop").write_text("")
+            return first(self_)
+
+        bench.Bench.shutdown = stopping
+        self.run_series()
+        self.assertEqual(len(self.made), 4)
+        self.assertEqual({a.instance[0] for a in self.made if a.first_round == 0}, {"wsnew:reads"})
+        self.assertEqual({a.instance[0] for a in self.made if a.first_round == 1}, {"wsnew:reads+snippet"})
+        self.assertEqual(self.args.rounds, 2)
+
+    def test_the_report_names_what_differs_between_the_modes(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        bench.wsl = lambda path: str(root / path)
+        cells = [c for c in bench.REAL_WEIGHTS if c[1] == "r-drawing-pdf"]
+        (root / "run").mkdir()
+        for name, veto, read in (("wsnew-reads", [], "a"), ("wsnew-reads-snippet", ['{"call": "save"}'], "b")):
+            result = real_result(cells)
+            for s in result["samples"]:
+                s.update(changeId=f"{name}-{s['level']}-{s['round']}", snippet=4.0, receipt=dict(result=dict(digest=read)),
+                         notices=dict(vetoedSaves=veto), flagAfter=dict(flag=False))
+            result["checks"] = {"edit and rebuild": dict(ok=True, flag=False, notices=dict(vetoedSaves=veto))}
+            (root / "run" / f"result-{name}.json").write_text(json.dumps(result))
+        args = SimpleNamespace(new="wsnew", modes="reads,reads+snippet", groups="drawing", rounds=4)
+        text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
+        self.assertIn("differ in 8 of 8 pairs", text)
+        self.assertIn("vetoedSaves", text)
+        self.assertIn("edit and rebuild: DIFFERENT in 1 of 1 holds (drawing-0)", text)
+        self.assertIn("| reads+snippet | 8 | 0 | 0 | 0 |", text)
+        self.assertIn("20.3 %", text)
+        for name in ("wsnew-reads", "wsnew-reads-snippet"):
+            path = root / "run" / f"result-{name}.json"
+            result = json.loads(path.read_text())
+            result["checks"] = {"save of an undeclared unsaved document": dict(ok=True, notices=dict(vetoedSaves=[])),
+                                "save of a declared unsaved document": dict(checkFailed="x")}
+            result["samples"], result["unproven"] = [], result["samples"]
+            path.write_text(json.dumps(result))
+        text = self.kept(args, dict(done={"drawing-0": dict(folder="run", group="drawing", round=0)}, failures=[]), root)
+        self.assertIn("CHECK DID NOT WORK (no save was vetoed under reads)", text)
+        self.assertIn("CHECK DID NOT WORK (it failed or did not run)", text)
+        self.assertIn("INCOMPLETE", text)
+        self.assertIn("| reads | 0 | 8 |", text)
+
+
+class Notices(unittest.TestCase):
+    def test_identifiers_are_left_out_and_the_stamps_movement_kept(self):
+        report = lambda ref, stamp: dict(documents=dict(changed=[dict(documentRef=ref, path=r"C:\a\p.SLDPRT", dirty=[False, True],
+                                                                     stamp=stamp)]), findings=[dict(kind="copiesPruned")])
+        self.assertEqual(bench.notices(report("x", [1, 5])), bench.notices(report("y", [11, 15])))
+        veto = lambda at: dict(vetoedSaves=[dict(at=at, call="save", path="p")])
+        self.assertEqual(bench.notices(veto("2026-12-27T17:20:32+00:00")), bench.notices(veto("2026-12-27T17:21:36+00:00")))
+        self.assertNotEqual(bench.notices(report("x", [1, 5])), bench.notices(report("x", [1, 6])))
 
 
 class KeptFixtures(unittest.TestCase):

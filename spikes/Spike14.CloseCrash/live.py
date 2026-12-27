@@ -89,6 +89,8 @@ def read(run, label, code, targets, **params):
 def idle(args, run, out):
     work = run.folder + r"\fixtures"
     out["built"] = driver(args, run, work, "--cycles", "1")
+    if out["built"]["exit"] != 0:
+        unfinished(out, 1, "build", out["built"])
     part = work + r"\p2.SLDPRT"
     out["jobs"] = jobs = {}
     jobs["unrestricted write"] = brief(run.snippet("open the part", OPEN_PART, params=dict(part=part, pid=run.sw[0])))
@@ -105,6 +107,8 @@ def idle(args, run, out):
 def reads(args, run, out):
     work = run.folder + r"\fixtures"
     out["built"] = driver(args, run, work, "--cycles", "1")
+    if out["built"]["exit"] != 0:
+        unfinished(out, 1, "build", out["built"])
     out["reads"] = rows = []
     for cycle in range(1, 13):
         result = brief(read(run, f"closed assembly {cycle}", READ, [work + r"\mated1.SLDASM"]))
