@@ -142,6 +142,20 @@ public sealed partial class SolidWorksEventGuardTests
         return analyzers;
     });
 
+    // On SolidWorks 2024 an advised application event sink can crash SolidWorks when documents are closed (spike 14), so
+    // nothing of the unrestricted write names one.
+    [Fact]
+    public void The_unrestricted_write_subscribes_to_no_application_event()
+    {
+        var files = Directory.GetFiles(Path.Combine(RepoRoot(), "src", "SwAgent.Host", "Jobs"), "*Unrestricted*.cs");
+        Assert.Contains(files, path => path.EndsWith("UnrestrictedEvents.cs", StringComparison.Ordinal));
+        Assert.DoesNotContain(files, path =>
+        {
+            var source = File.ReadAllText(path);
+            return source.Contains("DSldWorksEvents", StringComparison.Ordinal) || source.Contains("ReadSessionNotices", StringComparison.Ordinal);
+        });
+    }
+
     private static string RepoRoot()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

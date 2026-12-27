@@ -92,7 +92,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
         try
         {
             boundary(ChangeBoundary.Acting);
-            var events = UnrestrictedEvents.Subscribe(_app, open.Documents, veto, file => RefusesOverwrite(file, targetPaths),
+            var events = UnrestrictedEvents.Subscribe(open.Documents, veto, file => RefusesOverwrite(file, targetPaths),
                 (display, error) =>
                 {
                     lock (unobserved)
