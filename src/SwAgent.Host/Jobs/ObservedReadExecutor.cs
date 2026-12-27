@@ -255,6 +255,20 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         ObservedReadOutcome Failed(JobError error) => new(null, error with { Waivers = [waiver] }, waiver) { Stages = Stages() };
     }
 
+    /// <summary>
+    /// The read's <c>ctx.Document</c>: the declared target when there is exactly one and it is open, else null. Never the active
+    /// document. The caller releases it.
+    /// </summary>
+    internal static ModelDoc2? DeclaredDocument(ISldWorks app, IReadOnlyList<string> targets, CallerContext caller)
+    {
+        if (targets.Count != 1)
+            return null;
+        var name = targets[0];
+        return name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase)
+            ? FindByTitle(app, name[4..])
+            : FindOpen(app, SwPath.From(name, caller), caller);
+    }
+
     /// <summary>The open document with this title, or null. The caller releases it.</summary>
     /// <param name="app">The attached SolidWorks.</param>
     /// <param name="title">The title, with or without its extension.</param>

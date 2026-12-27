@@ -129,6 +129,23 @@ public sealed class ObservedReadTests
         Assert.Equal("verified", result["verification"]!.GetValue<string>());
     }
 
+    // SPEC/11 §6.1 item 8: the worker refuses a verified read that names the active document; the fake stands in for that refusal.
+    [Theory]
+    [InlineData(SafetyMode.Guarded, "verified", SafetyRefusals.ObservedReadGuarded)]
+    [InlineData(SafetyMode.Ask, null, SafetyRefusals.ObservedReadAsk)]
+    [InlineData(SafetyMode.Auto, "verified", SafetyRefusals.ObservedReadAuto)]
+    public async Task A_verified_read_refused_for_naming_the_active_document_says_to_declare_it(SafetyMode mode, string? verification, string step)
+    {
+        await using var bridge = await Ready(mode);
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet",
+            Read(PartTarget, verification, "refuse:" + SafetyRules.ProofReadUncheckedDocument)));
+        var error = result["error"]!;
+        Assert.Equal((SafetyRules.ProofReadUncheckedDocument, "proof"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
+        Assert.True(error["overridable"]!.GetValue<bool>());
+        Assert.Equal(SafetyRefusals.UncheckedDocumentFirst + step, error["nextStep"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("sw_query")]
     [InlineData("sw_run_script")]

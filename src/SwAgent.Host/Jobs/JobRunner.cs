@@ -1875,6 +1875,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (cancel.IsCancellationRequested)
                 return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
 
+            if (request is not null && UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+                services.Log.Event("script.documentReach", $"{run.JobId} {UncheckedDocumentAccess.LogLine(reach)}");
             if (!isScript)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
@@ -1954,6 +1956,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var verifying = false;
         JobError? callbackFailure = null;
         services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        // SPEC/11 §6.1 item 8. Extension reads carry no source here, so this sees snippets and packaged scripts.
+        if (UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.Refusal(reach))
+            {
+                RuleId = SafetyRules.ProofReadUncheckedDocument,
+            }, clock.ElapsedMilliseconds);
+        }
         try
         {
             var caller = CallerContext.FromCallerInfo(run.Caller);
@@ -1966,7 +1976,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     [request.TargetParameter] = request.SingleTarget ? scope.Targets.Keys.Single() : Array.AsReadOnly(scope.Targets.Keys.ToArray()),
                 };
-                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
+                // With one declared target, ctx.Document is the verified model itself, so a script has no reason to ask for the active one.
+                var declared = request.Extension is null && scope.Targets.Count == 1 ? scope.Targets.Values.Single() : null;
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, declared,
                     new ScriptJobReporter(run.JobId, services.Log, services.Send, scope.ReportFinding),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 using var runtime = new VerifiedScriptRuntime(app, instance.Pid, caller, scope, scope.ReportFinding, cancel);
@@ -2055,7 +2067,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             var executor = new ObservedReadExecutor(runtime,
                 () => new SldWorksHiddenDocHost(app, instance.Pid, instance.Started).ReferencedByVisibleDocuments(null, assemblyComponentsOnly: true),
                 RecordFinding);
-            if (request.Verification == ReadVerification.Auto && !executor.ShouldObserve(request.Targets))
+            if (!UncheckedDocumentAccess.Observes(request.Verification, request.Code, () => executor.ShouldObserve(request.Targets)))
             {
                 services.Log.Event("script.verification", $"{run.JobId} auto: verified");
                 stop.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -2070,12 +2082,17 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     [request.TargetParameter] = request.SingleTarget ? request.Targets.Single() : Array.AsReadOnly(request.Targets.ToArray()),
                 };
-                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
-                    new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
-                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                execute(scoped, context);
-                context.TryGetResult(out var value);
-                return value;
+                var declared = ObservedReadExecutor.DeclaredDocument(app, request.Targets, caller);
+                try
+                {
+                    var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, declared,
+                        new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
+                        value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                    execute(scoped, context);
+                    context.TryGetResult(out var value);
+                    return value;
+                }
+                finally { ComObjects.Release(declared); }
             }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)),
                 error => services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying,
                     error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
