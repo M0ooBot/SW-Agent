@@ -10,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 import signal
+import subprocess
 from time import monotonic, sleep
 
 _spec = importlib.util.spec_from_file_location("drawing", Path(__file__).resolve().parents[2] / "tools" / "s12-drawing-live-check.py")
@@ -116,7 +117,15 @@ def session(args, number):
     try:
         run.start_solidworks()
         run.start_bridge("auto")
-        for cycle in range(1, args.cycles + 1):
+        if args.external:
+            # SW-Agent attached and idle; the build is the driver's own, out of process.
+            output = subprocess.run([wsl(args.external), "--pid", str(run.sw[0]), "--work", run.folder + r"\work", "--fixture", "--cycles",
+                                     str(args.cycles), "--settle-ms", "3000"], capture_output=True, text=True, timeout=1200)
+            Path(wsl(run.folder) + "/driver.jsonl").write_text(output.stdout + output.stderr, encoding="utf-8")
+            result["done"] = output.stdout.count('"cycle.survived"')
+            result.update(gone=not run.alive(), exit=output.returncode, pid=run.sw[0],
+                          attached=(run.call("sw_status").get("solidWorks") or {}).get("pid") == run.sw[0])
+        for cycle in range(1, 1 if args.external else args.cycles + 1):
             folder = run.folder + rf"\fixtures{cycle}"
             ps(f"New-Item -ItemType Directory -Force '{folder}' | Out-Null")
             try:
@@ -151,6 +160,7 @@ def main():
     parser.add_argument("--no-mate", action="store_true")
     parser.add_argument("--no-drawing", action="store_true")
     parser.add_argument("--summary", default=None)
+    parser.add_argument("--external", default=None, help="Spike14.CloseCrash.exe: it builds, SW-Agent only attached")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     began = monotonic()
