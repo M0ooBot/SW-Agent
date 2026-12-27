@@ -116,8 +116,11 @@ and reopens. SolidWorks died in 2 of 2 sessions at the first close (`slduiu.dll+
 `0xC0000409`). It does not matter that the owner of the sink is gone: SolidWorks stays exposed until it is restarted or the sink is
 removed.
 
-**Document sinks left behind are harmless here.** The same, with sinks on two parts, their assembly and its drawing: 0 crashes in 12
-closes over 6 sessions. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
+**Document sinks left behind are harmless here.** With sinks on two parts, their assembly and its drawing, and the documents built by
+one process, advised by a second and closed by a third: 0 crashes in 12 closes over 6 sessions. The control for that split sequence
+crashes with an application sink, one session each: left by a killed process, at the second close
+(`slduiu.dll+0xe36ab8`; the first ran clean); held by a process still running, at the first. So the zeros are not a property of the
+sequence. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
 the closes: 0 in 6. So the write fix holds after a killed worker.
 
 ## Closes while a verified read runs
