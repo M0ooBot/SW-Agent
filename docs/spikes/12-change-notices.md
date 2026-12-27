@@ -498,8 +498,9 @@ Rows, one run per line: `12-change-notices-decide.jsonl`, `12-change-notices-cle
 | design tables, 2026; 2024 | `20261227-084904-…`; `20261227-090257-…` |
 
 Also rows: `12-change-notices-mated-2026.jsonl`, `-mated-2024.jsonl`, `-partread-2026.jsonl`, `-partread-2024.jsonl`,
-`-parts16-2024.jsonl` and `-tables.jsonl`. Earlier attempts of 2026-12-27 whose fixtures or cases failed (mated:
-`014436`, `015035`, `015645`, `020303`; tables: `042908`) are in no file.
+`-parts16-2024.jsonl` and `-tables.jsonl`. In no file: the earlier attempts of 2026-12-27 whose
+fixtures failed to build (mated: `014436`, `015035`, `015645`), the first whole mated run, superseded when cases were added
+(`020303`), and the first table run (`042908`).
 
 The rows of the 2026 16-part count and protected-part runs are `12-change-notices-parts16-2026.jsonl` and
 `12-change-notices-protected-2026.jsonl`.
