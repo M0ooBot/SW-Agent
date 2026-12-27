@@ -314,6 +314,7 @@ def main():
         groups += [(["sizes"], [size]) for size in args.sizes]
     groups += [([case], []) for case in ("tamper", "on", "edits", "parts") if case in args.cases]
     failed = []
+    UNSHOWN.clear()
     for index, (cases, sizes) in enumerate(groups):
         if index:
             sleep(args.gap)
@@ -325,9 +326,18 @@ def main():
             failed.append(" ".join(cases))
         finally:
             release()
+    unshown = "refused in both, nothing shown: " + ", ".join(UNSHOWN) if UNSHOWN else ""
     if failed:
-        raise SystemExit("FAILED: " + ", ".join(failed))
+        raise SystemExit("; ".join(filter(None, ["FAILED: " + ", ".join(failed), unshown])))
+    if unshown:
+        raise SystemExit("INCOMPLETE: " + unshown)
     print("PASSED")
+
+
+# Without the watch over the inputs SolidWorks opens, today's read refuses a declared closed part whatever the setting.
+INPUT_FIX = Path(__file__).resolve().parents[1] / "src" / "SwAgent.Host" / "Jobs" / "OpenedInputWatch.cs"
+# The cases of the last run that were refused both times and so showed nothing: neither passed nor failed.
+UNSHOWN = []
 
 
 def waited_lock():
@@ -505,8 +515,9 @@ def check(args, chosen, chosen_sizes):
                 expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
                        and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
 
-        def both(name, attempt, refused=None, file="clean-documents.txt"):
-            """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on."""
+        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None):
+            """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on.
+            A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused."""
             said = {}
             try:
                 for value in (None, "on"):
@@ -516,7 +527,15 @@ def check(args, chosen, chosen_sizes):
             finally:
                 r.setting(None, file)
             good = said[None] == said["on"] and not said["on"][1].startswith("InvalidOperationException")
-            expect(name, good and (refused is None or said["on"][0] is not refused), dict(off=said[None], on=said["on"], lines=lines))
+            if good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
+                r.record("case", name=name, verdict="nothing shown", evidence=dict(off=said[None], on=said["on"], lines=lines))
+                print(f"NOTHING {name}: refused in both, nothing shown")
+                UNSHOWN.append(name)
+            else:
+                if must_succeed_once is not None:
+                    good = good and said["on"][0]
+                expect(name, good and (refused is None or said["on"][0] is not refused),
+                       dict(off=said[None], on=said["on"], lines=lines))
             line = lines[-1] if lines else ""
             refusal = "" if said["on"][0] else f" (refused, off and on alike: {said['on'][1]})" if good else ""
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
@@ -546,10 +565,11 @@ def check(args, chosen, chosen_sizes):
             expect("on: the drawing is not judged unchanged", not any("mated.SLDDRW" in name for name in named),
                    dict(named=named, lines=lines))
 
-            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept. Whatever today's full
-            # read says of it, the answer is to be the same off and on.
-            both("on: closed declared part, kept", matedit("input kept", INSERT, inputs=[part(4)], drawing=False))
-            both("on: closed declared part, not kept", matedit("input not kept", MATE, inputs=[part(4)], drawing=False))
+            # A declared part that is closed, which the worker opens: kept by the assembly, and not kept. It is to succeed, off
+            # and on; a tree without the input fix refuses both, which shows nothing about the rule.
+            for label, name, code in (("input kept", "kept", INSERT), ("input not kept", "not kept", MATE)):
+                both(f"on: closed declared part, {name}", matedit(label, code, inputs=[part(4)], drawing=False),
+                     must_succeed_once=INPUT_FIX)
 
             def derived():
                 ps(f"Copy-Item -Force '{part(5)}' '{path('p5-before.SLDPRT')}'")
