@@ -197,8 +197,10 @@ def check(args):
         closed = [item.get("title") for item in (result.get("documents") or {}).get("closed", [])]
         print(f"        save and close: saved {saved}, copies {copies}, warnings {warnings}")
         if reproduced("a save and close after the refused one", result):
-            expect("save and close: listed as saved and closed, not as a copy, with no warning", closed == ["target.SLDPRT"]
-                   and saved == ["target.SLDPRT"] and not copies and not warnings and before != after, result)
+            # SolidWorks reported this save as a copy, so no notice would follow a change: the warning is given either way.
+            expect("save and close: listed as saved and closed, not as a copy, warning that a later change is lost",
+                   closed == ["target.SLDPRT"] and saved == ["target.SLDPRT"] and not copies and len(warnings) == 1
+                   and "after that save is lost" in warnings[0] and before != after, result)
             expect("save and close: the disk copy holds the earlier file", disk_copy_holds(result, before), result)
 
         out = r.folder + r"\out"
