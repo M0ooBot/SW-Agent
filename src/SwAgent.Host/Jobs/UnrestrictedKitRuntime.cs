@@ -1,10 +1,12 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Interop;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
 using SwAgent.Core.Timing;
@@ -14,7 +16,8 @@ namespace SwAgent.Host.Jobs;
 /// <summary>
 /// The Kit of an unrestricted snippet (SPEC/11 §7.2 item 3): <c>Kit.Read</c> as in other snippets, and the Kit write boundaries
 /// with grants scoped to the declared targets and the output folder, so an agent can still use checked saves. Each grant checks
-/// its scope before it touches SolidWorks and checks the result after: a save leaves the target clean and its file written, an
+/// its scope before it touches SolidWorks and checks the result after: a save leaves the target clean and its file written (or,
+/// after a refused save, the file written and reported as a copy while SolidWorks still shows the document unsaved), an
 /// export or first save writes a new file in the output folder. A call outside the scope throws, with the floor rule it would
 /// break, and the snippet's raw code is unaffected.
 /// </summary>
@@ -183,11 +186,58 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         RequireHolding();
         var written = File.GetLastWriteTimeUtc(state.Path);
         int errors = 0, warnings = 0;
-        var saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
-        if (!saved || errors != 0 || model.GetSaveFlag() || (state.Dirty && File.GetLastWriteTimeUtc(state.Path) == written))
+        var copies = new List<string>();
+        bool saved;
+        // Listening for this one save only, so that no earlier notice can stand for it.
+        var listening = ListenForCopies(model, copies);
+        try { saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
+        finally { StopListening(listening); }
+        var changed = File.GetLastWriteTimeUtc(state.Path) != written;
+        var unsaved = model.GetSaveFlag();
+        // After a refused save SolidWorks can write a later save's file, report it as a copy and leave the save flag set
+        // (docs/spikes/16-save-veto-state.md). The file's new write time and that notice for its own path then stand for the flag.
+        var shownUnsaved = unsaved && changed && ReportedOwnPath(copies, state.Path);
+        if (!saved || errors != 0 || (unsaved && !shownUnsaved) || (state.Dirty && !changed))
             throw new IOException(string.Create(CultureInfo.InvariantCulture,
-                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {model.GetSaveFlag()})."));
-        report(new("kitSave", state.Path, "Saved a declared target to its own path and checked the document and file."));
+                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {unsaved}). The file {(changed ? "was written" : "was not written")}."));
+        report(new("kitSave", state.Path, shownUnsaved
+            ? "Saved a declared target to its own path and checked that the file was written, but SolidWorks still shows the document as unsaved: it reported the save as a copy, as it can after a refused save. Restarting SolidWorks clears this."
+            : "Saved a declared target to its own path and checked the document and file."));
+    }
+
+    // swFileSaveTypes_e.swFileSaveAsCopy.
+    private const int CopySave = 3;
+
+    // The files this document's saves report as copies, until StopListening. SolidWorks raises the notice by a call it waits
+    // for, before Save3 returns; one that came later would not count, and the save would fail as any that leaves the flag set.
+    // Null where the document cannot be listened to, which also leaves the flag to decide.
+    private static IDisposable? ListenForCopies(ModelDoc2 model, List<string> files)
+    {
+        if (SolidWorksEvents.DocumentInterface(model) is not { } events)
+            return null;
+        Func<int, string, int> saved = (type, file) =>
+        {
+            if (type == CopySave)
+                lock (files)
+                    files.Add(file);
+            return 0;
+        };
+        try { return SolidWorksEvents.Subscribe(model, events, [("FileSavePostNotify", saved)]); }
+        catch (Exception error) when (error is InvalidOperationException or COMException or ArgumentException) { return null; }
+    }
+
+    private static void StopListening(IDisposable? listening)
+    {
+        // A failed release must not replace what the save itself said or threw.
+        try { listening?.Dispose(); }
+        catch (Exception error) when (error is COMException or InvalidComObjectException) { }
+    }
+
+    private static bool ReportedOwnPath(List<string> files, string path)
+    {
+        var names = new UnrestrictedSnippetAct.FileNames();
+        lock (files)
+            return files.Any(file => names.Same(path, file));
     }
 
     private static void SaveCopy(ModelDoc2 model, string output)

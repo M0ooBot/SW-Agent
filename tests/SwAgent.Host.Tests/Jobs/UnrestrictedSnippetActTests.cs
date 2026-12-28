@@ -124,8 +124,23 @@ public sealed class UnrestrictedSnippetActTests
         // Bystander's save was to be refused, so this one got past the veto, as a plain save would have.
         Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
         var warning = Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>();
-        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving.", warning);
+        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. Restarting SolidWorks clears the mark.", warning);
         Assert.Contains(findings, finding => finding.Kind == "savedStillShownUnsaved");
+    }
+
+    // What a Kit save that passed with the document still shown unsaved leaves in the receipt.
+    [Fact]
+    public void A_declared_target_saved_but_still_shown_unsaved_is_listed_as_saved_with_one_warning()
+    {
+        var dirty = Target with { Dirty = true };
+        var receipt = Receipt(SessionOf(dirty), SessionOf(dirty with { Stamp = dirty.Stamp + 1 }),
+            [Notice(dirty, UnrestrictedEvents.WroteCopy, dirty.Path)]);
+
+        Assert.Single(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Empty(receipt["documents"]!["dirtied"]!.AsArray());
+        Assert.Empty(receipt["floorBreached"]!.AsArray());
+        Assert.Contains("Restarting SolidWorks", Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Theory]
