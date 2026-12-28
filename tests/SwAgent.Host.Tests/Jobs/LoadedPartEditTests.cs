@@ -79,7 +79,8 @@ public sealed class LoadedPartEditTests
             : [new("Origin", "OriginProfileFeature", 0, false), new("plate-1", "Reference", 0, false), new("peg-1", "Reference", 0, false), new("MateGroup", "MateGroup", 0, false), new("Distance1", "MateDistanceDim", 1, mateSuppressed)],
         [new("D1@Distance1", mateDistance)],
         [new("peg-1", pegConfiguration, pegFixed, 2), new("plate-1", "Default", true, 2)],
-        [new("", "Note", referenceValue.ToString(System.Globalization.CultureInfo.InvariantCulture), 30, false)]);
+        [new("", "Note", referenceValue.ToString(System.Globalization.CultureInfo.InvariantCulture), 30, false)],
+        "unit system=4\n");
 
     [Fact]
     public void A_referencing_assembly_keeps_its_structure_when_only_driven_values_follow_the_part()

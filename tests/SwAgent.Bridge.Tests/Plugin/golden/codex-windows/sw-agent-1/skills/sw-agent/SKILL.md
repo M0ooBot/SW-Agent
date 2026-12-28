@@ -123,7 +123,7 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
-- `unchangedByNotices` in a write's result: those documents were not read again after the write; SolidWorks reported no
+- `unchangedByNotices` in a write's result: for those documents, their content was not read again; SolidWorks reported no
   change. `bystandersPreserved` rests on that for them.
 - **A SolidWorks user option (`swUserPreference...`) you need changed for a moment:** use
   `Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { })` around the calls that need it,

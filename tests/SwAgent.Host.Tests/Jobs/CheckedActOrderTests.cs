@@ -223,6 +223,8 @@ public sealed partial class CheckedActRecheckTests
                     return _activated.Model;
                 }),
                 ("GetCurrentWorkingDirectory", _ => _root),
+                // What a verified read asks of the application: the target's dependencies and the windows' visibility.
+                ("GetDocumentDependencies2", _ => null), ("VersionHistory", _ => (string[])["34.0.0"]), ("GetDocumentVisible", _ => true),
                 ("RevisionNumber", _ => "34.0.0"),
                 ("GetRunningCommandInfo", args =>
                 {

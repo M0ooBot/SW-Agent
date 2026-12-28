@@ -657,16 +657,17 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             var after = captured ?? ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal,
                 withoutContent: targetIdentity);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
-            if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
-                current.Any(document =>
+            if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current))
+                throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+            if (current.FirstOrDefault(document =>
                     !(parents.TryGetValue(document.Identity, out var parent)
                         ? ParentPreserved(parent.State, parent.Snapshot)
                         : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
                     !Before(document).Selection.SameAs(after.Models[document.Identity].Selection) &&
-                    !SelectionMatches(document)))
-                throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+                    !SelectionMatches(document)) is { } changed)
+                throw new IOException($"A pre-existing SolidWorks document changed during the negotiated write: '{changed.Title}'.");
 
             bool ParentPreserved(AgentDocumentState parent, LoadedPartEdit.ParentSnapshot before)
             {
