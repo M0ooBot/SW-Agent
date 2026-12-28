@@ -70,9 +70,34 @@ public sealed class ReadCommandFlagTests : IDisposable
         Assert.Equal(0, _settings.Holds);
 
         _busy = false;
-        _time.Advance(ReadJobFlag.BusyCheckEvery);
+        _time.Advance(ReadJobFlag.BusyRecheckAfter);
         JobCommandScope.Between();
         Assert.Equal(1, _settings.Holds);
+    }
+
+    // The check asks SolidWorks several things, each slow without the flag.
+    [Fact]
+    public void A_busy_user_is_not_asked_about_again_for_a_while()
+    {
+        var journal = Open();
+        var asked = 0;
+        using var job = JobCommandScope.BeginRead(_settings, journal,
+            new ReadJobFlag(_settings, journal, () => { asked++; return true; }, _time));
+        using (JobCommandScope.Reads())
+        {
+            for (var step = 0; step < 7; step++)
+            {
+                _time.Advance(ReadJobFlag.BusyCheckEvery);
+                JobCommandScope.Between();
+            }
+        }
+
+        using (JobCommandScope.Walk())
+            Assert.Equal(1, asked);
+        _time.Advance(ReadJobFlag.BusyRecheckAfter);
+        using (JobCommandScope.Walk())
+            Assert.Equal(2, asked);
+        Assert.Equal(0, _settings.Holds);
     }
 
     [Fact]

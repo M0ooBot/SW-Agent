@@ -274,7 +274,6 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
     {
         if (targets.Count != 1)
             return null;
-        using var reads = JobCommandScope.Reads();
         var name = targets[0];
         return name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase)
             ? FindOnlyByTitle(app, name[4..], caller)

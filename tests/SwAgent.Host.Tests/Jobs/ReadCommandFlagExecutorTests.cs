@@ -38,6 +38,61 @@ public sealed partial class CheckedActRecheckTests
         Assert.True(flag.Slices >= 2, "One section before the script and one after it.");
     });
 
+    // A notice SolidWorks delivers only once the flag is off must still be read: the section ends before the notices do.
+    [Fact]
+    public Task A_verified_read_reads_the_notices_of_its_comparison_without_the_flag() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", events: true);
+        var (_, job) = ReadJob(act);
+        using var scope = job;
+        bool scriptRan = false, raised = false;
+        bool? heldAtRaise = null, heldAtReport = null;
+        act.Part.Reading = _ =>
+        {
+            if (!scriptRan || raised)
+                return;
+            raised = true;
+            heldAtRaise = act.App.CommandInProgress;
+            act.Part.Raise("FileSavePostNotify", 1, act.Part.Path);
+        };
+
+        var outcome = new VerifiedReadExecutor(act.App, CallerContext.Windows, TestContext.Current.CancellationToken)
+            .Execute([act.Part.Path], _ =>
+            {
+                scriptRan = true;
+                return null;
+            }, onFinding: finding =>
+            {
+                if (finding.Kind == "solidWorksSave")
+                    heldAtReport = act.App.CommandInProgress;
+            });
+
+        Assert.Contains(outcome.Findings, finding => finding.Kind == "solidWorksSave");
+        Assert.True(heldAtRaise);
+        Assert.False(heldAtReport);
+    });
+
+    [Fact]
+    public Task A_verified_read_puts_the_working_directory_back_without_the_flag() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", events: true);
+        var (_, job) = ReadJob(act);
+        using var scope = job;
+        var elsewhere = Path.GetTempPath().TrimEnd('\\');
+        act.WorkingDirectory = elsewhere;
+        act.Searching = file => act.WorkingDirectory = Path.GetDirectoryName(file);
+        var held = new List<bool>();
+        act.Restoring = () => held.Add(act.App.CommandInProgress);
+
+        var outcome = new VerifiedReadExecutor(act.App, CallerContext.Windows, TestContext.Current.CancellationToken)
+            .Execute([act.Part.Path], _ => null);
+
+        Assert.Empty(outcome.Findings);
+        Assert.Equal(elsewhere, act.WorkingDirectory);
+        Assert.NotEmpty(held);
+        Assert.All(held, Assert.False);
+    });
+
     [Fact]
     public Task An_observed_read_holds_the_flag_over_its_snapshots_and_not_over_the_script() => OnSta(() =>
     {

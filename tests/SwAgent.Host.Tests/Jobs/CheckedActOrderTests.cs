@@ -222,16 +222,21 @@ public sealed partial class CheckedActRecheckTests
                     _activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
                     return _activated.Model;
                 }),
-                ("GetCurrentWorkingDirectory", _ => _root),
+                ("GetCurrentWorkingDirectory", _ => WorkingDirectory ?? _root),
                 // What a verified read asks of the application: the target's dependencies and the windows' visibility.
-                ("GetDocumentDependencies2", _ => null), ("VersionHistory", _ => (string[])["34.0.0"]), ("GetDocumentVisible", _ => true),
+                ("GetDocumentDependencies2", args => { if ((bool)args[2]!) Searching?.Invoke((string)args[0]!); return null; }), ("VersionHistory", _ => (string[])["34.0.0"]), ("GetDocumentVisible", _ => true),
                 ("RevisionNumber", _ => "34.0.0"),
                 ("GetRunningCommandInfo", args =>
                 {
                     (args[0], args[1], args[2]) = (NoCommand, "", false);
                     return true;
                 }),
-                ("SetCurrentWorkingDirectory", _ => true),
+                ("SetCurrentWorkingDirectory", args =>
+                {
+                    Restoring?.Invoke();
+                    WorkingDirectory = (string)args[0]!;
+                    return true;
+                }),
                 ("OpenDoc6", args =>
                 {
                     var path = (string)args[0]!;
@@ -448,6 +453,11 @@ public sealed partial class CheckedActRecheckTests
         internal int Holds { get; private set; }
         /// <summary>What happens while SolidWorks opens the input.</summary>
         internal Action? Opening { get; set; }
+        /// <summary>SolidWorks' working directory; the test's folder unless set.</summary>
+        internal string? WorkingDirectory { get; set; }
+        /// <summary>What happens as a file's references are searched, and as the working directory is set.</summary>
+        internal Action<string>? Searching { get; set; }
+        internal Action? Restoring { get; set; }
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }

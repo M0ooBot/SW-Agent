@@ -70,8 +70,9 @@ internal static class CommandInProgressSetting
 /// named read sections (<see cref="Reads"/>, placed in the functions that only read) and, in
 /// <see cref="CommandInProgressMode.ReadsAndSnippet"/>, around the snippet (<see cref="Snippet"/>), so a call SW-Agent adds later
 /// is outside it unless it is put inside a read. A write SW-Agent makes from inside the snippet lifts the snippet's hold
-/// (<see cref="Write"/>). Without a job (read-only queries, tests of one function) all of these do nothing. A job never spans a
-/// user confirmation.
+/// (<see cref="Write"/>). A read job (<see cref="BeginRead"/>) holds by
+/// <see cref="ReadJobFlag"/>'s rules instead. Without a job (the read settings off, tests of one function) all of these do nothing. A
+/// job never spans a user confirmation.
 /// </summary>
 internal sealed class JobCommandScope : IDisposable
 {

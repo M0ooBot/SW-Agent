@@ -141,7 +141,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
                     throw BaselineChanged("The UI baseline does not match the armed open document inventory.");
                 ReadStageTrace.Mark("disk.baseline");
-                using (JobCommandScope.Aside()) // hashes files, no SolidWorks call
+                using (JobCommandScope.Aside()) // reads each file's details, no SolidWorks call
                     disk.CaptureBaseline(cancel);
                 VisitModels((model, identity) =>
                 {

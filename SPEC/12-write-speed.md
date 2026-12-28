@@ -208,10 +208,11 @@ Unlike a write, a read does not hold the user's input, so the owner may be worki
 - **Where:** a verified read's baseline and each comparison pass, ending before the script and before the pass compares the
   notice epoch and reads the notices; an observed read's choice between verified and observed, its two snapshots; Kit's feature
   walks. Outside it: the script, hidden opens and closes, the working-directory restore, preference restores, the disk
-  observation's file hashing, temporary UI.
+  observation's reading of file details, temporary UI.
 - **User busy:** not set while the user-busy check (`InteractivePrecheck`: a running command, a sketch, a component edited in
   context, a dialog) says so; repeated at most every 100 ms at the loops' safe points, and the flag is given back when it does.
-  A check that fails counts as busy.
+  A user found busy is taken to stay so for 750 ms, since each check costs several SolidWorks calls without the flag. A check that
+  fails counts as busy.
 - **Slices:** a flag held 300 ms is given back and taken again at the next safe point (a document, a dependency, a feature). One
   SolidWorks call, or one document's or feature's work, can take a slice past that.
 - **Counted, journaled and replayed** as for writes: set only while it reads false, one `false` for it; another holder's `true`

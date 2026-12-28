@@ -22,6 +22,11 @@ internal static class ReadStageTrace
     internal static void Mark(string stage, string? detail = null)
     {
         Park(stage, detail);
+        Append(stage, detail);
+    }
+
+    private static void Append(string stage, string? detail)
+    {
         if (Environment.GetEnvironmentVariable(Variable) is not { Length: > 0 } path || !Path.IsPathFullyQualified(path))
             return;
         var line = new JsonObject
@@ -38,7 +43,7 @@ internal static class ReadStageTrace
     }
 
     // While the folder's "park" file reads "stage" or "stage|part of the detail", the read stops at that mark: the file is renamed to
-    // "parked" and the read goes on when that is removed (or after five minutes). A live check changes the session meanwhile. The wait
+    // "parked" and the read goes on when that is removed (or after twelve minutes). A live check changes the session meanwhile. The wait
     // pumps COM calls, so SolidWorks' notices arrive as they would during a call of the read's own.
     private static void Park(string stage, string? detail)
     {
@@ -56,8 +61,9 @@ internal static class ReadStageTrace
             File.Move(request, parked, overwrite: true);
             using var never = new ManualResetEvent(false);
             var clock = Stopwatch.StartNew();
-            while (File.Exists(parked) && clock.Elapsed < TimeSpan.FromMinutes(5))
+            while (File.Exists(parked) && clock.Elapsed < TimeSpan.FromMinutes(12))
                 _ = never.WaitOne(20);
+            Append("park.released", stage);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }

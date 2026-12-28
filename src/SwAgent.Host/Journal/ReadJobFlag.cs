@@ -1,4 +1,5 @@
 using SwAgent.Core;
+using SwAgent.Host.Verification;
 
 namespace SwAgent.Host.Journal;
 
@@ -58,8 +59,14 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
     /// </summary>
     internal static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(300);
 
-    /// <summary>How often the user-busy check is repeated.</summary>
+    /// <summary>How often the user-busy check is repeated while the user is not busy.</summary>
     internal static readonly TimeSpan BusyCheckEvery = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// How long a user found busy is taken to stay so. The check asks SolidWorks several things, and without the flag each costs
+    /// what the flag saves, so a busy user's read is not slowed by asking often.
+    /// </summary>
+    internal static readonly TimeSpan BusyRecheckAfter = TimeSpan.FromMilliseconds(750);
 
     private CommandInProgressScope? _held;
     private int _sections;
@@ -67,6 +74,7 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
     private int _scripts;
     private long _since;
     private long _checked;
+    private bool _wasBusy;
 
     /// <summary>How often the flag was taken.</summary>
     internal int Slices { get; private set; }
@@ -93,9 +101,11 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
             return;
         var now = time.GetTimestamp();
         var due = _held is not null && time.GetElapsedTime(_since, now) >= Slice;
-        if (!due && time.GetElapsedTime(_checked, now) < BusyCheckEvery)
+        if (!due && time.GetElapsedTime(_checked, now) < (_wasBusy ? BusyRecheckAfter : BusyCheckEvery))
             return;
         var isBusy = UserBusy();
+        if (isBusy && _held is not null)
+            ReadStageTrace.Mark("flag.busy");
         if (isBusy || due)
             Give();
         if (!isBusy)
@@ -146,6 +156,7 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
             return;
         _since = time.GetTimestamp();
         Slices++;
+        ReadStageTrace.Mark("flag.taken");
     }
 
     private void Give()
@@ -162,6 +173,8 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
 
     private bool UserBusy()
     {
+        if (_wasBusy && time.GetElapsedTime(_checked) < BusyRecheckAfter)
+            return true;
         _checked = time.GetTimestamp();
         bool isBusy;
         try
@@ -176,6 +189,7 @@ internal sealed class ReadJobFlag(ISolidWorksSettings settings, WorkerJournal jo
         }
         if (isBusy)
             Busy++;
+        _wasBusy = isBusy;
         return isBusy;
     }
 
