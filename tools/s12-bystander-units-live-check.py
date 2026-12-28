@@ -16,6 +16,7 @@ The caller holds C:\SwAgentBuild\write-speed-measuring.lock.
 
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 import signal
 import sys
@@ -89,19 +90,28 @@ ctx.SetResult(new { unit = other.Extension.GetUserPreferenceInteger((int)SolidWo
 COST = r'''
 int[] ids = { 263, 47, 49, 48, 51, 52, 268, 269, 270 };
 var rows = new List<object>();
-foreach (var item in (object[])ctx.Sw.GetDocuments())
+// The product's reads run with CommandInProgress set (SPEC/12, "reads"), so it is measured so, and without it beside.
+foreach (var held in new[] { true, false })
 {
-    var doc = (ModelDoc2)item;
-    var samples = new List<double>();
-    for (var round = 0; round < 7; round++)
+    if (held) ctx.Sw.CommandInProgress = true;
+    try
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var extension = doc.Extension;
-        foreach (var id in ids) _ = extension.GetUserPreferenceInteger(id, 0);
-        samples.Add(clock.Elapsed.TotalMilliseconds);
+        foreach (var item in (object[])ctx.Sw.GetDocuments())
+        {
+            var doc = (ModelDoc2)item;
+            var samples = new List<double>();
+            for (var round = 0; round < 7; round++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var extension = doc.Extension;
+                foreach (var id in ids) _ = extension.GetUserPreferenceInteger(id, 0);
+                samples.Add(clock.Elapsed.TotalMilliseconds);
+            }
+            samples.Sort();
+            rows.Add(new { held, type = doc.GetType(), ms = samples[3] });
+        }
     }
-    samples.Sort();
-    rows.Add(new { type = doc.GetType(), ms = samples[3] });
+    finally { if (held) ctx.Sw.CommandInProgress = false; }
 }
 ctx.SetResult(rows);
 '''
@@ -234,7 +244,8 @@ def main():
                 if args.expect == "accepted":
                     ok = changed and bool(result.get("ok"))
                 else:
-                    ok = changed and not result.get("ok") and other.lower() in str(said.get("message")).lower()
+                    # The refusal quotes the document's title, a drawing's with its sheet; an export's names it in its findings.
+                    ok = changed and not result.get("ok") and f"'{Path(other).stem.lower()}" in json.dumps(result).lower()
                 report(f"{name}: {args.expect}", ok, dict(before=before, after=after, result=result) if not ok else said.get("message"))
             except Exception as error:  # noqa: BLE001 - one case's setup must not skip the others
                 report(f"{name}: {args.expect}", False, repr(error))
@@ -247,6 +258,9 @@ def main():
             ("assembly edit inserting a part in inches", ["p1.SLDPRT", "edit.SLDASM"],
              lambda: write("insert", INSERT, targets=[r.describe(path("edit.SLDASM")), path("inch.SLDPRT")],
                            params=dict(input=path("inch.SLDPRT")))),
+            ("assembly edit inserting a part in millimetres", ["edit.SLDASM"],
+             lambda: write("insert mm", INSERT, targets=[r.describe(path("edit.SLDASM")), path("p1.SLDPRT")],
+                           params=dict(input=path("p1.SLDPRT")))),
             ("assembly edit inserting an open part in inches", ["inch.SLDPRT", "edit.SLDASM"],
              lambda: write("insert open", INSERT, targets=[r.describe(path("edit.SLDASM")), path("inch.SLDPRT")],
                            params=dict(input=path("inch.SLDPRT")))),
@@ -283,11 +297,13 @@ def main():
         r.ok("open", OPEN, params=dict(paths="|".join(path(leaf) for leaf in
                                                        [*copies, "p1.SLDPRT", "inch.SLDPRT", "two.SLDASM", "edit.SLDASM", "one.SLDDRW"])))
         rows = r.ok("time the unit read", COST)["result"]
-        for kind, label in ((1, "part"), (2, "assembly"), (3, "drawing")):
-            values = sorted(row["ms"] for row in rows if row["type"] == kind)
-            print(f"cost {label}: {len(values)} documents, median {values[len(values) // 2]:.2f} ms, most {values[-1]:.2f} ms")
-        total = sum(row["ms"] for row in rows)
-        report(f"cost: {len(rows)} documents, {total:.1f} ms in all, under 20 ms each", max(row["ms"] for row in rows) < 20, rows)
+        for held in (True, False):
+            of = [row for row in rows if row["held"] == held]
+            for kind, label in ((1, "part"), (2, "assembly"), (3, "drawing")):
+                values = sorted(row["ms"] for row in of if row["type"] == kind)
+                print(f"cost held={held} {label}: {len(values)} documents, median {values[len(values) // 2]:.2f} ms, most {values[-1]:.2f} ms")
+            total = sum(row["ms"] for row in of)
+            report(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all, under 20 ms each", max(row["ms"] for row in of) < 20, of)
 
     try:
         r.start_solidworks()
