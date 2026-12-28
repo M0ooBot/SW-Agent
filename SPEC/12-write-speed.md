@@ -104,8 +104,8 @@ every bystander is clean.
 
 ### The current head against c50e1e3d
 
-2026-12-28, d5785dbe (with the read changes), SolidWorks 2026, one SolidWorks, both builds in turn, the first alternating over
-four rounds, 48 writes, none failed. The PC was in ordinary use (CPU median about 18 %); no CFD solver was running when it started.
+2026-12-28, d5785dbe (with the read changes), SolidWorks 2026, one SolidWorks, four rounds with both builds in turn and the one
+going first swapped each round, 48 writes, none failed. The PC was in ordinary use (CPU median about 18 %); no CFD solver was running when it started.
 Median seconds, start to finish:
 
 | Write | Documents | c50e1e3d | d5785dbe |
@@ -123,7 +123,8 @@ is shown beyond that noise; four pairs a write cannot show one of a few percent 
 ### Reads
 
 Reads are not what this target is about, but were the slowest part to use: with `CommandInProgress` held over SW-Agent's part of a
-read (below, "CommandInProgress in reads"), verified and observed reads take about a fifth of the time or less. Those figures were
+read (below, "CommandInProgress in reads"), verified and observed reads with a trivial script take about a quarter of the time or less
+(a script that walks a tree gains less). Those figures were
 **measured beside a CFD run**, off and on taking turns. In the owner's records reads were 2 % of the worker's time
 (docs/spikes/17-read-time.md), so this changes how reads feel and not the write figures above.
 
