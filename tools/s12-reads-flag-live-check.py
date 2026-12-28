@@ -102,6 +102,30 @@ var after = Suppressed();
 _ = doc.FeatureManager.EditRollback((int)SolidWorks.Interop.swconst.swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, "");
 ctx.SetResult(new[] { before, after });
 '''
+# 50 documents as a real session holds them, most loaded by an assembly and without a window: opening 50 windows ends
+# the disposable SolidWorks.
+MANY = r'''
+int errors = 0, warnings = 0;
+var folder = ctx.Params.GetString("folder");
+var assembly = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var title = assembly.GetTitle();
+ctx.Sw.DocumentVisible(false, 1);
+try
+{
+    for (var index = 9; index < 42; index++)
+    {
+        var path = System.IO.Path.Combine(folder, $"copy{index}.SLDPRT");
+        _ = ctx.Sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"{path} did not open ({errors}).");
+        _ = ctx.Sw.ActivateDoc3(title, false, 0, ref errors);
+        _ = ((AssemblyDoc)assembly).AddComponent5(path, 0, "", false, "", index * 0.05, 0, 0) ?? throw new InvalidOperationException("No component.");
+    }
+}
+finally { ctx.Sw.DocumentVisible(true, 1); }
+assembly.ForceRebuild3(false);
+if (!assembly.Extension.SaveAs3(System.IO.Path.Combine(folder, "many.SLDASM"), 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"Not saved ({errors}).");
+ctx.Sw.CloseAllDocuments(true);
+ctx.SetResult(1);
+'''
 PICTURE = r"""
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Shot { public struct R { public int L, T, Ri, B; }
@@ -224,7 +248,10 @@ def timing(r, folder, expect, rounds, counts):
 
     others = ["p1.SLDPRT", "p2.SLDPRT", "two.SLDASM", "edit.SLDASM", "one.SLDDRW", "heavy.SLDPRT"]
     cases = {16: ["light.SLDPRT", *[f"copy{i}.SLDPRT" for i in range(9)], *others],
-             50: ["light.SLDPRT", *[f"copy{i}.SLDPRT" for i in range(43)], *others]}
+             50: ["light.SLDPRT", *[f"copy{i}.SLDPRT" for i in range(9)], *others, "many.SLDASM"]}
+    if 50 in counts:
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("build the assembly of many", MANY, params=dict(folder=folder), output=folder)
 
     def snippet(code, target, verification):
         return lambda: r.call("sw_run_snippet", timeout=900, code=code, purpose="SPEC/12 reads: time a read.", effects="read-only",
