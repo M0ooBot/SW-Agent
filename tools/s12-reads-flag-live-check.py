@@ -16,6 +16,10 @@ Cases:
   changes  a second process edits, saves, closes, opens, switches window or selects while a read is stopped at a named point (the
            worker waits there, pumping COM, when the park file names it). Each is run off and on; outcome and words must be equal.
   killed   the worker is killed, and a read runs past its deadline, while the flag is held: it must not stay on.
+  busy     a second program (tools/s12-reads-default-client.cs) opens a sketch or starts a command while a read is stopped at a
+           point, and ends it at a later one: the flag is read at each, and the outcome compared off and on.
+  busytimes the same reads with a sketch open and 16 documents, off and on alternating.
+  deadline  a read stopped inside the hold until the bridge's deadline ends its worker (ten minutes for each arm: see --arms).
   left     after reads: selection, active document, view, rollback state, suppression, feature tree rows and the undo step are as
            they were, and the window's picture is the same as after a forced redraw.
 
@@ -28,7 +32,9 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shutil
 import signal
+import subprocess
 from statistics import median
 import sys
 from threading import Thread
@@ -39,8 +45,12 @@ spike = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(spike)
 flag_check, drawing_check, ps, wsl = spike.flag_check, spike.drawing_check, spike.ps, spike.wsl
 require, Failed = flag_check.require, flag_check.Failed
+_spec = importlib.util.spec_from_file_location("readsdefault", Path(__file__).with_name("s12-reads-default-live-check.py"))
+reads_default = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(reads_default)
 
 CASES = ["timing", "changes", "killed", "left"]
+MORE = ["busy", "busytimes", "deadline"]
 ARMS = ["off", "on"]
 LIMIT = 20 * 60  # nothing new is started after this; a hold stays under 25 minutes
 
@@ -174,13 +184,38 @@ class Run(spike.Run):
         self.record("act", what=what, path=path, answer=answer)
         require(answer and answer != "missing" and answer != "False", f"The second process could not {what}", answer)
 
+    def second(self, action, a=""):
+        """One call of the second program, which has the typed interop; returns what it prints."""
+        client = Path(wsl(self.folder)) / "client.ps1"
+        if not client.exists():
+            redist = flag_check.s2.SOLIDWORKS[self.args.year].rsplit("\\", 1)[0] + r"\api\redist"
+            shutil.copy(reads_default.CLIENT, wsl(self.folder) + "/client.cs")
+            client.write_text(
+                "param([int]$SwPid, [string]$Action, [string]$A = '')\n"
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$interop = '{redist}\\SolidWorks.Interop.sldworks.dll', '{redist}\\SolidWorks.Interop.swcommands.dll'\n"
+                "foreach ($dll in $interop) { [void][Reflection.Assembly]::LoadFrom($dll) }\n"
+                f"Add-Type -TypeDefinition (Get-Content -Raw '{self.folder}\\client.cs') "
+                "-ReferencedAssemblies ($interop + 'System.Windows.Forms' + 'System.Core')\n"
+                "[Client]::Run($SwPid, $Action, $A, '', '')\n", encoding="utf-8")
+        line = ["powershell.exe", "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.folder + r"\client.ps1",
+                "-SwPid", str(self.sw[0]), "-Action", action]
+        done = subprocess.run(line + (["-A", a] if a else []), capture_output=True, text=True, timeout=300)
+        self.record("client", action=action, exit=done.returncode, out=done.stdout.strip()[-300:], error=done.stderr.strip()[-800:])
+        require(done.returncode == 0, f"The second program's '{action}' failed", done.stderr.strip()[-800:])
+        return done.stdout.strip()
+
+    def marks(self):
+        trace = Path(wsl(self.folder + r"\stages.jsonl"))
+        return [json.loads(line) for line in trace.read_text(encoding="utf-8-sig").splitlines() if line] if trace.exists() else []
+
     def park(self, point):
         Path(wsl(self.folder + r"\park\park")).write_text(point, encoding="utf-8")
 
-    def parked(self, timeout=90):
+    def parked(self, timeout=90, reading=None):
         file = Path(wsl(self.folder + r"\park\parked"))
         deadline = monotonic() + timeout
-        while monotonic() < deadline:
+        while monotonic() < deadline and (reading is None or reading.thread.is_alive()):
             if file.exists():
                 return True
             sleep(0.2)
@@ -207,7 +242,7 @@ class Reading:
 
         def call():
             try:
-                self.result = r.call("sw_run_snippet", timeout=600, **arguments)
+                self.result = r.call("sw_run_snippet", timeout=1000, **arguments)
             except Exception as error:  # noqa: BLE001
                 self.error = repr(error)
 
@@ -215,7 +250,7 @@ class Reading:
         self.thread.start()
 
     def done(self):
-        self.thread.join(timeout=600)
+        self.thread.join(timeout=1000)
         require(not self.thread.is_alive() and self.error is None, "The read did not come back", self.error)
         return self.result
 
@@ -367,6 +402,183 @@ def changes(r, folder, expect, wanted, verifications):
         expect(f"{name}: same outcome and words", off[2] == on[2], dict(off=off[2], on=on[2]))
 
 
+# A second program's sketch or command: how it begins and ends, and how the client's "state" shows it.
+BUSY = {"sketch": ("sketch", "unsketch", "sketch=True"), "command": ("command", "cancel", "command=True")}
+# (name, the parks of one read in order). Each park: where, whether the flag is held there when it is on, what is done there.
+SCENARIOS = [
+    ("verified, begun in the baseline", "verified", [("baseline.capture", True, "begin"), ("baseline.capture", False, None),
+                                                    ("baseline.capture", False, "end")]),
+    ("verified, begun during the script", "verified", [("callback", False, "begin"), ("verify.compare", False, "end"),
+                                                      ("verify.compare", True, None)]),
+    ("verified, begun in the comparison", "verified", [("verify.compare", True, "begin"), ("verify.compare", False, "end"),
+                                                      ("verify.compare", True, None)]),
+    ("observed, begun in the first snapshot", "observed", [("observed.document", True, "begin"), ("observed.document", False, "end"),
+                                                          ("observed.document", True, None)]),
+    ("observed, begun during the script", "observed", [("observed.script", False, "begin"), ("observed.document", False, "end"),
+                                                      ("observed.document", True, None)]),
+]
+
+
+def busy(r, folder, expect, wanted):
+    def path(leaf):
+        return folder + "\\" + leaf
+
+    target, bystander, third = path("light.SLDPRT"), path("copy0.SLDPRT"), path("copy1.SLDPRT")
+    keep = folder + r"\keep-busy"
+    ps(f"New-Item -ItemType Directory -Force '{keep}' | Out-Null; Copy-Item -Force '{target}','{bystander}','{third}' '{keep}'")
+    cells = [(name, verification, parks, kind) for name, verification, parks in SCENARIOS for kind in BUSY if not wanted or kind in wanted]
+    outcomes = {}
+    for arm in ARMS:
+        for name, verification, parks, kind in cells:
+            if r.late():
+                break
+            begin, end, shown = BUSY[kind]
+            r.use(arm)
+            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+            ps(f"Copy-Item -Force '{keep}\\*' '{folder}'")
+            r.ok("open", spike.OPEN, params=dict(paths="|".join([bystander, third, target])))
+            r.go()
+            before = len(r.log_lines("job.readCommandFlag"))
+            start = len(r.marks())
+            r.park(parks[0][0])
+            reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: the user gets busy during a read.",
+                              effects="read-only", targets=[target], verification=verification)
+            seen_at, active = [], False
+            try:
+                for index, (point, held, action) in enumerate(parks):
+                    if not r.parked(60, reading):
+                        break
+                    flag = r.flag()
+                    if action == "begin":
+                        r.second(begin, target)
+                        active = True
+                        require(shown in r.second("state"), f"The {kind} did not start")
+                    elif action == "end":
+                        require(shown in r.second("state"), f"The {kind} ended by itself")
+                        flag_busy = r.flag()
+                        r.second(end, target)
+                        active = False
+                        flag = flag or flag_busy
+                    seen_at.append(dict(point=point, expected=held and arm == "on", flag=flag))
+                    if index + 1 < len(parks):
+                        Path(wsl(r.folder + r"\park\park")).write_text(parks[index + 1][0], encoding="utf-8")
+                    Path(wsl(r.folder + r"\park\parked")).unlink()
+            finally:
+                r.go()
+                result = reading.done()
+                if active:
+                    r.second(end, target)
+            require(not r.flag(), "The flag is on after a read", name)
+            marks = r.marks()[start:]
+            latency = None
+            released = next((mark for mark in marks if mark["stage"] == "park.released"), None)
+            gave = next((mark for mark in marks if mark["stage"] == "flag.busy"), None)
+            if released and gave and parks[0][2] == "begin" and parks[0][1]:
+                latency = (spike.stamp(gave["t"]) - spike.stamp(released["t"])).total_seconds()
+            lines = r.log_lines("job.readCommandFlag")[before:]
+            found = [int(n) for line in lines for n in re.findall(r"busy=(\d+)", line)]
+            seen = normal(result, r.folder)
+            r.record("busy", name=name, kind=kind, arm=arm, parks=seen_at, latency=latency, log=lines, seen=seen, result=result)
+            outcomes[name, kind, arm] = (seen_at, found, seen, latency)
+            print(f"        {arm} {name}, {kind}: parks={[(row['flag']) for row in seen_at]} busy={found} latency={latency} "
+                  f"ok={seen['ok']} findings={[f[0] for f in seen['findings']]}", flush=True)
+    for name, verification, parks, kind in cells:
+        label = f"busy: {name}, {kind}"
+        off, on = outcomes.get((name, kind, "off")), outcomes.get((name, kind, "on"))
+        if not (off and on):
+            expect(label, "unknown", dict(why="not run"))
+            continue
+        # A read that ends early (a change during its baseline) stops at fewer points; the same ones off and on.
+        reached = len(on[0]) == len(off[0]) and len(on[0]) >= 2
+        expect(f"{label}: flag as expected at every point", reached and all(row["flag"] == row["expected"] for row in on[0] + off[0]),
+               dict(off=off[0], on=on[0]))
+        expect(f"{label}: the log counts the busy user", bool(on[1]) and min(on[1]) > 0, on[1])
+        expect(f"{label}: same outcome and words", off[2] == on[2], dict(off=off[2], on=on[2]))
+        if parks[0][1]:
+            expect(f"{label}: given back within a second of going on", on[3] is not None and on[3] < 1, on[3])
+
+
+def busytimes(r, folder, expect, rounds):
+    def path(leaf):
+        return folder + "\\" + leaf
+
+    leaves = ["light.SLDPRT", *[f"copy{i}.SLDPRT" for i in range(9)], "p1.SLDPRT", "p2.SLDPRT", "two.SLDASM", "edit.SLDASM",
+              "one.SLDDRW", "heavy.SLDPRT"]
+    r.use("on")
+    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+    r.ok("open", spike.OPEN, params=dict(paths="|".join(path(leaf) for leaf in leaves)))
+
+    def snippet(verification):
+        return lambda: r.call("sw_run_snippet", timeout=900, code="ctx.SetResult(1);", purpose="SPEC/12 reads: time a busy read.",
+                              effects="read-only", targets=[path("light.SLDPRT")], verification=verification)
+
+    reads = {"verified, trivial": snippet("verified"), "observed, trivial": snippet("observed")}
+    for kind, (begin, end, shown) in BUSY.items():
+        r.second(begin, path("light.SLDPRT"))
+        require(shown in r.second("state"), f"The {kind} did not start")
+        seconds, words, counted = collections.defaultdict(list), collections.defaultdict(set), []
+        try:
+            for index in range(rounds):
+                for arm in (ARMS if index % 2 == 0 else ARMS[::-1]):
+                    if r.late():
+                        break
+                    r.use(arm)
+                    reads["observed, trivial"]()
+                    for name, read in reads.items():
+                        before = len(r.log_lines("job.readCommandFlag"))
+                        clock = monotonic()
+                        result = read()
+                        took = monotonic() - clock
+                        lines = r.log_lines("job.readCommandFlag")[before:]
+                        r.record("busyread", kind=kind, name=name, arm=arm, seconds=took, holds=lines, result=result)
+                        seconds[name, arm].append(took)
+                        words[name].add(json.dumps(normal(result, r.folder), sort_keys=True))
+                        counted += lines
+            require(shown in r.second("state"), f"The {kind} ended during the reads")
+        finally:
+            r.second(end, path("light.SLDPRT"))
+        for name in reads:
+            off, on = seconds[name, "off"], seconds[name, "on"]
+            print(f"        busy ({kind}) 16 documents, {name}: off {median(off):.2f} on {median(on):.2f} {off} {on}", flush=True)
+            r.record("busytiming", kind=kind, name=name, off=off, on=on)
+            expect(f"busytimes: {kind}, {name}, same outcome and words", len(words[name]) == 1, list(words[name])[:3])
+        expect(f"busytimes: {kind}, the flag was never set and the user counted busy",
+               bool(counted) and all(" slices=0 " in line and " busy=0" not in line for line in counted), counted[:4])
+
+
+def deadline(r, folder, expect, arms):
+    target = folder + "\\light.SLDPRT"
+    for arm in arms:
+        r.use(arm)
+        name = f"deadline: {arm}, the bridge ends a verified read stopped in its baseline"
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("open", spike.OPEN, params=dict(paths=target))
+        r.go()
+        r.park("baseline.capture")
+        began = monotonic()
+        reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: past the deadline.", effects="read-only",
+                          targets=[target], verification="verified")
+        stopped = r.parked()
+        before = r.flag() if stopped else None
+        pids = r.worker_pids()
+        result = reading.done()
+        took = monotonic() - began
+        r.go()
+        after = []
+        for _ in range(20):
+            after.append(r.flag())
+            if not after[-1]:
+                break
+            sleep(3)
+        replaced = set(pids) != set(r.worker_pids())
+        r.record("deadline", arm=arm, stopped=stopped, before=before, after=after, replaced=replaced, seconds=took, result=result)
+        print(f"        {arm}: held before={before} after={after} replaced={replaced} seconds={took:.0f} {str(result.get('summary'))[:200]}",
+              flush=True)
+        expect(name, bool(stopped and before is (arm == "on") and after and not after[-1] and replaced),
+               dict(before=before, after=after, replaced=replaced, seconds=took, result=result))
+        r.clear()
+
+
 def killed(r, folder, expect):
     target = folder + "\\light.SLDPRT"
     r.use("on")
@@ -447,6 +659,7 @@ def main():
     parser.add_argument("--kinds", default="", help="changes: only these, comma separated")
     parser.add_argument("--verifications", default="", help="changes: verified, observed")
     parser.add_argument("--counts", default="16,50", help="timing: how many documents open")
+    parser.add_argument("--arms", default="off,on", help="deadline: which arms")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
@@ -485,6 +698,12 @@ def check(args):
                 elif case == "changes":
                     changes(r, folder, expect, args.kinds.split(",") if args.kinds else [],
                             args.verifications.split(",") if args.verifications else [])
+                elif case == "busy":
+                    busy(r, folder, expect, args.kinds.split(",") if args.kinds else [])
+                elif case == "busytimes":
+                    busytimes(r, folder, expect, args.rounds)
+                elif case == "deadline":
+                    deadline(r, folder, expect, args.arms.split(","))
                 elif case == "killed":
                     killed(r, folder, expect)
                 else:
