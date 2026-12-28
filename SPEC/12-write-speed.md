@@ -125,7 +125,7 @@ is shown beyond that noise; four pairs a write cannot show one of a few percent 
 Reads are not what this target is about, but were the slowest part to use: with `CommandInProgress` held over SW-Agent's part of a
 read (below, "CommandInProgress in reads"), verified and observed reads with a trivial script take about a quarter of the time or less
 (a script that walks a tree gains less). Those figures were
-**measured beside a CFD run**, off and on taking turns. In the owner's records reads were 2 % of the worker's time
+**measured on 2026-12-28 in ordinary use, after the CFD run had ended**, off and on taking turns. In the owner's records reads were 2 % of the worker's time
 (docs/spikes/17-read-time.md), so this changes how reads feel and not the write figures above.
 
 ### What these figures do not show
@@ -299,7 +299,7 @@ Unlike a write, a read does not hold the user's input, so the owner may be worki
 
 Check: `tools/s12-reads-flag-live-check.py`.
 
-Measured 2026-12-28 beside a CFD run, off and on alternating in one session, median of two, seconds. 50 documents are 17 open
+Measured 2026-12-28 in ordinary use (the CFD run had ended at 01:24, before these runs), off and on alternating in one session, median of two, seconds. 50 documents are 17 open
 ones and an assembly of 33 parts.
 
 | Read | 2026 16 off | on | 2026 50 off | on | 2024 16 off | on | 2024 50 off | on |
