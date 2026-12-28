@@ -133,6 +133,7 @@ _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, fal
 '''
 NEW_PART = flag_check.NEW_PART
 EXPORT = flag_check.EXPORT
+CLOSED_INPUT = "Continuous saved-file observation ended without a verified change"
 FIRST_SAVE = flag_check.FIRST_SAVE
 
 
@@ -149,7 +150,7 @@ def main():
     r = flag_check.Run(args)
     r.folder = r.folder.replace("command-flag", "bystander-units")
     ps(f"New-Item -ItemType Directory -Force '{r.folder}' | Out-Null")
-    failed = []
+    failed, unshown = [], []
 
     def report(name, ok, evidence=None):
         r.record("case", name=name, ok=ok, evidence=evidence)
@@ -282,6 +283,13 @@ def main():
                     if attempt is None:
                         attempt = first_save(r.ok("a new part", NEW_PART)["result"])
                     result = attempt()
+                    said = str((result.get("error") or {}).get("message"))
+                    # The closed input's own refusal, which the unfixed build gives too: nothing is shown until it is fixed.
+                    if name.startswith("assembly edit inserting a part ") and not result.get("ok") and CLOSED_INPUT in said:
+                        r.record("case", name=name, ok=None, evidence=result)
+                        print(f"nothing shown  legitimate, rule {rule or 'off'}: {name}: {said}", flush=True)
+                        unshown.append(name)
+                        continue
                     report(f"legitimate, rule {rule or 'off'}: {name}", bool(result.get("ok")), result)
                 except Exception as error:  # noqa: BLE001
                     report(f"legitimate, rule {rule or 'off'}: {name}", False, repr(error))
@@ -303,7 +311,13 @@ def main():
                 values = sorted(row["ms"] for row in of if row["type"] == kind)
                 print(f"cost held={held} {label}: {len(values)} documents, median {values[len(values) // 2]:.2f} ms, most {values[-1]:.2f} ms")
             total = sum(row["ms"] for row in of)
-            report(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all, under 20 ms each", max(row["ms"] for row in of) < 20, of)
+            if held:
+                report(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all, under 20 ms each",
+                       max(row["ms"] for row in of) < 20, of)
+            else:
+                # The product never reads so (the session capture holds the flag): reported, with no limit.
+                r.record("cost", held=held, rows=of)
+                print(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all")
 
     try:
         r.start_solidworks()
@@ -317,9 +331,10 @@ def main():
         try:
             r.close()
         finally:
-            print("evidence", r.folder)
-    print("PASSED" if not failed else f"FAILED: {len(failed)}")
-    sys.exit(1 if failed else 0)
+            print("evidence", Path(r.evidence.name).parent)
+    print(f"FAILED: {len(failed)}" if failed else "INCOMPLETE: nothing shown: " + ", ".join(sorted(set(unshown))) if unshown
+          else "PASSED")
+    sys.exit(1 if failed or unshown else 0)
 
 
 if __name__ == "__main__":

@@ -133,7 +133,9 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     ReadStageTrace.Mark("baseline.capture", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
                     var key = Key(identity);
                     var isInput = IsInput(identity, key);
-                    liveBaseline.Add(identity.Identity, new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel)));
+                    // Unit settings of the inputs only: a read changes nothing, and they cost each open document on every query.
+                    liveBaseline.Add(identity.Identity,
+                        new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel, units: isInput)));
                     if (notices.PartSample(identity.Identity) is { } sample)
                         baselinePartNotices.Add(identity.Identity, sample);
                 });
@@ -319,7 +321,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
         void Compare(ModelDoc2 model, LiveState baseline, Action<VerifiedReadFinding> report)
         {
-            var now = ReadModelState.Capture(model, baseline.State.Content is not null, cancel);
+            var now = ReadModelState.Capture(model, baseline.State.Content is not null, cancel, units: baseline.State.Units is not null);
             if (baseline.State.SameAs(now) && identities.Identify(model) == baseline.Identity)
                 return;
             report(new(baseline.Input ? "inputChanged" : "changedDuringJob", Display(baseline.Key),

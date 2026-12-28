@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Verification;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -74,6 +75,67 @@ public sealed partial class CheckedActRecheckTests
 
         Assert.Contains(bystander.Title, error.Message, StringComparison.Ordinal);
     });
+
+    [Fact]
+    public Task A_unit_setting_that_cannot_be_read_fails_the_write() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1);
+        act.Snippet = () => act.Bystanders[0].Reading = step =>
+        {
+            if (step == "settings")
+                throw new InvalidOperationException("No unit setting.");
+        };
+
+        Assert.NotNull(act.RunThrough());
+    });
+
+    [Fact]
+    public Task A_verified_read_reads_the_unit_settings_of_its_inputs_only() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 2, events: true);
+        var reads = new int[3];
+        Part[] parts = [act.Part, .. act.Bystanders];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            var at = index;
+            parts[at].Reading = step => reads[at] += step == "settings" ? 1 : 0;
+        }
+
+        var outcome = new VerifiedReadExecutor(act.App, CallerContext.Windows, TestContext.Current.CancellationToken)
+            .Execute([act.Part.Path], _ => null);
+
+        Assert.Empty(outcome.Findings);
+        Assert.True(reads[0] > 0, "The input's unit settings were not read.");
+        Assert.Equal((0, 0), (reads[1], reads[2]));
+    });
+
+    [Fact]
+    public Task A_verified_read_that_changes_an_inputs_unit_settings_says_so() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", events: true);
+
+        var outcome = new VerifiedReadExecutor(act.App, CallerContext.Windows, TestContext.Current.CancellationToken)
+            .Execute([act.Part.Path], _ =>
+            {
+                act.Part.Units = 3;
+                return null;
+            });
+
+        Assert.Contains(outcome.Findings, finding => finding.Kind == "inputChanged");
+    });
+
+    [Fact]
+    public void A_first_save_sets_bystander_with_changed_unit_settings_is_refused_and_named()
+    {
+        static ClosedStepAct.SessionModel With(string units) =>
+            new(null!, true, new ReadModelState(1, false, "Default", null, units));
+
+        AgentWriteAct.RequireSaveSetBystander("p1.SLDPRT", With("length unit=0"), With("length unit=0"), () => true);
+        var error = Assert.Throws<IOException>(() => AgentWriteAct.RequireSaveSetBystander("p1.SLDPRT", With("length unit=0"),
+            With("length unit=3"), () => true));
+
+        Assert.Contains("p1.SLDPRT", error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void A_referencing_assemblys_changed_unit_settings_are_a_difference()

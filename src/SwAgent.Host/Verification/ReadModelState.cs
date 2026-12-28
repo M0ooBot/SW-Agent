@@ -9,7 +9,8 @@ namespace SwAgent.Host.Verification;
 internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content, string? Units = null)
 {
     // content: false reads the stamp, save flag and configuration only, for a document whose content nothing compares.
-    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true)
+    // units: whether the unit settings are read; as content, unless the caller says otherwise.
+    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true, bool? units = null)
     {
         using var reads = JobCommandScope.Reads();
         cancel.ThrowIfCancellationRequested();
@@ -21,12 +22,12 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
             throw new InvalidOperationException("The model did not report its active configuration.");
 
         var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
-        // Read whether or not the content is: a unit change can show in neither the stamp nor the save flag.
-        var units = content ? DocumentUnits.Read(model) : null;
+        // Read whether or not the content is (full): a unit change can show in neither the stamp nor the save flag.
+        var settings = units ?? content ? DocumentUnits.Read(model) : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
-        return new(stamp, dirty, configuration, read, units);
+        return new(stamp, dirty, configuration, read, settings);
     }
 
     internal bool SameAs(ReadModelState other) =>

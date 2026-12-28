@@ -7,6 +7,8 @@ namespace SwAgent.Host.Tests.Support;
 internal class StandIn : DispatchProxy
 #pragma warning restore CA1852
 {
+    /// <summary>The preferences DocumentUnits reads (swUserPreferenceIntegerValue_e), by their numbers.</summary>
+    internal static readonly HashSet<int> UnitSettingIds = [263, 47, 49, 254, 51, 52, 258, 259, 260];
     private Dictionary<string, Func<object?[], object?>> _answers = new(StringComparer.Ordinal);
 
     public static T Create<T>(params (string Member, Func<object?[], object?> Answer)[] answers)
@@ -23,7 +25,8 @@ internal class StandIn : DispatchProxy
         if (_answers.TryGetValue(targetMethod.Name, out var answer))
             return answer(args ?? []);
         // Every comparison of open documents reads their unit settings: a stand-in that does not set them has one value for all.
-        if (targetMethod.Name == "GetUserPreferenceInteger")
+        // Any other preference is one the test has to set.
+        if (targetMethod.Name == "GetUserPreferenceInteger" && args is [int id, ..] && UnitSettingIds.Contains(id))
             return 0;
         // Subscribing to a document's or the application's events is accepted; a stand-in raises none.
         return targetMethod.Name.StartsWith("add_", StringComparison.Ordinal) || targetMethod.Name.StartsWith("remove_", StringComparison.Ordinal)
