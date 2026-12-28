@@ -21,8 +21,9 @@ size) with a SolidWorks of its own, and leaves it free for a while before asking
 
 Cases (each runs even when an earlier one fails):
   off       with no setting file a write logs no shadow line.
-  sizes     a checked edit at 1, 15 and 50 open documents: the write passes, and the rule would skip exactly every clean
-            bystander at every later read, with no disagreement.
+  sizes     checked edits with 1, 15 and 50 open documents, the rule off, in shadow and on, timed: each passes, and with the
+            rule every clean bystander is (or would be) skipped at every later read.
+  closes    in shadow, the mated assembly and its drawing are closed again and again after a write.
   assembly  a checked assembly edit among clean bystanders: the same.
   creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
   referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
@@ -32,8 +33,8 @@ Cases (each runs even when an earlier one fails):
                part whose base is closed, an edit of a part another is derived from, and changes of units and of a derived part.
   parts        the protected parts' setting, off against on: an untouched assembly, a units change and a deleted sketch relation.
   tamper    the snippet also changes a clean bystander (a part, an assembly or a drawing), one way at a time: the rule must
-            send that document to the full read, never disagree with it. Whether the write is refused is today's full read's
-            verdict, recorded.
+            send that document to the full read, never disagree with it, and today's full read must refuse
+            the write.
 
 A case whose write fails for another reason, or that writes no line, ends FAIL.
 
@@ -42,12 +43,14 @@ of an unchanged document, and on 2026 refused one that only discards an unsaved 
 """
 
 import argparse
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
 import signal
+from statistics import median
 import sys
 from time import monotonic, sleep, strftime
 
@@ -56,7 +59,9 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts"]
+CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts", "closes"]
+# Timed writes of each size and mode, and closes of the "closes" case.
+REPEATS, CLOSES = 3, 20
 SIZES = [1, 15, 50]
 ROOT = r"C:\SwAgentSpikes\clean-documents"
 SETTINGS = ["clean-documents.txt", "clean-protected-parts.txt"]
@@ -361,7 +366,7 @@ def main():
     groups = [(short, [])] if short else []
     if "sizes" in args.cases:
         groups += [(["sizes"], [size]) for size in args.sizes]
-    groups += [([case], []) for case in ("tamper", "on", "edits", "parts") if case in args.cases]
+    groups += [([case], []) for case in ("tamper", "on", "edits", "parts", "closes") if case in args.cases]
     failed = []
     UNSHOWN.clear()
     for index, (cases, sizes) in enumerate(groups):
@@ -480,16 +485,33 @@ def check(args, chosen, chosen_sizes):
             expect("off: no shadow line", bool(result.get("ok")) and not lines, dict(result=result, shadow=lines))
             print(f"        {seconds:.1f} s")
 
+        def change_seconds(result):
+            """The write's own time, from its change record: queued to its last stage."""
+            record = json.loads((Path(wsl(r.data)) / "changes" / f"{result['changeId']}.json").read_text(encoding="utf-8-sig"))
+            stages = [datetime.fromisoformat(stage["at"]) for stage in record["stages"]]
+            return (stages[-1] - stages[0]).total_seconds()
+
         def sizes():
             for size in chosen_sizes:
-                for value in (None, "on"):
+                for value in (None, "shadow", "on"):
                     r.setting(value)
-                    open_only([part(0)], [part(index) for index in range(1, size)])
-                    result, seconds, lines = edit(f"{size} documents {value or 'off'}")
-                    if value:
-                        passed(f"{size} documents on", result, lines, size, seconds)
-                    else:
-                        print(f"        {size} documents with the rule off: {seconds:.1f} s (ok {result.get('ok')})")
+                    bystanders = [part(index) for index in range(1, size)]
+                    # The first write of a new worker is not counted: it compiles and warms the caches.
+                    open_only([part(0)], bystanders)
+                    edit(f"{size} documents {value or 'off'}, warm")
+                    times = []
+                    for repeat in range(REPEATS):
+                        open_only([part(0)], bystanders)
+                        label = f"{size} documents {value or 'off'} {repeat}"
+                        result, seconds, lines = edit(label)
+                        if value:
+                            passed(f"{label}: {value}", result, lines, size, seconds)
+                        else:
+                            expect(label, bool(result.get("ok")) and not lines, dict(result=result, shadow=lines))
+                        times.append(change_seconds(result))
+                    r.record("timing", documents=size, mode=value or "off", seconds=times)
+                    print(f"TIME    {size} documents {value or 'off'}: median {median(times):.1f} s of "
+                          + ", ".join(f"{item:.1f}" for item in times))
 
         def assembly():
             r.setting("shadow")
@@ -553,8 +575,8 @@ def check(args, chosen, chosen_sizes):
                     # A tamper the write was never checked against (refused before any later read) shows nothing.
                     # A snippet that failed by itself did not make the change it stands for.
                     error = str((result.get("error") or {}).get("message"))
-                    good = (not error.startswith("InvalidOperationException") and counted(line, "disagreements") == 0
-                            and any(reason in CAUGHT for reason in why))
+                    good = (not result.get("ok") and not error.startswith("InvalidOperationException")
+                            and counted(line, "disagreements") == 0 and any(reason in CAUGHT for reason in why))
                     expect(f"tamper {name}", good, dict(result=result, shadow=lines))
                     print(f"        refused by the full read: {not result.get('ok')}; fallbacks {why}")
                 except Exception as error:  # noqa: BLE001
@@ -753,7 +775,23 @@ def check(args, chosen, chosen_sizes):
             both("parts on: a protected part's sketch relation", matedit("parts relation", LOADED + RELATION + MATE),
                  refused=True, file=file)
 
-        cases = dict(off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on,
+        def closes():
+            # The mated assembly and its drawing are closed after writes whose shadow subscribed each document: the close that
+            # crashed SolidWorks 2024 while an application sink was advised (docs/spikes/14).
+            r.setting("shadow")
+            done = 0
+            try:
+                for number in range(CLOSES):
+                    result, lines = matedit(f"close {number}", MATE)()
+                    r.ok("SolidWorks answers after the close", IS_OPEN, params=dict(path=path("mated.SLDASM")))
+                    expect(f"close {number}", bool(result.get("ok")) and len(lines) == 1 and counted(lines[0], "disagreements") == 0
+                           and not lines[0].endswith(" mode=on"), dict(result=result, shadow=lines))
+                    done += 1
+            finally:
+                r.record("closes", done=done, of=CLOSES)
+                print(f"CLOSES  {done} of {CLOSES} closes of the mated assembly and its drawing survived")
+
+        cases = dict(closes=closes, off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on,
                      edits=edits, parts=parts)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
