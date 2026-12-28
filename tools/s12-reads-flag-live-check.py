@@ -218,7 +218,7 @@ def fixtures_of(r):
     return folder
 
 
-def timing(r, folder, expect, rounds):
+def timing(r, folder, expect, rounds, counts):
     def path(leaf):
         return folder + "\\" + leaf
 
@@ -240,8 +240,12 @@ def timing(r, folder, expect, rounds):
     seconds = collections.defaultdict(list)
     holds = collections.defaultdict(list)
     for count, leaves in cases.items():
+        if count not in counts:
+            continue
         r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-        opened = r.ok("open", spike.OPEN, params=dict(paths="|".join(path(leaf) for leaf in leaves)))["result"]
+        for first in range(0, len(leaves), 10):  # in steps: 50 opens in one call are a long snippet
+            opened = r.ok("open", spike.OPEN, params=dict(paths="|".join(path(leaf) for leaf in leaves[first:first + 10])))["result"]
+            r.record("opened", documents=opened)
         for index in range(rounds):
             for arm in (ARMS if index % 2 == 0 else ARMS[::-1]):
                 if r.late():
@@ -415,6 +419,7 @@ def main():
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--kinds", default="", help="changes: only these, comma separated")
     parser.add_argument("--verifications", default="", help="changes: verified, observed")
+    parser.add_argument("--counts", default="16,50", help="timing: how many documents open")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
@@ -449,7 +454,7 @@ def check(args):
         for case in args.cases.split(","):
             try:
                 if case == "timing":
-                    timing(r, folder, expect, args.rounds)
+                    timing(r, folder, expect, args.rounds, [int(n) for n in args.counts.split(",")])
                 elif case == "changes":
                     changes(r, folder, expect, args.kinds.split(",") if args.kinds else [],
                             args.verifications.split(",") if args.verifications else [])
