@@ -197,6 +197,31 @@ A check that the run could not show either way ends `unknown`, and the run is th
 
 Run it for SolidWorks 2024 too if installed.
 
+## CommandInProgress in reads
+
+Built on branch `reads-command-flag` (steps 1 and 2 of `docs/spikes/17-read-time.md`).
+
+A read job (`sw_query`, a read-only snippet, an extension read, `sw_feature_tree`) holds the flag over SW-Agent's own part of the
+read and over Kit's feature-tree walks, never over the agent's script (a walk the script asks for through Kit is Kit's own).
+Unlike a write, a read does not hold the user's input, so the owner may be working in SolidWorks:
+
+- **Where:** a verified read's baseline and each comparison pass, ending before the script and before the pass compares the
+  notice epoch and reads the notices; an observed read's choice between verified and observed, its two snapshots; Kit's feature
+  walks. Outside it: the script, hidden opens and closes, the working-directory restore, preference restores, the disk
+  observation's file hashing, temporary UI.
+- **User busy:** not set while the user-busy check (`InteractivePrecheck`: a running command, a sketch, a component edited in
+  context, a dialog) says so; repeated at most every 100 ms at the loops' safe points, and the flag is given back when it does.
+  A check that fails counts as busy.
+- **Slices:** a flag held 300 ms is given back and taken again at the next safe point (a document, a dependency, a feature). One
+  SolidWorks call, or one document's or feature's work, can take a slice past that.
+- **Counted, journaled and replayed** as for writes: set only while it reads false, one `false` for it; another holder's `true`
+  is left as it is.
+- **Setting:** `command-in-progress-reads.txt` in the data root, `on` or `off`; no file is `on`, anything else `off`.
+  `command-in-progress.txt` set to `off` turns this off too. Read once per worker.
+- **Log:** `job.readCommandFlag <job> slices=<n> longestMs=<n> totalMs=<n> busy=<n>`.
+
+Check: `tools/s12-reads-flag-live-check.py`.
+
 ## Cheaper reads with the same proof
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the
