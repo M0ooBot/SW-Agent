@@ -42,7 +42,7 @@ require, Failed = flag_check.require, flag_check.Failed
 
 CASES = ["timing", "changes", "killed", "left"]
 ARMS = ["off", "on"]
-LIMIT = 19 * 60  # nothing new is started after this; a hold stays under 25 minutes
+LIMIT = 20 * 60  # nothing new is started after this; a hold stays under 25 minutes
 
 # The disposable SolidWorks' objects through IDispatch, from a second process.
 ACT = flag_check.FLAG.split("# Through IDispatch")[0] + r"""
@@ -275,7 +275,7 @@ def timing(r, folder, expect, rounds):
         expect(f"timing: same value off and on, {count} open, {name}", len(values[count, name]) == 1, list(values[count, name])[:3])
 
 
-def changes(r, folder, expect, wanted):
+def changes(r, folder, expect, wanted, verifications):
     def path(leaf):
         return folder + "\\" + leaf
 
@@ -289,48 +289,50 @@ def changes(r, folder, expect, wanted):
               ("verified", "verify.compare|copy1", None, True), ("observed", "observed.document|copy1", None, True),
               ("observed", "observed.script", None, False), ("observed", "observed.document|copy1", "observed.script", True)]
     outcomes = {}
-    for verification, point, first, held in points:
+    points = [row for row in points if not verifications or row[0] in verifications]
+    cells = [(row, kind) for row in points for kind in kinds if not wanted or kind in wanted]
+    # One worker restart for each arm, not for each case.
+    for arm in ARMS:
+        for (verification, point, first, held), kind in cells:
+            label = f"{verification} at {point}" + (" after the script" if first else "")
+            if r.late():
+                break
+            what, on = kinds[kind]
+            r.use(arm)
+            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+            ps(f"Copy-Item -Force '{keep}\\light.SLDPRT','{keep}\\copy0.SLDPRT' '{folder}'")
+            r.ok("open", spike.OPEN, params=dict(paths="|".join([bystander, third, target])))
+            if kind == "save":
+                r.ok("dirty", spike.DIRTY, params=dict(paths=target), targets=[target])
+            r.go()
+            r.park(first or point)
+            reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: a change during a read.", effects="read-only",
+                              targets=[target], verification=verification)
+            stopped = r.parked(60)
+            if stopped and first:
+                Path(wsl(r.folder + r"\park\park")).write_text(point, encoding="utf-8")
+                Path(wsl(r.folder + r"\park\parked")).unlink()
+                stopped = r.parked(60)
+            flag = None
+            if stopped:
+                flag = r.flag()
+                r.act(what, on)
+            r.go()
+            result = reading.done()
+            seen = normal(result, r.folder)
+            r.record("change", point=label, kind=kind, arm=arm, stopped=stopped, flag=flag, seen=seen, result=result)
+            outcomes[label, kind, arm] = (stopped, flag, seen, held)
+            require(not r.flag(), "The flag is on after a read", label)
+            print(f"        {arm} {label}, {kind}: ok={seen['ok']} code={seen['code']} findings={[f[0] for f in seen['findings']]}", flush=True)
+    for (verification, point, first, held), kind in cells:
         label = f"{verification} at {point}" + (" after the script" if first else "")
-        for kind, (what, on) in kinds.items():
-            if wanted and kind not in wanted:
-                continue
-            for arm in ARMS:
-                if r.late():
-                    expect(f"changes: {label}, {kind}", "unknown", dict(why="not run: the hold's time limit"))
-                    return
-                r.use(arm)
-                r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-                ps(f"Copy-Item -Force '{keep}\\light.SLDPRT','{keep}\\copy0.SLDPRT' '{folder}'")
-                r.ok("open", spike.OPEN, params=dict(paths="|".join([bystander, third, target])))
-                if kind == "save":
-                    r.ok("dirty", spike.DIRTY, params=dict(paths=target), targets=[target])
-                r.go()
-                r.park(first or point)
-                reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: a change during a read.", effects="read-only",
-                                  targets=[target], verification=verification)
-                stopped = r.parked()
-                if stopped and first:
-                    Path(wsl(r.folder + r"\park\park")).write_text(point, encoding="utf-8")
-                    Path(wsl(r.folder + r"\park\parked")).unlink()
-                    stopped = r.parked()
-                flag = None
-                if stopped:
-                    flag = r.flag()
-                    r.act(what, on)
-                r.go()
-                result = reading.done()
-                seen = normal(result, r.folder)
-                r.record("change", point=label, kind=kind, arm=arm, stopped=stopped, flag=flag, seen=seen, result=result)
-                outcomes[label, kind, arm] = (stopped, flag, seen)
-                require(not r.flag(), "The flag is on after a read", label)
-            off, on = outcomes[label, kind, "off"], outcomes[label, kind, "on"]
-            name = f"changes: {label}, {kind}"
-            if not (off[0] and on[0]):
-                expect(name, "unknown", dict(why="the read did not stop at the point", off=off[0], on=on[0]))
-                continue
-            expect(f"{name}: flag held only where it should be", off[1] is False and on[1] is held, dict(off=off[1], on=on[1], held=held))
-            expect(f"{name}: same outcome and words", off[2] == on[2], dict(off=off[2], on=on[2]))
-            print(f"        {name}: ok={off[2]['ok']} code={off[2]['code']} findings={[f[0] for f in off[2]['findings']]}")
+        name = f"changes: {label}, {kind}"
+        off, on = outcomes.get((label, kind, "off")), outcomes.get((label, kind, "on"))
+        if not (off and on and off[0] and on[0]):
+            expect(name, "unknown", dict(why="not run, or the read did not stop at the point", off=off and off[:2], on=on and on[:2]))
+            continue
+        expect(f"{name}: flag held only where it should be", off[1] is False and on[1] is held, dict(off=off[1], on=on[1], held=held))
+        expect(f"{name}: same outcome and words", off[2] == on[2], dict(off=off[2], on=on[2]))
 
 
 def killed(r, folder, expect):
@@ -414,6 +416,7 @@ def main():
     parser.add_argument("--instance", default="s18")
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--kinds", default="", help="changes: only these, comma separated")
+    parser.add_argument("--verifications", default="", help="changes: verified, observed")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
@@ -450,7 +453,8 @@ def check(args):
                 if case == "timing":
                     timing(r, folder, expect, args.rounds)
                 elif case == "changes":
-                    changes(r, folder, expect, args.kinds.split(",") if args.kinds else [])
+                    changes(r, folder, expect, args.kinds.split(",") if args.kinds else [],
+                            args.verifications.split(",") if args.verifications else [])
                 elif case == "killed":
                     killed(r, folder, expect)
                 else:
