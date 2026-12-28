@@ -686,8 +686,11 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 if (veto.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorSaveWritesBystanders,
                         "A save of this document's unsaved changes got past the veto. " + (isClosed ? SavedThenClosed + " " : "") + Recovery(state)));
-                // A target has no breach to say it in, so it is warned about only where a change was noticed after the last save.
-                else if (isClosed && own.Skip(Array.FindLastIndex(own, saves.Contains) + 1).Any(notice => notice.Kind == UnrestrictedEvents.Modified))
+                // Without a breach to say it in, a warning, where a change was noticed after the last save, and always where
+                // SolidWorks reported that save as a copy: the document then stays marked unsaved, and only the change that
+                // first marks it raises a notice (docs/spikes/12-change-notices.md).
+                else if (isClosed && (saves[^1].Kind == UnrestrictedEvents.WroteCopy ||
+                    own.Skip(Array.FindLastIndex(own, saves.Contains) + 1).Any(notice => notice.Kind == UnrestrictedEvents.Modified)))
                     warnings.Add($"{Display(state)}: {char.ToLowerInvariant(SavedThenClosed[0])}{SavedThenClosed[1..]}");
             }
             else if (current is not null && state.Dirty && !current.State.Dirty)

@@ -253,20 +253,21 @@ public sealed class UnrestrictedSnippetActTests
         Assert.DoesNotContain("closed", receipt["floorBreached"]![0]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
-    // A declared target has no breach to say it in: it is warned about only when a change was noticed after the last save.
+    // A declared target has no breach to say it in: it is warned about when a change was noticed after the last save, and
+    // whenever SolidWorks reported that save as a copy, since the document then stays marked unsaved and a later change raises
+    // no notice (docs/spikes/12-change-notices.md: only the first change that dirties it does).
     [Theory]
-    [InlineData(UnrestrictedEvents.Saved, true)]
-    [InlineData(UnrestrictedEvents.Saved, false)]
-    [InlineData(UnrestrictedEvents.WroteCopy, true)]
-    [InlineData(UnrestrictedEvents.WroteCopy, false)]
-    public void A_target_changed_between_its_save_and_its_close_is_warned_about(string kind, bool changedAfter)
+    [InlineData(UnrestrictedEvents.Saved, true, true)]
+    [InlineData(UnrestrictedEvents.Saved, false, false)]
+    [InlineData(UnrestrictedEvents.WroteCopy, false, true)]
+    public void A_target_changed_between_its_save_and_its_close_is_warned_about(string kind, bool changedAfter, bool warned)
     {
         var receipt = Receipt(SessionOf(Target), SessionOf(),
             [Notice(Target, UnrestrictedEvents.Modified), Notice(Target, kind, Target.Path),
                 .. changedAfter ? [Notice(Target, UnrestrictedEvents.Modified)] : Array.Empty<UnrestrictedEvents.Notice>(),
                 Notice(Target, UnrestrictedEvents.Closed)]);
 
-        if (changedAfter)
+        if (warned)
             Assert.Equal(@"C:\Work\target.SLDPRT: it was saved and then closed by the snippet. Any change made to it after that save is lost.",
                 Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>());
         else
@@ -291,8 +292,28 @@ public sealed class UnrestrictedSnippetActTests
 
         Assert.Equal([closed.Title], Titles(reported, "saved"));
         Assert.Empty(reported["documents"]!["wroteCopies"]!.AsArray());
-        Assert.Null(reported["warnings"]);
+        // The one difference: without a breach to say it in, the reported copy warns that a later change would be lost.
+        Assert.Null(plain["warnings"]);
+        Assert.Equal(bystander, reported["warnings"] is null);
+        reported.Remove("warnings");
         Assert.Equal(plain.ToJsonString(), reported.ToJsonString());
+    }
+
+    // Only the save-as notices say where the document was: closed, it has no path after the job to compare with.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_write_to_the_path_a_save_as_gave_is_a_save_of_a_document_closed_later(bool andBack)
+    {
+        const string Renamed = @"C:\Work\renamed.SLDPRT";
+        var receipt = Receipt(SessionOf(Other), SessionOf(),
+            [Notice(Other, UnrestrictedEvents.SavedAs, Renamed), Notice(Other, UnrestrictedEvents.WroteCopy, Renamed),
+                .. andBack ? [Notice(Other, UnrestrictedEvents.SavedAs, Other.Path)] : Array.Empty<UnrestrictedEvents.Notice>(),
+                Notice(Other, UnrestrictedEvents.Closed)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal(andBack ? Other.Path : Renamed, saved["savedAs"]!.GetValue<string>());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
     }
 
     // The write came first, so the path was still the document's.
