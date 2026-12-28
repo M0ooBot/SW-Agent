@@ -12,6 +12,10 @@ internal sealed class UiDocumentScope : IDisposable
 {
     private readonly int _thread = System.Environment.CurrentManagedThreadId;
     private readonly Dictionary<nint, Guid> _identities = [];
+    private readonly Dictionary<Guid, string> _names = [];
+
+    /// <summary>The file name, or title, an identified document last had: what is left to call it once it is closed.</summary>
+    internal string? NameOf(Guid identity) => _names.GetValueOrDefault(identity);
     private bool _disposed;
 
     internal UiDocument Identify(ModelDoc2 doc)
@@ -29,7 +33,9 @@ internal sealed class UiDocumentScope : IDisposable
                 _identities.Add(unknown, identity);
                 unknown = 0;
             }
-            return new(doc.GetPathName(), doc.GetTitle(), identity);
+            var seen = new UiDocument(doc.GetPathName(), doc.GetTitle(), identity);
+            _names[identity] = seen.Path.Length != 0 ? System.IO.Path.GetFileName(seen.Path) : seen.Title;
+            return seen;
         }
         finally
         {

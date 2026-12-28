@@ -797,7 +797,8 @@ internal sealed partial class AgentWriteAct
 
         bool RecordGateFailure(Exception failure)
         {
-            var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, connectionLost: false);
+            var lost = Connection.ComErrors.IsDisconnect(failure) && (Lost?.Invoke(failure) ?? true);
+            var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, lost);
             var refused = IsSaveSetGateRefusal(failure, known, cancel.IsCancellationRequested, hold.IsHolding);
             difference = known?.Message ?? failure.Message;
             stopReason = StopReason(refused);

@@ -330,6 +330,25 @@ public sealed class UnrestrictedSnippetActTests
         Assert.Null(receipt["warnings"]);
     }
 
+    // Nothing else says it of a declared target: it was closed with changes that no save wrote.
+    [Theory]
+    [InlineData(true, false, true)] // unsaved when the job started
+    [InlineData(false, true, true)] // changed by the snippet
+    [InlineData(false, false, false)]
+    public void A_target_closed_without_a_save_says_its_unsaved_changes_are_gone(bool dirty, bool changed, bool warned)
+    {
+        var target = Target with { Dirty = dirty };
+        var receipt = Receipt(SessionOf(target), SessionOf(),
+            [.. changed ? [Notice(target, UnrestrictedEvents.Modified)] : Array.Empty<UnrestrictedEvents.Notice>(),
+                Notice(target, UnrestrictedEvents.Closed)]);
+
+        if (warned)
+            Assert.StartsWith(@"C:\Work\target.SLDPRT: closed without a save, so its unsaved changes are gone.",
+                Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
+        else
+            Assert.Null(receipt["warnings"]);
+    }
+
     [Fact]
     public void A_cleared_flag_with_no_save_notice_is_saved_or_discarded()
     {

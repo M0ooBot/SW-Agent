@@ -765,7 +765,9 @@ internal sealed class WorkerHost
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            if (ComErrors.IsDisconnect(ex))
+            // A document closed during the read disconnects its own objects, so SolidWorks is asked before it is let go.
+            if (ComErrors.IsDisconnect(ex) &&
+                !await _services.Sta.RunAsync(() => _services.Connection.SurvivedDisconnect(instance, ex)).ConfigureAwait(false))
                 _services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
             else
                 _services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");

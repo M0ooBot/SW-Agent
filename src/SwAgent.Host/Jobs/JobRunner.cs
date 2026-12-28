@@ -115,6 +115,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private int _faultsFailing; // RPC_E_SERVERFAULTs this job's failure was classified from (Lost); a runner serves one job
     private int _faultsSeen; // RPC_E_SERVERFAULTs any COM check saw in this job's STA work, caught and carried on past included
+    private string? _documentClosed; // what to say of a document closed under this job, once Lost found SolidWorks still there
 
     /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
     internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
@@ -184,6 +185,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         };
         findings.AddRange(result.Findings ?? []); // what the STA wrapper itself found
         result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
+        result = WithClosedDocument(result, findings, Volatile.Read(ref _documentClosed));
         return findings.Count > 0 ? result with { Findings = findings } : result;
     }
 
@@ -210,6 +212,48 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         else if (failedOfFault || sawFault)
             findings.Add(new JobFinding(JobFinding.ServerFaultCaught, "", JobErrors.ServerFaultCaughtMessage));
         return result;
+    }
+
+    /// <summary>
+    /// A job under which a document was closed says so: before its error's message, and as a <c>documentClosed</c> finding.
+    /// Nothing is added when SolidWorks was lost after all.
+    /// </summary>
+    internal static ResultMessage WithClosedDocument(ResultMessage result, List<JobFinding> findings, string? said)
+    {
+        if (said is null || result.Error?.Code == ErrorCode.SwLost)
+            return result;
+        findings.Add(new JobFinding("documentClosed", "", SnippetWireLimits.Clip(said, SnippetWireLimits.DetailLength)));
+        return result.Error is { } error ? result with { Error = error with { Message = $"{said} {error.Message}" } } : result;
+    }
+
+    // What became of a write's targets, and where their earlier state is, after a document was closed under it. A target is
+    // named closed only where it is not open any more.
+    private string DescribeClosed(ISldWorks app, IReadOnlyList<string> targets, string backup)
+    {
+        var said = new List<string> { JobErrors.DocumentClosedMessage };
+        try
+        {
+            foreach (var target in targets)
+            {
+                var model = app.GetOpenDocumentByName(target) as ModelDoc2;
+                try
+                {
+                    said.Add($"'{Path.GetFileName(target)}' " + (model is null ? "is no longer open: any unsaved changes it had are gone."
+                        : model.GetSaveFlag() ? "stays open, changed and unsaved." : "stays open."));
+                }
+                finally { ComObjects.Release(model); }
+            }
+        }
+#pragma warning disable CA1031 // Failing to look must not replace the job's failure.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            services.Log.Event("write.closedDocumentUnread", VerifiedReadFindings.Diagnosis(error));
+            said.Add("Which documents are still open could not be read.");
+        }
+        if (RetainedBackupFinding(backup) is not null)
+            said.Add($"'{backup}' holds what was kept of the earlier state.");
+        return string.Join(" ", said);
     }
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
@@ -972,7 +1016,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
         Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
-        bool reportBackupDirectory = true, bool classifySaveSetFailure = false)
+        bool reportBackupDirectory = true, bool classifySaveSetFailure = false, IReadOnlyList<string>? targets = null)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -1015,6 +1059,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
+            if (!lost && _documentClosed is not null && instance.App is ISldWorks app)
+                _documentClosed = DescribeClosed(app, targets ?? [], backup);
             if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
                 findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
@@ -1989,7 +2035,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             {
                 verifying = true;
                 if (error is not null)
-                    callbackFailure = CallbackError(error, cancel);
+                    callbackFailure = CallbackError(error, Gone(instance, error), cancel);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying, callbackFailure));
             }, RecordFinding, request.OpenTargets);
             verifying = false;
@@ -1999,7 +2045,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     ErrorCode.QueryFailed => callbackFailure,
                     ErrorCode.PreflightFailed when outcome.Cause is { } cause =>
-                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false),
+                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, Gone(instance, cause)),
                     _ => null,
                 };
                 return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings))
@@ -2118,7 +2164,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         catch (Exception error)
 #pragma warning restore CA1031
         {
-            var lost = Lost(instance, error) || runtime.ReadVerificationLostConnection;
+            var lost = Lost(instance, error) || StampLost(instance, runtime);
             services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
             var failure = JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
             return Outcome.Failed(observing ? failure with { Waivers = [ObservedReadExecutor.Waiver(request.Targets)] } : failure,
@@ -2139,9 +2185,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
     }
 
-    private static JobError CallbackError(Exception error, CancellationToken cancel)
+    private static JobError CallbackError(Exception error, bool lost, CancellationToken cancel)
     {
-        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false);
+        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost);
         return known is null ? new(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error))
             : known with { Message = SnippetWireLimits.Clip(known.Message, SnippetWireLimits.DetailLength) };
     }
@@ -2192,7 +2238,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             runtime.VerifyRead(workSucceeded: false);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds,
-                lost || runtime.ReadVerificationLostConnection ? instance : null);
+                lost || StampLost(instance, runtime) ? instance : null);
         }
     }
 
@@ -2253,7 +2299,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             runtime.VerifyRead(workSucceeded: false);
             var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
-            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || runtime.ReadVerificationLostConnection ? instance : null, serialised);
+            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || StampLost(instance, runtime) ? instance : null, serialised);
         }
     }
 
@@ -2312,8 +2358,24 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         // Every job catch site asks this, on the STA or after it: a fault is noted even when the site reports another code.
         if (ComErrors.IsServerFault(ex))
             Interlocked.Increment(ref _faultsFailing);
-        return instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+        if (instance is null)
+            return false;
+        if (!ReferenceEquals(services.Connection.Instance, instance))
+            return true;
+        if (!ComErrors.IsDisconnect(ex))
+            return false;
+        if (!services.Connection.SurvivedDisconnect(instance, ex))
+            return true;
+        _documentClosed ??= JobErrors.DocumentClosedMessage;
+        return false;
     }
+
+    // A disconnect the read stamp met after the work, decided the same way.
+    private bool StampLost(AttachedInstance? instance, JobKitRuntime runtime) =>
+        runtime.ReadVerificationDisconnect is { } error && Lost(instance, error);
+
+    // For a site that only names a failure: asked only about a disconnect, so that nothing else is recorded twice.
+    private bool Gone(AttachedInstance? instance, Exception error) => ComErrors.IsDisconnect(error) && Lost(instance, error);
 
     private void NoteServerFault() => Interlocked.Increment(ref _faultsSeen);
 

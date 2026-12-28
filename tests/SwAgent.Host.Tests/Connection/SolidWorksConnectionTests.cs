@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Sta;
@@ -7,7 +9,7 @@ using Xunit;
 namespace SwAgent.Host.Tests.Connection;
 
 /// <summary>The connection's state machine (DESIGN.md §7.1): NoSolidWorks, Attached, Lost, and back.</summary>
-public sealed class SolidWorksConnectionTests : IDisposable
+public sealed partial class SolidWorksConnectionTests : IDisposable
 {
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
     private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
@@ -178,6 +180,70 @@ public sealed class SolidWorksConnectionTests : IDisposable
         Assert.Equal(ConnectionState.Attached, _connection.State);
         Assert.Single(_watches); // the watch started before any listener ran
         Assert.True(_log.Has("state.listenerFailed"));
+    }
+
+    private static AttachedInstance Answering(Func<object?> pid) =>
+        FakeFinder.Instance() with { App = StandIn.Create<ISldWorks>(("GetProcessID", _ => pid())) };
+
+    private static Exception Failure(int hr) => Marshal.GetExceptionForHR(hr)!;
+
+    private const int ObjectDisconnected = unchecked((int)0x80010108);
+
+    private async Task<(bool Survived, bool Marked)> AskAsync(AttachedInstance instance, Exception error)
+    {
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+        var survived = await _sta.RunAsync(() => _connection.SurvivedDisconnect(instance, error)).WaitAsync(Generous, Ct);
+        return (survived, ComErrors.IsDocumentClosed(error));
+    }
+
+    // A closed document disconnects its own objects with the code a lost SolidWorks also gives: the application is asked.
+    [Fact]
+    public async Task A_disconnected_object_is_survived_when_the_application_answers()
+    {
+        var instance = Answering(() => 4242);
+
+        Assert.Equal((true, true), await AskAsync(instance, Failure(ObjectDisconnected)));
+        Assert.Same(instance, _connection.Instance);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x800706BA))] // killed: RPC_S_SERVER_UNAVAILABLE
+    [InlineData(unchecked((int)0x80010001))] // hung: the call is refused until the message filter gives up
+    [InlineData(unchecked((int)0x80010108))] // the application object itself is gone
+    public async Task A_failing_application_call_leaves_it_lost(int answer) =>
+        Assert.Equal((false, false), await AskAsync(Answering(() => throw Failure(answer)), Failure(ObjectDisconnected)));
+
+    [Fact]
+    public async Task Another_process_answering_leaves_it_lost() =>
+        Assert.Equal((false, false), await AskAsync(Answering(() => 7), Failure(ObjectDisconnected)));
+
+    [Fact]
+    public async Task Another_disconnect_is_not_asked_about() =>
+        Assert.Equal((false, false), await AskAsync(Answering(() => throw new InvalidOperationException("asked")),
+            Failure(unchecked((int)0x800706BA))));
+
+    // Exiting while it answers: the exit is seen before the answer is believed.
+    [Fact]
+    public async Task An_exit_seen_during_the_call_leaves_it_lost()
+    {
+        var instance = Answering(() =>
+        {
+            _watches[^1].OnExit();
+            return 4242;
+        });
+
+        Assert.Equal((false, false), await AskAsync(instance, Failure(ObjectDisconnected)));
+    }
+
+    [Fact]
+    public async Task Off_the_sta_thread_nothing_is_asked()
+    {
+        var instance = Answering(() => 4242);
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        Assert.False(_connection.SurvivedDisconnect(instance, Failure(ObjectDisconnected)));
     }
 
     [Fact]

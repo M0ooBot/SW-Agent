@@ -112,7 +112,11 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
 #pragma warning restore CA1031
                     {
                         cancelled = error is OperationCanceledException && cancel.IsCancellationRequested;
-                        scriptError = cancelled ? "The snippet was cancelled." : Diagnose(error);
+                        scriptError = cancelled ? "The snippet was cancelled."
+                            // lost() found SolidWorks still there: what the snippet met was a closed document.
+                            : ComErrors.IsDocumentClosed(error)
+                                ? SnippetWireLimits.Clip($"{JobErrors.DocumentClosedMessage} {Diagnose(error)}", SnippetWireLimits.DetailLength)
+                            : Diagnose(error);
                         if (ComErrors.IsServerFault(error))
                             report(new(JobFinding.ServerFault, "", JobErrors.ServerFaultMessage));
                     }
@@ -705,6 +709,9 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             {
                 closed.Add(Row(state, EarlierState(state)));
                 // Not after a save: the changes were written, and a protected document's save is already a breach.
+                if (saves.Length == 0 && !veto.Contains(reference) &&
+                    (state.Dirty || own.Any(notice => notice.Kind == UnrestrictedEvents.Modified)))
+                    warnings.Add($"{Display(state)}: closed without a save, so its unsaved changes are gone. {Recovery(state)}");
                 if (state.Dirty && !declared.Contains(reference) && saves.Length == 0)
                     breached.Add(Breach(state, SafetyRules.FloorAskDiscardUnsaved,
                         "The snippet closed this document with unsaved changes, which SolidWorks discarded. " + Recovery(state)));

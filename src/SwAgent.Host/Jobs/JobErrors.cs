@@ -32,6 +32,9 @@ internal static class JobErrors
         "SolidWorks failed inside a call this job made and caught (RPC_E_SERVERFAULT, 0x80010105); the job carried on. " +
         "SolidWorks may be damaged: watch for odd behaviour. sw_status shows it as a health warning.";
 
+    /// <summary>What a job says when a document was closed under it and SolidWorks is still there.</summary>
+    internal const string DocumentClosedMessage = "A document was closed while SW-Agent was working on it.";
+
     /// <summary>Classifies a job's failure.</summary>
     /// <param name="exception">What the job threw.</param>
     /// <param name="cancelRequested">Whether the job's cancellation was requested.</param>
@@ -73,7 +76,9 @@ internal static class JobErrors
     private static JobError? ClassifyKnownCore(Exception exception, bool cancelRequested, bool connectionLost)
     {
         var ex = Unwrap(exception);
-        if (connectionLost || ComErrors.IsDisconnect(ex))
+        // connectionLost is the caller's answer (SolidWorksConnection.SurvivedDisconnect): a disconnect it did not survive, or
+        // did not ask about, is a lost SolidWorks.
+        if (connectionLost || (ComErrors.IsDisconnect(ex) && !ComErrors.IsDocumentClosed(exception)))
             return new(ErrorCode.SwLost, "SolidWorks exited or its connection broke during the call. Check sw_status before going on.");
         if (ComErrors.IsServerFault(exception))
             return new(ErrorCode.SwFaulted, ServerFaultMessage);

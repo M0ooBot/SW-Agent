@@ -49,7 +49,8 @@ internal sealed class JobKitRuntime : IKitRuntime
         }
     }
 
-    internal bool ReadVerificationLostConnection => _stamp?.Disconnected == true;
+    /// <summary>The disconnect the read stamp met, if any: whether it lost SolidWorks is the job runner's question.</summary>
+    internal Exception? ReadVerificationDisconnect => _stamp?.Disconnect;
 
     internal void VerifyRead(bool workSucceeded)
     {

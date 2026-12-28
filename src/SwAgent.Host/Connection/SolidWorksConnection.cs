@@ -1,3 +1,4 @@
+using SolidWorks.Interop.sldworks;
 using System.Diagnostics;
 using System.ComponentModel;
 using SwAgent.Core.Ipc;
@@ -254,6 +255,41 @@ internal sealed class SolidWorksConnection : IDisposable
         {
             // stopping: the process is exiting anyway
         }
+    }
+
+    /// <summary>
+    /// Whether SolidWorks is still there after a failure whose only disconnect is RPC_E_DISCONNECTED, which a closed document
+    /// gives for its own objects. The one place that decides it: the application is asked for its process id, on the STA thread.
+    /// Any other failure, any failure of that call, another process answering, or an exit seen meanwhile leaves it lost.
+    /// A yes is recorded on the exception (<see cref="ComErrors.IsDocumentClosed"/>).
+    /// </summary>
+    /// <param name="instance">The instance the job is bound to.</param>
+    /// <param name="error">What failed.</param>
+    /// <returns>True when the connection is to be kept.</returns>
+    public bool SurvivedDisconnect(AttachedInstance instance, Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(error);
+        if (!ComErrors.IsObjectDisconnect(error) || !_sta.IsCurrentThread || !ReferenceEquals(Instance, instance) ||
+            instance.App is not ISldWorks app)
+            return false;
+        try
+        {
+            if (app.GetProcessID() != instance.Pid)
+                return false;
+        }
+#pragma warning disable CA1031 // Whatever the call failed with, SolidWorks has not answered.
+        catch (Exception failed)
+#pragma warning restore CA1031
+        {
+            _log.Event("attach.probeFailed", $"pid={instance.Pid}: {failed.GetType().Name} {ComErrors.Hex(failed.HResult)}");
+            return false;
+        }
+        if (!ReferenceEquals(Instance, instance))
+            return false;
+        ComErrors.MarkDocumentClosed(error);
+        _log.Event("attach.documentDisconnected", $"pid={instance.Pid}: SolidWorks answered after a disconnected object");
+        return true;
     }
 
     /// <summary>Looks for SolidWorks every <paramref name="interval"/> while there is none, until cancelled.</summary>

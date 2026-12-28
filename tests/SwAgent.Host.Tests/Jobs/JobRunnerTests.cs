@@ -153,6 +153,23 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_closed_documents_disconnect_fails_the_job_and_keeps_the_connection()
+    {
+        var app = StandIn.Create<ISldWorks>(("GetProcessID", _ => FakeFinder.Instance().Pid));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("disconnect", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.StartsWith("A document was closed while SW-Agent was working on it.", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Contains("0x80010108", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal("documentClosed", Assert.Single(result.Findings!).Kind);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Fact]
     public async Task A_fault_inside_solidworks_is_sw_faulted_and_the_connection_stays()
     {
         // Issue #12: RPC_E_SERVERFAULT means SolidWorks failed inside the call and still runs; it must not look lost.
