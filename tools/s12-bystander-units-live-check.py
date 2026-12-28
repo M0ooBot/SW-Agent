@@ -86,9 +86,11 @@ var other = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")
 ctx.SetResult(new { unit = other.Extension.GetUserPreferenceInteger((int)SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e.swUnitsLinear, 0),
     dirty = other.GetSaveFlag(), stamp = other.GetUpdateStamp() });
 '''
-# The nine unit preferences the comparison reads, timed for every open document.
+# Reading the unit settings of every open document, as the comparison does (DocumentUnits: 24 preferences), beside the nine it read
+# first. The two take turns round by round, so that whatever else the PC does falls on both.
 COST = r'''
-int[] ids = { 263, 47, 49, 254, 51, 52, 258, 259, 260, 261, 48, 50, 255, 256, 257, 262, 332, 333, 334, 335, 336, 337, 338, 522 };
+int[] nine = { 263, 47, 49, 254, 51, 52, 258, 259, 260 };
+int[] all = { 263, 47, 49, 254, 51, 52, 258, 259, 260, 261, 48, 50, 255, 256, 257, 262, 332, 333, 334, 335, 336, 337, 338, 522 };
 var rows = new List<object>();
 // The product's reads run with CommandInProgress set (SPEC/12, "reads"), so it is measured so, and without it beside.
 foreach (var held in new[] { true, false })
@@ -99,16 +101,17 @@ foreach (var held in new[] { true, false })
         foreach (var item in (object[])ctx.Sw.GetDocuments())
         {
             var doc = (ModelDoc2)item;
-            var samples = new List<double>();
-            for (var round = 0; round < 7; round++)
+            var samples = new[] { new List<double>(), new List<double>() };
+            for (var round = 0; round < 14; round++)
             {
+                var ids = round % 2 == 0 ? nine : all;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var extension = doc.Extension;
                 foreach (var id in ids) _ = extension.GetUserPreferenceInteger(id, 0);
-                samples.Add(clock.Elapsed.TotalMilliseconds);
+                samples[round % 2].Add(clock.Elapsed.TotalMilliseconds);
             }
-            samples.Sort();
-            rows.Add(new { held, type = doc.GetType(), ms = samples[3] });
+            foreach (var list in samples) list.Sort();
+            rows.Add(new { held, type = doc.GetType(), nine = samples[0][3], ms = samples[1][3] });
         }
     }
     finally { if (held) ctx.Sw.CommandInProgress = false; }
@@ -177,6 +180,8 @@ def main():
     parser.add_argument("--cases", nargs="*", choices=["changes", "legit", "cost", "query", "settings"],
                         default=["changes", "legit", "cost"])
     parser.add_argument("--keep-solidworks", action="store_true")
+    parser.add_argument("--build", default="not said", help="the commit the test instance was built from, written into the evidence")
+    parser.add_argument("--beside", default="", help="what else loads the PC, written into the evidence")
     args = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
@@ -352,9 +357,9 @@ def main():
             if not result.get("ok"):
                 report("query", False, result)
                 return
-        r.record("query", seconds=seconds, result=result)
+        r.record("query", build=args.build, beside=args.beside, documents=16, seconds=seconds, result=result)
         timed = sorted(seconds[1:])
-        print(f"query: median {timed[len(timed) // 2]:.3f} s, least {timed[0]:.3f} s, most {timed[-1]:.3f} s of {len(timed)}; "
+        print(f"query (build {args.build}, {args.beside or 'idle'}, 16 documents): median {timed[len(timed) // 2]:.3f} s, least {timed[0]:.3f} s, most {timed[-1]:.3f} s of {len(timed)}; "
               f"verification {result.get('verification')}")
 
     def settings():
@@ -375,13 +380,16 @@ def main():
                 values = sorted(row["ms"] for row in of if row["type"] == kind)
                 print(f"cost held={held} {label}: {len(values)} documents, median {values[len(values) // 2]:.2f} ms, most {values[-1]:.2f} ms")
             total = sum(row["ms"] for row in of)
+            first = sum(row["nine"] for row in of)
+            r.record("cost", held=held, build=args.build, beside=args.beside, rows=of)
+            print(f"cost held={held} (build {args.build}, {args.beside or 'idle'}): {len(of)} documents, 24 settings {total:.1f} ms "
+                  f"in all, 9 settings {first:.1f} ms")
             if held:
                 report(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all, under 20 ms each",
                        max(row["ms"] for row in of) < 20, of)
             else:
                 # The product never reads so (the session capture holds the flag): reported, with no limit.
-                r.record("cost", held=held, rows=of)
-                print(f"cost held={held}: {len(of)} documents, {total:.1f} ms in all")
+                pass
 
     try:
         r.start_solidworks()
