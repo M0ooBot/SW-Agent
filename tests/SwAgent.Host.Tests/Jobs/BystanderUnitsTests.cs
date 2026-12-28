@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using SwAgent.Host.Verification;
 using Xunit;
 
@@ -135,6 +136,22 @@ public sealed partial class CheckedActRecheckTests
             With("length unit=3"), () => true));
 
         Assert.Contains("p1.SLDPRT", error.Message, StringComparison.Ordinal);
+    }
+
+    // The stand-in answers these and no other preference, so a setting read that is not listed there fails every comparison.
+    [Fact]
+    public void Every_unit_setting_is_read_and_no_other_preference()
+    {
+        var asked = new List<int>();
+        var extension = StandIn.Create<ModelDocExtension>(("GetUserPreferenceInteger", args =>
+        {
+            asked.Add((int)args[0]!);
+            return 0;
+        }));
+
+        _ = DocumentUnits.Read(StandIn.Create<ModelDoc2>(("get_Extension", _ => extension)));
+
+        Assert.Equal(StandIn.UnitSettingIds.Order(), asked.Order());
     }
 
     [Fact]

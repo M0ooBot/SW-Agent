@@ -259,8 +259,10 @@ same outcome and the same error text, off and on: no case was answered different
 (`shows-written`) for a saved drawing of the edited assembly and for an assembly two levels above it.
 
 **A miss these runs showed, since fixed.** In "tamper: units" the write also changes another open part's units. It succeeded and
-said `bystandersPreserved`, with the rule off as well as on. The session read now holds every document's unit settings
-(`DocumentUnits`, the same reads as the assembly edit's protected parts), so such a write is refused and names the document.
+said `bystandersPreserved`, with the rule off as well as on. The session read now holds every document's unit settings:
+the unit system and the other settings of that page that can change on their own, 24 in all (length, dual length, angle, mass
+property, force, energy, power and time units, their decimals and fraction settings, and decimal rounding; `DocumentUnits`, the
+same reads as the assembly edit's protected parts), so such a write is refused and names the document.
 
 **What these runs do not show.**
 

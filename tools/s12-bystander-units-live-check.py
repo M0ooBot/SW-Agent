@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import signal
 import sys
-from time import sleep
+from time import monotonic, sleep
 
 _spec = importlib.util.spec_from_file_location("flagcheck", Path(__file__).with_name("s12-command-flag-live-check.py"))
 flag_check = importlib.util.module_from_spec(_spec)
@@ -115,6 +115,38 @@ foreach (var held in new[] { true, false })
 }
 ctx.SetResult(rows);
 '''
+# The other settings of the units page: which can a change alter while the nine compared ones stay?
+SETTINGS = r'''
+int[] nine = { 263, 47, 49, 254, 51, 52, 258, 259, 260 };
+int[] candidates = { 48, 50, 255, 256, 257, 261, 262, 332, 333, 334, 335, 336, 337, 338, 522 };
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var extension = doc.Extension;
+var rows = new List<object>();
+foreach (var system in new[] { 5, 4 })
+{
+    _ = extension.SetUserPreferenceInteger(263, 0, system);
+    foreach (var id in candidates)
+    {
+        var before = nine.Select(key => extension.GetUserPreferenceInteger(key, 0)).ToArray();
+        var was = extension.GetUserPreferenceInteger(id, 0);
+        var alone = false;
+        var at = was;
+        foreach (var value in new[] { was + 1, was - 1, 0, 1, 2, 3, 4, 8, 16 })
+        {
+            if (value == was || value < 0) continue;
+            _ = extension.SetUserPreferenceInteger(id, 0, value);
+            at = extension.GetUserPreferenceInteger(id, 0);
+            var same = before.SequenceEqual(nine.Select(key => extension.GetUserPreferenceInteger(key, 0)));
+            if (at != was && same) { alone = true; break; }
+            _ = extension.SetUserPreferenceInteger(263, 0, system);
+        }
+        rows.Add(new { system, id, was, now = at, alone });
+        _ = extension.SetUserPreferenceInteger(id, 0, was);
+        _ = extension.SetUserPreferenceInteger(263, 0, system);
+    }
+}
+ctx.SetResult(rows);
+'''
 EDIT = r'''
 var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
 depth.SetSystemValue3(depth.SystemValue + 0.001, 1, null);
@@ -142,7 +174,8 @@ def main():
     parser.add_argument("year", choices=sorted(s2.SOLIDWORKS))
     parser.add_argument("--instance", default="s12units")
     parser.add_argument("--expect", choices=["refused", "accepted"], default="refused")
-    parser.add_argument("--cases", nargs="*", choices=["changes", "legit", "cost"], default=["changes", "legit", "cost"])
+    parser.add_argument("--cases", nargs="*", choices=["changes", "legit", "cost", "query", "settings"],
+                        default=["changes", "legit", "cost"])
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):
@@ -297,13 +330,44 @@ def main():
         Path(wsl(r.data + r"\clean-documents.txt")).unlink(missing_ok=True)
         r.start_bridge("auto")
 
-    def cost():
-        # Fifteen open documents of every type the read covers.
+    def open_many():
+        """Fifteen open documents and one more, of every type the read covers; returns one part among them."""
         copies = [f"copy{index}.SLDPRT" for index in range(10)]
         r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        ps(f"Copy-Item -Force '{fixtures}\\*' '{work}'")
         ps(" ; ".join(f"Copy-Item -Force '{fixtures}\\p0.SLDPRT' '{work}\\{leaf}'" for leaf in copies))
         r.ok("open", OPEN, params=dict(paths="|".join(path(leaf) for leaf in
                                                        [*copies, "p1.SLDPRT", "inch.SLDPRT", "two.SLDASM", "edit.SLDASM", "one.SLDDRW"])))
+        return path("p1.SLDPRT")
+
+    def query():
+        """A trivial verified query with 15 documents open, timed as the client sees it."""
+        target = open_many()
+        seconds = []
+        for _ in range(16):
+            started = monotonic()
+            result = r.call("sw_run_snippet", timeout=600, code="ctx.SetResult(1);", purpose="Time a trivial verified read.",
+                            effects="read-only", targets=[target], verification="verified")
+            seconds.append(monotonic() - started)
+            if not result.get("ok"):
+                report("query", False, result)
+                return
+        r.record("query", seconds=seconds, result=result)
+        timed = sorted(seconds[1:])
+        print(f"query: median {timed[len(timed) // 2]:.3f} s, least {timed[0]:.3f} s, most {timed[-1]:.3f} s of {len(timed)}; "
+              f"verification {result.get('verification')}")
+
+    def settings():
+        fresh("p0.SLDPRT")
+        rows = r.ok("which other settings change alone", SETTINGS, params=dict(path=path("p0.SLDPRT")))["result"]
+        r.record("settings", rows=rows)
+        for system in (5, 4):
+            print(f"settings, unit system {system}: change alone "
+                  f"{[row['id'] for row in rows if row['system'] == system and row['alone']]}, not "
+                  f"{[row['id'] for row in rows if row['system'] == system and not row['alone']]}")
+
+    def cost():
+        open_many()
         rows = r.ok("time the unit read", COST)["result"]
         for held in (True, False):
             of = [row for row in rows if row["held"] == held]
@@ -324,7 +388,7 @@ def main():
         r.start_bridge("auto")
         ps(f"New-Item -ItemType Directory -Force '{fixtures}','{work}' | Out-Null")
         r.ok("build the fixtures", BUILD, params=dict(folder=fixtures, pid=r.sw[0]), output=fixtures)
-        for name, case in (("changes", changes), ("legit", legit), ("cost", cost)):
+        for name, case in (("changes", changes), ("legit", legit), ("cost", cost), ("query", query), ("settings", settings)):
             if name in args.cases:
                 case()
     finally:

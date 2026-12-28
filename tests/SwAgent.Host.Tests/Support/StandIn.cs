@@ -8,7 +8,8 @@ internal class StandIn : DispatchProxy
 #pragma warning restore CA1852
 {
     /// <summary>The preferences DocumentUnits reads (swUserPreferenceIntegerValue_e), by their numbers.</summary>
-    internal static readonly HashSet<int> UnitSettingIds = [263, 47, 49, 254, 51, 52, 258, 259, 260];
+    internal static readonly HashSet<int> UnitSettingIds =
+        [263, 47, 49, 254, 51, 52, 258, 259, 260, 261, 48, 50, 255, 256, 257, 262, 332, 333, 334, 335, 336, 337, 338, 522];
     private Dictionary<string, Func<object?[], object?>> _answers = new(StringComparer.Ordinal);
 
     public static T Create<T>(params (string Member, Func<object?[], object?> Answer)[] answers)
