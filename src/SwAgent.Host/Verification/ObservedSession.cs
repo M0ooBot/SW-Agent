@@ -4,6 +4,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Verification;
@@ -90,9 +91,11 @@ internal sealed record ObservedSession(
             try
             {
                 cancel.ThrowIfCancellationRequested();
+                JobCommandScope.Between();
                 if (item is not ModelDoc2 model)
                     throw new InvalidOperationException("SolidWorks listed an open document that could not be identified.");
                 var path = model.GetPathName() ?? string.Empty;
+                ReadStageTrace.Mark("observed.document", path);
                 var type = DocTypes.FromSolidWorks(model.GetType());
                 documents.Add(new(path, model.GetTitle() ?? string.Empty, model.Visible, model.GetSaveFlag(), model.GetUpdateStamp(),
                     KitReader.ActiveConfigurationOf(model, type), ObservedFile.Read(path),

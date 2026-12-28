@@ -9,8 +9,10 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Kit borrows already verified models for scripts without opening documents.</summary>
 internal sealed class VerifiedScriptRuntime(ISldWorks app, int pid, CallerContext caller, VerifiedReadContext scope,
-    Action<VerifiedReadFinding> report, CancellationToken cancel) : IScopedKitRuntime, IDisposable
+    Action<VerifiedReadFinding> report, CancellationToken cancel) : IScopedKitRuntime, IDisposable, IKitWalkHolder
 {
+    public IKitWalkHold? HoldWalk() => KitWalkHold.Take();
+
     public ISldWorks App => app;
     public CancellationToken Cancel => cancel;
     public CallerContext Caller => caller;

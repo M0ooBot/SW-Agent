@@ -2233,12 +2233,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
             Outcome Run(IKitRuntime activeRuntime)
             {
-                var value = query.Execute(activeRuntime, result =>
+                JsonNode? value;
+                using (JobCommandScope.Script())
                 {
-                    runMs = clock.ElapsedMilliseconds;
-                    services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
-                    return QueryResultWalker.ToJson(result, caller, cancel);
-                });
+                    value = query.Execute(activeRuntime, result =>
+                    {
+                        runMs = clock.ElapsedMilliseconds;
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+                        return QueryResultWalker.ToJson(result, caller, cancel);
+                    });
+                }
                 var serialiseMs = clock.ElapsedMilliseconds - runMs;
                 runtime.VerifyRead(workSucceeded: true);
                 var measurement = (activeRuntime as ObservedQueryRuntime)?.Complete();
@@ -2345,7 +2349,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         RetryCommandFlag();
         RetryPreferences();
         if (!IsWriteTool(run.Tool))
-            return null;
+            return IsReadJob(run) ? ReadCommandScope(run, instance) : null;
 #if DEBUG
         // A write's preflight and act read the same file, which nothing changes between them.
         Verification.CheaperReads.Load(services.DataRoot, services.Log.Event);
@@ -2356,6 +2360,25 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         Action<string>? observed = services.DataRoot.Instance is null ? null :
             seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
         return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
+    }
+
+    /// <summary>The jobs that only read: sw_query, the read-only snippets and extension reads, and sw_feature_tree.</summary>
+    internal static bool IsReadJob(RunMessage run) => run.Kind is JobKind.Query or JobKind.Snippet || run.Tool == FeatureTreeTool.ToolName;
+
+    // SPEC/12 "CommandInProgress in reads": the flag over SW-Agent's own part of a read, never while the user is busy.
+    private JobCommandScope? ReadCommandScope(RunMessage run, AttachedInstance instance)
+    {
+        if (CommandInProgressSetting.For(services.DataRoot, services.Log.Event) == CommandInProgressMode.Off ||
+            !ReadCommandFlagSetting.On(services.DataRoot, services.Log.Event))
+        {
+            return null;
+        }
+        var app = (ISldWorks)instance.App;
+        var settings = services.SettingsFor(instance);
+        var journal = services.StateFor(instance).Journal;
+        services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} reads");
+        return JobCommandScope.BeginRead(settings, journal,
+            new ReadJobFlag(settings, journal, () => InteractivePrecheck.FindBusy(app, instance.Pid) is not null, services.Time));
     }
 
     private void RetryPreferences()
@@ -2477,6 +2500,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     using var options = WatchOptions(run, optionNotes.Add);
                     var flagBefore = ReadCommandFlag(run);
                     var outcome = execute();
+                    if (JobCommandScope.Read is { } read)
+                    {
+                        services.Log.Event("job.readCommandFlag", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                            $"{run.JobId} slices={read.Slices} longestMs={read.Longest.TotalMilliseconds:0} totalMs={read.Total.TotalMilliseconds:0} busy={read.Busy}"));
+                    }
                     // The retry once the job's SolidWorks calls have returned, then what the flag really is, for the receipt.
                     RetryCommandFlag();
                     RetryPreferences();

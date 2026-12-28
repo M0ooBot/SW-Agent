@@ -51,8 +51,12 @@ internal sealed class UiDocumentScope : IDisposable
         var open = ComObjects.AsArray(app.GetDocuments());
         try
         {
-            return open.Select(item => item is ModelDoc2 doc ? Identify(doc) :
-                throw new InvalidOperationException("The worker could not identify an open document.")).ToArray();
+            return open.Select(item =>
+            {
+                JobCommandScope.Between();
+                return item is ModelDoc2 doc ? Identify(doc) :
+                    throw new InvalidOperationException("The worker could not identify an open document.");
+            }).ToArray();
         }
         finally
         {

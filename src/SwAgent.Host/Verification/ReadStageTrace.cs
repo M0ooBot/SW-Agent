@@ -13,11 +13,15 @@ namespace SwAgent.Host.Verification;
 internal static class ReadStageTrace
 {
     private const string Variable = "SWAGENT_READ_STAGE_TRACE";
+
+    // A folder, for the live checks: see Park.
+    private const string ParkVariable = "SWAGENT_READ_STAGE_PARK";
     private static readonly object Gate = new();
 
     [Conditional("DEBUG")]
     internal static void Mark(string stage, string? detail = null)
     {
+        Park(stage, detail);
         if (Environment.GetEnvironmentVariable(Variable) is not { Length: > 0 } path || !Path.IsPathFullyQualified(path))
             return;
         var line = new JsonObject
@@ -31,5 +35,30 @@ internal static class ReadStageTrace
             try { File.AppendAllText(path, line, Encoding.UTF8); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    // While the folder's "park" file reads "stage" or "stage|part of the detail", the read stops at that mark: the file is renamed to
+    // "parked" and the read goes on when that is removed (or after a minute). A live check changes the session meanwhile. The wait
+    // pumps COM calls, so SolidWorks' notices arrive as they would during a call of the read's own.
+    private static void Park(string stage, string? detail)
+    {
+        if (Environment.GetEnvironmentVariable(ParkVariable) is not { Length: > 0 } folder || !Path.IsPathFullyQualified(folder))
+            return;
+        try
+        {
+            var request = Path.Combine(folder, "park");
+            if (!File.Exists(request))
+                return;
+            var wanted = File.ReadAllText(request).Trim().Split('|', 2);
+            if (wanted[0] != stage || wanted.Length == 2 && !(detail ?? "").Contains(wanted[1], StringComparison.OrdinalIgnoreCase))
+                return;
+            var parked = Path.Combine(folder, "parked");
+            File.Move(request, parked, overwrite: true);
+            using var never = new ManualResetEvent(false);
+            var clock = Stopwatch.StartNew();
+            while (File.Exists(parked) && clock.Elapsed < TimeSpan.FromMinutes(1))
+                _ = never.WaitOne(20);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 }

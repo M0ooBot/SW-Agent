@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Verification;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
@@ -58,10 +59,12 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
     {
         ArgumentNullException.ThrowIfNull(targets);
         var app = runtime.App;
+        using var reads = JobCommandScope.Reads();
         IReadOnlyList<(string Held, string Holder)>? held = null;
         foreach (var name in targets)
         {
             runtime.Cancel.ThrowIfCancellationRequested();
+            JobCommandScope.Between();
             ModelDoc2? open;
             string? file = null;
             if (name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
@@ -123,6 +126,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         ObservedSession before;
         try
         {
+            using var reads = JobCommandScope.Reads();
             plan = Plan(app, targets);
             before = ObservedSession.Capture(app, plan.Where(target => target.Path is not null).Select(target => target.Path!), cancel);
         }
@@ -188,7 +192,9 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             runMs = clock.ElapsedMilliseconds - beforeMs;
             try
             {
-                var after = ObservedSession.Capture(app, before.TargetFiles.Keys, CancellationToken.None);
+                ObservedSession after;
+                using (JobCommandScope.Reads())
+                    after = ObservedSession.Capture(app, before.TargetFiles.Keys, CancellationToken.None);
                 findings = [.. ObservedSession.Compare(before, after, keys), .. RestorePreferences(app, before, after)];
                 foreach (var finding in findings)
                     report(finding);
@@ -242,9 +248,14 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             }
             using var scoped = new ObservedScriptRuntime(runtime, held);
             cancel.ThrowIfCancellationRequested();
+            ReadStageTrace.Mark("observed.script");
             onExecuting();
             ran = true;
-            try { value = work(scoped)?.DeepClone(); }
+            try
+            {
+                using var script = JobCommandScope.Script();
+                value = work(scoped)?.DeepClone();
+            }
             catch (Exception error) when (!ComErrors.IsDisconnect(error))
             {
                 scriptError = error;
@@ -263,6 +274,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
     {
         if (targets.Count != 1)
             return null;
+        using var reads = JobCommandScope.Reads();
         var name = targets[0];
         return name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase)
             ? FindOnlyByTitle(app, name[4..], caller)
@@ -335,6 +347,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             var keep = false;
             try
             {
+                JobCommandScope.Between();
                 if (found is not null || conflict is not null || item is not ModelDoc2 model)
                     continue;
                 var docPath = model.GetPathName() ?? string.Empty;

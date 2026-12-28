@@ -78,6 +78,8 @@ internal sealed class JobCommandScope : IDisposable
     [ThreadStatic]
     private static JobCommandScope? _current;
 
+    // Set for a read job, which holds the flag by its own rules (see ReadJobFlag).
+    private ReadJobFlag? _read;
     private readonly ISolidWorksSettings _settings;
     private readonly WorkerJournal _journal;
     private readonly CommandInProgressMode _mode;
@@ -107,15 +109,42 @@ internal sealed class JobCommandScope : IDisposable
         return job;
     }
 
+    /// <summary>Makes this the read job of the current thread until disposed.</summary>
+    /// <param name="settings">SolidWorks' application settings.</param>
+    /// <param name="journal">The worker journal.</param>
+    /// <param name="read">The job's flag.</param>
+    internal static JobCommandScope BeginRead(ISolidWorksSettings settings, WorkerJournal journal, ReadJobFlag read)
+    {
+        var job = new JobCommandScope(settings, journal, CommandInProgressMode.Reads, null) { _read = read };
+        _current = job;
+        return job;
+    }
+
+    /// <summary>The flag of the read job of this thread, or null.</summary>
+    internal static ReadJobFlag? Read => _current?._read;
+
+    /// <summary>A safe point of a read job's own loop (<see cref="ReadJobFlag.Between"/>); nothing in a write.</summary>
+    internal static void Between() => _current?._read?.Between();
+
+    /// <summary>Gives a read job's flag back until disposed, for what is not a read; null in a write.</summary>
+    internal static IDisposable? Aside() => _current?._read?.Aside();
+
+    /// <summary>The agent's script of a read job: our read sections hold nothing inside it. Null in a write.</summary>
+    internal static IDisposable? Script() => _current?._read?.Script();
+
+    /// <summary>One of Kit's own walks in a read job; null in a write, whose read sections are named.</summary>
+    internal static IDisposable? Walk() => _current?._read?.Walk();
+
     /// <summary>
     /// A read section: the flag held until the result is disposed. Null when the mode is off or it is already held. Put it only
     /// where nothing changes a document, a window or a setting.
     /// </summary>
     internal static IDisposable? Reads() =>
+        _current?._read is { } read ? read.Reads() :
         _current is { _mode: not CommandInProgressMode.Off } job ? CommandInProgressScope.Enter(job._settings, job._journal) : null;
 
     /// <summary>Lifts the snippet's hold over a write SW-Agent makes from inside the snippet. Null when there is none.</summary>
-    internal static IDisposable? Write() => _current is { _snippet: not null } job ? new Lifted(job) : null;
+    internal static IDisposable? Write() => _current is { _snippet: not null } job ? new Lifted(job) : Aside();
 
     /// <summary>
     /// Runs the snippet, with the flag held in <see cref="CommandInProgressMode.ReadsAndSnippet"/>. Only SW-Agent's own hold is
