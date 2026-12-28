@@ -104,6 +104,211 @@ public sealed class UnrestrictedSnippetActTests
         Assert.Equal((SafetyRules.FloorOverwriteUndeclared, "save-as"), (overwrite["ruleId"]!.GetValue<string>(), overwrite["call"]!.GetValue<string>()));
     }
 
+    // After a refused save SolidWorks writes later saves to the document's own file and reports them as copies
+    // (docs/spikes/write-real-gap.md on write-speed-bench), so the path, not the kind, says what was saved.
+    [Theory]
+    [InlineData(@"C:\Work\bystander.SLDPRT")]
+    [InlineData(@"c:\work\BYSTANDER.sldprt")]
+    [InlineData(@"C:/Work/./bystander.SLDPRT")]
+    public void A_copy_written_to_the_documents_own_path_is_a_save_of_it(string written)
+    {
+        var findings = new List<JobFinding>();
+        var receipt = Receipt(SessionOf(Target, Bystander), SessionOf(Target, Bystander with { Stamp = 2 }),
+            [Notice(Bystander, UnrestrictedEvents.WroteCopy, written)], findings: findings);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal("bystander.SLDPRT", saved["title"]!.GetValue<string>());
+        Assert.Equal((@"C:\b\live\bystander.SLDPRT", @"C:\b\disk\bystander.SLDPRT"),
+            (saved["earlierState"]!["liveCopy"]!.GetValue<string>(), saved["earlierState"]!["diskCopy"]!.GetValue<string>()));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        // Bystander's save was to be refused, so this one got past the veto, as a plain save would have.
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+        var warning = Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>();
+        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving.", warning);
+        Assert.Contains(findings, finding => finding.Kind == "savedStillShownUnsaved");
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void The_unsaved_warning_needs_a_document_that_still_shows_unsaved(bool stillDirty, bool afterCheck)
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), afterCheck ? SessionOf(Target, Bystander with { Dirty = stillDirty }) : null,
+            [Notice(Bystander, UnrestrictedEvents.WroteCopy, Bystander.Path)]);
+
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(receipt["warnings"]);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Out\bystander.SLDPRT")]
+    [InlineData(null)]
+    public void A_copy_written_anywhere_else_stays_a_copy(string? written)
+    {
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(Bystander), [Notice(Bystander, UnrestrictedEvents.WroteCopy, written)]);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "wroteCopies"));
+        Assert.Null(receipt["warnings"]);
+    }
+
+    // Which file is its own is not known for an untitled document that still has none, so the notice stays what SolidWorks said.
+    [Fact]
+    public void A_document_that_has_no_path_is_not_guessed_about()
+    {
+        var untitled = Bystander with { Path = "" };
+        var receipt = Receipt(SessionOf(untitled), SessionOf(untitled), [Notice(untitled, UnrestrictedEvents.WroteCopy, Bystander.Path)]);
+
+        Assert.Empty(receipt["documents"]!["saved"]!.AsArray());
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "wroteCopies"));
+        Assert.Null(receipt["warnings"]);
+    }
+
+    // The first save of an untitled document: the file written is the path it has after the job.
+    [Fact]
+    public void A_write_to_the_path_an_untitled_document_got_is_its_first_save()
+    {
+        var untitled = Other with { Path = "", Dirty = true };
+        var receipt = Receipt(SessionOf(untitled), SessionOf(Other with { Dirty = true }),
+            [Notice(untitled, UnrestrictedEvents.WroteCopy, Other.Path)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal(Other.Path, saved["savedAs"]!.GetValue<string>());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.StartsWith(Other.Path + ": the file was written", Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    // A path that changed with no save-as notice hides no save: the original file was overwritten, and the new one written.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_write_is_a_save_when_the_path_changed_with_no_notice(bool toTheNewPath)
+    {
+        var moved = Bystander with { Path = @"C:\Work\moved.SLDPRT", Dirty = false };
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(moved),
+            [Notice(Bystander, UnrestrictedEvents.WroteCopy, toTheNewPath ? moved.Path : Bystander.Path)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal(@"C:\b\disk\bystander.SLDPRT", saved["earlierState"]!["diskCopy"]!.GetValue<string>());
+        Assert.Equal(toTheNewPath ? moved.Path : null, saved["savedAs"]?.GetValue<string>());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+    }
+
+    // The path is followed from notice to notice: to the new name after a rename, and past a save-as onto the same name.
+    [Theory]
+    [InlineData(@"C:\Work\renamed.SLDPRT")]
+    [InlineData(@"C:\Work\other.SLDPRT")]
+    public void A_write_after_a_save_as_to_the_path_it_gave_is_a_save(string name)
+    {
+        var receipt = Receipt(SessionOf(Other), SessionOf(Other with { Path = name, Dirty = true }),
+            [Notice(Other, UnrestrictedEvents.SavedAs, name), Notice(Other, UnrestrictedEvents.WroteCopy, name)]);
+
+        Assert.Equal(["other.SLDPRT"], Titles(receipt, "saved"));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Single(receipt["warnings"]!.AsArray());
+    }
+
+    // After a rename a write to the original path still overwrote the original file, but not the one the document is now.
+    [Fact]
+    public void A_write_to_the_original_path_after_a_rename_is_a_save_of_that_file()
+    {
+        var renamed = Bystander with { Path = @"C:\Work\renamed.SLDPRT" };
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(renamed),
+            [Notice(Bystander, UnrestrictedEvents.SavedAs, renamed.Path), Notice(Bystander, UnrestrictedEvents.WroteCopy, Bystander.Path)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal((renamed.Path, @"C:\b\disk\bystander.SLDPRT"),
+            (saved["savedAs"]!.GetValue<string>(), saved["earlierState"]!["diskCopy"]!.GetValue<string>()));
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+        Assert.Null(receipt["warnings"]);
+    }
+
+    // Its changes were written, so nothing says they were discarded: one breach, for the save.
+    [Theory]
+    [InlineData(UnrestrictedEvents.Saved, true)]
+    [InlineData(UnrestrictedEvents.Saved, false)]
+    [InlineData(UnrestrictedEvents.WroteCopy, true)]
+    [InlineData(UnrestrictedEvents.WroteCopy, false)]
+    public void A_protected_document_saved_and_then_closed_is_one_breach(string kind, bool afterCheck)
+    {
+        var receipt = Receipt(SessionOf(Target, Bystander), afterCheck ? SessionOf(Target) : null,
+            [Notice(Bystander, kind, Bystander.Path), Notice(Bystander, UnrestrictedEvents.Closed)]);
+
+        Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
+        Assert.Equal(["bystander.SLDPRT"], Titles(receipt, "closed"));
+        // A change after the save would be gone with the close, and the one breach says so without claiming there was one.
+        Assert.Contains("It was saved and then closed by the snippet. Any change made to it after that save is lost.",
+            receipt["floorBreached"]![0]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_protected_document_saved_and_left_open_is_not_told_of_a_close()
+    {
+        var receipt = Receipt(SessionOf(Bystander), SessionOf(Bystander with { Dirty = false }),
+            [Notice(Bystander, UnrestrictedEvents.Saved, Bystander.Path)]);
+
+        Assert.DoesNotContain("closed", receipt["floorBreached"]![0]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    // A declared target has no breach to say it in: it is warned about only when a change was noticed after the last save.
+    [Theory]
+    [InlineData(UnrestrictedEvents.Saved, true)]
+    [InlineData(UnrestrictedEvents.Saved, false)]
+    [InlineData(UnrestrictedEvents.WroteCopy, true)]
+    [InlineData(UnrestrictedEvents.WroteCopy, false)]
+    public void A_target_changed_between_its_save_and_its_close_is_warned_about(string kind, bool changedAfter)
+    {
+        var receipt = Receipt(SessionOf(Target), SessionOf(),
+            [Notice(Target, UnrestrictedEvents.Modified), Notice(Target, kind, Target.Path),
+                .. changedAfter ? [Notice(Target, UnrestrictedEvents.Modified)] : Array.Empty<UnrestrictedEvents.Notice>(),
+                Notice(Target, UnrestrictedEvents.Closed)]);
+
+        if (changedAfter)
+            Assert.Equal(@"C:\Work\target.SLDPRT: it was saved and then closed by the snippet. Any change made to it after that save is lost.",
+                Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>());
+        else
+            Assert.Null(receipt["warnings"]);
+    }
+
+    // Closed after the write, the receipt is the one a plain save and a close give, whole: the declared target, and the
+    // bystander whose unsaved changes the veto was to keep unsaved, with and without an after-check.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void A_write_to_the_own_path_before_a_close_is_reported_as_a_save_before_a_close(bool bystander, bool afterCheck)
+    {
+        var closed = bystander ? Bystander : Other;
+        JsonObject Closing(string kind) => Receipt(SessionOf(Target, closed), afterCheck ? SessionOf(Target) : null,
+            [Notice(closed, kind, closed.Path), Notice(closed, UnrestrictedEvents.Closed)]);
+
+        var plain = Closing(UnrestrictedEvents.Saved);
+        var reported = Closing(UnrestrictedEvents.WroteCopy);
+
+        Assert.Equal([closed.Title], Titles(reported, "saved"));
+        Assert.Empty(reported["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(reported["warnings"]);
+        Assert.Equal(plain.ToJsonString(), reported.ToJsonString());
+    }
+
+    // The write came first, so the path was still the document's.
+    [Fact]
+    public void A_write_to_the_own_path_before_a_rename_is_a_save()
+    {
+        var renamed = Other with { Path = @"C:\Work\renamed.SLDPRT" };
+        var receipt = Receipt(SessionOf(Other), SessionOf(renamed),
+            [Notice(Other, UnrestrictedEvents.WroteCopy, Other.Path), Notice(Other, UnrestrictedEvents.SavedAs, renamed.Path)]);
+
+        var saved = Assert.Single(receipt["documents"]!["saved"]!.AsArray())!;
+        Assert.Equal(renamed.Path, saved["savedAs"]!.GetValue<string>());
+        Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
+        Assert.Null(receipt["warnings"]);
+    }
+
     [Fact]
     public void A_cleared_flag_with_no_save_notice_is_saved_or_discarded()
     {
