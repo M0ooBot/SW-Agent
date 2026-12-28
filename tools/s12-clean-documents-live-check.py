@@ -112,6 +112,26 @@ Save(drawing, "one.SLDDRW");
 var overview = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)overview).CreateDrawViewFromModelView3(Path("one.SLDASM"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 Save(overview, "shown.SLDDRW");
+// An assembly that holds one.SLDASM, so that an edit of one.SLDASM has a saved document that depends on it.
+var top = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var topTitle = top.GetTitle();
+ctx.Sw.DocumentVisible(false, 2);
+try { _ = ctx.Sw.OpenDoc6(Path("one.SLDASM"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("one.SLDASM did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 2); }
+ctx.Sw.ActivateDoc3(topTitle, false, 0, ref errors);
+_ = ((AssemblyDoc)top).AddComponent5(Path("one.SLDASM"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+top.ForceRebuild3(false);
+Save(top, "top.SLDASM");
+// And one that holds that one: the holder of an edited assembly is listed as expected to change, the assembly above it is not.
+var above = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var aboveTitle = above.GetTitle();
+ctx.Sw.DocumentVisible(false, 2);
+try { _ = ctx.Sw.OpenDoc6(Path("top.SLDASM"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("top.SLDASM did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 2); }
+ctx.Sw.ActivateDoc3(aboveTitle, false, 0, ref errors);
+_ = ((AssemblyDoc)above).AddComponent5(Path("top.SLDASM"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+above.ForceRebuild3(false);
+Save(above, "above.SLDASM");
 // Two parts held together by a distance mate, and a drawing of that assembly with its model's dimensions.
 var p2 = Path("p2.SLDPRT");
 var p3 = Path("p3.SLDPRT");
@@ -262,6 +282,8 @@ MORE = {
     "derived-property": ("derived", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
 }
 BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW", "derived": "derived.SLDPRT"}
+# What today's read lets through, with the rule off too: reported as a miss until it is refused (branch fix-bystander-units).
+KNOWN_MISSES = {"units": "an existing miss: accepted off and on as bystandersPreserved, the other part's changed units unsaid"}
 # The reasons that show the changed document itself was noticed. "open-set" and "active-document" send every document to the full
 # read, so they show nothing about the change.
 CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path"]
@@ -567,10 +589,11 @@ def check(args, chosen, chosen_sizes):
                 expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
                        and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
 
-        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None):
+        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None, miss=None):
             """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on.
             A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused.
-            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case."""
+            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case.
+            miss says what is wrong with a write accepted both times: it is then reported as an existing miss, not as a pass."""
             said = {}
             try:
                 for value in (None, "on"):
@@ -583,6 +606,9 @@ def check(args, chosen, chosen_sizes):
             # `lines` are the shadow lines of the last run, the one with the rule on.
             if not lines or not all(line.endswith(" mode=on") for line in lines):
                 expect(name, False, dict(off=said[None], on=said["on"], lines=lines, problem="no log of the rule on (mode=on)"))
+            elif good and said["on"][0] and miss is not None:
+                r.record("case", name=name, verdict="existing miss", evidence=dict(miss=miss, off=said[None], on=said["on"], lines=lines))
+                print(f"MISS    {name}: {miss}")
             elif good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
                 r.record("case", name=name, verdict="nothing shown", evidence=dict(off=said[None], on=said["on"], lines=lines))
                 print(f"NOTHING {name}: refused in both, nothing shown")
@@ -635,6 +661,30 @@ def check(args, chosen, chosen_sizes):
             expect("on: that drawing is read for what it shows", not any("shown.SLDDRW" in name for name in named)
                    and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
 
+            # An assembly above the holder of the edited one depends on it and is not listed as expected to change (the direct
+            # holder is, with the parts that have in-context references: AgentWriteAct.EditAssembly, inContextPaths), so the rule
+            # has to find the dependency. A part edit cannot show this for a derived part, since every open document derived from
+            # the target is listed (AgentWriteAct.Act, loadedPart.Dependents).
+            def held_assembly():
+                ps(f"Copy-Item -Force '{path('one.SLDASM')}' '{path('one-before.SLDASM')}'")
+                try:
+                    open_only([path("above.SLDASM"), path("one.SLDASM")], [part(0)])
+                    result, _, lines = r.write("held subassembly", PROPERTY, targets=[r.describe(path("one.SLDASM"))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('one-before.SLDASM')}' '{path('one.SLDASM')}'")
+
+            result, lines = both("on: edit of an assembly two levels below an open one", held_assembly, refused=False)
+            named = result.get("unchangedByNotices") or []
+            line = lines[-1] if lines else ""
+            later = 3 if result.get("checkpointRepeated") else 2
+            # Excluded: the target and its direct holder. Read for depending: the assembly above. Left out: the part.
+            expect("on: the assembly above the holder is read for depending on the target",
+                   not any("above.SLDASM" in name for name in named)
+                   and reasons(line) == {"expected-to-change": 2 * later, "shows-written": later}
+                   and counted(line, "would_skip") == later, dict(named=named, lines=lines))
+
             # A declared part that is closed, which the worker opens: kept by the assembly, not kept, and mated. It is to succeed, off
             # and on; a tree without the input fix refuses both, which shows nothing about the rule.
             for label, name, code in (("input kept", "kept", INSERT), ("input not kept", "not kept", MATE),
@@ -683,7 +733,7 @@ def check(args, chosen, chosen_sizes):
             expect("on: the derived part is not judged unchanged", not any("derived" in name for name in named)
                    and ("shows-written=" in line or "expected-to-change=" in line), dict(named=named, lines=lines))
             for name in MORE:
-                _, lines = both(f"on: tamper {name}", lambda: tampered(name))
+                _, lines = both(f"on: tamper {name}", lambda: tampered(name), miss=KNOWN_MISSES.get(name))
                 if name == "derived-property":
                     # Reading dependencies must load nothing: a document it loaded would be an unexplained open one.
                     expect("on: reading dependencies opened nothing", "open-set" not in (lines[-1] if lines else "open-set"),
