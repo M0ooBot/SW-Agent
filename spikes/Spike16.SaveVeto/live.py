@@ -125,6 +125,13 @@ class Session:
         self.note(phase, "first save", result, unsavedAfter=self.flag(folder + "\\" + leaf) if result.get("ok") else None)
         self.unrestricted("close", CLOSE_ALL, params=dict(pid=self.r.sw[0]))
 
+    def armed(self):
+        path = self.part()
+        self.open(path, True)
+        result = self.r.snippet("probe", SAVE3, params=dict(path=path), targets=[path])
+        self.unrestricted("close", CLOSE_ALL, params=dict(pid=self.r.sw[0]))
+        return bool((result.get("result") or {}).get("unsaved"))
+
     def arm(self):
         """One vetoed save of an undeclared part, which is then closed: no save flag is touched by anything else."""
         path = self.part()
@@ -160,7 +167,12 @@ def main():
         run.start_bridge("auto")
         session = Session(run, work)
         session.checks("clean")
-        session.arm()
+        # One veto does not always put the session in the state: repeat until a plain save shows it.
+        for attempt in range(1, 7):
+            session.arm()
+            if session.armed():
+                break
+        print(f"ROW " + json.dumps(dict(phase="arm", check="attempts", attempts=attempt, armed=session.armed())), flush=True)
         session.checks("after a veto")
         session.unrestricted("close", CLOSE_ALL, params=dict(pid=run.sw[0]))
         run.stop_bridge()
