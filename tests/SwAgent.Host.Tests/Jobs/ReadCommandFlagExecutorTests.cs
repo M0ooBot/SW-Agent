@@ -24,7 +24,8 @@ public sealed partial class CheckedActRecheckTests
             .Execute([act.Part.Path], _ =>
             {
                 running = true;
-                script.Add(act.App.CommandInProgress);
+                using (JobCommandScope.Reads()) // a read section reached from inside the script holds nothing
+                    script.Add(act.App.CommandInProgress);
                 running = false;
                 return null;
             });
@@ -49,7 +50,8 @@ public sealed partial class CheckedActRecheckTests
 
         var outcome = new ObservedReadExecutor(runtime, () => [], _ => { }).Execute([act.Part.Path], _ =>
         {
-            script = act.App.CommandInProgress;
+            using (JobCommandScope.Reads())
+                script = act.App.CommandInProgress;
             return null;
         }, () => { }, _ => { });
 
