@@ -88,7 +88,7 @@ ctx.SetResult(new { unit = other.Extension.GetUserPreferenceInteger((int)SolidWo
 '''
 # The nine unit preferences the comparison reads, timed for every open document.
 COST = r'''
-int[] ids = { 263, 47, 49, 48, 51, 52, 268, 269, 270 };
+int[] ids = { 263, 47, 49, 254, 51, 52, 258, 259, 260, 261, 48, 50, 255, 256, 257, 262, 332, 333, 334, 335, 336, 337, 338, 522 };
 var rows = new List<object>();
 // The product's reads run with CommandInProgress set (SPEC/12, "reads"), so it is measured so, and without it beside.
 foreach (var held in new[] { true, false })
