@@ -17,9 +17,29 @@ s2 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s2)
 
 
+def windows_now():
+    """Seconds since the epoch by Windows' clock, which WSL's can disagree with."""
+    return int(s2.ps("[DateTimeOffset]::Now.ToUnixTimeSeconds()"))
+
+
+def close(run, began):
+    """The harness's close. After a crash it has copied the dump, and the SOLIDWORKS Error Report windows (sldexitapp.exe)
+    that started after this run did are ended, so that they do not stay on the screen; no others."""
+    crashed = run.sw is not None and not run.alive()
+    try:
+        run.close()
+    finally:
+        if crashed:
+            ended = s2.ps("Get-Process sldexitapp -ErrorAction SilentlyContinue | Where-Object { "
+                          f"[DateTimeOffset]::new($_.StartTime).ToUnixTimeSeconds() -ge {began} }} | "
+                          "ForEach-Object { Stop-Process -Id $_.Id -Force; $_.Id }")
+            print(f"CRASH SolidWorks {run.sw[0]} was gone; error reports ended: {ended.split() or 'none'}", flush=True)
+
+
 def session(args, name, steps):
     run = s2.Run(argparse.Namespace(year=args.year, instance="save-spike", keep_solidworks=False))
     result = {"scenario": name, "year": args.year, "steps": steps, "rows": []}
+    started = windows_now()
     try:
         run.start_solidworks()
         output = subprocess.run([s2.wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\work", "--steps", steps],
@@ -37,7 +57,7 @@ def session(args, name, steps):
         run.attached = output.returncode == 0
     finally:
         try:
-            run.close()
+            close(run, started)
         except s2.Failed as error:
             result["left"] = str(error)
         finally:

@@ -21,6 +21,9 @@ _spec = importlib.util.spec_from_file_location("drawing", TOOLS / "s12-drawing-l
 drawing = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(drawing)
 s2, wsl = drawing.s2, drawing.wsl
+_run = importlib.util.spec_from_file_location("spike16_run", Path(__file__).with_name("run.py"))
+sessions = importlib.util.module_from_spec(_run)
+_run.loader.exec_module(sessions)
 
 OPEN = r'''
 int errors = 0, warnings = 0;
@@ -160,7 +163,7 @@ def main():
     args.keep_solidworks = False
     run = drawing.Run(args)
     work = run.folder + r"\work"
-    began = monotonic()
+    began, started = monotonic(), sessions.windows_now()
     try:
         run.start_solidworks()
         driver(args, run, work, "", "yes")
@@ -181,7 +184,7 @@ def main():
                                            unsavedAfter=row["unsaved"], written=row["written"], heard=row["heard"])), flush=True)
     finally:
         try:
-            run.close()
+            sessions.close(run, started)
         finally:
             print(f"FOLDER {run.folder} minutes={(monotonic() - began) / 60:.1f}", flush=True)
 
