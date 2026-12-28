@@ -51,7 +51,7 @@ So every 0 in this table, read-only included, is weak evidence that the arrangem
 | part read-only for one `Save3`, closed | 0 of 24 | 0 of 12 |
 
 Six saves each, 2024: value -1 refused and closed 6; refused part saved normally before closing 6; STEP export in place of the
-copy 6; refused assembly 0; refused hidden component 0; closed, reopened, saved and closed 0.
+copy 6; refused assembly 0; closed, reopened, saved and closed 0 (a refused component of an assembly: not tested).
 
 It is intermittent on both revisions. On 2026 the same steps give affected and normal saves in one session, and in short
 sessions about half were affected. That is why the earlier run saw two later saves come out normal; nothing that differed
