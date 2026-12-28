@@ -883,6 +883,8 @@ def check(args, chosen, chosen_sizes):
                     closed_at = datetime.fromisoformat(outside["at"][:26] + "+00:00")
                     during = "acting" in at and at["acting"] < closed_at < max(at.values())
                     line = lines[0] if len(lines) == 1 else ""
+                    r.record("closed beside", cycle=number, closed=outside["at"], open=outside["open"], during=during,
+                             stages=record["stages"])
                     expect(f"close live {number}", during and outside["open"] == [False, False] and counted(line, "clean") == 3,
                            dict(outside=outside, during=during, result=result, shadow=lines))
                     print(f"        closed during the write: {during}; write ok {result.get('ok')}: "
