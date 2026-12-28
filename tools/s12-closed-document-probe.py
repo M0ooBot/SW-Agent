@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """What a checked write says when a document is closed under it (SPEC/12 "Closes"): a probe that records, it judges nothing.
 
-Usage, from WSL:  python3 tools/s12-closed-document-probe.py OUT.jsonl INSTANCES
-INSTANCES are installed test instances, comma-separated, each run on its own SolidWorks 2026 under the measuring lock.
+Usage, from WSL:  python3 tools/s12-closed-document-probe.py OUT.jsonl INSTANCES [YEAR] [end]
+INSTANCES are installed test instances, comma-separated, each run on its own SolidWorks (2026 unless YEAR says otherwise) under
+the measuring lock. "end" adds a last case in which the run's own SolidWorks, idle, is ended through the harness while a write
+is waiting: a real loss, which is to stay sw_lost.
 """
 import argparse, hashlib, importlib.util, json, sys, signal
 from pathlib import Path
@@ -13,6 +15,8 @@ c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
 for number in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(number, lambda received, frame: sys.exit(128 + received))
 OUT = Path(sys.argv[1])
+YEAR = sys.argv[3] if len(sys.argv) > 3 else "2026"
+END = "end" in sys.argv[4:]
 def log(**kw):
     kw["at"] = strftime("%H:%M:%S"); print(json.dumps(kw, default=str)[:1500], flush=True)
     with OUT.open("a") as f: f.write(json.dumps(kw, default=str) + "\n")
@@ -37,7 +41,7 @@ ctx.SetResult(doc.GetTitle());'''
 CHECKED_CLOSE = c.MATE.replace("return;", 'ctx.Sw.CloseDoc("mated.SLDDRW"); ctx.Sw.CloseDoc("mated.SLDASM");\n        return;')
 
 def session(instance):
-    args = argparse.Namespace(year="2026", instance=instance, sizes=c.SIZES, keep_solidworks=False, cases=[])
+    args = argparse.Namespace(year=YEAR, instance=instance, sizes=c.SIZES, keep_solidworks=False, cases=[])
     fixtures = c.fixtures_for(args)
     r = c.Run(args)
     path = lambda leaf: fixtures + "\\" + leaf
@@ -126,6 +130,28 @@ def session(instance):
             after_case("outside closes between calls, then a write with the old reference", result, before, disk, outside)
         except Exception as error:
             log(case="gap", instance=instance, probeFailed=repr(error)[:900])
+        if END:
+            try:
+                before, disk = arrange()
+                target = r.describe(asm)
+                box = {}
+                def end():
+                    sleep(8)
+                    # The harness ends it only when it is idle and holds nothing but the run's own documents.
+                    box.update(how=c.s2.close_solidworks(*r.sw, [r.folder, r.data, fixtures], r.created, wait=120))
+                t = Thread(target=end); t.start()
+                try:
+                    # Longer than the harness's idle window, so that the write is still waiting when SolidWorks is gone.
+                    result = finish(r.checked("ended during write", c.MATE.replace("return;", "System.Threading.Thread.Sleep(150000);\n        return;"),
+                                              targets=[target]), seconds=400)
+                finally:
+                    t.join()
+                row = dict(case="own SolidWorks ended during a write", instance=instance, ended=box.get("how"), diskBefore=disk, diskAfter=sha(),
+                           result={k: result.get(k) for k in ("ok", "error", "summary", "outcome", "stage", "findings")})
+                status = r.call("sw_status")
+                log(**row, status={k: status.get(k) for k in ("state", "solidWorks")})
+            except Exception as error:
+                log(case="end", instance=instance, probeFailed=repr(error)[:900])
     finally:
         for file in c.SETTINGS:
             Path(c.wsl(r.data + "\\" + file)).unlink(missing_ok=True)
@@ -140,7 +166,7 @@ try:
         except Exception as error:
             log(ev="session failed", instance=instance, error=repr(error)[:900])
         log(ev="elapsed", minutes=round((monotonic() - began) / 60, 1))
-        if monotonic() - began > 14 * 60:
+        if monotonic() - began > 20 * 60:
             break
 finally:
     release(); log(ev="released")
