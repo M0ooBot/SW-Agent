@@ -210,6 +210,12 @@ if (!picked || holder.AddMate5(5, 0, false, 0.05, 0.05, 0.05, 0, 0, 0, 0, 0, fal
 assembly.ClearSelection2(true);
 '''
 IS_OPEN = 'ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")) is null ? 0 : 1);'
+SAVE_SHOWN = r'''
+int errors = 0, warnings = 0;
+var shown = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+if (!shown.Save3(1, ref errors, ref warnings)) throw new InvalidOperationException($"Not saved ({errors}).");
+ctx.SetResult(shown.GetSaveFlag());
+'''
 # SolidWorks keeps a document another one holds; the answer says whether it went.
 CLOSE = 'ctx.Sw.CloseDoc(System.IO.Path.GetFileName(ctx.Params.GetString("path")));\n' + IS_OPEN
 # A box in the created part.
@@ -645,12 +651,16 @@ def check(args, chosen, chosen_sizes):
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
             return result, lines
 
-        def matedit(label, code, inputs=(), drawing=True):
+        def matedit(label, code, inputs=(), drawing=True, save_drawing=False):
             def attempt():
                 ps(f"Copy-Item -Force '{path('mated.SLDASM')}' '{path('mated-before.SLDASM')}'")
                 try:
                     shown = [path("mated.SLDDRW")] if drawing else []
                     open_only([*shown, path("mated.SLDASM")], [part(2), part(3)])
+                    # This drawing opens unsaved, and an unsaved document is not subscribed: saved first, it is.
+                    if save_drawing:
+                        r.ok("save the drawing", SAVE_SHOWN, params=dict(path=path("mated.SLDDRW")),
+                             targets=[path("mated.SLDDRW")])
                     result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
                                                params=dict(input=inputs[0]) if inputs else {})
                     return result, lines
@@ -782,10 +792,13 @@ def check(args, chosen, chosen_sizes):
             done = 0
             try:
                 for number in range(CLOSES):
-                    result, lines = matedit(f"close {number}", MATE)()
+                    result, lines = matedit(f"close {number}", MATE, save_drawing=True)()
                     r.ok("SolidWorks answers after the close", IS_OPEN, params=dict(path=path("mated.SLDASM")))
-                    expect(f"close {number}", bool(result.get("ok")) and len(lines) == 1 and counted(lines[0], "disagreements") == 0
-                           and not lines[0].endswith(" mode=on"), dict(result=result, shadow=lines))
+                    # "shows-written" says the drawing was clean at the start, so subscribed, and read only for what it shows.
+                    why = reasons(lines[0]) if len(lines) == 1 else {}
+                    expect(f"close {number}", bool(result.get("ok")) and "shows-written" in why and "unsaved-at-start" not in why
+                           and counted(lines[0], "disagreements") == 0 and not lines[0].endswith(" mode=on"),
+                           dict(result=result, shadow=lines))
                     done += 1
             finally:
                 r.record("closes", done=done, of=CLOSES)
