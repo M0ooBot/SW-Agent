@@ -235,8 +235,14 @@ ones and an assembly of 33 parts.
 
 The longest one hold was 334 ms. A second process's edit, save, close, open, window switch and selection, made while a read
 stood at points inside and outside the hold, were reported in the same words off and on, on 2026 and 2024. A killed worker's hold
-was given back by its replacement. **Not tested:** a person's own pick, drag or command by hand while a read holds the flag, and
-the bridge's deadline ending a worker inside a hold (the same kill).
+was given back by its replacement. A second program's sketch or command, begun
+during a verified or observed read, took the flag off at the next safe point (13 to 25 ms after the read went on), it stayed off
+until the sketch or command ended, the worker's log counted the busy user, and the outcome was worded as with the flag off (2026
+and 2024). With a sketch or command open throughout and 16 documents, a read with the setting on took 0 to 7 % longer than off.
+The bridge's deadline ended a worker stopped inside a hold (a verified read's preflight, 600 s) and the flag was off after its
+replacement; with the setting off the deadline and the replacement were the same. A read job's preflight and comparison run
+under that 600 s phase deadline, not the request's `timeoutMinutes`, which covers only the script. **Not tested:** a person's own
+pick, drag or command by hand while a read holds the flag.
 
 ## Cheaper reads with the same proof
 
