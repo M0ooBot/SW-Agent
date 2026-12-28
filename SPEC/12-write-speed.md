@@ -280,7 +280,8 @@ assembly left it unsubscribed and is not counted. The log says `clean=3` of 4, s
   document's disconnect is taken for a lost SolidWorks, and the check starts a new bridge before going on. That `sw_lost` is not the rule's: a follow-up on 2026 (`tools/s12-closed-document-probe.py`, beside a CFD run) got it with the
   rule off and on 7303395, and also when the snippet closed its own target, or an unrestricted snippet read a document after
   closing it. The files on disk were unchanged. With only the drawing closed, the write failed as `verify_failed` and left the
-  target changed in memory. Four earlier tries of this arm are not counted: one found all 10 closes outside the write, one
+  target changed in memory. Fixed since (DESIGN.md §7.1): on that disconnect the application is asked, and a SolidWorks that
+  answers is kept; the write still fails and says a document was closed. Four earlier tries of this arm are not counted: one found all 10 closes outside the write, one
   stopped on a fault in the check's own script, and two stopped at the first close, on that same `sw_lost`, before the bridge had
   attached again; none saw SolidWorks crash.
 

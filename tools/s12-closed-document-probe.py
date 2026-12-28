@@ -14,6 +14,10 @@ spec = importlib.util.spec_from_file_location("c", Path(__file__).with_name("s12
 c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
 for number in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(number, lambda received, frame: sys.exit(128 + received))
+# It copies files over and closes documents of the instance it is given: only instances installed for tests are taken.
+INSTANCES = {"s12before", "s12closed", "s12ws", "s12clean", "wsold", "wsnew"}
+if unknown := sorted(set(sys.argv[2].split(",")) - INSTANCES):
+    sys.exit(f"Not a known test instance: {', '.join(unknown)}. Known: {', '.join(sorted(INSTANCES))}.")
 OUT = Path(sys.argv[1])
 YEAR = sys.argv[3] if len(sys.argv) > 3 else "2026"
 END = "end" in sys.argv[4:]
@@ -90,12 +94,19 @@ def session(instance):
         r.start_solidworks(); r.start_bridge("auto")
         def checked(code, label):
             return finish(r.checked(label, code, targets=[r.describe(asm)]))
-        def outside_close(leaves):
-            script = c.CLOSE_OUTSIDE.replace("__PID__", str(r.sw[0])).replace("__FOLDER__", fixtures)
+        def outside_close(leaves, save=False):
+            script = c.CLOSE_OUTSIDE
+            if save:
+                # The other program saves the target, with whatever the write has done to it so far, and then closes.
+                script = script.replace("foreach ($leaf in $leaves) { $null = Call 'CloseDoc' $leaf }", """$doc = Call 'GetOpenDocumentByName' (Join-Path '__FOLDER__' 'mated.SLDASM')
+$result = [System.__ComObject].InvokeMember('Save2', [System.Reflection.BindingFlags]'InvokeMethod', $null, $doc, @($true))
+foreach ($leaf in $leaves) { $null = Call 'CloseDoc' $leaf }""").replace("@{ at = $at; open = $open }", "@{ at = $at; open = $open; save = $result }")
+            script = script.replace("__PID__", str(r.sw[0])).replace("__FOLDER__", fixtures)
             script = script.replace("$leaves = 'mated.SLDDRW', 'mated.SLDASM'", "$leaves = @(" + ",".join(f"'{x}'" for x in leaves) + ")")
             return json.loads(c.ps(script, timeout=120))
-        for name, leaves in (("outside closes drawing+target during write", ["mated.SLDDRW", "mated.SLDASM"]),
-                             ("outside closes only the drawing during write", ["mated.SLDDRW"])):
+        for name, leaves, save in (("outside closes drawing+target during write", ["mated.SLDDRW", "mated.SLDASM"], False),
+                                   ("outside closes only the drawing during write", ["mated.SLDDRW"], False),
+                                   ("outside saves and closes drawing+target during write", ["mated.SLDDRW", "mated.SLDASM"], True)):
             if instance == "wsold" and len(leaves) == 1:
                 continue
             try:
@@ -104,7 +115,7 @@ def session(instance):
                 target = r.describe(asm)
                 box = {}
                 def act():
-                    sleep(8); box.update(outside_close(leaves))
+                    sleep(8); box.update(outside_close(leaves, save))
                 t = Thread(target=act); t.start()
                 try:
                     result = finish(r.checked(name, c.MATE_THEN_WAIT, targets=[target]))
