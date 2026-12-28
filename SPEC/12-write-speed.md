@@ -252,11 +252,22 @@ the documents it did not target untouched. docs/spikes/12-change-notices.md (bra
 under which the later reads of a document that was clean at the start can be left out. **The owner has not switched it on; the
 default is `off`.**
 
-**What the live runs so far do not show (2026-12-27).** All final live runs of 27 December (`tools/s12-clean-documents-live-check.py`)
-used the unmerged `test-input-fix` build. It is older than `write-speed` and still added the application event sink since removed,
-so those runs do not test the merged code. They must be run again on it before the rule is switched on. Their case "edit of a part
-another is derived from" excluded the derived part as expected to change (`clean=0`), so it does not exercise the rule for a
-document that depends on a written one.
+**Live runs on the merged code (2026-12-27).** `tools/s12-clean-documents-live-check.py`, cases `edits` and `parts`, on a Debug
+test instance built from `write-speed` 7a891fd2, SolidWorks 2026 and 2024, each write with the rule off and on. No case was answered
+differently with the rule on, and every run with it on logged `mode=on` with no disagreement. The rule's dependency branch ran
+(`shows-written`) for a saved drawing of the edited assembly and for an assembly two levels above it.
+
+**What these runs do not show.**
+
+- A write that declares a closed part as input to an assembly was refused, off and on in the same words ("Continuous saved-file
+  observation ended without a verified change."): the input fix is not merged. The three such cases show nothing about the rule, and
+  they must be run again once it is.
+- No derived part was read for depending on a written document. A part edit lists every open document derived from its target as
+  expected to change (`AgentWriteAct.Act`, `loadedPart.Dependents`), so the case "edit of a part another is derived from" logs
+  `clean=0`. An assembly edit lists the target, its direct holders and the parts with in-context references to it
+  (`inContextPaths` in `AgentWriteAct.EditAssembly`); a part derived from one of those in-context parts is not listed and no
+  fixture has one.
+- Releases other than 2024 and 2026, and documents larger than the generated fixtures.
 
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
 `on`; anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line. A value that is none of the

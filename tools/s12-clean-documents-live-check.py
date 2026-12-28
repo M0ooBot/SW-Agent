@@ -112,6 +112,26 @@ Save(drawing, "one.SLDDRW");
 var overview = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(10), 12, 0.297, 0.21) ?? throw new InvalidOperationException("No drawing template.");
 _ = ((DrawingDoc)overview).CreateDrawViewFromModelView3(Path("one.SLDASM"), "*Front", 0.12, 0.1, 0) ?? throw new InvalidOperationException("No view.");
 Save(overview, "shown.SLDDRW");
+// An assembly that holds one.SLDASM, so that an edit of one.SLDASM has a saved document that depends on it.
+var top = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var topTitle = top.GetTitle();
+ctx.Sw.DocumentVisible(false, 2);
+try { _ = ctx.Sw.OpenDoc6(Path("one.SLDASM"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("one.SLDASM did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 2); }
+ctx.Sw.ActivateDoc3(topTitle, false, 0, ref errors);
+_ = ((AssemblyDoc)top).AddComponent5(Path("one.SLDASM"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+top.ForceRebuild3(false);
+Save(top, "top.SLDASM");
+// And one that holds that one: the holder of an edited assembly is listed as expected to change, the assembly above it is not.
+var above = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(9), 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+var aboveTitle = above.GetTitle();
+ctx.Sw.DocumentVisible(false, 2);
+try { _ = ctx.Sw.OpenDoc6(Path("top.SLDASM"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("top.SLDASM did not open."); }
+finally { ctx.Sw.DocumentVisible(true, 2); }
+ctx.Sw.ActivateDoc3(aboveTitle, false, 0, ref errors);
+_ = ((AssemblyDoc)above).AddComponent5(Path("top.SLDASM"), 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("No component.");
+above.ForceRebuild3(false);
+Save(above, "above.SLDASM");
 // Two parts held together by a distance mate, and a drawing of that assembly with its model's dimensions.
 var p2 = Path("p2.SLDPRT");
 var p3 = Path("p3.SLDPRT");
@@ -634,6 +654,30 @@ def check(args, chosen, chosen_sizes):
             named = result.get("unchangedByNotices") or []
             expect("on: that drawing is read for what it shows", not any("shown.SLDDRW" in name for name in named)
                    and "shows-written=" in (lines[-1] if lines else ""), dict(named=named, lines=lines))
+
+            # An assembly above the holder of the edited one depends on it and is not listed as expected to change (the direct
+            # holder is, with the parts that have in-context references: AgentWriteAct.EditAssembly, inContextPaths), so the rule
+            # has to find the dependency. A part edit cannot show this for a derived part, since every open document derived from
+            # the target is listed (AgentWriteAct.Act, loadedPart.Dependents).
+            def held_assembly():
+                ps(f"Copy-Item -Force '{path('one.SLDASM')}' '{path('one-before.SLDASM')}'")
+                try:
+                    open_only([path("above.SLDASM"), path("one.SLDASM")], [part(0)])
+                    result, _, lines = r.write("held subassembly", PROPERTY, targets=[r.describe(path("one.SLDASM"))])
+                    return result, lines
+                finally:
+                    r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+                    ps(f"Copy-Item -Force '{path('one-before.SLDASM')}' '{path('one.SLDASM')}'")
+
+            result, lines = both("on: edit of an assembly two levels below an open one", held_assembly, refused=False)
+            named = result.get("unchangedByNotices") or []
+            line = lines[-1] if lines else ""
+            later = 3 if result.get("checkpointRepeated") else 2
+            # Excluded: the target and its direct holder. Read for depending: the assembly above. Left out: the part.
+            expect("on: the assembly above the holder is read for depending on the target",
+                   not any("above.SLDASM" in name for name in named)
+                   and reasons(line) == {"expected-to-change": 2 * later, "shows-written": later}
+                   and counted(line, "would_skip") == later, dict(named=named, lines=lines))
 
             # A declared part that is closed, which the worker opens: kept by the assembly, not kept, and mated. It is to succeed, off
             # and on; a tree without the input fix refuses both, which shows nothing about the rule.
