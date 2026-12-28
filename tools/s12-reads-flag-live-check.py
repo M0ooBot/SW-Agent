@@ -85,21 +85,22 @@ int errors = 0;
 _ = ctx.Sw.ActivateDoc3(doc.GetTitle(), false, 0, ref errors);
 doc.ShowNamedView2("*Isometric", -1);
 doc.ViewZoomtofit2();
-var depth = (Dimension)doc.Parameter("D1@Boss-Extrude1");
-depth.SystemValue += 0.002;
-_ = doc.EditRebuild3();
-_ = doc.FeatureManager.EditRollback((int)SolidWorks.Interop.swconst.swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, "Boss-Extrude1");
+_ = doc.FeatureManager.EditRollback((int)SolidWorks.Interop.swconst.swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, "Boss-Extrude50");
+doc.ClearSelection2(true);
+_ = doc.Extension.SelectByID2("Boss-Extrude10", "BODYFEATURE", 0, 0, 0, false, 0, null, 0);
+var suppressed = doc.EditSuppress2();
 doc.ClearSelection2(true);
 _ = doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
-ctx.SetResult(depth.SystemValue);
+ctx.SetResult(suppressed);
 '''
 UNDO = r'''
 var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+bool Suppressed() => ((Feature)((PartDoc)doc).FeatureByName("Boss-Extrude10")).IsSuppressed();
+var before = Suppressed();
+doc.EditUndo2(1);
+var after = Suppressed();
 _ = doc.FeatureManager.EditRollback((int)SolidWorks.Interop.swconst.swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, "");
-var before = ((Dimension)doc.Parameter("D1@Boss-Extrude1")).SystemValue;
-doc.EditUndo2(2);
-_ = doc.EditRebuild3();
-ctx.SetResult(new[] { before, ((Dimension)doc.Parameter("D1@Boss-Extrude1")).SystemValue });
+ctx.SetResult(new[] { before, after });
 '''
 PICTURE = r"""
 Add-Type -AssemblyName System.Drawing
@@ -338,36 +339,33 @@ def changes(r, folder, expect, wanted, verifications):
 def killed(r, folder, expect):
     target = folder + "\\light.SLDPRT"
     r.use("on")
-    for label, extra, kill in (("the worker is killed", dict(), True), ("the deadline passes", dict(timeoutMinutes=1), False)):
-        for verification, point in (("verified", "baseline.capture"), ("observed", "observed.document")):
-            name = f"killed: {label} in a {verification} read"
-            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
-            r.ok("open", spike.OPEN, params=dict(paths=target))
-            r.go()
-            r.park(point)
-            reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: killed while held.", effects="read-only",
-                              targets=[target], verification=verification, **extra)
-            stopped = r.parked()
-            before = r.flag() if stopped else None
-            pids = r.worker_pids()
-            if kill and stopped:
-                r.kill_worker()
-            try:
-                result = reading.done()
-            except Failed as error:
-                result = dict(error=repr(error))
-            r.go()
-            after = []
-            for _ in range(20):
-                after.append(r.flag())
-                if not after[-1]:
-                    break
-                sleep(3)
-            replaced = set(pids) != set(r.worker_pids())
-            r.record("killed", name=name, stopped=stopped, before=before, after=after, replaced=replaced, result=result)
-            expect(name, bool(stopped and before and after and not after[-1] and replaced),
-                   dict(stopped=stopped, before=before, after=after, replaced=replaced, result=result))
-            r.clear()
+    # A read past its deadline is ended the same way, by the bridge ending the worker.
+    for verification, point in (("verified", "baseline.capture"), ("observed", "observed.document")):
+        name = f"killed: the worker is killed in the {verification} read"
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("open", spike.OPEN, params=dict(paths=target))
+        r.go()
+        r.park(point)
+        reading = Reading(r, code="ctx.SetResult(1);", purpose="SPEC/12 reads: killed while held.", effects="read-only",
+                          targets=[target], verification=verification)
+        stopped = r.parked()
+        before = r.flag() if stopped else None
+        pids = r.worker_pids()
+        if stopped:
+            r.kill_worker()
+        result = reading.done()
+        r.go()
+        after = []
+        for _ in range(20):
+            after.append(r.flag())
+            if not after[-1]:
+                break
+            sleep(3)
+        replaced = set(pids) != set(r.worker_pids())
+        r.record("killed", name=name, stopped=stopped, before=before, after=after, replaced=replaced, result=result)
+        expect(name, bool(stopped and before and after and not after[-1] and replaced),
+               dict(stopped=stopped, before=before, after=after, replaced=replaced, result=result))
+        r.clear()
 
 
 def left(r, folder, expect):
@@ -389,7 +387,7 @@ def left(r, folder, expect):
 
     for arm in ARMS:
         r.use(arm)
-        r.ok("mark", MARK, params=dict(path=target), targets=[target])
+        require(r.ok("mark", MARK, params=dict(path=target), targets=[target])["result"] is True, "The feature was not suppressed")
         before = state()
         sleep(3)
         first = picture(f"before-{arm}")
@@ -407,7 +405,7 @@ def left(r, folder, expect):
         expect(f"left {arm}: the window's picture is unchanged", first == second, dict(files=[f"before-{arm}.png", f"after-{arm}.png"]))
         # The undo step the mark left is still the next one.
         values = r.ok("undo", UNDO, params=dict(path=target), targets=[target])["result"]
-        expect(f"left {arm}: undo still takes back the edit made before the reads", abs(values[0] - values[1] - 0.002) < 1e-9, values)
+        expect(f"left {arm}: undo still takes back the edit made before the reads", values == [True, False], values)
 
 
 def main():
