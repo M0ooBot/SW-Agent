@@ -197,6 +197,53 @@ A check that the run could not show either way ends `unknown`, and the run is th
 
 Run it for SolidWorks 2024 too if installed.
 
+## CommandInProgress in reads
+
+Built on branch `reads-command-flag` (steps 1 and 2 of `docs/spikes/17-read-time.md`).
+
+A read job (`sw_query`, a read-only snippet, an extension read, `sw_feature_tree`) holds the flag over SW-Agent's own part of the
+read and over Kit's feature-tree walks, never over the agent's script (a walk the script asks for through Kit is Kit's own).
+Unlike a write, a read does not hold the user's input, so the owner may be working in SolidWorks:
+
+- **Where:** a verified read's baseline and each comparison pass, ending before the script and before the pass compares the
+  notice epoch and reads the notices; an observed read's choice between verified and observed, its two snapshots; Kit's feature
+  walks. Outside it: the script, hidden opens and closes, the working-directory restore, preference restores, the disk
+  observation's reading of file details, temporary UI.
+- **User busy:** not set while the user-busy check (`InteractivePrecheck`: a running command, a sketch, a component edited in
+  context, a dialog) says so; repeated at most every 100 ms at the loops' safe points, and the flag is given back when it does.
+  A user found busy is taken to stay so for 750 ms, since each check costs several SolidWorks calls without the flag. A check that
+  fails counts as busy.
+- **Slices:** a flag held 300 ms is given back and taken again at the next safe point (a document, a dependency, a feature). One
+  SolidWorks call, or one document's or feature's work, can take a slice past that.
+- **Counted, journaled and replayed** as for writes: set only while it reads false, one `false` for it; another holder's `true`
+  is left as it is.
+- **Setting:** `command-in-progress-reads.txt` in the data root, `on` or `off`; no file is `on`, anything else `off`.
+  `command-in-progress.txt` set to `off` turns this off too. Read once per worker.
+- **Log:** `job.readCommandFlag <job> slices=<n> longestMs=<n> totalMs=<n> busy=<n>`.
+
+Check: `tools/s12-reads-flag-live-check.py`.
+
+Measured 2026-12-28 beside a CFD run, off and on alternating in one session, median of two, seconds. 50 documents are 17 open
+ones and an assembly of 33 parts.
+
+| Read | 2026 16 off | on | 2026 50 off | on | 2024 16 off | on | 2024 50 off | on |
+|---|---|---|---|---|---|---|---|---|
+| verified, trivial | 7.54 | 1.34 | 19.32 | 3.12 | 14.38 | 2.08 | 32.88 | 4.65 |
+| observed, trivial | 1.92 | 0.44 | 6.06 | 1.13 | 3.48 | 0.68 | 8.76 | 1.76 |
+| observed, script walks a 60-feature part | 5.65 | 4.17 | 9.87 | 4.92 | 11.13 | 8.13 | 15.77 | 8.80 |
+| `sw_feature_tree`, that part | 1.81 | 0.35 | | | 5.00 | 0.50 | | |
+
+The longest one hold was 334 ms. A second process's edit, save, close, open, window switch and selection, made while a read
+stood at points inside and outside the hold, were reported in the same words off and on, on 2026 and 2024. A killed worker's hold
+was given back by its replacement. A second program's sketch or command, begun
+during a verified or observed read, took the flag off at the next safe point (13 to 25 ms after the read went on), it stayed off
+until the sketch or command ended, the worker's log counted the busy user, and the outcome was worded as with the flag off (2026
+and 2024). With a sketch or command open throughout and 16 documents, a read with the setting on took 0 to 7 % longer than off.
+The bridge's deadline ended a worker stopped inside a hold (a verified read's preflight, 600 s) and the flag was off after its
+replacement; with the setting off the deadline and the replacement were the same. A read job's preflight and comparison run
+under that 600 s phase deadline, not the request's `timeoutMinutes`, which covers only the script. **Not tested:** a person's own
+pick, drag or command by hand while a read holds the flag.
+
 ## Cheaper reads with the same proof
 
 From docs/spikes/assembly-edit-time.md, section 10. No compared value is dropped or rounded, and every read stays between the

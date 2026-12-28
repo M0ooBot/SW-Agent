@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
@@ -675,6 +676,52 @@ public sealed class WriteCommandFlagTests : IDisposable
         File.WriteAllText(Path.Combine(data.Root, CommandInProgressSetting.FileName), "off");
 
         Assert.Equal(Reads, CommandInProgressSetting.For(data, _log.Event));
+    }
+
+    [Theory]
+    [InlineData(null, null, true)]
+    [InlineData("off", null, false)] // the writes' switch turns the reads off too
+    [InlineData(null, "off", false)]
+    public async Task A_feature_tree_job_may_hold_the_flag(string? writes, string? reads, bool held)
+    {
+        var data = TestInstance(writes);
+        if (reads is not null)
+            File.WriteAllText(Path.Combine(data.Root, ReadCommandFlagSetting.FileName), reads);
+        using var sta = new StaRunner("flag STA", new ComMessageFilter());
+        using var frame = new Frame();
+        var finder = new FakeFinder();
+        var instance = new AttachedInstance(System.Environment.ProcessId, DateTimeOffset.UnixEpoch.AddDays(1), "34.0.0", _sw.App);
+        finder.Next(instance);
+        var connection = new SolidWorksConnection(sta, finder, null, _log, (_, _) => null);
+        await sta.RunAsync(connection.TryAttach).WaitAsync(Ct);
+        var states = new InstanceStateProvider(data, _log, TimeProvider.System);
+        var tool = new Walking(() => _sw.CommandInProgress);
+        var runner = new JobRunner(new JobRunnerServices(sta, connection, states.For,
+            new Dictionary<string, IToolHandler> { [tool.Name] = tool }, _log, TimeProvider.System, data, _ => { }));
+
+        var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(new { }),
+            CallerInfo.Windows, new JobDeadlines(30_000, 600_000), tool.Name), Ct).WaitAsync(Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(held, tool.Held);
+        Assert.False(_sw.CommandInProgress);
+        Assert.Empty(states.For(instance).Journal.Entries);
+    }
+
+    private sealed class Walking(Func<bool> flag) : IToolHandler
+    {
+        public string Name => "sw_feature_tree";
+
+        public bool NeedsSolidWorks => true;
+
+        internal bool Held { get; private set; }
+
+        public JsonObject Run(JsonElement payload, ToolContext context)
+        {
+            using var walk = JobCommandScope.Walk();
+            Held = flag();
+            return [];
+        }
     }
 
     private DataRoot TestInstance(string? content)

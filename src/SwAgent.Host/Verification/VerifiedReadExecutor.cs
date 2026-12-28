@@ -6,6 +6,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -77,10 +78,19 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
         }
 
+        static T Unheld<T>(Func<T> work)
+        {
+            using var aside = JobCommandScope.Aside();
+            return work();
+        }
+
         VerifiedReadOutcome ExecuteCore()
         {
+            // SPEC/12 "CommandInProgress in reads": held over the baseline, given back before the script.
+            IDisposable? reading = null;
             try
             {
+                reading = JobCommandScope.Reads();
                 ReadStageTrace.Mark("inventory", string.Join(", ", names));
                 var initial = identities.Inventory(app);
                 ReadStageTrace.Mark("resolve.1", initial.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -94,7 +104,11 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 var watched = plan.Inputs.Concat(initial.Select(doc => doc.Path).Where(path => !string.IsNullOrEmpty(path))
                     .Select(ReadScope.Canonical)).Distinct(PathIdentity.Comparer);
                 ReadStageTrace.Mark("disk.arm");
-                try { disk = FileWriteObservation.Arm(watched, cancel); }
+                try
+                {
+                    using var aside = JobCommandScope.Aside(); // file work, no SolidWorks call
+                    disk = FileWriteObservation.Arm(watched, cancel);
+                }
                 catch (IOException unobservable) when (SafetyRules.RuleOf(unobservable) == SafetyRules.ProofWriteDiskObservation)
                 {
                     // The same storage limits refuse a read's observation; the read has its own rule.
@@ -127,7 +141,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
                     throw BaselineChanged("The UI baseline does not match the armed open document inventory.");
                 ReadStageTrace.Mark("disk.baseline");
-                disk.CaptureBaseline(cancel);
+                using (JobCommandScope.Aside()) // reads each file's details, no SolidWorks call
+                    disk.CaptureBaseline(cancel);
                 VisitModels((model, identity) =>
                 {
                     ReadStageTrace.Mark("baseline.capture", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
@@ -175,13 +190,15 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     throw BaselineChanged("The dependency or open document inventory changed before dispatch.");
 
                 ReadStageTrace.Mark("disk.verify");
-                var earlyChanges = disk.Verify(cancel);
+                var earlyChanges = Unheld(() => disk.Verify(cancel));
                 if (earlyChanges.Count != 0)
                 {
                     foreach (var finding in earlyChanges)
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw BaselineChanged("Disk observation changed before the callback could run.");
                 }
+                // Given back first, so a notice SolidWorks only delivers then is still counted.
+                reading?.Dispose();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed before the callback could run.");
 
@@ -189,7 +206,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 ReadStageTrace.Mark("callback");
                 onExecuting?.Invoke();
                 dispatched = true;
-                staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
+                using (JobCommandScope.Script())
+                    staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
                 completed = true;
             }
 #pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.
@@ -204,6 +222,10 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!dispatched)
                     return new(null, ErrorCode.PreflightFailed, findings, error);
                 callbackError = error;
+            }
+            finally
+            {
+                reading?.Dispose();
             }
 
             ReadStageTrace.Mark("verify");
@@ -297,14 +319,19 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
             void ReadPass(Action<VerifiedReadFinding> report)
             {
-                try { CompareSurvivingModels(report); }
+                try
+                {
+                    // Given back before the pass compares the epoch and reads the notices.
+                    using var comparing = JobCommandScope.Reads();
+                    CompareSurvivingModels(report);
+                }
 #pragma warning disable CA1031 // Preserve disk findings when a live comparison cannot be completed.
                 catch (Exception error) when (error is not OperationCanceledException && !ComErrors.IsDisconnect(error))
 #pragma warning restore CA1031
                 {
                     report(new("comparisonUnavailable", "(session)", error.Message));
                 }
-                foreach (var finding in disk!.Verify(cancel))
+                foreach (var finding in Unheld(() => disk!.Verify(cancel)))
                     report(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
                 RecordNotices(report);
             }
@@ -336,6 +363,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 foreach (var item in open)
                 {
                     cancel.ThrowIfCancellationRequested();
+                    JobCommandScope.Between();
                     if (item is not ModelDoc2 model)
                         throw new InvalidOperationException("An open document could not be identified.");
                     visit(model, identities.Identify(model));

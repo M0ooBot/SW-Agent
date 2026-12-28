@@ -109,6 +109,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 try
                 {
                     cancel.ThrowIfCancellationRequested();
+                    JobCommandScope.Between();
                     if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 

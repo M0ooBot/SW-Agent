@@ -13,8 +13,10 @@ namespace SwAgent.Host.Jobs;
 /// Installed on the STA thread for the job's duration through <c>KitRuntime.Install</c>, which only
 /// SwAgent.Host can reach; queries cannot.
 /// </summary>
-internal sealed class JobKitRuntime : IKitRuntime
+internal sealed class JobKitRuntime : IKitRuntime, IKitWalkHolder
 {
+    public IKitWalkHold? HoldWalk() => KitWalkHold.Take();
+
     private readonly Func<ISldWorks> _app;
     private readonly Func<ISldWorks, HiddenDoc<ModelDoc2>> _hiddenDoc;
     private readonly CheapReadStamp? _stamp;

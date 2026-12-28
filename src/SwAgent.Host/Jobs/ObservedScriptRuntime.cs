@@ -14,8 +14,10 @@ namespace SwAgent.Host.Jobs;
 /// </summary>
 /// <param name="job">The job's ordinary runtime: hidden opens, the claim and the read stamp.</param>
 /// <param name="held">The paths the read holds: declared targets and what their hidden opens loaded.</param>
-internal sealed class ObservedScriptRuntime(JobKitRuntime job, IReadOnlySet<string> held) : ISessionKitRuntime, IDisposable
+internal sealed class ObservedScriptRuntime(JobKitRuntime job, IReadOnlySet<string> held) : ISessionKitRuntime, IDisposable, IKitWalkHolder
 {
+    public IKitWalkHold? HoldWalk() => KitWalkHold.Take();
+
     internal const string NoTemporaryUi =
         "Kit.Docs.WithActiveDocument and Kit.Select need a verified read: an observed read never changes the user's active window or selection.";
 

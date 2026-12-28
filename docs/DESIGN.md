@@ -1155,7 +1155,8 @@ writable (P5-5 above; P5-4's hint when that fails).
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
   - *(SPEC/12, on by default since 2026-12-25)* the same scope (`CommandInProgressScope`) is held in named read sections around
     a write's other reads, never over SW-Agent's own document writes; `command-in-progress.txt` in the data root switches this
-    off, or adds the snippet (`reads+snippet`, not the default). SolidWorks counts the flag, so SW-Agent sets it only while it
+    off, or adds the snippet (`reads+snippet`, not the default). Read jobs hold it over their own reads in short slices, never
+    over the script and never while the user is busy (SPEC/12 "CommandInProgress in reads"). SolidWorks counts the flag, so SW-Agent sets it only while it
     reads false and gives back exactly that one (SPEC/12 "The flag is counted"). `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through

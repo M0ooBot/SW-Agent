@@ -4,8 +4,10 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Restricts a measured query to reads of the exact live model and its active configuration.</summary>
 internal sealed class ObservedQueryRuntime(ISldWorks app, CallerContext caller, string generation, AgentDocument document,
-    CancellationToken cancel) : IObservedKitRuntime
+    CancellationToken cancel) : IObservedKitRuntime, IKitWalkHolder
 {
+    public IKitWalkHold? HoldWalk() => KitWalkHold.Take();
+
     private readonly MeasurementState _begin = AgentDocuments.Measure(app, document, generation);
     private bool _read;
     private bool _denied;
