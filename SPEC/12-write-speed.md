@@ -267,14 +267,15 @@ and `on`, 2026 and 2024, all passed. In shadow no write logged a disagreement. A
 same words, off and on.
 
 **Closes of the mated assembly and its drawing** (the close that crashed 2024 while an application event sink was advised). Both
-are saved before each write and read as saved, so all four documents are subscribed; an earlier round that did not save the
+are saved before each write and read as saved, so all four documents are subscribed (both arms on a build of `write-speed`
+d6ad9e41); an earlier round that did not save the
 assembly left it unsubscribed and is not counted. The log says `clean=3` of 4, since it never counts the written document.
 
 - `closes`: the close comes after a shadow write, whose subscriptions have all ended. SolidWorks survived 20 of 20 on each release.
   It shows that having subscribed and unsubscribed these documents does not make a later close crash. It does not close anything
   under a live subscription.
 - `closes_live`: another process closes the drawing and then the assembly during the write, while the subscriptions are active
-  (the snippet waits after its change). SolidWorks survived 10 of 10 on each release, on a build of `write-speed` d6ad9e41. Every
+  (the snippet waits after its change). SolidWorks survived 10 of 10 on each release. Every
   such write failed as `sw_lost`, "SolidWorks exited or its connection broke", although SolidWorks was alive: the closed
   document's disconnect is taken for a lost SolidWorks, and the check starts a new bridge before going on. Not run with the rule
   off, so whether the message is the same there was not tried; what the failed write left on disk was not checked.
