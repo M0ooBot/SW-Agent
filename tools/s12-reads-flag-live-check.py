@@ -338,7 +338,7 @@ def changes(r, folder, expect, wanted, verifications):
 def killed(r, folder, expect):
     target = folder + "\\light.SLDPRT"
     r.use("on")
-    for label, extra, kill in (("the worker is killed", dict(), True), ("the deadline passes", dict(timeoutSeconds=20), False)):
+    for label, extra, kill in (("the worker is killed", dict(), True), ("the deadline passes", dict(timeoutMinutes=1), False)):
         for verification, point in (("verified", "baseline.capture"), ("observed", "observed.document")):
             name = f"killed: {label} in a {verification} read"
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))

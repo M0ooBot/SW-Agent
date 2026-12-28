@@ -38,7 +38,7 @@ internal static class ReadStageTrace
     }
 
     // While the folder's "park" file reads "stage" or "stage|part of the detail", the read stops at that mark: the file is renamed to
-    // "parked" and the read goes on when that is removed (or after a minute). A live check changes the session meanwhile. The wait
+    // "parked" and the read goes on when that is removed (or after five minutes). A live check changes the session meanwhile. The wait
     // pumps COM calls, so SolidWorks' notices arrive as they would during a call of the read's own.
     private static void Park(string stage, string? detail)
     {
@@ -56,7 +56,7 @@ internal static class ReadStageTrace
             File.Move(request, parked, overwrite: true);
             using var never = new ManualResetEvent(false);
             var clock = Stopwatch.StartNew();
-            while (File.Exists(parked) && clock.Elapsed < TimeSpan.FromMinutes(1))
+            while (File.Exists(parked) && clock.Elapsed < TimeSpan.FromMinutes(5))
                 _ = never.WaitOne(20);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
