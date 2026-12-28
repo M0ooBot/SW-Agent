@@ -1,6 +1,6 @@
 # SPEC/12: write speed
 
-Status: step 1 in progress (started 2026-12-24).
+Status: measured (2026-12-28, started 2026-12-24). **Neither target is met**; see Results.
 
 ## Target (owner, 2026-12-24)
 
@@ -57,6 +57,82 @@ The table below is over all writes, heavy jobs included. Seconds, median / p90.
    log. Build a fixed set of test writes modelled on real ones, and take the baseline.
 2. **Cut the largest cost,** measure again, repeat.
 3. **Report** against the target, with the evidence for anything that misses it.
+
+## Results (2026-12-28)
+
+### The answer
+
+**3 s median and 10 s p90 cannot be reached by changing SW-Agent alone.** On the real everyday writes, the agent's script by
+itself (less SW-Agent's work inside it) takes **5.8 / 28.8 s** (median / p90): 34 % of writes are within 3 s and 66 % within 10 s,
+so both targets are missed even if SW-Agent added nothing (docs/spikes/write-real-gap.md, section 8). With the new build's
+SW-Agent time the **projection is about 12 / 40 s** (12.6 / 40.4; range 11 to 16 / 35 to 55), against 17.4 / 68.0 as recorded.
+
+Why the script is slow, by what it does (303 real writes, 2026-12-07 to 12-23, text matches, groups overlap):
+
+| Scripts | Writes | Median s | p90 s | Share of script time |
+|---|---|---|---|---|
+| Open files | 124 | 10.0 | 50.0 | 57 % |
+| Force a rebuild | 77 | 10.0 | 49.8 | 37 % |
+| Walk features, bodies or components | 132 | 7.7 | 50.4 | 58 % |
+| Neither open nor rebuild | 171 | 2.5 | 21.4 | 40 % |
+
+- These are SolidWorks' own members: in the benchmark, opening the large part is 7.5 s of a 10 s write, and its suppression and
+  forced rebuild about 100 s each. In the benchmark SolidWorks' own work is 94 % of the new build's seconds (59 % without the large
+  dump).
+- Tried: holding `CommandInProgress` over the script too (`reads+snippet`) made the touched scripts 2 to 10 % faster at the medians;
+  on the projected total that is 12.5 / 40.4 to 11.8 / 39.3 s. It is not the default.
+- Lighter scripts would help the middle, not the slow end: those that neither open nor rebuild have a median of 2.5 s and still a
+  p90 of 21 s.
+
+### Benchmark, old against new
+
+SolidWorks 2026, quiet PC, 2026-12-26, 7303395 against c50e1e3d, weighted by real counts (docs/spikes/write-speed-final.md). It is
+a **stress set**, not the real writes: the old build fails its acceptance test against the real figures.
+
+| Median / p90, s | Old | New |
+|---|---|---|
+| All | 11.4 / 214.3 | 9.5 / 212.6 |
+| Without dump/suppress on the large part (79 %) | 9.7 / 33.1 | 7.3 / 13.0 |
+| Checked | 28.7 / 64.7 | 7.2 / 17.9 |
+| Unrestricted | 11.1 / 214.3 | 9.7 / 212.6 |
+| SW-Agent's own time | 3.0 / 27.8 | 1.9 / 6.1 |
+
+Still SW-Agent's to remove, as measured on c50e1e3d with every document rule off: a component suppression (39 s), a loaded part's
+dimension with 33 documents open (17 s) and with 10 (6 s), a first save with 8 windows (9 s). The clean-documents rule (below, off
+by default) cuts a checked part edit from 5.8 to 3.9 s at 15 documents and 15.8 to 9.0 s at 50 on 2026, on small fixtures where
+every bystander is clean.
+
+### The current head against c50e1e3d
+
+2026-12-28, d5785dbe (with the read changes), SolidWorks 2026, one SolidWorks, four rounds with both builds in turn and the one
+going first swapped each round, 48 writes, none failed. The PC was in ordinary use (CPU median about 18 %); no CFD solver was running when it started.
+Median seconds, start to finish:
+
+| Write | Documents | c50e1e3d | d5785dbe |
+|---|---|---|---|
+| Drawing edit and PDF | 1 | 7.9 | 7.8 |
+| Drawing edit and PDF, assembly open | 41 | 8.3 | 8.3 |
+| Read with unsaved parts | 6 | 2.4 | 2.6 |
+| New part (checked) | 1 | 3.5 | 3.6 |
+| Dimension of a loaded part (checked) | 10 | 8.1 | 8.2 |
+| Dimension of a loaded part (checked) | 33 | 21.0 | 21.4 |
+
+The median of the 24 pair ratios is 1.02 and single pairs scatter from about 0.73 to 1.28, the widest on the 2 s write. No slowing
+is shown beyond that noise; four pairs a write cannot show one of a few percent either way.
+
+### Reads
+
+Reads are not what this target is about, but were the slowest part to use: with `CommandInProgress` held over SW-Agent's part of a
+read (below, "CommandInProgress in reads"), verified and observed reads with a trivial script take about a quarter of the time or less
+(a script that walks a tree gains less). Those figures were
+**measured beside a CFD run**, off and on taking turns. In the owner's records reads were 2 % of the worker's time
+(docs/spikes/17-read-time.md), so this changes how reads feel and not the write figures above.
+
+### What these figures do not show
+
+- SolidWorks 2024 in the benchmark (118 of the 303 real writes ran on it).
+- The real writes on the new build: the projection is arithmetic on old records.
+- The owner's installed copy is still 7303395.
 
 ## CommandInProgress
 
