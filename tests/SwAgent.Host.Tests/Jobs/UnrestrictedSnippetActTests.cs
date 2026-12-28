@@ -124,7 +124,7 @@ public sealed class UnrestrictedSnippetActTests
         // Bystander's save was to be refused, so this one got past the veto, as a plain save would have.
         Assert.Equal([SafetyRules.FloorSaveWritesBystanders], Rules(receipt, "floorBreached"));
         var warning = Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>();
-        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. Restarting SolidWorks clears the mark.", warning);
+        Assert.Equal(@"C:\Work\bystander.SLDPRT: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost.", warning);
         Assert.Contains(findings, finding => finding.Kind == "savedStillShownUnsaved");
     }
 
@@ -140,7 +140,7 @@ public sealed class UnrestrictedSnippetActTests
         Assert.Empty(receipt["documents"]!["wroteCopies"]!.AsArray());
         Assert.Empty(receipt["documents"]!["dirtied"]!.AsArray());
         Assert.Empty(receipt["floorBreached"]!.AsArray());
-        Assert.Contains("Restarting SolidWorks", Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("for the user to decide", Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Theory]

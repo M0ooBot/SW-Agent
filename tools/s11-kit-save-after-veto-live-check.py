@@ -36,7 +36,10 @@ var copy = ctx.Sw.OpenDoc6(ctx.Params.GetString("path"), 1, 3, "", ref errors, r
 ctx.SetResult(((Dimension)copy.Parameter("D1@Boss-Extrude1")).SystemValue);
 ctx.Sw.CloseDoc(copy.GetTitle());
 '''
-ATTEMPTS = 10
+# A whole session can stay clean (docs/spikes/16-save-veto-state.md), so after a few attempts SolidWorks is started anew; after
+# the last session the run ends NOT REPRODUCED.
+ATTEMPTS = 4
+SESSIONS = 4
 
 
 def check(args):
@@ -123,10 +126,10 @@ def check(args):
                     expect("without the fix: the Kit save fails", not said["ok"], result)
                 else:
                     expect("with the fix: the Kit save passes and says the document stays shown as unsaved", said["ok"]
-                           and len(said["kit"]) == 1 and "Restarting SolidWorks" in said["kit"][0], result)
+                           and len(said["kit"]) == 1 and "for the user to decide" in said["kit"][0], result)
                     expect("with the fix: listed as saved, not a copy, with one warning naming the restart",
                            said["saved"] == ["target.SLDPRT"] and not said["copies"] and len(said["warnings"]) == 1
-                           and "Restarting SolidWorks" in said["warnings"][0], result)
+                           and "for the user to decide" in said["warnings"][0], result)
                 break
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
         if not shown:
@@ -147,11 +150,16 @@ def main():
     args = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
-    release = flag_check.take_lock()
-    try:
-        failed, unshown = check(args)
-    finally:
-        release()
+    for session in range(1, SESSIONS + 1):
+        print(f"SESSION {session}")
+        # The lock is held for one session at a time, so no hold is long.
+        release = flag_check.take_lock()
+        try:
+            failed, unshown = check(args)
+        finally:
+            release()
+        if failed or not unshown:
+            break
     not_shown = "NOT REPRODUCED: " + ", ".join(unshown) if unshown else ""
     if failed:
         raise SystemExit("; ".join(filter(None, ["FAILED: " + ", ".join(failed), not_shown])))

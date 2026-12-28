@@ -192,16 +192,20 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         var listening = ListenForCopies(model, copies);
         try { saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
         finally { StopListening(listening); }
-        var changed = File.GetLastWriteTimeUtc(state.Path) != written;
+        var after = File.GetLastWriteTimeUtc(state.Path);
+        var changed = after != written;
+        // A missing file reads as the year 1601, and a restored one as older: neither is a write.
+        var newer = File.Exists(state.Path) && after > written;
         var unsaved = model.GetSaveFlag();
-        // After a refused save SolidWorks can write a later save's file, report it as a copy and leave the save flag set
-        // (docs/spikes/16-save-veto-state.md). The file's new write time and that notice for its own path then stand for the flag.
-        var shownUnsaved = unsaved && changed && ReportedOwnPath(copies, state.Path);
+        // SolidWorks can write a part's file, report the save as a copy and leave the save flag set; a refused save is the known
+        // cause (docs/spikes/16-save-veto-state.md), which is not checked here. A newer write time and that notice for the own
+        // path then stand for the flag. Parts only: the state was not seen in saves of assemblies and drawings.
+        var shownUnsaved = unsaved && newer && state.Type == (int)swDocumentTypes_e.swDocPART && ReportedOwnPath(copies, state.Path);
         if (!saved || errors != 0 || (unsaved && !shownUnsaved) || (state.Dirty && !changed))
             throw new IOException(string.Create(CultureInfo.InvariantCulture,
-                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {unsaved}). The file {(changed ? "was written" : "was not written")}."));
+                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {unsaved}). The file {(newer ? "was written" : "was not written: it has no newer write time")}."));
         report(new("kitSave", state.Path, shownUnsaved
-            ? "Saved a declared target to its own path and checked that the file was written, but SolidWorks still shows the document as unsaved: it reported the save as a copy, as it can after a refused save. Restarting SolidWorks clears this."
+            ? "Saved a declared target and checked that its file was written, but SolidWorks still shows the document as unsaved: it reported the save as a copy, as it can after a refused save. This shows that the file was written, not that nothing is unsaved. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost."
             : "Saved a declared target to its own path and checked the document and file."));
     }
 
@@ -223,14 +227,15 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
             return 0;
         };
         try { return SolidWorksEvents.Subscribe(model, events, [("FileSavePostNotify", saved)]); }
-        catch (Exception error) when (error is InvalidOperationException or COMException or ArgumentException) { return null; }
+        catch (Exception error) when (error is InvalidOperationException or COMException or ArgumentException or InvalidCastException) { return null; }
     }
 
     private static void StopListening(IDisposable? listening)
     {
-        // A failed release must not replace what the save itself said or threw.
         try { listening?.Dispose(); }
-        catch (Exception error) when (error is COMException or InvalidComObjectException) { }
+#pragma warning disable CA1031 // A failed release must neither fail a good save nor replace what the save itself said or threw.
+        catch (Exception) { }
+#pragma warning restore CA1031
     }
 
     private static bool ReportedOwnPath(List<string> files, string path)

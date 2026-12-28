@@ -18,25 +18,34 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
 
     public interface IPartModel : ModelDoc2, PartDoc;
 
+    /// <summary>A part that raises no events.</summary>
+    public interface ISilentPart : ModelDoc2, IPartDoc;
+
     /// <summary>What one Save3 of the stand-in does.</summary>
     private sealed record Save3(bool Returns = true, int Errors = 0, bool Writes = true, bool Clears = false, int? Notice = 3,
-        string? NoticeFile = null);
+        string? NoticeFile = null, bool Deletes = false);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task A_written_save_reported_as_a_copy_of_the_own_path_passes_and_says_the_document_stays_unsaved(bool otherSpelling) => OnSta(() =>
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public Task A_written_save_reported_as_a_copy_of_the_own_path_passes_and_says_the_document_stays_unsaved(bool otherSpelling,
+        bool dirtyBefore, bool byPath) => OnSta(() =>
     {
-        var part = new Part(_root);
+        var part = new Part(_root, dirtyBefore);
         part.Next = new(NoticeFile: otherSpelling ? part.Path.ToUpperInvariant().Replace('\\', '/') : null);
-        part.Save();
+        if (byPath)
+            part.SaveByPath();
+        else
+            part.Save();
 
         var finding = Assert.Single(part.Findings);
         Assert.Equal("kitSave", finding.Kind);
         Assert.Contains("still shows the document as unsaved", finding.Detail, StringComparison.Ordinal);
-        Assert.Contains("Restarting SolidWorks", finding.Detail, StringComparison.Ordinal);
+        Assert.Contains("for the user to decide", finding.Detail, StringComparison.Ordinal);
         Assert.Equal(0, part.Listeners);
     });
 
@@ -66,6 +75,47 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
         Fails(part, "still unsaved True). The file was written.");
     });
 
+    [Theory]
+    [InlineData((int)swDocumentTypes_e.swDocASSEMBLY)]
+    [InlineData((int)swDocumentTypes_e.swDocDRAWING)]
+    public Task Only_a_part_passes_with_the_flag_set(int type) => OnSta(() =>
+        Fails(new Part(_root, type: type), "still unsaved True). The file was written."));
+
+    [Fact]
+    public Task A_file_missing_after_the_save_is_not_a_written_one() => OnSta(() =>
+        Fails(new Part(_root) { Next = new(Deletes: true) }, "The file was not written"));
+
+    [Fact]
+    public Task The_listener_of_the_job_stays() => OnSta(() =>
+    {
+        var part = new Part(_root);
+        part.Listen();
+        part.Save();
+
+        Assert.Equal(1, part.Listeners);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task A_document_that_cannot_be_listened_to_is_judged_by_the_flag(bool clears) => OnSta(() =>
+    {
+        var part = new Part(_root, listens: false) { Next = new(Clears: clears) };
+        if (clears)
+            part.Save();
+        else
+            Assert.Throws<IOException>(part.Save);
+    });
+
+    [Fact]
+    public Task A_listener_that_fails_to_stop_does_not_fail_the_save() => OnSta(() =>
+    {
+        var part = new Part(_root, stops: false) { Next = new(Clears: true) };
+        part.Save();
+
+        Assert.Single(part.Findings);
+    });
+
     [Fact]
     public Task A_notice_of_an_earlier_save_does_not_count() => OnSta(() =>
     {
@@ -82,7 +132,7 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
     public Task A_file_that_was_not_written_fails_whatever_the_notice_says(bool dirtyBefore) => OnSta(() =>
     {
         var part = new Part(_root, dirtyBefore) { Next = new(Writes: false) };
-        Fails(part, "The file was not written.");
+        Fails(part, "The file was not written");
     });
 
     [Theory]
@@ -113,11 +163,12 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
     private sealed class Part
     {
         private readonly List<Delegate> _handlers = [];
-        private readonly IPartModel _model;
+        private readonly ModelDoc2 _model;
         private readonly UnrestrictedKitRuntime _kit;
         private bool _dirty;
 
-        internal Part(string root, bool dirty = true)
+        internal Part(string root, bool dirty = true, int type = (int)swDocumentTypes_e.swDocPART, bool listens = true,
+            bool stops = true)
         {
             _dirty = dirty;
             Path = System.IO.Path.Combine(root, "part.SLDPRT");
@@ -125,12 +176,19 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
             File.SetLastWriteTimeUtc(Path, DateTime.UtcNow.AddHours(-1));
             var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
             var manager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
-            _model = StandIn.Create<IPartModel>(
-                ("GetType", _ => (int)swDocumentTypes_e.swDocPART), ("GetTitle", _ => "part"), ("GetPathName", _ => Path),
+            (string, Func<object?[], object?>)[] answers =
+            [
+                ("GetType", _ => type), ("GetTitle", _ => "part"), ("GetPathName", _ => Path),
                 ("GetSaveFlag", _ => _dirty), ("GetUpdateStamp", _ => 1), ("get_Visible", _ => true),
                 ("get_ConfigurationManager", _ => manager), ("GetActiveConfiguration", _ => configuration),
                 ("add_FileSavePostNotify", args => { _handlers.Add((Delegate)args[0]!); return null; }),
-                ("remove_FileSavePostNotify", args => { _handlers.Remove((Delegate)args[0]!); return null; }),
+                ("remove_FileSavePostNotify", args =>
+                {
+                    if (!stops)
+                        throw new ArgumentException("It does not stop.");
+                    _handlers.Remove((Delegate)args[0]!);
+                    return null;
+                }),
                 ("Save3", args =>
                 {
                     if (Next.Writes)
@@ -141,9 +199,13 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
                         foreach (var handler in _handlers.ToArray())
                             handler.DynamicInvoke(type, Next.NoticeFile ?? Path);
                     }
+                    if (Next.Deletes)
+                        File.Delete(Path);
                     args[1] = Next.Errors;
                     return Next.Returns;
-                }));
+                }),
+            ];
+            _model = listens ? StandIn.Create<IPartModel>(answers) : StandIn.Create<ISilentPart>(answers);
             var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => new object[] { _model }));
             var state = AgentDocuments.Observe(app, _model);
             var request = new UnrestrictedSnippetRequest(new(42, DateTimeOffset.UnixEpoch), "test-worker", "-", "Fixture.", [Path], null, [],
@@ -157,5 +219,9 @@ public sealed class UnrestrictedKitSaveTests : IDisposable
         internal int Listeners => _handlers.Count;
 
         internal void Save() => _kit.Save(_model);
+
+        internal void SaveByPath() => _kit.SaveOpenPart(SwPath.From(Path, CallerContext.Windows));
+
+        internal void Listen() => _handlers.Add((Func<int, string, int>)((_, _) => 0));
     }
 }

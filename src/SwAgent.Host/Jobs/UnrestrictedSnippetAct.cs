@@ -671,7 +671,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             {
                 var display = Display(current.State);
                 report(new("savedStillShownUnsaved", display, "Written to its own path, but SolidWorks still marks it as unsaved."));
-                warnings.Add($"{display}: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. Restarting SolidWorks clears the mark.");
+                warnings.Add($"{display}: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost.");
             }
             foreach (var copy in own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy && !ownSaves.Contains(notice)))
             {
