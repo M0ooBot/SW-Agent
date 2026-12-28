@@ -163,7 +163,7 @@ def main():
     args.keep_solidworks = False
     run = drawing.Run(args)
     work = run.folder + r"\work"
-    began, started = monotonic(), sessions.windows_now()
+    began = monotonic()
     try:
         run.start_solidworks()
         driver(args, run, work, "", "yes")
@@ -184,7 +184,7 @@ def main():
                                            unsavedAfter=row["unsaved"], written=row["written"], heard=row["heard"])), flush=True)
     finally:
         try:
-            sessions.close(run, started)
+            sessions.close(run)
         finally:
             print(f"FOLDER {run.folder} minutes={(monotonic() - began) / 60:.1f}", flush=True)
 

@@ -188,7 +188,9 @@ try
                     var written = Stamp(path) != before;
                     sink.Unadvise();
                     (refused, refusedLeaf) = (vetoed, Path.GetFileName(path));
-                    log.Event("refuse", new { step, refusedIt = !written, stillUnsaved = held, call, heard });
+                    // Refused only when the sink was asked and the file then was not written: a save that never happened is not a refusal.
+                    var asked = heard.Any(name => name is "FileSaveNotify" or "FileSaveAsNotify" or "FileSaveAsNotify2");
+                    log.Event("refuse", new { step, refusedIt = asked && !written, stillUnsaved = held, call, heard });
                     break;
                 }
                 case "readonly":
