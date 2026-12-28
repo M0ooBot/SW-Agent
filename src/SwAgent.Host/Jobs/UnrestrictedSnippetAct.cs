@@ -711,7 +711,10 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
                 // Not after a save: the changes were written, and a protected document's save is already a breach.
                 if (saves.Length == 0 && !veto.Contains(reference) &&
                     (state.Dirty || own.Any(notice => notice.Kind == UnrestrictedEvents.Modified)))
-                    warnings.Add($"{Display(state)}: closed without a save, so its unsaved changes are gone. {Recovery(state)}");
+                    // "Noticed": a save whose notice was missed would not be seen here.
+                    warnings.Add($"{Display(state)}: closed, and no save of it was noticed, so what was not saved is gone. " +
+                        (live.GetValueOrDefault(state.DocumentRef)?.Copy is null ? Recovery(state)
+                            : "The live copy listed for it under closed holds its unsaved changes as they were before the snippet."));
                 if (state.Dirty && !declared.Contains(reference) && saves.Length == 0)
                     breached.Add(Breach(state, SafetyRules.FloorAskDiscardUnsaved,
                         "The snippet closed this document with unsaved changes, which SolidWorks discarded. " + Recovery(state)));

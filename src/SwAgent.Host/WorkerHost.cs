@@ -725,6 +725,8 @@ internal sealed class WorkerHost
     // After every job and every tick while attached: what SolidWorks shows, with the recycle inputs. While not
     // attached only the ticks send one (at most every 5 s, SPEC/02 §8): no documents, the recycle inputs alone,
     // so the bridge can recycle a worker by its memory whether or not a SolidWorks runs.
+    private static readonly TimeSpan StatusProbeWait = TimeSpan.FromSeconds(5);
+
     private async Task SendStatusAsync(bool tick = false)
     {
         if (_services.Connection.Instance is not { } instance)
@@ -766,8 +768,24 @@ internal sealed class WorkerHost
 #pragma warning restore CA1031
         {
             // A document closed during the read disconnects its own objects, so SolidWorks is asked before it is let go.
-            if (ComErrors.IsDisconnect(ex) &&
-                !await _services.Sta.RunAsync(() => _services.Connection.SurvivedDisconnect(instance, ex)).ConfigureAwait(false))
+            var survived = false;
+            if (ComErrors.IsDisconnect(ex))
+            {
+                try
+                {
+                    survived = await _services.Sta.RunAsync(() => _services.Connection.SurvivedDisconnect(instance, ex))
+                        .WaitAsync(StatusProbeWait).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // No answer in time is no answer.
+                }
+                catch (ObjectDisposedException)
+                {
+                    return; // stopping
+                }
+            }
+            if (ComErrors.IsDisconnect(ex) && !survived)
                 _services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
             else
                 _services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");

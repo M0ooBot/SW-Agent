@@ -236,6 +236,34 @@ public sealed partial class SolidWorksConnectionTests : IDisposable
         Assert.Equal((false, false), await AskAsync(instance, Failure(ObjectDisconnected)));
     }
 
+    // A hung SolidWorks would block the call for as long as it hangs, so its window is looked at first.
+    [Fact]
+    public async Task A_hung_solidworks_is_not_asked()
+    {
+        var asked = 0;
+        var instance = Answering(() => ++asked == 0 ? 0 : 4242);
+        using var connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, _) => null, hung: _ => true);
+        _finder.Next(instance);
+        await _sta.RunAsync(connection.TryAttach).WaitAsync(Generous, Ct);
+
+        Assert.False(await _sta.RunAsync(() => connection.SurvivedDisconnect(instance, Failure(ObjectDisconnected))).WaitAsync(Generous, Ct));
+        Assert.Equal(0, asked);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_exit_is_waited_for_a_little(bool exits)
+    {
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+        if (exits)
+            _ = Task.Delay(TimeSpan.FromMilliseconds(200), Ct).ContinueWith(_ => _watches[^1].OnExit(), Ct);
+
+        Assert.Equal(exits, await _connection.LostWithinAsync(instance, TimeSpan.FromSeconds(exits ? 20 : 0.3)).WaitAsync(Generous, Ct));
+    }
+
     [Fact]
     public async Task Off_the_sta_thread_nothing_is_asked()
     {

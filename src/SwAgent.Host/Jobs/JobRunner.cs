@@ -116,6 +116,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     private int _faultsFailing; // RPC_E_SERVERFAULTs this job's failure was classified from (Lost); a runner serves one job
     private int _faultsSeen; // RPC_E_SERVERFAULTs any COM check saw in this job's STA work, caught and carried on past included
     private string? _documentClosed; // what to say of a document closed under this job, once Lost found SolidWorks still there
+    private AttachedInstance? _closedUnder; // the SolidWorks that answered then
+    private bool _lostAnswered; // Lost found it gone once: it is not asked again
+
+    // How long a SolidWorks that answered is given to show that it was exiting.
+    private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(2);
 
     /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
     internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
@@ -185,6 +190,19 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         };
         findings.AddRange(result.Findings ?? []); // what the STA wrapper itself found
         result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
+        if (_documentClosed is not null && _closedUnder is { } under &&
+            await services.Connection.LostWithinAsync(under, ExitWait).ConfigureAwait(false))
+        {
+            result = result with
+            {
+                Ok = false,
+                Value = null,
+                Truncated = false,
+                FullResultPath = null,
+                Error = new JobError(ErrorCode.SwLost, JobErrors.LostMessage) { Waivers = result.Error?.Waivers },
+            };
+            _documentClosed = null;
+        }
         result = WithClosedDocument(result, findings, Volatile.Read(ref _documentClosed));
         return findings.Count > 0 ? result with { Findings = findings } : result;
     }
@@ -226,34 +244,78 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         return result.Error is { } error ? result with { Error = error with { Message = $"{said} {error.Message}" } } : result;
     }
 
-    // What became of a write's targets, and where their earlier state is, after a document was closed under it. A target is
-    // named closed only where it is not open any more.
-    private string DescribeClosed(ISldWorks app, IReadOnlyList<string> targets, string backup)
+    internal sealed record ClosedTarget(string Path, bool Open, bool Dirty, bool? Written);
+
+    // Written: whether the target's file differs from what it was when the change started; null when that is not known.
+    internal static string SayClosed(IReadOnlyList<ClosedTarget> targets)
     {
-        var said = new List<string> { JobErrors.DocumentClosedMessage };
+        // With every target still open, what was closed is not seen: it is the likeliest reading of the disconnect.
+        var said = new List<string>
+        {
+            targets.Count != 0 && targets.All(target => target.Open)
+                ? "Most likely a document was closed while SW-Agent was working on it."
+                : JobErrors.DocumentClosedMessage,
+        };
+        foreach (var target in targets)
+        {
+            said.Add($"'{Path.GetFileName(target.Path)}' " + (target switch
+            {
+                { Open: true, Dirty: true } => "stays open, changed and unsaved.",
+                { Open: true } => "stays open.",
+                _ => "is no longer open: anything not saved when it closed is gone. " + target.Written switch
+                {
+                    true => "Its file was written since the change started, so it may have been saved with this edit in it: check it.",
+                    false => "Its file has the size and write time it had when the change started, so nothing was saved to it.",
+                    null => "Its file may have been saved with this edit in it, so check it.",
+                },
+            }));
+        }
+        return string.Join(" ", said);
+    }
+
+    // A file's size and write time, or null where they cannot be read.
+    private static (long Length, DateTime Written)? StampOf(string path)
+    {
         try
         {
-            foreach (var target in targets)
+            var file = new FileInfo(path);
+            return file.Exists ? (file.Length, file.LastWriteTimeUtc) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    // What became of a write's targets, and where their earlier state is, after a document was closed under it.
+    private string DescribeClosed(ISldWorks app, IReadOnlyList<string> targets, (long Length, DateTime Written)?[] before,
+        string backup)
+    {
+        var said = JobErrors.DocumentClosedMessage;
+        try
+        {
+            var states = new List<ClosedTarget>();
+            for (var index = 0; index < targets.Count; index++)
             {
-                var model = app.GetOpenDocumentByName(target) as ModelDoc2;
+                var model = app.GetOpenDocumentByName(targets[index]) as ModelDoc2;
                 try
                 {
-                    said.Add($"'{Path.GetFileName(target)}' " + (model is null ? "is no longer open: any unsaved changes it had are gone."
-                        : model.GetSaveFlag() ? "stays open, changed and unsaved." : "stays open."));
+                    var now = StampOf(targets[index]);
+                    states.Add(new(targets[index], model is not null, model?.GetSaveFlag() == true,
+                        before[index] is { } then && now is { } at ? then != at : null));
                 }
                 finally { ComObjects.Release(model); }
             }
+            said = SayClosed(states);
         }
 #pragma warning disable CA1031 // Failing to look must not replace the job's failure.
         catch (Exception error)
 #pragma warning restore CA1031
         {
             services.Log.Event("write.closedDocumentUnread", VerifiedReadFindings.Diagnosis(error));
-            said.Add("Which documents are still open could not be read.");
+            said += " Which documents are still open could not be read.";
         }
-        if (RetainedBackupFinding(backup) is not null)
-            said.Add($"'{backup}' holds what was kept of the earlier state.");
-        return string.Join(" ", said);
+        return RetainedBackupFinding(backup) is null ? said : $"{said} '{backup}' holds what was kept of the earlier state.";
     }
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
@@ -1025,6 +1087,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         if (services.AcknowledgeWriteBoundary is not { } acknowledge)
             return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The write boundary is unavailable."), 0);
         ChangeBoundary? entered = null;
+        // Before the act, so that a target closed under it can be told saved from not.
+        var stamps = (targets ?? []).Select(StampOf).ToArray();
         JobMeasurements.SetRoute(run.Tool ?? "write"); // a route that names itself has done so by now
         try
         {
@@ -1060,7 +1124,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
             if (!lost && _documentClosed is not null && instance.App is ISldWorks app)
-                _documentClosed = DescribeClosed(app, targets ?? [], backup);
+            {
+                _documentClosed = DescribeClosed(app, targets ?? [], stamps, backup);
+                // A SolidWorks shutting down closes documents first: it is asked again after the look.
+                if (!services.Connection.Answers(instance))
+                {
+                    lost = _lostAnswered = true;
+                    _documentClosed = null;
+                }
+            }
             if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
                 findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
@@ -2353,7 +2425,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         cancel,
         instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
-    private bool Lost(AttachedInstance? instance, Exception ex)
+    internal bool Lost(AttachedInstance? instance, Exception ex)
     {
         // Every job catch site asks this, on the STA or after it: a fault is noted even when the site reports another code.
         if (ComErrors.IsServerFault(ex))
@@ -2364,9 +2436,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return true;
         if (!ComErrors.IsDisconnect(ex))
             return false;
-        if (!services.Connection.SurvivedDisconnect(instance, ex))
-            return true;
+        // Once lost, lost for the rest of the job: each ask of a SolidWorks that fails costs time.
+        if (_lostAnswered || !services.Connection.SurvivedDisconnect(instance, ex))
+            return _lostAnswered = true;
         _documentClosed ??= JobErrors.DocumentClosedMessage;
+        _closedUnder = instance;
         return false;
     }
 

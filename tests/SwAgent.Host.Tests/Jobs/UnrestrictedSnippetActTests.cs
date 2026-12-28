@@ -343,10 +343,22 @@ public sealed class UnrestrictedSnippetActTests
                 Notice(target, UnrestrictedEvents.Closed)]);
 
         if (warned)
-            Assert.StartsWith(@"C:\Work\target.SLDPRT: closed without a save, so its unsaved changes are gone.",
+            Assert.StartsWith(@"C:\Work\target.SLDPRT: closed, and no save of it was noticed, so what was not saved is gone.",
                 Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
         else
             Assert.Null(receipt["warnings"]);
+    }
+
+    // The live copy is of the document as it was before the snippet, not as it was when closed.
+    [Fact]
+    public void The_warning_of_a_close_says_when_the_live_copy_was_taken()
+    {
+        var copies = new UnrestrictedCopies("c_01M94WR4QPB5WRQMK53ZA9QY14",
+            [new(Target.DocumentRef, Target.Title, Target.Path, @"C:\b\live\target.SLDPRT", Type: 1)], [], false, []);
+        var receipt = Receipt(SessionOf(Target with { Dirty = true }), SessionOf(), [Notice(Target, UnrestrictedEvents.Closed)], copies: copies);
+
+        Assert.EndsWith("The live copy listed for it under closed holds its unsaved changes as they were before the snippet.",
+            Assert.Single(receipt["warnings"]!.AsArray())!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]
