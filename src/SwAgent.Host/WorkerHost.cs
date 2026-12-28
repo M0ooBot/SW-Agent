@@ -725,8 +725,6 @@ internal sealed class WorkerHost
     // After every job and every tick while attached: what SolidWorks shows, with the recycle inputs. While not
     // attached only the ticks send one (at most every 5 s, SPEC/02 §8): no documents, the recycle inputs alone,
     // so the bridge can recycle a worker by its memory whether or not a SolidWorks runs.
-    private static readonly TimeSpan StatusProbeWait = TimeSpan.FromSeconds(5);
-
     private async Task SendStatusAsync(bool tick = false)
     {
         if (_services.Connection.Instance is not { } instance)
@@ -739,15 +737,25 @@ internal sealed class WorkerHost
         {
             var status = await _services.Sta.RunAsync(() =>
             {
-                // Also the idle retry of a CommandInProgress restore that did not take (SPEC/12).
-                // A short window: a SolidWorks that rejects calls (a dialog is up) costs this much and is tried again later.
-                using (_services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow))
+                try
                 {
-                    CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
-                    // And of an option that did not go back, with the same back-off.
-                    PreferenceRestore.Retry(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                    // Also the idle retry of a CommandInProgress restore that did not take (SPEC/12).
+                    // A short window: a SolidWorks that rejects calls (a dialog is up) costs this much and is tried again later.
+                    using (_services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow))
+                    {
+                        CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                        // And of an option that did not go back, with the same back-off.
+                        PreferenceRestore.Retry(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                    }
+                    return _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time);
                 }
-                return _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time);
+                catch (Exception error) when (ComErrors.IsDisconnect(error))
+                {
+                    // A document closed during the read disconnects its own objects. Asked here, not in a later STA turn,
+                    // where other work could keep the answer waiting. The call is bounded as every probe is.
+                    _services.Connection.SurvivedDisconnect(instance, error);
+                    throw;
+                }
             }).ConfigureAwait(false) with
             {
                 PrivateBytes = _services.PrivateBytes(),
@@ -767,25 +775,8 @@ internal sealed class WorkerHost
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            // A document closed during the read disconnects its own objects, so SolidWorks is asked before it is let go.
-            var survived = false;
-            if (ComErrors.IsDisconnect(ex))
-            {
-                try
-                {
-                    survived = await _services.Sta.RunAsync(() => _services.Connection.SurvivedDisconnect(instance, ex))
-                        .WaitAsync(StatusProbeWait).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // No answer in time is no answer.
-                }
-                catch (ObjectDisposedException)
-                {
-                    return; // stopping
-                }
-            }
-            if (ComErrors.IsDisconnect(ex) && !survived)
+            // SolidWorks was asked in the read's own STA turn (above) whether only a document went.
+            if (ComErrors.IsDisconnect(ex) && !ComErrors.IsDocumentClosed(ex))
                 _services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
             else
                 _services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");

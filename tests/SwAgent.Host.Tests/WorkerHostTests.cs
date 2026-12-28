@@ -48,6 +48,33 @@ public sealed class WorkerHostTests : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // A status read cut off by a closed document asks SolidWorks in the same STA turn: asked in a later one, behind other
+    // work, no answer in time would pass for a lost SolidWorks.
+    [Fact]
+    public async Task A_status_read_that_meets_a_closed_document_keeps_the_connection_whatever_waits_for_the_sta()
+    {
+        var reads = 0;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(("GetProcessID", _ => FakeFinder.Instance().Pid));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        using var behind = new ManualResetEventSlim();
+        await StartAsync(configure: services => services with
+        {
+            ReadStatus = attached =>
+            {
+                if (Interlocked.Increment(ref reads) != 1)
+                    return new StatusMessage(0, DateTimeOffset.UtcNow);
+                Task.Run(() => { _ = _sta.RunAsync(() => { Thread.Sleep(TimeSpan.FromSeconds(7)); behind.Set(); }); }, Ct).Wait(Ct);
+                throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010108))!;
+            },
+        });
+        await AttachedReadyAsync();
+
+        await Until(() => behind.IsSet && _log.Has("status.failed"), "the failed read and the work behind it");
+
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+        await ShutdownAsync();
+    }
+
     [Fact]
     public async Task An_idle_worker_retries_a_CommandInProgress_restore_that_did_not_take()
     {
