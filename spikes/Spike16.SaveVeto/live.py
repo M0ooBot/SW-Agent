@@ -48,7 +48,6 @@ using (Kit.Batch(model))
     ((Dimension)model.Parameter("D1@Boss-Extrude1")).SystemValue += 0.001;
 ctx.SetResult(1);
 '''
-EDIT_SAVE = EDIT.replace("ctx.SetResult(1);", 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);\nctx.SetResult(1);')
 EXPORT = ('Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), '
           'ctx.Params.GetString("fileName"))); ctx.SetResult(1);')
 NEW = 'var made = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0); ctx.SetResult(made.GetTitle());'
@@ -80,13 +79,19 @@ class Session:
     def unrestricted(self, label, code, **arguments):
         return self.r.ok(label, code, **arguments)
 
-    def checked(self, label, code, path, output=None):
-        arguments = dict(code=code, purpose=f"Spike16: {label}.", effects="edits-open-document", targets=[path],
-                         params=dict(path=path, fileName=f"{label.replace(' ', '-')}-{self.count}.step"),
+    def checked(self, label, code, target, effects="edits-open-document", params=None, output=None):
+        arguments = dict(code=code, purpose=f"Spike16: {label}.", effects=effects, params=params or {},
+                         targets=[self.r.call("sw_describe_document", target=target)["documentRef"]],
                          writeContract="agent-v1", recoveryPolicy="agent-managed")
         if output:
             arguments["outputFolder"] = output
         return self.r.call("sw_run_snippet", timeout=600, **arguments)
+
+    def empty_folder(self):
+        self.count += 1
+        folder = self.work + f"\\out{self.count}"
+        Path(wsl(folder)).mkdir()
+        return folder
 
     def note(self, phase, check, result, **more):
         row = dict(phase=phase, check=check, **brief(result), **more)
@@ -102,9 +107,9 @@ class Session:
     def checks(self, phase):
         steps = [("plain Save3 of a declared part", True, lambda p: self.r.snippet("save3", SAVE3, params=dict(path=p), targets=[p])),
                  ("Kit save, unrestricted", True, lambda p: self.r.snippet("kit save", KIT_SAVE, targets=[p])),
-                 ("checked edit, no save", False, lambda p: self.checked("edit", EDIT, p)),
-                 ("checked edit and Kit save", False, lambda p: self.checked("edit save", EDIT_SAVE, p)),
-                 ("checked STEP export", False, lambda p: self.checked("export", EXPORT, p, output=self.work))]
+                 ("checked edit, no save", False, lambda p: self.checked("edit", EDIT, p, params=dict(path=p))),
+                 ("checked STEP export", False, lambda p: self.checked("export", EXPORT, p, "writes-new-files",
+                                                                       dict(fileName="part.step"), self.empty_folder()))]
         for name, change, act in steps:
             path = self.part()
             self.open(path, change)
@@ -115,10 +120,9 @@ class Session:
         title = self.unrestricted("new", NEW).get("result")
         self.count += 1
         leaf = f"first{self.count}.SLDPRT"
-        result = self.r.call("sw_run_snippet", timeout=600, code=FIRST_SAVE, purpose="Spike16: first save.", effects="edits-open-document",
-                             targets=[], params=dict(title=title, fileName=leaf), outputFolder=self.work,
-                             writeContract="agent-v1", recoveryPolicy="agent-managed")
-        self.note(phase, "first save", result, unsavedAfter=self.flag(self.work + "\\" + leaf) if result.get("ok") else None)
+        folder = self.empty_folder()
+        result = self.checked("first save", FIRST_SAVE, "doc:" + title, "writes-new-files", dict(title=title, fileName=leaf), folder)
+        self.note(phase, "first save", result, unsavedAfter=self.flag(folder + "\\" + leaf) if result.get("ok") else None)
         self.unrestricted("close", CLOSE_ALL, params=dict(pid=self.r.sw[0]))
 
     def arm(self):
