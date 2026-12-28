@@ -40,6 +40,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     /// <summary>Takes each estimate a compute-time check made, and the time the verification took.</summary>
     internal Action<string>? TimeCheckLog { get; init; }
+
+    /// <summary>The job runner's answer to whether a failure lost SolidWorks; unset, every disconnect has.</summary>
+    internal Func<Exception, bool>? Lost { get; init; }
     // Where the clean-documents rule writes its line (SPEC/12); without it, or with its settings off, there is no rule.
     internal Action<string>? ShadowLog { get; init; }
     // How long the preflight a live assembly edit repeats at its start took.

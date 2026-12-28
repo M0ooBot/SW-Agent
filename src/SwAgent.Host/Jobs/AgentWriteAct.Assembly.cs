@@ -1103,7 +1103,15 @@ internal sealed partial class AgentWriteAct
                 }
             }
             if (!expected.SetEquals(current.Models.Keys))
-                throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
+            {
+                // A document closed under the edit is named, and what that leaves: the assembly changed in memory.
+                var closed = expected.Where(identity => !current.Models.ContainsKey(identity) && beforeSession.Models.ContainsKey(identity))
+                    .Select(identity => $"'{ui.NameOf(identity)}'").ToArray();
+                throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs." +
+                    (closed.Length == 0 ? "" : $" {string.Join(", ", closed)} was closed during the edit. " +
+                        (AgentDocuments.Observe(_app, model).Dirty ? $"'{Path.GetFileName(source.Path)}' stays changed and unsaved; " : "") +
+                        $"the checkpoint '{checkpoint.CopyPath}' holds it as it was before the edit."));
+            }
             // What the edit loaded and unloaded, and was just accepted, is its own doing for the clean-documents rule as well.
             foreach (var identity in admitted)
             {
