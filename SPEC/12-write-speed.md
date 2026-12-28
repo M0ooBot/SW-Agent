@@ -262,18 +262,34 @@ same outcome and the same error text, off and on: no case was answered different
 `bystandersPreserved` and does not mention that change, with the rule off as well as on. It is not a pass of either; the fix is on
 `fix-bystander-units`.
 
+**Shadow, `on` and timed runs (2026-12-27), the same build.** Cases `tamper`, `assembly`, `creation`, `referencing`, `sizes`,
+`on` and `closes`, 2026 and 2024, all passed. In shadow no write logged a disagreement. All 13 tampers were refused, in shadow and,
+in the same words, off and on. In `closes` the mated assembly and its drawing (saved first, so that it is subscribed) were closed
+after 20 writes in shadow: SolidWorks survived 20 of 20 on each release.
+
+Seconds from a checked part edit's queueing to its last stage, median of 3, from the change records:
+
+| Open documents | 2026 off | 2026 shadow | 2026 on | 2024 off | 2024 shadow | 2024 on |
+|---|---|---|---|---|---|---|
+| 15 | 5.8 | 6.2 | 3.9 | 9.7 | 10.3 | 6.6 |
+| 50 | 15.8 | 17.3 | 9.0 | 28.2 | 30.1 | 16.6 |
+
+The fixtures are small generated parts, all clean bystanders: the best case for the rule. Unit suites of other work ran on the PC at
+times during the day; none is known to have overlapped these timed runs.
+
 **What these runs do not show.**
 
-- Not rerun since ebd5eee7 removed the application event sink: case `on` (the 13 tampers and the 15-document case), `sizes`,
-  `creation`, `referencing`, and every shadow run.
+- Merged since the build: the unrestricted receipt's treatment of a save reported as a copy (c330f4ed to 89e15aef). It does not
+  touch a checked write; nothing here was run on it.
 - A write that declares a closed part as input to an assembly was refused, off and on in the same words ("Continuous saved-file
   observation ended without a verified change."): the input fix is not merged. The three such cases show nothing about the rule, and
-  they must be run again on merged code once it is. So must the others above.
+  they must be run again on merged code once it is.
 - No derived part was read for depending on a written document. A part edit lists every open document derived from its target as
   expected to change (`AgentWriteAct.Act`, `loadedPart.Dependents`), so the case "edit of a part another is derived from" logs
   `clean=0`. An assembly edit lists the target, its direct holders and the parts with in-context references to it
   (`inContextPaths` in `AgentWriteAct.EditAssembly`). A part derived from one of those in-context parts is not listed, but the
-  dependency check (`shows-written`, at all levels) should read it in full. That is not proven live.
+  dependency check (`shows-written`, at all levels) should read it in full. There is no live fixture: the live assembly edit refuses
+  an assembly that holds an `InContextFeature` (docs/spikes/15-sketch-links.md), which is how such a part comes to refer to it.
 - Releases other than 2024 and 2026, and documents larger than the generated fixtures.
 
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
