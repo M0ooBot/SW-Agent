@@ -23,7 +23,9 @@ Cases (each runs even when an earlier one fails):
   off       with no setting file a write logs no shadow line.
   sizes     checked edits with 1, 15 and 50 open documents, the rule off, in shadow and on, timed: each passes, and with the
             rule every clean bystander is (or would be) skipped at every later read.
-  closes    in shadow, the mated assembly and its drawing are closed again and again after a write.
+  closes    in shadow, the mated assembly and its drawing, both saved first and so subscribed, are closed after a write,
+            when its subscriptions have ended.
+  closes_live  the same two are closed by another process while the write that subscribed them is running.
   assembly  a checked assembly edit among clean bystanders: the same.
   creation     an assembly created from a declared closed part, which the worker opens itself, and a created part.
   referencing  a checked edit of a part an open assembly loads: the assembly is rebuilt and keeps today's comparison.
@@ -51,6 +53,7 @@ from pathlib import Path
 import re
 import signal
 from statistics import median
+from threading import Thread
 import sys
 from time import monotonic, sleep, strftime
 
@@ -58,10 +61,11 @@ _spec = importlib.util.spec_from_file_location("flag", Path(__file__).with_name(
 flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
+require = flag_check.require
 
-CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts", "closes"]
+CASES = ["off", "sizes", "assembly", "creation", "referencing", "tamper", "on", "edits", "parts", "closes", "closes_live"]
 # Timed writes of each size and mode, and closes of the "closes" case.
-REPEATS, CLOSES = 3, 20
+REPEATS, CLOSES, LIVE_CLOSES = 3, 20, 10
 SIZES = [1, 15, 50]
 ROOT = r"C:\SwAgentSpikes\clean-documents"
 SETTINGS = ["clean-documents.txt", "clean-protected-parts.txt"]
@@ -216,6 +220,40 @@ var shown = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")
 if (!shown.Save3(1, ref errors, ref warnings)) throw new InvalidOperationException($"Not saved ({errors}).");
 ctx.SetResult(shown.GetSaveFlag());
 '''
+FLAGS = r'''
+var flags = new System.Collections.Generic.List<bool>();
+foreach (var path in ctx.Params.GetString("paths").Split('|'))
+    flags.Add(((ModelDoc2)ctx.Sw.GetOpenDocumentByName(path)).GetSaveFlag());
+ctx.SetResult(flags);
+'''
+# From another process: the drawing and then the assembly are closed. Says the UTC time and whether each is still open.
+CLOSE_OUTSIDE = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
+public static class CloseRot {
+  [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
+  [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx context);
+  public static object Find(string name) {
+    IRunningObjectTable table; GetRunningObjectTable(0, out table); IEnumMoniker all; table.EnumRunning(out all);
+    IBindCtx context; CreateBindCtx(0, out context); var one = new IMoniker[1];
+    while (all.Next(1, one, IntPtr.Zero) == 0) {
+      string shown; one[0].GetDisplayName(context, null, out shown);
+      if (shown == name) { object found; table.GetObject(one[0], out found); return found; }
+    }
+    return null;
+  }
+}
+'@
+$sw = [CloseRot]::Find("SolidWorks_PID___PID__")
+if ($null -eq $sw) { throw 'not in the running object table' }
+function Call($name, $argument) { [System.__ComObject].InvokeMember($name, [System.Reflection.BindingFlags]'InvokeMethod', $null, $sw, @([string]$argument)) }
+$at = (Get-Date).ToUniversalTime().ToString('o')
+$leaves = 'mated.SLDDRW', 'mated.SLDASM'
+foreach ($leaf in $leaves) { $null = Call 'CloseDoc' $leaf }
+$open = @($leaves | ForEach-Object { $null -ne (Call 'GetOpenDocumentByName' (Join-Path '__FOLDER__' $_)) })
+ConvertTo-Json -Compress @{ at = $at; open = $open }
+"""
 # SolidWorks keeps a document another one holds; the answer says whether it went.
 CLOSE = 'ctx.Sw.CloseDoc(System.IO.Path.GetFileName(ctx.Params.GetString("path")));\n' + IS_OPEN
 # A box in the created part.
@@ -240,6 +278,8 @@ for (var feature = (Feature)ctx.Document!.FirstFeature(); feature is not null; f
     }
 throw new InvalidOperationException("No distance mate.");
 '''
+# Keeps the write running after its change, with SolidWorks idle, long enough for another process to close documents under it.
+MATE_THEN_WAIT = MATE.replace("return;", "System.Threading.Thread.Sleep(20000);\n        return;")
 # The loaded part of the assembly's first component, which an assembly edit protects.
 LOADED = r'''
 // p2 by name: the order of an assembly's components is not fixed.
@@ -372,7 +412,7 @@ def main():
     groups = [(short, [])] if short else []
     if "sizes" in args.cases:
         groups += [(["sizes"], [size]) for size in args.sizes]
-    groups += [([case], []) for case in ("tamper", "on", "edits", "parts", "closes") if case in args.cases]
+    groups += [([case], []) for case in ("tamper", "on", "edits", "parts", "closes", "closes_live") if case in args.cases]
     failed = []
     UNSHOWN.clear()
     for index, (cases, sizes) in enumerate(groups):
@@ -651,20 +691,35 @@ def check(args, chosen, chosen_sizes):
             print(f"        ok {said['on'][0]}{refusal}; {line.split(' route=')[-1]}")
             return result, lines
 
-        def matedit(label, code, inputs=(), drawing=True, save_drawing=False):
+        def matedit(label, code, inputs=(), drawing=True, save_first=False, beside=None):
             def attempt():
                 ps(f"Copy-Item -Force '{path('mated.SLDASM')}' '{path('mated-before.SLDASM')}'")
                 try:
                     shown = [path("mated.SLDDRW")] if drawing else []
                     open_only([*shown, path("mated.SLDASM")], [part(2), part(3)])
-                    # This drawing opens unsaved, and an unsaved document is not subscribed: saved first, it is.
-                    if save_drawing:
-                        r.ok("save the drawing", SAVE_SHOWN, params=dict(path=path("mated.SLDDRW")),
-                             targets=[path("mated.SLDDRW")])
-                    result, _, lines = r.write(label, code, targets=[r.describe(path("mated.SLDASM")), *inputs],
-                                               params=dict(input=inputs[0]) if inputs else {})
+                    # The assembly and its drawing open unsaved, and an unsaved document is not subscribed: saved first, they are.
+                    if save_first:
+                        for leaf in ("mated.SLDASM", "mated.SLDDRW"):
+                            r.ok(f"save {leaf}", SAVE_SHOWN, params=dict(path=path(leaf)), targets=[path(leaf)])
+                        # The log cannot say this of the target, which is never counted as clean: read it here, after both saves.
+                        flags = r.ok("save flags", FLAGS, params=dict(paths=path("mated.SLDASM") + "|" + path("mated.SLDDRW")))
+                        require(flags["result"] == [False, False], "Still unsaved after the saves", flags["result"])
+                    targets = [r.describe(path("mated.SLDASM")), *inputs]
+                    thread = Thread(target=beside) if beside else None
+                    if thread:
+                        thread.start()
+                    try:
+                        result, _, lines = r.write(label, code, targets=targets, params=dict(input=inputs[0]) if inputs else {})
+                    finally:
+                        if thread:
+                            thread.join()
                     return result, lines
                 finally:
+                    if beside:
+                        # A document closed under a write can end the bridge's hold on SolidWorks: a new bridge, if it is alive.
+                        require(ps(f"@(Get-Process -Id {r.sw[0]} -ErrorAction SilentlyContinue).Count") == "1",
+                                f"SolidWorks is gone after the close ({label})")
+                        r.setting("shadow")
                     r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
                     ps(f"Copy-Item -Force '{path('mated-before.SLDASM')}' '{path('mated.SLDASM')}'")
             return attempt
@@ -792,19 +847,52 @@ def check(args, chosen, chosen_sizes):
             done = 0
             try:
                 for number in range(CLOSES):
-                    result, lines = matedit(f"close {number}", MATE, save_drawing=True)()
+                    result, lines = matedit(f"close {number}", MATE, save_first=True)()
                     r.ok("SolidWorks answers after the close", IS_OPEN, params=dict(path=path("mated.SLDASM")))
-                    # "shows-written" says the drawing was clean at the start, so subscribed, and read only for what it shows.
+                    # Both were read as saved before the write, so every document was subscribed. The log's clean= leaves out the
+                    # target, so it says 3 of 4; "shows-written" is the drawing.
+                    # Every subscription has ended with the write, before the close.
                     why = reasons(lines[0]) if len(lines) == 1 else {}
-                    expect(f"close {number}", bool(result.get("ok")) and "shows-written" in why and "unsaved-at-start" not in why
-                           and counted(lines[0], "disagreements") == 0 and not lines[0].endswith(" mode=on"),
+                    expect(f"close {number}", bool(result.get("ok")) and counted(lines[0] if lines else "", "clean") == 3
+                           and "shows-written" in why and counted(lines[0], "disagreements") == 0 and not lines[0].endswith(" mode=on"),
                            dict(result=result, shadow=lines))
                     done += 1
             finally:
                 r.record("closes", done=done, of=CLOSES)
                 print(f"CLOSES  {done} of {CLOSES} closes of the mated assembly and its drawing survived")
 
-        cases = dict(closes=closes, off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on,
+        def closes_live():
+            # The same two are closed by another process while the write that subscribed them is still running: its snippet
+            # sleeps after the change, and the close comes in that sleep. What the write then says is recorded, not judged.
+            r.setting("shadow")
+            done = 0
+            try:
+                for number in range(LIVE_CLOSES):
+                    outside = {}
+
+                    def close_beside():
+                        sleep(8)
+                        outside.update(json.loads(ps(CLOSE_OUTSIDE.replace("__PID__", str(r.sw[0]))
+                                                     .replace("__FOLDER__", fixtures), timeout=120)))
+
+                    # matedit fails the case here if SolidWorks is gone.
+                    result, lines = matedit(f"close live {number}", MATE_THEN_WAIT, save_first=True, beside=close_beside)()
+                    r.ok("SolidWorks answers after the close", IS_OPEN, params=dict(path=path("mated.SLDASM")))
+                    record = json.loads((Path(wsl(r.data)) / "changes" / f"{result['changeId']}.json").read_text(encoding="utf-8-sig"))
+                    at = {stage["stage"]: datetime.fromisoformat(stage["at"]) for stage in record["stages"]}
+                    closed_at = datetime.fromisoformat(outside["at"][:26] + "+00:00")
+                    during = "acting" in at and at["acting"] < closed_at < max(at.values())
+                    line = lines[0] if len(lines) == 1 else ""
+                    expect(f"close live {number}", during and outside["open"] == [False, False] and counted(line, "clean") == 3,
+                           dict(outside=outside, during=during, result=result, shadow=lines))
+                    print(f"        closed during the write: {during}; write ok {result.get('ok')}: "
+                          f"{(result.get('error') or {}).get('message')}")
+                    done += 1
+            finally:
+                r.record("closes live", done=done, of=LIVE_CLOSES)
+                print(f"CLOSES  {done} of {LIVE_CLOSES} closes during a write survived")
+
+        cases = dict(closes_live=closes_live, closes=closes, off=off, sizes=sizes, assembly=assembly, creation=creation, referencing=referencing, tamper=tamper, on=on,
                      edits=edits, parts=parts)
         for case in chosen:
             # One case's failure, or crash, must not stop the others.
