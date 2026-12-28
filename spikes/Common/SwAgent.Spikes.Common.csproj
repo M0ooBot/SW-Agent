@@ -11,6 +11,7 @@
   <ItemGroup>
     <!-- Spike 14 drives a SolidWorks another process started: it asks DisposableSolidWorks.IsMarked first. -->
     <InternalsVisibleTo Include="Spike14.CloseCrash" />
+    <InternalsVisibleTo Include="Spike16.SaveVeto" />
   </ItemGroup>
 
   <ItemGroup>
