@@ -262,19 +262,52 @@ same outcome and the same error text, off and on: no case was answered different
 `bystandersPreserved` and does not mention that change, with the rule off as well as on. It is not a pass of either; the fix is on
 `fix-bystander-units`.
 
+**Shadow, `on` and timed runs (2026-12-27), the same build.** Cases `tamper`, `assembly`, `creation`, `referencing`, `sizes`
+and `on`, 2026 and 2024, all passed. In shadow no write logged a disagreement. All 13 tampers were refused, in shadow and, in the
+same words, off and on.
+
+**Closes of the mated assembly and its drawing** (the close that crashed 2024 while an application event sink was advised). Both
+are saved before each write and read as saved, so all four documents are subscribed (both arms on a build of `write-speed`
+d6ad9e41); an earlier round that did not save the
+assembly left it unsubscribed and is not counted. The log says `clean=3` of 4, since it never counts the written document.
+
+- `closes`: the close comes after a shadow write, whose subscriptions have all ended. SolidWorks survived 20 of 20 on each release.
+  It shows that having subscribed and unsubscribed these documents does not make a later close crash. It does not close anything
+  under a live subscription.
+- `closes_live`: another process closes the drawing and then the assembly during the write, while the subscriptions are active
+  (the snippet waits after its change). SolidWorks survived 10 of 10 on each release. Every
+  such write failed as `sw_lost`, "SolidWorks exited or its connection broke", although SolidWorks was alive: the closed
+  document's disconnect is taken for a lost SolidWorks, and the check starts a new bridge before going on. Not run with the rule
+  off, so whether the message is the same there was not tried; what the failed write left on disk was not checked.
+
+Seconds from a checked part edit's queueing to its last stage, median of 3, from the change records:
+
+| Open documents | 2026 off | 2026 shadow | 2026 on | 2024 off | 2024 shadow | 2024 on |
+|---|---|---|---|---|---|---|
+| 15 | 5.8 | 6.2 | 3.9 | 9.7 | 10.3 | 6.6 |
+| 50 | 15.8 | 17.3 | 9.0 | 28.2 | 30.1 | 16.6 |
+
+The modes ran in the order off, shadow, on, in one SolidWorks per release. Shadow's extra time is the rule's own checks, about
+10 ms (2026) or 16 ms (2024) per document and later read. Only 15 and 50 open documents were timed.
+The fixtures are small generated parts, all clean bystanders: the best case for the rule. Unit suites of other work ran on the PC at
+times during the day; none is known to have overlapped these timed runs.
+
 **What these runs do not show.**
 
-- Not rerun since ebd5eee7 removed the application event sink: case `on` (the 13 tampers and the 15-document case), `sizes`,
-  `creation`, `referencing`, and every shadow run.
+- Merged since the build: the unrestricted receipt's treatment of a save reported as a copy (c330f4ed to 89e15aef). It does not
+  touch a checked write; only `closes_live` was run with it.
 - A write that declares a closed part as input to an assembly was refused, off and on in the same words ("Continuous saved-file
   observation ended without a verified change."): the input fix is not merged. The three such cases show nothing about the rule, and
-  they must be run again on merged code once it is. So must the others above.
+  they must be run again on merged code once it is.
 - No derived part was read for depending on a written document. A part edit lists every open document derived from its target as
   expected to change (`AgentWriteAct.Act`, `loadedPart.Dependents`), so the case "edit of a part another is derived from" logs
   `clean=0`. An assembly edit lists the target, its direct holders and the parts with in-context references to it
   (`inContextPaths` in `AgentWriteAct.EditAssembly`). A part derived from one of those in-context parts is not listed, but the
-  dependency check (`shows-written`, at all levels) should read it in full. That is not proven live.
-- Releases other than 2024 and 2026, and documents larger than the generated fixtures.
+  dependency check (`shows-written`, at all levels) should read it in full. There is no live fixture: the live assembly edit refuses
+  an assembly that holds an `InContextFeature` (docs/spikes/15-sketch-links.md), which is how such a part comes to refer to it.
+- Changes made by hand in SolidWorks: every change in these cases is made by a snippet or by another process.
+- Real files: every document is a small generated fixture.
+- Releases other than 2024 and 2026.
 
 The setting is the file `clean-documents.txt` in the data root, holding `off` (the default, also without the file), `shadow` or
 `on`; anything else is `off`. With `off` nothing is subscribed or computed and no write logs a line. A value that is none of the
