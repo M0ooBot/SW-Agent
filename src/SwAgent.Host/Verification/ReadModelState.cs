@@ -6,7 +6,7 @@ using SwAgent.Host.Journal;
 namespace SwAgent.Host.Verification;
 
 /// <summary>The live comparison for a model. All reads use the current configuration.</summary>
-internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content)
+internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content, string? Units = null)
 {
     // content: false reads the stamp, save flag and configuration only, for a document whose content nothing compares.
     internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true)
@@ -21,14 +21,17 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
             throw new InvalidOperationException("The model did not report its active configuration.");
 
         var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
+        // Read whether or not the content is: a unit change can show in neither the stamp nor the save flag.
+        var units = content ? DocumentUnits.Read(model) : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
-        return new(stamp, dirty, configuration, read);
+        return new(stamp, dirty, configuration, read, units);
     }
 
     internal bool SameAs(ReadModelState other) =>
         Stamp == other.Stamp && Dirty == other.Dirty && Configuration == other.Configuration &&
+        (Units is null || Units == other.Units) &&
         (Content is null || other.Content is not null && Content.SameAs(other.Content));
 }
 

@@ -18,7 +18,7 @@ namespace SwAgent.Host.Tests.Jobs;
 /// </summary>
 public sealed partial class CheckedActRecheckTests
 {
-    private const string Changed = "A pre-existing SolidWorks document changed during the negotiated write.";
+    private const string Changed = "A pre-existing SolidWorks document changed during the negotiated write";
 
     [Fact]
     public Task An_unchanged_selection_is_compared_without_listing_the_documents_again() => OnSta(() =>
@@ -66,7 +66,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = Assert.IsType<IOException>(act.RunThrough());
 
-        Assert.Equal(Changed, error.Message);
+        Assert.StartsWith(Changed, error.Message, StringComparison.Ordinal);
     });
 
     [Fact]
@@ -109,7 +109,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = Assert.IsType<IOException>(act.RunThrough());
 
-        Assert.Equal(Changed, error.Message);
+        Assert.StartsWith(Changed, error.Message, StringComparison.Ordinal);
     });
 
     [Theory]
@@ -215,7 +215,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = act.RunThrough();
 
-        Assert.Equal(Changed, Assert.IsType<IOException>(error).Message);
+        Assert.StartsWith(Changed, Assert.IsType<IOException>(error).Message, StringComparison.Ordinal);
         Assert.DoesNotContain("newDocument", act.Events);
     });
 
@@ -238,7 +238,7 @@ public sealed partial class CheckedActRecheckTests
 
         var error = act.RunThrough();
 
-        Assert.Equal(Changed, Assert.IsType<IOException>(error).Message);
+        Assert.StartsWith(Changed, Assert.IsType<IOException>(error).Message, StringComparison.Ordinal);
     });
 
     [Fact]

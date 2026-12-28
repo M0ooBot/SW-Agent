@@ -22,6 +22,9 @@ internal class StandIn : DispatchProxy
         ArgumentNullException.ThrowIfNull(targetMethod);
         if (_answers.TryGetValue(targetMethod.Name, out var answer))
             return answer(args ?? []);
+        // Every comparison of open documents reads their unit settings: a stand-in that does not set them has one value for all.
+        if (targetMethod.Name == "GetUserPreferenceInteger")
+            return 0;
         // Subscribing to a document's or the application's events is accepted; a stand-in raises none.
         return targetMethod.Name.StartsWith("add_", StringComparison.Ordinal) || targetMethod.Name.StartsWith("remove_", StringComparison.Ordinal)
             ? null

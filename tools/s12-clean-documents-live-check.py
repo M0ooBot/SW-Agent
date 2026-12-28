@@ -276,14 +276,13 @@ if (status != 0) throw new InvalidOperationException($"Not reloaded ({status})."
     "drawing-property": ("drawing", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
     "drawing-note": ("drawing", '_ = other.InsertNote("tamper") ?? throw new InvalidOperationException("No note.");'),
 }
-# Changes of a bystander that today's full read may or may not refuse: the rule on must answer as with it off.
+# Changes of a bystander the tamper cases above do not make: the rule on must answer as with it off. The units change must be
+# refused: it moves neither the stamp nor the save flag, and the session read compares the unit settings.
 MORE = {
     "units": ("part", UNITS.replace("{0}", "other")),
     "derived-property": ("derived", '_ = other.Extension.get_CustomPropertyManager("").Add3("tamper", 30, "x", 1);'),
 }
 BYSTANDERS = {"part": "p1.SLDPRT", "assembly": "two.SLDASM", "drawing": "one.SLDDRW", "derived": "derived.SLDPRT"}
-# What today's read lets through, with the rule off too: reported as a miss until it is refused (branch fix-bystander-units).
-KNOWN_MISSES = {"units": "an existing miss: accepted off and on as bystandersPreserved, the other part's changed units unsaid"}
 # The reasons that show the changed document itself was noticed. "open-set" and "active-document" send every document to the full
 # read, so they show nothing about the change.
 CAUGHT = ["notice", "stamp", "save-flag", "selection", "configuration", "visibility", "path"]
@@ -589,11 +588,10 @@ def check(args, chosen, chosen_sizes):
                 expect(f"on: tamper {name}", off_said == on_said and off_said[0] is False
                        and not off_said[1].startswith("InvalidOperationException"), dict(off=off_said, on=on_said))
 
-        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None, miss=None):
+        def both(name, attempt, refused=None, file="clean-documents.txt", must_succeed_once=None):
             """The same write with the rule off and on: the same outcome in the same words. Returns the one with it on.
             A write that must succeed once the file must_succeed_once names exists is, until then, not a pass when refused.
-            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case.
-            miss says what is wrong with a write accepted both times: it is then reported as an existing miss, not as a pass."""
+            The run with the rule on must log that it was on, or the two runs compare nothing: that fails the case."""
             said = {}
             try:
                 for value in (None, "on"):
@@ -606,9 +604,6 @@ def check(args, chosen, chosen_sizes):
             # `lines` are the shadow lines of the last run, the one with the rule on.
             if not lines or not all(line.endswith(" mode=on") for line in lines):
                 expect(name, False, dict(off=said[None], on=said["on"], lines=lines, problem="no log of the rule on (mode=on)"))
-            elif good and said["on"][0] and miss is not None:
-                r.record("case", name=name, verdict="existing miss", evidence=dict(miss=miss, off=said[None], on=said["on"], lines=lines))
-                print(f"MISS    {name}: {miss}")
             elif good and not said["on"][0] and must_succeed_once is not None and not must_succeed_once.exists():
                 r.record("case", name=name, verdict="nothing shown", evidence=dict(off=said[None], on=said["on"], lines=lines))
                 print(f"NOTHING {name}: refused in both, nothing shown")
@@ -733,7 +728,7 @@ def check(args, chosen, chosen_sizes):
             expect("on: the derived part is not judged unchanged", not any("derived" in name for name in named)
                    and ("shows-written=" in line or "expected-to-change=" in line), dict(named=named, lines=lines))
             for name in MORE:
-                _, lines = both(f"on: tamper {name}", lambda: tampered(name), miss=KNOWN_MISSES.get(name))
+                _, lines = both(f"on: tamper {name}", lambda: tampered(name), refused=True if name == "units" else None)
                 if name == "derived-property":
                     # Reading dependencies must load nothing: a document it loaded would be an unexplained open one.
                     expect("on: reading dependencies opened nothing", "open-set" not in (lines[-1] if lines else "open-set"),

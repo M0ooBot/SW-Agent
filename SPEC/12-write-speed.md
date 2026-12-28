@@ -258,9 +258,9 @@ same outcome and the same error text, off and on: no case was answered different
 `disagreements=0` shows nothing, since a read that is left out is never compared. The rule's dependency branch ran
 (`shows-written`) for a saved drawing of the edited assembly and for an assembly two levels above it.
 
-**An existing miss these cases show.** In "tamper: units" the write also changes another open part's units. It succeeds, says
-`bystandersPreserved` and does not mention that change, with the rule off as well as on. It is not a pass of either; the fix is on
-`fix-bystander-units`.
+**A miss these runs showed, since fixed.** In "tamper: units" the write also changes another open part's units. It succeeded and
+said `bystandersPreserved`, with the rule off as well as on. The session read now holds every document's unit settings
+(`DocumentUnits`, the same reads as the assembly edit's protected parts), so such a write is refused and names the document.
 
 **What these runs do not show.**
 
@@ -321,7 +321,8 @@ unread says so: `unchangedByNotices` in its result names the documents whose las
 | the object replaced by a reload | `FileReloadPreNotify`, `FileReloadNotify` |
 
 A custom property is compared as its text, not as the value it evaluates to, so today's read does not see a linked property's
-value change either. `UnitsChangeNotify` is subscribed although nothing in the session read follows the units.
+value change either. The unit settings are read for every document at every capture, a document left unread included: a unit change can show in neither
+the stamp nor the save flag, and the rule does not rest it on `UnitsChangeNotify`.
 
 This rule covers only the session read. The checks on referencing assemblies and on the components of an assembly creation are
 separate and stay.
