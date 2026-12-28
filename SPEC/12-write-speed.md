@@ -304,8 +304,13 @@ assembly left it unsubscribed and is not counted. The log says `clean=3` of 4, s
 - `closes_live`: another process closes the drawing and then the assembly during the write, while the subscriptions are active
   (the snippet waits after its change). SolidWorks survived 10 of 10 on each release. Every
   such write failed as `sw_lost`, "SolidWorks exited or its connection broke", although SolidWorks was alive: the closed
-  document's disconnect is taken for a lost SolidWorks, and the check starts a new bridge before going on. Not run with the rule
-  off, so whether the message is the same there was not tried; what the failed write left on disk was not checked.
+  document's disconnect is taken for a lost SolidWorks, and the check starts a new bridge before going on. That `sw_lost` is not the rule's: a follow-up on 2026 (`tools/s12-closed-document-probe.py`, beside a CFD run) got it with the
+  rule off and on 7303395, and also when the snippet closed its own target, or an unrestricted snippet read a document after
+  closing it. The files on disk were unchanged. With only the drawing closed, the write failed as `verify_failed` and left the
+  target changed in memory. Fixed since (DESIGN.md §7.1): on that disconnect the application is asked, and a SolidWorks that
+  answers is kept; the write still fails and says a document was closed. Four earlier tries of this arm are not counted: one found all 10 closes outside the write, one
+  stopped on a fault in the check's own script, and two stopped at the first close, on that same `sw_lost`, before the bridge had
+  attached again; none saw SolidWorks crash.
 
 Seconds from a checked part edit's queueing to its last stage, median of 3, from the change records:
 
@@ -322,7 +327,7 @@ times during the day; none is known to have overlapped these timed runs.
 **What these runs do not show.**
 
 - Merged since the build: the unrestricted receipt's treatment of a save reported as a copy (c330f4ed to 89e15aef). It does not
-  touch a checked write; only `closes_live` was run with it.
+  touch a checked write. Both close arms ran with it, on the same installed worker (`d6ad9e41`); nothing else here did.
 - A write that declares a closed part as input to an assembly was refused, off and on in the same words ("Continuous saved-file
   observation ended without a verified change."): the input fix is not merged. The three such cases show nothing about the rule, and
   they must be run again on merged code once it is.

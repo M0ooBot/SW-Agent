@@ -20,6 +20,7 @@
   <Project Path="Spike11.Safety/Spike11.Safety.csproj" />
   <Project Path="Spike13.Refusals/Spike13.Refusals.csproj" />
   <Project Path="Spike14.CloseCrash/Spike14.CloseCrash.csproj" />
+  <Project Path="Spike16.SaveVeto/Spike16.SaveVeto.csproj" />
   <Project Path="Spike15.SketchLinks/Spike15.SketchLinks.csproj" />
   <Project Path="Spike51.EventSink/Spike51.EventSink.csproj" />
 </Solution>

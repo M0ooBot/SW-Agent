@@ -199,8 +199,7 @@ internal sealed partial class WriteAdmission
             }
 
             var evidence = await JobResultAsync(job).ConfigureAwait(false);
-            if (attempt < 2 && evidence.Error is ErrorCode.BridgeUnavailable or ErrorCode.SwBusy or ErrorCode.SwLost or
-                ErrorCode.Timeout or ErrorCode.SwModalDialog or ErrorCode.VerifyIncomplete)
+            if (attempt < 2 && RetriesCaptureRecovery(evidence))
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), time, CancellationToken.None).ConfigureAwait(false);
                 continue;
@@ -226,4 +225,11 @@ internal sealed partial class WriteAdmission
             return;
         }
     }
+
+    // Recovery reads and reconciles; it is safe to repeat.
+    // A document closed during the recovery was taken for a lost SolidWorks before, and keeps that retry.
+    internal static bool RetriesCaptureRecovery(ToolResult evidence) => evidence.Error is ErrorCode.BridgeUnavailable or ErrorCode.SwBusy
+        or ErrorCode.SwLost or ErrorCode.Timeout or ErrorCode.SwModalDialog or ErrorCode.VerifyIncomplete ||
+        evidence.ToJson()["findings"] is JsonArray findings && findings.Any(finding => finding?["kind"]?.GetValue<string>() == "documentClosed");
+
 }

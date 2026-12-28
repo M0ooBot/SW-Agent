@@ -497,10 +497,19 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 |---|---|---|
 | `NoSolidWorks` | no usable instance running | `sw_not_running` |
 | `Attached` | connected and answering | results |
-| `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
+| `Lost` | the attached instance exited or crashed (process watch, a disconnect error). `RPC_E_DISCONNECTED` alone only when the application then does not answer: a closed document gives it too | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` (while recovery waits: "waiting for SolidWorks to respond", SPEC/02 §5.1) |
 | `WaitingOnDialog` (bridge, SPEC/11 §14) | nothing is attached, and a SolidWorks the slot could attach to shows a dialog while it starts that SW-Agent does not answer (§7.3): it cannot finish starting until someone answers | `sw_modal_dialog` with the dialog's title and text, saying SolidWorks cannot finish starting |
 | `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
+
+**A closed document is not a lost SolidWorks.** A document closed under a job, by the script or by another program,
+disconnects its own COM objects with `RPC_E_DISCONNECTED`. On that code only, the worker asks the application for its
+process id (on the STA thread, unless the main window is hung, rejected calls retried for about 2 s). If it answers, the
+connection is kept and the job still fails, under the code any other failure of it would have: its message begins "A
+document was closed while SW-Agent was working on it" ("Most likely …" when every target is still open) and it has a
+`documentClosed` finding. For a write, a target no longer open is named, with whether its file was written since the
+change started. The worker then waits up to 2 s for an exit, since a SolidWorks that is shutting down closes its documents
+first: if it goes, the job is `sw_lost`.
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
 - A message filter (`IMessageFilter`) retries `RPC_E_CALL_REJECTED` and `SERVERCALL_RETRYLATER`
