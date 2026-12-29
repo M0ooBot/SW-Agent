@@ -226,7 +226,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     // Which names a document's notices mean the same file: the same text, or another spelling of it (a short name, a mapped
     // drive). A local file named through its own network share is not recognised. An empty path, as an untitled document's, or
     // one that cannot be resolved, matches nothing but the same text. Each name is resolved once.
-    private sealed class FileNames
+    internal sealed class FileNames
     {
         private readonly Dictionary<string, string?> _resolved = new(PathIdentity.Comparer);
 
@@ -671,7 +671,7 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             {
                 var display = Display(current.State);
                 report(new("savedStillShownUnsaved", display, "Written to its own path, but SolidWorks still marks it as unsaved."));
-                warnings.Add($"{display}: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving.");
+                warnings.Add($"{display}: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost.");
             }
             foreach (var copy in own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy && !ownSaves.Contains(notice)))
             {
