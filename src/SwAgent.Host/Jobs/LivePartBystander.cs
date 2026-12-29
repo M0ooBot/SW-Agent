@@ -33,6 +33,7 @@ internal sealed class LivePartBystander(UiDocument identity, ModelDoc2 model, bo
             var baseline = ReadModelState.Capture(model, full: true, cancel);
             var disk = LivePartWritePreflight.ReadFile(identity.Path);
             var readOnly = model.IsOpenedReadOnly();
+            notices.Sample();
             notices.Observation.RequirePreflightCoverage(epoch, "The independent part changed while capturing its preflight evidence.");
             if (disk.Identity == targetDisk.Identity || files.Verify(cancel).Count != 0)
                 throw new IOException("The separate part's saved identity or file observation could not be established.");
@@ -67,6 +68,7 @@ internal sealed class LivePartBystander(UiDocument identity, ModelDoc2 model, bo
         var current = ReadModelState.Capture(model, full: true, cancel);
         var currentDisk = LivePartWritePreflight.ReadFile(Identity.Path);
         var observed = files.Verify(cancel);
+        notices.Sample();
         var events = notices.Notices.Where(notice => notice.Model == Identity.Identity).ToArray();
         var coverage = notices.Observation;
         if (coverage.Overflowed || coverage.Epoch != epoch ||

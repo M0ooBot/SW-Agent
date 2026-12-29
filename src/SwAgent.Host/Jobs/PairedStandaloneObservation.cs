@@ -130,6 +130,8 @@ internal sealed class PairedStandaloneObservation(AttachedInstance instance, ISl
     internal void RequireBound(CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
+        if (!_disposed)
+            notices.Sample();
         if (_disposed || notices.Observation.Overflowed || ui.Active(app) != active ||
             !ui.Inventory(app).ToHashSet().SetEquals(identity) ||
             notices.Notices.Any(observed => observed.Model is not null && observed.Kind is ReadNoticeKind.Save or ReadNoticeKind.Closed or ReadNoticeKind.Configuration))

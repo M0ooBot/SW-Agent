@@ -157,6 +157,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
                     throw BaselineChanged("The live content baseline does not match the open document inventory.");
 
+                notices.Sample();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed while the live baseline was being read.");
 
@@ -197,6 +198,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw BaselineChanged("Disk observation changed before the callback could run.");
                 }
+                // The last look before the script, where the session is sampled and not heard (spike 14).
+                notices.Sample();
                 // Given back first, so a notice SolidWorks only delivers then is still counted.
                 reading?.Dispose();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
@@ -228,6 +231,9 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 reading?.Dispose();
             }
 
+            // The look right after the script, before the first count a verification pass compares with.
+            using (JobCommandScope.Reads())
+                notices!.Sample();
             ReadStageTrace.Mark("verify");
             onVerifying?.Invoke(callbackError);
             try
@@ -304,6 +310,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             if (!final.Documents.Select(state => state.Selection.Document.Identity).ToHashSet().SetEquals(seen))
                 report(new("inventoryChanged", "(session)", "The open document inventory changed during final verification."));
 
+            notices!.Sample();
             ReadStageTrace.Mark("resolve.final");
             var finalScope = ReadScope.Resolve(app, names, identities.Inventory(app), identities, caller, cancel);
             if (!plan!.SameTopology(finalScope))

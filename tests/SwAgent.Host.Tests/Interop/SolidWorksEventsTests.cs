@@ -285,7 +285,7 @@ public sealed class SolidWorksEventsTests
     [Fact]
     public void Undecodable_event_arguments_cost_a_read_its_notice_coverage() => OnSta(() =>
     {
-        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents), ("RevisionNumber", _ => "34.0.0"));
         var (model, point, _) = Document<IComAssembly>(typeof(DAssemblyDocEvents));
         var identity = Guid.NewGuid();
         using var notices = new ReadSessionNotices(app);
@@ -305,7 +305,7 @@ public sealed class SolidWorksEventsTests
     [Fact]
     public void Session_notices_and_part_ui_observation_share_the_application_and_part_sinks() => OnSta(() =>
     {
-        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents), ("RevisionNumber", _ => "34.0.0"));
         var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
         var identity = Guid.NewGuid();
         using (var notices = new ReadSessionNotices(app))
@@ -326,7 +326,7 @@ public sealed class SolidWorksEventsTests
     [Fact]
     public void Document_notices_without_application_events_advise_nothing_on_the_application() => OnSta(() =>
     {
-        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents), ("RevisionNumber", _ => "34.0.0"));
         var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
         var identity = Guid.NewGuid();
         using (var notices = new ReadSessionNotices(app, applicationEvents: false))
@@ -340,6 +340,67 @@ public sealed class SolidWorksEventsTests
             Assert.Contains(notices.Notices, notice => notice.Model == identity && notice.Kind == ReadNoticeKind.Modified);
         }
         Assert.Equal(1, partPoint.Unadvised);
+    });
+
+    // Spike 14: an advised application sink can crash SolidWorks 2024, so there none is; a revision that cannot be read counts as it.
+    [Theory]
+    [InlineData("34.0.0", true)]
+    [InlineData("34.1.1", true)]
+    [InlineData("33.1.0", true)]
+    [InlineData("32.5.0", false)]
+    [InlineData("", false)]
+    [InlineData("unknown", false)]
+    [InlineData(null, false)]
+    public void Only_a_readable_revision_that_is_not_2024_takes_an_application_sink(string? revision, bool allowed)
+    {
+        var app = StandIn.Create<ISldWorks>(("RevisionNumber", _ => revision ?? throw new InvalidOperationException("No revision.")));
+
+        Assert.Equal(allowed, SolidWorksEvents.ApplicationSinkAllowed(app));
+    }
+
+    [Theory]
+    [InlineData("32.5.0")]
+    [InlineData("?")]
+    public void No_application_event_is_advised_where_it_can_crash(string revision) => OnSta(() =>
+    {
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents), ("RevisionNumber", _ => revision),
+            ("get_ActiveDoc", _ => null), ("GetDocuments", _ => Array.Empty<object>()));
+        var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
+
+        Assert.Throws<InvalidOperationException>(() => SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
+            [("ActiveDocChangeNotify", (Func<int>)(() => 0))]));
+        using (var notices = new ReadSessionNotices(app))
+        {
+            notices.Track(app, part, new UiDocument(@"C:\Work\a.sldprt", "a", Guid.NewGuid()));
+            Assert.Equal((0, 1), (appPoint.Advised, partPoint.Advised));
+        }
+        Assert.Equal(1, partPoint.Unadvised);
+    });
+
+    // The sampled stand-in for the switch notices keeps what UiCleanup and the read ask of them.
+    [Fact]
+    public void Sampled_switches_count_as_one_switch_that_precedes_the_picks_heard_after_it() => OnSta(() =>
+    {
+        var first = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\a.sldprt"), ("GetTitle", _ => "a"));
+        var second = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\b.sldprt"), ("GetTitle", _ => "b"));
+        var active = first;
+        var (app, _) = Source<IComApp>(typeof(DSldWorksEvents), ("get_ActiveDoc", _ => active));
+        var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
+        using var sampler = new ActiveDocumentSampler(app);
+        using var observer = new PartUiObservation(null, (PartDoc)part, sampler);
+        var checkpoint = observer.Read();
+
+        active = second;
+        partPoint.Raise(DispId<DPartDocEvents>("UserSelectionPostNotify"));
+        var after = observer.Read();
+
+        Assert.Equal(checkpoint.ActivationNotices + 1, after.ActivationNotices);
+        Assert.True(after.ShowsActiveTakeoverAfter(checkpoint));
+
+        // A switch away and back between two reads is not seen: the accepted limit.
+        active = first;
+        active = second;
+        Assert.Equal(after.ActivationNotices, observer.Read().ActivationNotices);
     });
 
     internal static void OnSta(Action action) => OnThread(ApartmentState.STA, action);
@@ -367,15 +428,15 @@ public sealed class SolidWorksEventsTests
     private static int DispId(Type itf, string name) =>
         itf.GetMethod(name)!.GetCustomAttributes(typeof(DispIdAttribute), false).Cast<DispIdAttribute>().Single().Value;
 
-    private static (T Source, FakeConnectionPoint Point) Source<T>(Type itf) where T : class
+    private static (T Source, FakeConnectionPoint Point) Source<T>(Type itf, params (string, Func<object?[], object?>)[] answers) where T : class
     {
         var point = new FakeConnectionPoint(itf.GUID);
-        return (StandIn.Create<T>(("FindConnectionPoint", args =>
+        return (StandIn.Create<T>([("FindConnectionPoint", args =>
         {
             Assert.Equal(itf.GUID, (Guid)args[0]!);
             args[1] = point;
             return null;
-        })), point);
+        }), .. answers]), point);
     }
 
     private static (ModelDoc2 Model, FakeConnectionPoint Point, Type Interface) Document<T>(Type itf) where T : class
