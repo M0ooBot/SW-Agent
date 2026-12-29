@@ -134,6 +134,8 @@ This is the minimum set of rules to classify. Each row names the user-visible re
 | Post-run hard findings other than `solidWorksSave` and `connectionLost` | `VerifiedReadFindings.cs:24`; `VerifiedReadExecutor.cs:204-206` | `proof.read-verify-*` | proof: when waived, the value comes back with the findings instead of being withheld |
 | `solidWorksSave` during a read | `VerifiedReadExecutor.cs:359-360` | `floor.read-saved` | floor: the value is withheld and the save is reported prominently |
 
+**On SolidWorks 2024 the session is looked at, not listened to** (spike 14, `docs/spikes/14-sw2024-mate-close-crash.md`, added 2026-12-29). An advised application event sink can crash SolidWorks 2024 when a drawing and its assembly are closed, so on revision 32, or where the revision cannot be read, SW-Agent advises none (`SolidWorksEvents.ApplicationSinkAllowed`, the one place that decides); 2026 and other releases listen as before. Document sinks stay everywhere. A verified read, its temporary activations and the showing of an invisibly opened document instead compare the open documents and the active document right before and after the script and at each comparison. What a sample finds is said in the words a notice has: a new document is `inventoryChanged`, a switch moves the read's epoch. **The accepted limit:** a file opened and closed again between two samples goes unnoticed, and so does a switch away and back, so SW-Agent may rarely bring its earlier window to the front over the user's choice. A switch that stays, an edit, a save, a close and an open are reported as on 2026.
+
 ### 4.2 Write path
 
 | Refusal (short) | Location | Id | Class |

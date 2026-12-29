@@ -917,7 +917,8 @@ of its own that will not close is recorded as its own and the read fails saying 
   restore**, is **made visible** (`IModelDoc2.Visible = true`), re-checked against a fresh listing
   first, and named once in the tray. Part D (D1) showed this gives a normal window. Showing makes the
   document active, so **the read then gives the user's previous active document back
-  (`ActivateDoc3`)** when the worker still owns the activation. A subsequent user switch takes
+  (`ActivateDoc3`)** when the worker still owns the activation. (On SolidWorks 2024 the switches that decide this are found
+  by comparing the active document before and after, not by `ActiveDocChangeNotify`: SPEC/11 §4.1, spike 14.) A subsequent user switch takes
   precedence (SPEC/04 §4). This preserves the user's active document (§8.2; coordinator,
   review of 2026-11-19). Re-activation after a show is untested, including the case where no document
   was active before (D1's), where there is nothing to go back to. An invisible newcomer that first
