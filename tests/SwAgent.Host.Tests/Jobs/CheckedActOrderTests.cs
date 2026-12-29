@@ -145,10 +145,14 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="component">The "empty-assembly" route with one loaded component.</param>
         /// <param name="withInput">The "empty-assembly" route with one declared input the act opens.</param>
         /// <param name="parameters">The request's parameters.</param>
+        /// <param name="events">The application and the parts raise events.</param>
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
+        /// <param name="virtualComponent">The "empty-assembly" route with one loaded virtual component.</param>
+        /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false)
         {
+            CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
             var batch = name == "export-batch-run";
             var exporting = name == "export-run" || batch;
@@ -183,6 +187,8 @@ public sealed partial class CheckedActRecheckTests
                     var path = Path.Combine(_root, "component.sldprt");
                     File.WriteAllText(path, "saved component");
                     Component = new AssemblyComponent(new Part { Path = path, Title = "component.sldprt" });
+                    if (unsavedComponent)
+                        Component.Part.Drift("dirty");
                     Assembly.Components.Add(Component);
                     if (unlisted)
                     {
@@ -195,9 +201,15 @@ public sealed partial class CheckedActRecheckTests
             }
             else if (open)
                 Target = Part.Model;
+            if (virtualComponent)
+            {
+                Component = new AssemblyComponent(new Part(), "member");
+                Assembly!.Components.Add(Component);
+                Open.Add(Component.Part);
+            }
             if (derived is not null)
                 Open.Add(derived);
-            _app = StandIn.Create<ISldWorks>(
+            _app = AppStandIn(events,
                 ("GetDocuments", _ =>
                 {
                     Listings++;
@@ -210,14 +222,21 @@ public sealed partial class CheckedActRecheckTests
                     _activated = Open.Append(Part).Single(part => part.Title == (string)args[0]!);
                     return _activated.Model;
                 }),
-                ("GetCurrentWorkingDirectory", _ => _root),
+                ("GetCurrentWorkingDirectory", _ => WorkingDirectory ?? _root),
+                // What a verified read asks of the application: the target's dependencies and the windows' visibility.
+                ("GetDocumentDependencies2", args => { if ((bool)args[2]!) Searching?.Invoke((string)args[0]!); return null; }), ("VersionHistory", _ => (string[])["34.0.0"]), ("GetDocumentVisible", _ => true),
                 ("RevisionNumber", _ => "34.0.0"),
                 ("GetRunningCommandInfo", args =>
                 {
                     (args[0], args[1], args[2]) = (NoCommand, "", false);
                     return true;
                 }),
-                ("SetCurrentWorkingDirectory", _ => true),
+                ("SetCurrentWorkingDirectory", args =>
+                {
+                    Restoring?.Invoke();
+                    WorkingDirectory = (string)args[0]!;
+                    return true;
+                }),
                 ("OpenDoc6", args =>
                 {
                     var path = (string)args[0]!;
@@ -252,6 +271,7 @@ public sealed partial class CheckedActRecheckTests
                 ("set_CommandInProgress", args =>
                 {
                     commandInProgress = (bool)args[0]!;
+                    Holds += commandInProgress ? 1 : 0;
                     return null;
                 }));
 
@@ -435,11 +455,32 @@ public sealed partial class CheckedActRecheckTests
         internal int Listings { get; private set; }
         /// <summary>The component input the act opened.</summary>
         internal Part? Input { get; private set; }
+        /// <summary>How often <c>CommandInProgress</c> was set.</summary>
+        internal int Holds { get; private set; }
         /// <summary>What happens while SolidWorks opens the input.</summary>
         internal Action? Opening { get; set; }
+        /// <summary>SolidWorks' working directory; the test's folder unless set.</summary>
+        internal string? WorkingDirectory { get; set; }
+        /// <summary>What happens as a file's references are searched, and as the working directory is set.</summary>
+        internal Action<string>? Searching { get; set; }
+        internal Action? Restoring { get; set; }
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>The clean-documents setting of this act's data root.</summary>
+        internal string CleanDocuments
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.SessionFile), value);
+        }
+        /// <summary>The setting of the same rule for the protected parts of an assembly edit.</summary>
+        internal string CleanProtectedParts
+        {
+            set => File.WriteAllText(Path.Combine(_data.Root, CleanDocumentSetting.ProtectedPartsFile), value);
+        }
+        /// <summary>The lines the clean-documents rule wrote.</summary>
+        internal List<string> ShadowLines { get; } = [];
+        /// <summary>The lines the compute-time checks wrote.</summary>
+        internal List<string> TimeChecks { get; } = [];
         /// <summary>The job's unused compute time, as the act is told it.</summary>
         internal TimeSpan? ComputeLeft { get; set; }
         /// <summary>Each step the act names while it captures a checkpoint.</summary>
@@ -469,10 +510,14 @@ public sealed partial class CheckedActRecheckTests
         {
             var journal = WorkerJournal.Open(new JournalStore(Path.Combine(_root, "journal.json")), Environment.ProcessId,
                 DateTimeOffset.UnixEpoch, (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
-            var copy = Assembly is null ? CopyPart() : Assembly.Copy().Model;
+            var assemblyCopy = Assembly?.Copy();
+            var copy = assemblyCopy is null ? CopyPart() : assemblyCopy.Model;
             // A part missing from the document list is not seen to be loaded by the copy either.
             var reopened = new ReopenedCopy(copy, () => { })
-            { Loaded = Component is null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path] };
+            {
+                Loaded = Component is null || Component.Member is not null || !Open.Contains(Component.Part) ? [] : [Component.Part.Path],
+                Opened = assemblyCopy is null ? null : assemblyCopy.OpenedFrom,
+            };
             var hidden = new HiddenDoc<ModelDoc2>(reopened, new RecordingJournal([]),
                 new LeftoverDocuments(), new UnrestoredVisibility(), new TestLog(), TimeProvider.System);
             var request = new AgentWriteActRequest(ChangeId, "session", Guid.NewGuid().ToString("N"), _plan.ComputeHash(), _plan);
@@ -499,6 +544,8 @@ public sealed partial class CheckedActRecheckTests
             {
                 BusyWith = () => null,
                 ComputeLeft = () => ComputeLeft ?? TimeSpan.FromHours(1),
+                ShadowLog = ShadowLines.Add,
+                TimeCheckLog = TimeChecks.Add,
                 OutputClosedWith = _ => Publishing?.Invoke(),
                 StandaloneWith = _ =>
                 {
@@ -540,8 +587,14 @@ public sealed partial class CheckedActRecheckTests
             return string.Join('+', kinds);
         }
 
+        private static ISldWorks AppStandIn(bool events, params (string, Func<object?[], object?>)[] answers) => events
+            ? StandIn.Create<CleanDocumentsTests.IShadowApp>(
+                [.. answers, .. CleanDocumentsTests.Events<DSldWorksEvents_Event>([], static () => false)])
+            : StandIn.Create<ISldWorks>(answers);
+
         public void Dispose()
         {
+            CheckedActRecheckTests.Part.RaiseEvents = false;
             _frame?.Dispose();
             Directory.Delete(_root, recursive: true);
         }

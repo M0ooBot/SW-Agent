@@ -398,6 +398,8 @@ internal static class ClosedStepAct
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         JobMeasurements.SetOpenDocuments(documents.Length);
+        // SPEC/12 "clean documents": asked about each document before its read. Only when that rule is on is a read left out.
+        var rule = CleanDocuments.Current?.Begin(ui, active, documents, cancel);
         try
         {
             var models = new Dictionary<Guid, SessionModel>();
@@ -408,24 +410,20 @@ internal static class ClosedStepAct
                     throw new IOException("An open SolidWorks model could not be inspected.");
                 if (only is not null && !only.Contains(ui.Identify(model).Identity))
                     continue;
-                var mark = Stopwatch.GetTimestamp();
-                var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
-                selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
-                var visible = model.Visible;
-                mark = Stopwatch.GetTimestamp();
-                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel,
-                    content: selection.Document.Identity != withoutContent));
-                modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
-                var current = new SessionModel(selection, visible, state);
-                read++;
-                if (state.Dirty)
-                    dirty++;
-                if (expected is not null &&
-                    (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
-                    !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||
-                    !earlier.Selection.Matches(ui, current.Selection, model)))
-                    throw new SessionChangedException(selection.Document.Title, $"The open SolidWorks model '{selection.Document.Title}' changed during export.");
-                models.Add(selection.Document.Identity, current);
+                var probe = rule?.Before(model);
+                // The unit settings are read all the same: nothing here rests them on a change notice.
+                if (rule?.Keep(probe) is { } unchanged)
+                    Accept(model, unchanged.State.Units is { } held && DocumentUnits.Read(model) is var units && units != held
+                        ? unchanged with { State = unchanged.State with { Units = units } } : unchanged);
+                else
+                    Read(model, probe);
+            }
+            // What was left unread is read after all where something no longer holds once every document has been looked at.
+            foreach (var probe in rule?.Conclude() ?? [])
+            {
+                cancel.ThrowIfCancellationRequested();
+                models.Remove(probe.Identity);
+                Read(probe.Model, probe);
             }
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity)
                     .Where(identity => only?.Contains(identity) != false).ToHashSet().SetEquals(models.Keys) ||
@@ -433,9 +431,41 @@ internal static class ClosedStepAct
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
             outcome = expected is null ? "captured" : "compared";
             return new(active, models);
+
+            void Read(ModelDoc2 model, CleanDocuments.Probe? probe)
+            {
+                var mark = Stopwatch.GetTimestamp();
+                var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
+                selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                var visible = model.Visible;
+                CleanDocuments.Current?.Reading(selection.Document.Identity);
+                mark = Stopwatch.GetTimestamp();
+                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel,
+                    content: selection.Document.Identity != withoutContent));
+                var readMs = Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
+                modelMs += readMs;
+                var current = new SessionModel(selection, visible, state);
+                rule?.After(probe, current, readMs);
+                read++;
+                if (state.Dirty)
+                    dirty++;
+                Accept(model, current);
+            }
+
+            void Accept(ModelDoc2 model, SessionModel current)
+            {
+                var document = current.Selection.Document;
+                if (expected is not null &&
+                    (!expected.Models.TryGetValue(document.Identity, out var earlier) ||
+                    !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||
+                    !earlier.Selection.Matches(ui, current.Selection, model)))
+                    throw new SessionChangedException(document.Title, $"The open SolidWorks model '{document.Title}' changed during export.");
+                models.Add(document.Identity, current);
+            }
         }
         finally
         {
+            rule?.End();
             foreach (var document in documents)
                 ComObjects.Release(document);
             JobMeasurements.RecordCapture(Stopwatch.GetElapsedTime(started).TotalMilliseconds, read, dirty);

@@ -144,6 +144,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         {
             foreach (var item in documents)
             {
+                JobCommandScope.Between();
                 if (item is not ModelDoc2 { Visible: true } model)
                     continue;
                 if (model is AssemblyDoc assembly)

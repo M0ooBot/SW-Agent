@@ -37,11 +37,6 @@ s2 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s2)
 require, ps, wsl, Failed = s2.require, s2.ps, s2.wsl, s2.Failed
 
-# This PC's installs: "(3)" is 2026 SP0 (34.0), "(2)" is 2024 (32.5).
-s2.SOLIDWORKS = {
-    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe",
-    "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
-}
 LOCK = r"C:\SwAgentBuild\write-speed-measuring.lock"
 
 GUARD = r'''
@@ -218,16 +213,6 @@ class Run(s2.Run):
         self.stopping = True
         self.answered, self.results = [], {}
         self.verdicts = []
-
-    def close(self):
-        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
-        if self.sw and not self.args.keep_solidworks:
-            pid, ticks = self.sw
-            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
-            if started != str(ticks):
-                self.record("solidworks.alreadyGone", pid=pid, found=started)
-                self.stopping, self.sw = True, None
-        super().close()
 
     def verdict(self, experiment, question, answer, evidence):
         """answer: True, False, or None when the run could not ask the question."""

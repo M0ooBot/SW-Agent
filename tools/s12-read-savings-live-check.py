@@ -37,7 +37,7 @@ from pathlib import Path
 import signal
 import sys
 from subprocess import PIPE, Popen
-from time import sleep, strftime
+from time import monotonic, sleep, strftime
 
 _spec = importlib.util.spec_from_file_location("drawing", Path(__file__).with_name("s12-drawing-live-check.py"))
 drawing_check = importlib.util.module_from_spec(_spec)
@@ -184,12 +184,15 @@ class Run(drawing_check.Run):
     def start_bridge(self, mode):
         pid, ticks = self.sw
         self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
-                             "--test-jobs", "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app)
+                             "--test-jobs", "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app,
+                            env=self.environment())
         sleep(1.5)
         self.open_shim()
-        for _ in range(300):
+        deadline = monotonic() + drawing_check.s2.LOAD_SECONDS
+        while monotonic() < deadline:
             status = self.call("sw_status")
             if status.get("state") == "ready" and (status.get("solidWorks") or {}).get("pid") == pid:
+                self.attached = True
                 return self.set_mode(mode)
             sleep(2)
         raise Failed("The bridge did not attach to the disposable SolidWorks.")

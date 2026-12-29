@@ -37,6 +37,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     internal Func<string?>? BusyWith { get; init; }
     // The job's compute time still unused; null when nothing limits it here. Only the repeat of a capture asks (SPEC/12).
     internal Func<TimeSpan>? ComputeLeft { get; init; }
+
+    /// <summary>Takes each estimate a compute-time check made, and the time the verification took.</summary>
+    internal Action<string>? TimeCheckLog { get; init; }
+
+    /// <summary>The job runner's answer to whether a failure lost SolidWorks; unset, every disconnect has.</summary>
+    internal Func<Exception, bool>? Lost { get; init; }
+    // Where the clean-documents rule writes its line (SPEC/12); without it, or with its settings off, there is no rule.
+    internal Action<string>? ShadowLog { get; init; }
     // How long the preflight a live assembly edit repeats at its start took.
     private TimeSpan _preflightTook;
     // The assembly as the repeated preflight read it, which a live assembly edit starts from (SPEC/12).
@@ -109,13 +117,29 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
+        using var clean = ShadowLog is { } say && CleanDocumentSetting.Session(data, say) is var mode && mode != CleanDocumentMode.Off
+            ? CleanDocuments.Enter(_app, hold, line => say($"{request.ChangeId} route={_plan.Route} {line}"), mode: mode)
+            : null;
         try
         {
-            return SessionTrace.Time("act." + _plan.Route, RunRoute);
+            var result = SessionTrace.Time("act." + _plan.Route, RunRoute);
+            if (clean is { Unchanged.Count: > 0 })
+                result["unchangedByNotices"] = new JsonArray([.. clean.Unchanged.Select(name => (JsonNode?)JsonValue.Create(name))]);
+            return result;
         }
         catch (Exception error) when (AttachActWaivers(error))
         {
             throw; // AttachActWaivers never catches: it annotates the failure on its way out.
+        }
+        finally
+        {
+            // A failed write has no receipt of its own to say so.
+            if (clean is { Unchanged.Count: > 0 })
+            {
+                var names = string.Join(", ", clean.Unchanged);
+                report(new("documentsJudgedUnchanged", "(session)", names.Length <= SnippetWireLimits.DetailLength
+                    ? names : string.Concat(names.AsSpan(0, SnippetWireLimits.DetailLength - 1), "…")));
+            }
         }
     }
 
@@ -180,6 +204,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
+        // The documents this write is expected to change keep today's comparison, whatever the clean-documents rule.
+        if (targetIdentity is { } edits)
+            CleanDocuments.Current?.Exclude(edits);
+        foreach (var parent in parents.Keys)
+            CleanDocuments.Current?.Exclude(parent);
+        foreach (var dependent in loadedPart?.Dependents ?? [])
+            CleanDocuments.Current?.Exclude(dependent.Path, dependent.Title);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
         var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
         using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
@@ -319,6 +350,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     }
                     RequireInput(input);
                 }
+                foreach (var document in openedInputs)
+                    CleanDocuments.Current?.Opened(document.Identity);
                 if (openedInputs.Count != 0)
                 {
                     inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel, journal: journal);
@@ -345,6 +378,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
                         throw new IOException($"SolidWorks did not establish a new visible, untitled {kind}. Inspect the open documents.");
                     targetIdentity = created.Identity;
+                    CleanDocuments.Current?.Opened(created.Identity);
+                    CleanDocuments.Current?.Exclude(created.Identity);
                     if (createAssembly)
                         retainedAssembly = created;
 #if DEBUG
@@ -634,16 +669,17 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             var after = captured ?? ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None, journal: journal,
                 withoutContent: targetIdentity);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
-            if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
-                current.Any(document =>
+            if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current))
+                throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+            if (current.FirstOrDefault(document =>
                     !(parents.TryGetValue(document.Identity, out var parent)
                         ? ParentPreserved(parent.State, parent.Snapshot)
                         : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
                     !Before(document).Selection.SameAs(after.Models[document.Identity].Selection) &&
-                    !SelectionMatches(document)))
-                throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+                    !SelectionMatches(document)) is { } changed)
+                throw new IOException($"A pre-existing SolidWorks document changed during the negotiated write: '{changed.Title}'.");
 
             bool ParentPreserved(AgentDocumentState parent, LoadedPartEdit.ParentSnapshot before)
             {

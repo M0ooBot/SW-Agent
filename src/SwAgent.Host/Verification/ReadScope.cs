@@ -2,6 +2,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Verification;
@@ -82,6 +83,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             while (pending.TryDequeue(out var file))
             {
                 cancel.ThrowIfCancellationRequested();
+                JobCommandScope.Between();
                 if (!inputs.Add(file))
                     continue;
                 if (inputs.Count > 100_000)
@@ -146,12 +148,19 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 var after = app.GetCurrentWorkingDirectory();
                 if (!PathIdentity.Comparer.Equals(before, after) &&
                     (!PathIdentity.Comparer.Equals(Path.GetDirectoryName(file), after) ||
-                     !app.SetCurrentWorkingDirectory(before) ||
+                     !PutBack(before) ||
                      !PathIdentity.Comparer.Equals(before, app.GetCurrentWorkingDirectory())))
 #pragma warning disable CA2219 // An uncertain restoration must refuse preflight, even after a search failure.
                     throw new InvalidOperationException($"The reference search for '{file}' left an uncertain working directory.");
 #pragma warning restore CA2219
             }
+        }
+
+        // A setting, not a read: outside the read job's CommandInProgress.
+        bool PutBack(string directory)
+        {
+            using var aside = JobCommandScope.Aside();
+            return app.SetCurrentWorkingDirectory(directory);
         }
 
         void ResolvePairs(string source, (string Name, string Path)[] recorded, (string Name, string Path)[] searched, bool live = false)

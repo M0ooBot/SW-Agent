@@ -26,6 +26,13 @@ internal sealed partial class AgentWriteAct
     // SPEC/11 §6.5: an unverified save-set member's copy and the evidence its reduced verification compares.
     private sealed record UnverifiedMember(AgentUnverifiedCopy Copy, int BodyCount, LiveStepGeometry? Geometry);
 
+    internal static void RequireSaveSetBystander(string title, ClosedStepAct.SessionModel before, ClosedStepAct.SessionModel after,
+        Func<bool> sameSelection)
+    {
+        if (!before.State.SameAs(after.State) || before.Visible != after.Visible || !sameSelection())
+            throw new IOException($"The open bystander '{title}' changed during first save.");
+    }
+
     internal static string SaveSetMemberFailureMessage(AgentFirstSaveSetTarget target, string detail) =>
         $"Save-set member {target.Document.DocumentRef} ('{target.Document.Title}'): {detail}";
 
@@ -740,9 +747,7 @@ internal sealed partial class AgentWriteAct
                 var id = ui.Identify(live.Model).Identity;
                 var before = session.Models[id];
                 var after = currentSession.Models[id];
-                if (!before.State.SameAs(after.State) || before.Visible != after.Visible ||
-                    !before.Selection.Matches(ui, after.Selection, live.Model))
-                    throw new IOException($"The open bystander '{bystander.Title}' changed during first save.");
+                RequireSaveSetBystander(bystander.Title, before, after, () => before.Selection.Matches(ui, after.Selection, live.Model));
             }
         }
 
@@ -797,7 +802,8 @@ internal sealed partial class AgentWriteAct
 
         bool RecordGateFailure(Exception failure)
         {
-            var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, connectionLost: false);
+            var lost = Connection.ComErrors.IsDisconnect(failure) && (Lost?.Invoke(failure) ?? true);
+            var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, lost);
             var refused = IsSaveSetGateRefusal(failure, known, cancel.IsCancellationRequested, hold.IsHolding);
             difference = known?.Message ?? failure.Message;
             stopReason = StopReason(refused);

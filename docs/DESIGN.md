@@ -497,10 +497,19 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 |---|---|---|
 | `NoSolidWorks` | no usable instance running | `sw_not_running` |
 | `Attached` | connected and answering | results |
-| `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
+| `Lost` | the attached instance exited or crashed (process watch, a disconnect error). `RPC_E_DISCONNECTED` alone only when the application then does not answer: a closed document gives it too | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` (while recovery waits: "waiting for SolidWorks to respond", SPEC/02 §5.1) |
 | `WaitingOnDialog` (bridge, SPEC/11 §14) | nothing is attached, and a SolidWorks the slot could attach to shows a dialog while it starts that SW-Agent does not answer (§7.3): it cannot finish starting until someone answers | `sw_modal_dialog` with the dialog's title and text, saying SolidWorks cannot finish starting |
 | `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
+
+**A closed document is not a lost SolidWorks.** A document closed under a job, by the script or by another program,
+disconnects its own COM objects with `RPC_E_DISCONNECTED`. On that code only, the worker asks the application for its
+process id (on the STA thread, unless the main window is hung, rejected calls retried for about 2 s). If it answers, the
+connection is kept and the job still fails, under the code any other failure of it would have: its message begins "A
+document was closed while SW-Agent was working on it" ("Most likely …" when every target is still open) and it has a
+`documentClosed` finding. For a write, a target no longer open is named, with whether its file was written since the
+change started. The worker then waits up to 2 s for an exit, since a SolidWorks that is shutting down closes its documents
+first: if it goes, the job is `sw_lost`.
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
 - A message filter (`IMessageFilter`) retries `RPC_E_CALL_REJECTED` and `SERVERCALL_RETRYLATER`
@@ -631,7 +640,43 @@ closed without saving first, when it has any), never with `ExitApp` first and ne
 job object; Smoke (`OwnSolidWorks.StopAsync`) and the spike harness (`SwSession.Stop`) kill their
 idle process. Only the spike harness's graceful-only qualification runs, whose evidence is a clean
 exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
-are never changed by SW-Agent.
+are never changed by SW-Agent. The test harness starts each disposable SolidWorks with a temporary folder of the run's own;
+a bridge attached to one must have that SolidWorks' `TEMP`/`TMP`, as its worker looks for virtual parts there.
+
+**A SolidWorks that is still starting is not idle.** One ended then asks at the next start of that
+year, the user's own included, whether to continue loading the add-in it was loading (SolidWorks CAM,
+seen with 2024 and 2026 on 2026-12-26; the study slot starts only 2026). The study slot therefore
+closes its job only once SolidWorks has **settled**: its worker has attached (the worker never
+attaches before `StartupProcessCompleted`), no question is open (a start-up one, or a box holding a
+shown window), and both have held for 60 s, as the test harnesses wait. For a quit alone 15 s is
+enough: the user waits for it, and 60 s would make a quit soon after a start noticeably slow.
+
+- **Left to finish.** A start that fails, passes its 45 s deadline, is cancelled or stops at a
+  question, and a study that fails or is cancelled before SolidWorks has settled, leave the process
+  running; the caller and the tray are told. A later study request takes up a start that is still in
+  progress. A process whose study did not end well is not used again: it is ended as soon as it has
+  settled, and the next study starts a new one.
+- **Then ended.** Once settled it is ended after the idle time (10 minutes). One that never settles is
+  ended 45 minutes after its launch, or 10 minutes after a question nobody can answer appeared:
+  nothing else would end it. The long limit is measured need: with SOLIDWORKS CAM's temporary icon
+  names used up (`%TEMP%\swt*.tmp`, 65,535 names), one start took 31 minutes and then finished.
+- **Meanwhile** the tray menu says the hidden SolidWorks is still starting and that quitting SW-Agent
+  ends it, and an update is held off.
+- **Quit** stops the other slots at once and waits up to 2 minutes for this one to settle; an attached,
+  settled SolidWorks is ended without waiting. One ended before that is told at the next start, with
+  the advice to answer the add-in question with Yes.
+- **Locked or UAC-prompted desktop.** The input desktop cannot be read then, and is taken not to be
+  the private one while waiting. No failure of the wait leaves the process running or cuts the quit
+  short.
+- **Still ended at once,** settled or not: when it shows on the user's desktop.
+- **Accepted, not prevented:** the job's kill-on-close ends it, settled or not, when the bridge itself
+  crashes or is ended, and Windows shutting down or signing out ends it whatever the bridge waits for.
+  The next start of SolidWorks may then ask the add-in question. A process that outlived the bridge to
+  prevent this would have to hold the job open, which is not worth it.
+
+The study slot answers no add-in question: no evidence says an answer changes no file (SPEC/11 §14).
+What only a real SolidWorks can show is listed in
+[the study slot's start checks](spikes/study-slot-start-checks.md).
 
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
@@ -1110,7 +1155,8 @@ writable (P5-5 above; P5-4's hint when that fails).
     630 to 750 ms. Evidence: `docs/spikes/e60-session-capture-timing.md`.
   - *(SPEC/12, on by default since 2026-12-25)* the same scope (`CommandInProgressScope`) is held in named read sections around
     a write's other reads, never over SW-Agent's own document writes; `command-in-progress.txt` in the data root switches this
-    off, or adds the snippet (`reads+snippet`, not the default). SolidWorks counts the flag, so SW-Agent sets it only while it
+    off, or adds the snippet (`reads+snippet`, not the default). Read jobs hold it over their own reads in short slices, never
+    over the script and never while the user is busy (SPEC/12 "CommandInProgress in reads"). SolidWorks counts the flag, so SW-Agent sets it only while it
     reads false and gives back exactly that one (SPEC/12 "The flag is counted"). `Kit.Batch` nests in it (SPEC/12 "CommandInProgress").
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
@@ -1373,7 +1419,7 @@ A checkpoint's part content records suppressed features instead of refusing them
 
 For a first-save set, preflight captures each owned part's Exact content and checks that the native solid can be copied. The approval hash binds each part's content digest and body count. The full content stays in the private preflight directory while approval and execution are pending. After approval, the worker checks the planned state and Exact content, then captures and validates an owned checkpoint for every part before the snippet can save any destination. An act-time scope or proof refusal before the snippet reports `set_refused`. Each native part save compares its live source and reopened file against the verified pre-pass baseline. The live comparisons use the canonical Exact rows described below. Only reopened copies contribute to the receipt's curve rebase count. Per-member dispositions, curve rebase counts and stage timings are retained with the change. The receipt also records the worker's dispatched compute deadlines and timing journal entries under `artifactCaptureTimings.preflight` and `artifactCaptureTimings.act` when each phase ran. If that worker exits during the act, the receipt keeps the confirmed saved and verified dispositions and identifies the surviving ownership uncertainty. An external worker exit does not establish that input was held or that an untitled model remains open.
 
-The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. The protected-part reads cover equation-driven curves in every protected component part, including user-owned parts. The worker reads those parts in place and verifies their Exact content after the edit. The route never keeps a change to a part the assembly loads, in any mode (SPEC/11 §6.4 item 6, #64). A protected part (a saved component, or any declared input the assembly holds after the edit) changed in content, unit preferences, any configuration's material or appearance, or clean before and with unsaved changes after, is refused with `scope.assembly-edit-loaded-part` (`verify_failed`); a part with in-context references to the assembly may turn dirty with unchanged content and is reported as `dirtiedReferencing`, but only when the snippet scan below finds nothing. A change no read sees (other document settings, other configurations' dimensions, per-body materials, display states) is a documented limit, and nothing is reloaded for it. Only a part with a detected change is reloaded from its saved file in place, and read again after one assembly rebuild, and only when that file is provably the version loaded: clean before, loaded writable, loaded writable at preflight with its file refusing a deny-write open there (spike 3: SolidWorks holds a part it loaded writable against other writers; a read-only load is not probed; the probe runs at preflight because at act it would break the act's own oplocks), the file as preflight recorded it, and the save time SolidWorks recorded parsing and matching the file. Otherwise the refusal says the part still holds the change because the file on disk may differ from the version loaded. When the snippet names a call that reaches another document or changes a part from the assembly (a syntax scan), the act keeps a live copy of each loaded part with unsaved changes before the checkpoint and the snippet, in every mode (`backup.assembly-component-copy` refuses when one fails); such a part, if changed, is named as still holding the change, with its copy. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
+The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. The protected-part reads cover equation-driven curves in every protected component part, including user-owned parts. Converting a face, or offsetting a face or an edge, also makes one sketch relation for which SolidWorks reports no entities. It is compared by its type and suppression; the sketch's segments, points and other relations are compared as ever. The assembly edit reports `sketchRelationNotRead` for each saved or embedded part holding one, and a part or assembly checkpoint lists it as a coverage limit, saying one or more sketch relations without giving a number; the owned-artifact cleanup proof compares them the same way and does not say so. Any other relation without entities, and one with no sibling of its type that has them, is still refused. Whether a sketch's external reference is broken or locked is not noticed. A comparison of that was built and dropped (branch `fix-in-context-sketch-status`): the benefit was small, and locking or breaking a reference whose status also moves when its source is suppressed or unloaded was never tested, so it could fail a good write. The worker reads those parts in place and verifies their Exact content after the edit. The route never keeps a change to a part the assembly loads, in any mode (SPEC/11 §6.4 item 6, #64). A protected part (a saved component, or any declared input the assembly holds after the edit) changed in content, unit preferences, any configuration's material or appearance, or clean before and with unsaved changes after, is refused with `scope.assembly-edit-loaded-part` (`verify_failed`); a part with in-context references to the assembly may turn dirty with unchanged content and is reported as `dirtiedReferencing`, but only when the snippet scan below finds nothing. A change no read sees (other document settings, other configurations' dimensions, per-body materials, display states) is a documented limit, and nothing is reloaded for it. Only a part with a detected change is reloaded from its saved file in place, and read again after one assembly rebuild, and only when that file is provably the version loaded: clean before, loaded writable, loaded writable at preflight with its file refusing a deny-write open there (spike 3: SolidWorks holds a part it loaded writable against other writers; a read-only load is not probed; the probe runs at preflight because at act it would break the act's own oplocks), the file as preflight recorded it, and the save time SolidWorks recorded parsing and matching the file. Otherwise the refusal says the part still holds the change because the file on disk may differ from the version loaded. When the snippet names a call that reaches another document or changes a part from the assembly (a syntax scan), the act keeps a live copy of each loaded part with unsaved changes before the checkpoint and the snippet, in every mode (`backup.assembly-component-copy` refuses when one fails); such a part, if changed, is named as still holding the change, with its copy. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
 
 The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. Suppressing a loaded dirty virtual part can unload it, fail verification, and leave a retained checkpoint for recovery. The tray confirms cleanup of created objects whose dependencies can be verified. It may retain objects when unresolved or virtual occurrences prevent that check. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
 
@@ -1731,11 +1777,24 @@ check:
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
   source are compared with the same read under the edit's tolerance. A failed checkpoint reads the
   assembly once more, to say when the cause is a change since approval.
+- **Compute time before the snippet.** A job past its compute limit loses its worker, and after the
+  snippet that leaves the edit unverified. So a live assembly edit runs its snippet only with this
+  much left, and otherwise refuses before `Acting`: 1.25 times twice its last capture, the protected
+  parts' pass and one comparison of the open documents, plus 5 s, plus 5 s for each declared part the
+  worker has still to open. The two 5 s are allowances, not measurements. With the default ten
+  minutes this begins with acts of about seven minutes. The estimates, and the time from the check to
+  the snippet, of the snippet and of the verification, are logged (`assembly.timeCheck`), for failed
+  writes too.
 - **One repeated capture** (SPEC/12). SolidWorks' first save-copy of a freshly opened assembly moves
   its update stamp by one and turns its save flag on, with nothing else different. Neither change is
-  accepted as part of that capture. When the capture's checks otherwise all pass, and the session and
-  saved files are as before, the live assembly edit discards the copy, repeats the whole preflight and
-  captures once more, before `Acting`. What may differ is the target document's stamp, moved by one,
+  accepted as part of that capture. Where the stamp is first seen moved by exactly one right after
+  SW-Agent's save-copy, and the save flag is unchanged or went from off to on, the capture ends there:
+  the copy is not opened and the source is not read back from it, since nothing vouches for that copy.
+  The virtual parts, which the preflight does not read, and the saved assembly file are compared at
+  once. A stamp first seen moved elsewhere gets the full verification first. The live assembly edit
+  then requires the other open documents as before, discards the copy, repeats the whole preflight,
+  compares the loaded virtual parts with what it read when it began, and captures once more, before
+  `Acting`. What may differ is the target document's stamp, moved by one,
   and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
   must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
   adjusted. This is not a new permission: a second request from the agent approves exactly that state
@@ -1745,7 +1804,11 @@ check:
   refused or undone, and the receipt says it was first seen on after SW-Agent's save-copy. What the
   receipt says the edit did to the save flag is measured from before that copy. A plan the user confirmed (`discardUnsaved`) is not repeated, since the
   request sent again would ask them again, and neither is one without compute time left for the
-  repeat and the verification (three times what the first preflight and capture took). The file
+  repeat (a preflight, a whole capture and the comparison of the open documents) and for what the
+  check before the snippet will then ask, so that a repeat that check would refuse is usually not
+  started (a hidden open slower than two preflights can still be refused there, which is safe). A
+  capture that ended at its save-copy counts as that plus two preflights for the hidden open and
+  read-back it left out. The file
   observation is interrupted for the repeated preflight, before `Acting`: the approved files are
   compared by the preflight, and every watched file's identity, length and modification time across
   the gap. The report names the repeat, the stamps and the step after which the new
@@ -1940,6 +2003,10 @@ request; Guarded for extension and service changes). `consent` is null until the
 `verificationLevel` is `full` once the plan is bound, or `reduced` when the plan names the comparisons it skips (a first
 save from an unverified copy compares body count and solid only). A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
 columns; both are null for a record written before SPEC/11 and for an extension read.
+
+A checked write's result can list `unchangedByNotices` (SPEC/12 "clean documents", off by default): for these documents, their content was not
+read again after the write; SolidWorks reported no change. `bystandersPreserved: true` beside it still says the comparison
+passed, which for the listed documents rests on that report and the cheap reads, not on a second read of their content.
 
 ### 12.8 Undo
 

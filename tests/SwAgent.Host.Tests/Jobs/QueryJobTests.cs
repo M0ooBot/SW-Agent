@@ -450,6 +450,51 @@ public sealed class QueryJobTests : IDisposable
         }
     }
 
+    // SPEC/12 "CommandInProgress in reads": Kit's walk holds the flag; a read section reached from the script does not.
+    [Fact]
+    public async Task A_query_script_runs_without_the_flag_and_a_walk_it_asks_for_with_it()
+    {
+        var flag = false;
+        List<bool> script = [], walk = [];
+        var feature = StandIn.Create<Feature>(
+            ("get_Name", _ => { walk.Add(flag); return "Plane1"; }),
+            ("GetTypeName2", _ => "RefPlane"), ("IsSuppressed2", _ => NotSuppressed),
+            ("GetErrorCode2", args => { args[0] = false; return 0; }), ("GetNextFeature", _ => null));
+        var path = Path.Combine(Directory.CreateDirectory(_root).FullName, "a.SLDPRT");
+        File.WriteAllText(path, "");
+        var document = StandIn.Create<ModelDoc2>(("GetPathName", _ => path), ("get_Visible", _ => true), ("GetTitle", _ => "a.SLDPRT"),
+            ("FirstFeature", _ => feature));
+        var app = StandIn.Create<ISldWorks>(
+            ("GetDocuments", _ =>
+            {
+                using (JobCommandScope.Reads())
+                    script.Add(flag);
+                return new object[] { document };
+            }),
+            ("GetDocumentCount", _ => 1), ("get_ActiveDoc", _ => null),
+            ("get_CommandInProgress", _ => flag), ("set_CommandInProgress", args => flag = (bool)args[0]!),
+            ("GetRunningCommandInfo", args =>
+            {
+                (args[0], args[1], args[2]) = (NoCommand, "", false);
+                return (object?)true;
+            }));
+        using var frame = new Journal.WriteCommandFlagTests.Frame();
+        _finder.Next(FakeFinder.Instance() with { Pid = System.Environment.ProcessId, App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(QueryJob($"Read.FeatureTree(@\"{path}\").Count"), Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal([true], walk);
+        Assert.NotEmpty(script);
+        Assert.All(script, Assert.False);
+        Assert.False(flag);
+    }
+
+    private static readonly bool[] NotSuppressed = [false];
+    private static readonly int NoCommand = Convert.ToInt32(Enum.Parse(System.Reflection.Assembly.Load("SolidWorks.Interop.swcommands")
+        .GetType("SolidWorks.Interop.swcommands.swCommands_e")!, "swCommands_NoCommand"), System.Globalization.CultureInfo.InvariantCulture);
+
     private Task<ResultMessage> Run(RunMessage run, CancellationToken cancel)
     {
         var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);

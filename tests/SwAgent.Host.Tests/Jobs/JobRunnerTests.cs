@@ -153,6 +153,73 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_closed_documents_disconnect_fails_the_job_and_keeps_the_connection()
+    {
+        var app = StandIn.Create<ISldWorks>(("GetProcessID", _ => FakeFinder.Instance().Pid));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("disconnect", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.StartsWith("A document was closed while SW-Agent was working on it.", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Contains("0x80010108", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal("documentClosed", Assert.Single(result.Findings!).Kind);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    // A SolidWorks that is shutting down closes its documents first and still answers: its exit comes after.
+    [Fact]
+    public async Task A_solidworks_that_exits_after_answering_is_sw_lost()
+    {
+        var instance = FakeFinder.Instance();
+        var app = StandIn.Create<ISldWorks>(("GetProcessID", arguments =>
+        {
+            _ = Task.Delay(TimeSpan.FromMilliseconds(200), Ct)
+                .ContinueWith(_ => _connection.ReportLost(_connection.Instance!, "test exit"), Ct);
+            return instance.Pid;
+        }));
+        _finder.Next(instance with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("disconnect", new { }), Ct);
+
+        Assert.Equal(ErrorCode.SwLost, result.Error?.Code);
+        Assert.DoesNotContain("A document was closed", result.Error?.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Findings ?? [], finding => finding.Kind == "documentClosed");
+    }
+
+    // Once found lost, the job does not ask again: each ask of a failing SolidWorks costs time.
+    [Fact]
+    public async Task A_lost_answer_stands_for_the_rest_of_the_job()
+    {
+        var asked = 0;
+        var instance = FakeFinder.Instance();
+        var app = StandIn.Create<ISldWorks>(("GetProcessID", _ =>
+            ++asked == 1 ? throw Marshal.GetExceptionForHR(unchecked((int)0x800706BA))! : instance.Pid));
+        _finder.Next(instance with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, new InstanceStateProvider(_dataRoot, _log, TimeProvider.System).For,
+            new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, _dataRoot, _ => { }));
+
+        bool Ask() => runner.Lost(_connection.Instance, Marshal.GetExceptionForHR(unchecked((int)0x80010108))!);
+        var answers = await _sta.RunAsync(() => (First: Ask(), Second: Ask())).WaitAsync(Generous, Ct);
+
+        Assert.Equal((true, true), answers);
+        Assert.Equal(1, asked);
+    }
+
+    [Theory]
+    [InlineData(false, false, null, "A document was closed while SW-Agent was working on it. 'mated.SLDASM' is no longer open: anything not saved when it closed is gone. Its file may have been saved with this edit in it, so check it.")]
+    [InlineData(false, false, true, "A document was closed while SW-Agent was working on it. 'mated.SLDASM' is no longer open: anything not saved when it closed is gone. Its file was written since the change started, so it may have been saved with this edit in it: check it.")]
+    [InlineData(false, false, false, "A document was closed while SW-Agent was working on it. 'mated.SLDASM' is no longer open: anything not saved when it closed is gone. Its file has the size and write time it had when the change started, so nothing was saved to it.")]
+    [InlineData(true, true, false, "Most likely a document was closed while SW-Agent was working on it. 'mated.SLDASM' stays open, changed and unsaved.")]
+    [InlineData(true, false, false, "Most likely a document was closed while SW-Agent was working on it. 'mated.SLDASM' stays open.")]
+    public void What_became_of_a_target_is_said(bool open, bool dirty, bool? written, string said) =>
+        Assert.Equal(said, JobRunner.SayClosed([new(@"C:\Work\mated.SLDASM", open, dirty, written)]));
+
+    [Fact]
     public async Task A_fault_inside_solidworks_is_sw_faulted_and_the_connection_stays()
     {
         // Issue #12: RPC_E_SERVERFAULT means SolidWorks failed inside the call and still runs; it must not look lost.

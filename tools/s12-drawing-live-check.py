@@ -35,12 +35,6 @@ s2 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s2)
 require, ps, wsl, Failed = s2.require, s2.ps, s2.wsl, s2.Failed
 
-# This PC's installs: "(3)" is 2026 SP0 (34.0), "(2)" is 2024 (32.5).
-s2.SOLIDWORKS = {
-    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe",
-    "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
-}
-
 # First statement of every snippet that closes documents.
 GUARD = r'''
 if (ctx.Sw.GetProcessID() != ctx.Params.GetInt("pid")) throw new InvalidOperationException("Not the disposable SolidWorks.");
@@ -175,16 +169,6 @@ class Run(s2.Run):
         attached = (self.call("sw_status").get("solidWorks") or {}).get("pid")
         require(attached == self.sw[0], "The bridge is not attached to the disposable SolidWorks", attached)
         return super().snippet(label, code, **arguments)
-
-    def close(self):
-        # Stop-Process only the process this run started: a process id can be reused after SolidWorks exits.
-        if self.sw and not self.args.keep_solidworks:
-            pid, ticks = self.sw
-            started = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}")
-            if started != str(ticks):
-                self.record("solidworks.alreadyGone", pid=pid, found=started)
-                self.stopping, self.sw = True, None
-        super().close()
 
     def ok(self, label, code, **arguments):
         result = self.snippet(label, code, **arguments)

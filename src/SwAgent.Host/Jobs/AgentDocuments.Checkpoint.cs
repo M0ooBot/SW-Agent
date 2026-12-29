@@ -140,7 +140,7 @@ internal static partial class AgentDocuments
                     initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
                 ],
                 ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage.",
-                    .. SuppressedObservationGap(baseline)]);
+                    .. SuppressedObservationGap(baseline), .. LivePartStructure.UnreadRelationGap(baseline)]);
             if (staging is null)
                 AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
                     JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
@@ -342,40 +342,76 @@ internal static partial class AgentDocuments
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
         CancellationToken cancel) => ReadCheckpointContent(model, configuration, splines, null, out _, cancel);
 
+#if DEBUG
+    /// <summary>Debug only, for the comparison job and tests: how often the one walk on this thread gave way to the two.</summary>
+    [ThreadStatic] internal static int OneWalkFallbacks;
+#endif
+
     internal readonly record struct CheckpointContentVariants(string? Raw, string? TiltedCopy);
 
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
-        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel,
+        bool sketchArrays = false)
     {
         using var reads = JobCommandScope.Reads();
-        var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
-            recordSuppressed: true);
-        var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
+        var (content, structure) = (CheaperReads.Uses(CheaperRead.OneWalk) ? InOneWalk() : null) ?? InTwoWalks();
+        var dimensions = content.Dimensions
+            .Select(row => new ReadModelContent.ReadDimension(WithoutDocument(row.Name), LivePartStructure.Unsigned(row.Value)))
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         variants = new(
             evidence is { HasCurves: true, RawStructure: { } rawStructure } ? Serialize(rawStructure) : null,
             evidence?.TiltedCopyStructure is { } tiltedCopy ? Serialize(tiltedCopy) : null);
         return Serialize(structure);
 
+        (ReadModelContent, LivePartStructure) InTwoWalks() => (ReadModelContent.Capture(model, configuration, cancel),
+            LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                recordSuppressed: true, sketchArrays: sketchArrays));
+
+        // Both walks visit the same features in the same order, so one walk fills both.
+        (ReadModelContent, LivePartStructure)? InOneWalk()
+        {
+            var forget = evidence?.Mark();
+            try
+            {
+                using var collected = new ReadModelContent.Collector(cancel);
+                var walked = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence,
+                    recordSuppressed: true, sketchArrays: sketchArrays, visited: collected.Visit);
+                return (collected.Finish(model, configuration), walked);
+            }
+            catch (Exception refused) when (refused is IOException or InvalidOperationException)
+            {
+                // A refusal names what the two walks would have met first, and keeps their rules and limits: let them say it.
+                // What this walk recorded of the curves is not used again.
+                forget?.Invoke();
+#if DEBUG
+                OneWalkFallbacks++;
+#endif
+                return null;
+            }
+        }
+
         string Serialize(LivePartStructure captured) => JsonSerializer.Serialize(new
         {
             content.Features,
             content.Properties,
             Dimensions = dimensions,
-            Structure = captured,
+            Structure = captured.Unsigned(),
         });
     }
 
+    /// <summary>With <c>sketchArrays</c>, for two reads of the same live part only: the sketches are read from SolidWorks' arrays
+    /// where those cover them, and their rows are in another form.</summary>
     internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
-        CancellationToken cancel) => ReadAssemblyPartContent(model, configuration, partName, splines, evidence: null, out _, cancel);
+        CancellationToken cancel, bool sketchArrays = false) =>
+        ReadAssemblyPartContent(model, configuration, partName, splines, evidence: null, out _, cancel, sketchArrays);
 
     internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
-        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel,
+        bool sketchArrays = false)
     {
         try
         {
-            return ReadCheckpointContent(model, configuration, splines, evidence, out variants, cancel);
+            return ReadCheckpointContent(model, configuration, splines, evidence, out variants, cancel, sketchArrays);
         }
         catch (IOException error)
         {
@@ -712,6 +748,9 @@ internal static partial class AgentDocuments
         return fields[0] switch
         {
             "sketch" or "plane" or "line" or "arc" or "circle" or "spline" => fields[0],
+            // The rows of a sketch read from SolidWorks' arrays.
+            "ends" => "line",
+            "curve" => "arc",
             "relation" when fields.Length > 1 && int.TryParse(fields[1], CultureInfo.InvariantCulture, out var type) =>
                 $"relation ({LivePartStructure.RelationName(type)})",
             var head when IsNumber(head) => "point",
@@ -728,6 +767,8 @@ internal static partial class AgentDocuments
         ["arc"] = ["construction flag", .. Repeat("centre", 3), "radius", "direction", .. Repeat("start point", 3), "end point"],
         ["circle"] = ["construction flag", .. Repeat("centre", 3), "radius"],
         ["spline"] = ["construction flag"],
+        ["ends"] = ["construction flag", .. Repeat("start point", 3), "end point"],
+        ["curve"] = ["construction flag", .. Repeat("centre", 3), .. Repeat("start point", 3), .. Repeat("end point", 3), "direction"],
         ["equation"] = ["equation text", "equation range start", "equation range end", "angle range flag", "equation rotation",
             "equation x offset", "equation y offset", "start lock", "end lock"],
         ["points"] = ["spline point coordinate"],

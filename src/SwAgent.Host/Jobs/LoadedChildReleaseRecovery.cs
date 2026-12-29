@@ -140,7 +140,7 @@ internal sealed class LoadedChildReleaseRecovery(OutputDirectory group, LoadedCh
         RequireSealedArchives();
         var observed = LoadedAssemblyRestoreEvidence.ReadParent(parent, proof.Parent.Path, cancel);
         if (!child.IsOpenedReadOnly() || current.Dirty || child.GetUpdateStamp() != proof.ReleasedStamp ||
-            current.NativeContentSha256() != proof.ReleasedContentSha256 ||
+            !current.MatchesNativeContent(proof.ReleasedContentSha256) ||
             observed.Disk != proof.Parent.Disk || !observed.Dirty || observed.Stamp != proof.Parent.Stamp ||
             observed.ContentSha256 != proof.Parent.ContentSha256 || View(parent) != proof.ParentView ||
             SplitMate(parent, proof.Target, proof.ReleasedMetres, proof.Parent, proof.PreviousMetres) != proof.Parent.MateSha256)

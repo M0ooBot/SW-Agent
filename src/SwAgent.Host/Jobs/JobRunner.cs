@@ -115,6 +115,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private int _faultsFailing; // RPC_E_SERVERFAULTs this job's failure was classified from (Lost); a runner serves one job
     private int _faultsSeen; // RPC_E_SERVERFAULTs any COM check saw in this job's STA work, caught and carried on past included
+    private string? _documentClosed; // what to say of a document closed under this job, once Lost found SolidWorks still there
+    private AttachedInstance? _closedUnder; // the SolidWorks that answered then
+    private bool _lostAnswered; // Lost found it gone once: it is not asked again
+
+    // How long a SolidWorks that answered is given to show that it was exiting.
+    private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(2);
 
     /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
     internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
@@ -184,6 +190,20 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         };
         findings.AddRange(result.Findings ?? []); // what the STA wrapper itself found
         result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
+        if (_documentClosed is not null && _closedUnder is { } under &&
+            await services.Connection.LostWithinAsync(under, ExitWait).ConfigureAwait(false))
+        {
+            result = result with
+            {
+                Ok = false,
+                Value = null,
+                Truncated = false,
+                FullResultPath = null,
+                Error = new JobError(ErrorCode.SwLost, JobErrors.LostMessage) { Waivers = result.Error?.Waivers },
+            };
+            _documentClosed = null;
+        }
+        result = WithClosedDocument(result, findings, Volatile.Read(ref _documentClosed));
         return findings.Count > 0 ? result with { Findings = findings } : result;
     }
 
@@ -210,6 +230,92 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         else if (failedOfFault || sawFault)
             findings.Add(new JobFinding(JobFinding.ServerFaultCaught, "", JobErrors.ServerFaultCaughtMessage));
         return result;
+    }
+
+    /// <summary>
+    /// A job under which a document was closed says so: before its error's message, and as a <c>documentClosed</c> finding.
+    /// Nothing is added when SolidWorks was lost after all.
+    /// </summary>
+    internal static ResultMessage WithClosedDocument(ResultMessage result, List<JobFinding> findings, string? said)
+    {
+        if (said is null || result.Error?.Code == ErrorCode.SwLost)
+            return result;
+        findings.Add(new JobFinding("documentClosed", "", SnippetWireLimits.Clip(said, SnippetWireLimits.DetailLength)));
+        return result.Error is { } error ? result with { Error = error with { Message = $"{said} {error.Message}" } } : result;
+    }
+
+    internal sealed record ClosedTarget(string Path, bool Open, bool Dirty, bool? Written);
+
+    // Written: whether the target's file differs from what it was when the change started; null when that is not known.
+    internal static string SayClosed(IReadOnlyList<ClosedTarget> targets)
+    {
+        // With every target still open, what was closed is not seen: it is the likeliest reading of the disconnect.
+        var said = new List<string>
+        {
+            targets.Count != 0 && targets.All(target => target.Open)
+                ? "Most likely a document was closed while SW-Agent was working on it."
+                : JobErrors.DocumentClosedMessage,
+        };
+        foreach (var target in targets)
+        {
+            said.Add($"'{Path.GetFileName(target.Path)}' " + (target switch
+            {
+                { Open: true, Dirty: true } => "stays open, changed and unsaved.",
+                { Open: true } => "stays open.",
+                _ => "is no longer open: anything not saved when it closed is gone. " + target.Written switch
+                {
+                    true => "Its file was written since the change started, so it may have been saved with this edit in it: check it.",
+                    false => "Its file has the size and write time it had when the change started, so nothing was saved to it.",
+                    null => "Its file may have been saved with this edit in it, so check it.",
+                },
+            }));
+        }
+        return string.Join(" ", said);
+    }
+
+    // A file's size and write time, or null where they cannot be read.
+    private static (long Length, DateTime Written)? StampOf(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? (file.Length, file.LastWriteTimeUtc) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    // What became of a write's targets, and where their earlier state is, after a document was closed under it.
+    private string DescribeClosed(ISldWorks app, IReadOnlyList<string> targets, (long Length, DateTime Written)?[] before,
+        string backup)
+    {
+        var said = JobErrors.DocumentClosedMessage;
+        try
+        {
+            var states = new List<ClosedTarget>();
+            for (var index = 0; index < targets.Count; index++)
+            {
+                var model = app.GetOpenDocumentByName(targets[index]) as ModelDoc2;
+                try
+                {
+                    var now = StampOf(targets[index]);
+                    states.Add(new(targets[index], model is not null, model?.GetSaveFlag() == true,
+                        before[index] is { } then && now is { } at ? then != at : null));
+                }
+                finally { ComObjects.Release(model); }
+            }
+            said = SayClosed(states);
+        }
+#pragma warning disable CA1031 // Failing to look must not replace the job's failure.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            services.Log.Event("write.closedDocumentUnread", VerifiedReadFindings.Diagnosis(error));
+            said += " Which documents are still open could not be read.";
+        }
+        return RetainedBackupFinding(backup) is null ? said : $"{said} '{backup}' holds what was kept of the earlier state.";
     }
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
@@ -972,7 +1078,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
         Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
-        bool reportBackupDirectory = true, bool classifySaveSetFailure = false)
+        bool reportBackupDirectory = true, bool classifySaveSetFailure = false, IReadOnlyList<string>? targets = null)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -981,6 +1087,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         if (services.AcknowledgeWriteBoundary is not { } acknowledge)
             return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The write boundary is unavailable."), 0);
         ChangeBoundary? entered = null;
+        // Before the act, so that a target closed under it can be told saved from not.
+        var stamps = (targets ?? []).Select(StampOf).ToArray();
         JobMeasurements.SetRoute(run.Tool ?? "write"); // a route that names itself has done so by now
         try
         {
@@ -1015,6 +1123,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
                 findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
+            if (!lost && _documentClosed is not null && instance.App is ISldWorks app)
+            {
+                _documentClosed = DescribeClosed(app, targets ?? [], stamps, backup);
+                // A SolidWorks shutting down closes documents first: it is asked again after the look.
+                if (!services.Connection.Answers(instance))
+                {
+                    lost = _lostAnswered = true;
+                    _documentClosed = null;
+                }
+            }
             if (reportBackupDirectory && RetainedBackupFinding(backup) is { } retained)
                 findings.Add(retained);
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
@@ -1044,7 +1162,19 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return new("backupRetained", backup, "The folder could not be read, so it is treated as retaining the work for this change.");
         }
-        return new("backupRetained", backup, "The work and manifest are retained for this change.");
+        // The routes leave different manifests, so only a checkpoint folder is judged: one without its manifest is a capture that
+        // ended before it was compared.
+        var unvouched = Array.Empty<string>();
+        try
+        {
+            unvouched = [.. Directory.EnumerateDirectories(backup, "checkpoint-*", SearchOption.AllDirectories)
+                .Where(folder => !File.Exists(Path.Combine(folder, "checkpoint.json"))).Select(folder => Path.GetFileName(folder))];
+        }
+        catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException)
+        {
+        }
+        return new("backupRetained", backup, "The folder and what it holds are retained for this change." + (unvouched.Length == 0 ? ""
+            : $" {string.Join(", ", unvouched)} holds no checkpoint manifest, so it is not a verified backup."));
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
@@ -1343,6 +1473,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 if (services.DataRoot.Instance is null)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The tree comparison requires a named test instance."), 0);
                 var compared = TreeReadProbeJob.Run((ISldWorks)instance.App, cancel);
+                return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var readers) &&
+                readers.ValueKind == JsonValueKind.String && readers.GetString() == CheapReadsJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The reader comparison requires a named test instance."), 0);
+                using var job = JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal,
+                    CommandInProgressMode.Reads);
+                var compared = CheapReadsJob.Run((ISldWorks)instance.App, cancel);
                 return new Outcome(compared, null, clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
@@ -1853,6 +1993,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (cancel.IsCancellationRequested)
                 return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
 
+            if (request is not null && UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+                services.Log.Event("script.documentReach", $"{run.JobId} {UncheckedDocumentAccess.LogLine(reach)}");
             if (!isScript)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
@@ -1932,6 +2074,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var verifying = false;
         JobError? callbackFailure = null;
         services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        // SPEC/11 §6.1 item 8. Extension reads carry no source here, so this sees snippets and packaged scripts.
+        if (UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.Refusal(reach))
+            {
+                RuleId = SafetyRules.ProofReadUncheckedDocument,
+            }, clock.ElapsedMilliseconds);
+        }
         try
         {
             var caller = CallerContext.FromCallerInfo(run.Caller);
@@ -1944,7 +2094,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     [request.TargetParameter] = request.SingleTarget ? scope.Targets.Keys.Single() : Array.AsReadOnly(scope.Targets.Keys.ToArray()),
                 };
-                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
+                // With one declared target, ctx.Document is the verified model itself, so a script has no reason to ask for the active one.
+                var declared = request.Extension is null && scope.Targets.Count == 1 ? scope.Targets.Values.Single() : null;
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, declared,
                     new ScriptJobReporter(run.JobId, services.Log, services.Send, scope.ReportFinding),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 using var runtime = new VerifiedScriptRuntime(app, instance.Pid, caller, scope, scope.ReportFinding, cancel);
@@ -1955,7 +2107,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             {
                 verifying = true;
                 if (error is not null)
-                    callbackFailure = CallbackError(error, cancel);
+                    callbackFailure = CallbackError(error, Gone(instance, error), cancel);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying, callbackFailure));
             }, RecordFinding, request.OpenTargets);
             verifying = false;
@@ -1965,7 +2117,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     ErrorCode.QueryFailed => callbackFailure,
                     ErrorCode.PreflightFailed when outcome.Cause is { } cause =>
-                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false),
+                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, Gone(instance, cause)),
                     _ => null,
                 };
                 return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings))
@@ -2027,33 +2179,44 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try { caller = CallerContext.FromCallerInfo(run.Caller); }
         catch (ArgumentException ex) { return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0); }
         var runtime = Runtime(run, instance, caller, findings, cancel);
+        // From here on a failure is an observed read's, and says so even when the executor never got to answer.
+        var observing = false;
         try
         {
             var app = (ISldWorks)instance.App;
             var executor = new ObservedReadExecutor(runtime,
                 () => new SldWorksHiddenDocHost(app, instance.Pid, instance.Started).ReferencedByVisibleDocuments(null, assemblyComponentsOnly: true),
                 RecordFinding);
-            if (request.Verification == ReadVerification.Auto && !executor.ShouldObserve(request.Targets))
+            if (!UncheckedDocumentAccess.Observes(request.Verification, request.Code, () => executor.ShouldObserve(request.Targets)))
             {
                 services.Log.Event("script.verification", $"{run.JobId} auto: verified");
                 stop.CancelAfter(Timeout.InfiniteTimeSpan);
                 return ExecuteVerifiedScript(run, request, execute, findings, jobCancel);
             }
             services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
+            observing = true;
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
             services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            // SPEC/11 §6.1 item 8: in Auto the agent did not choose this, so the result says why and how to verify.
+            if (request.Verification == ReadVerification.Auto && UncheckedDocumentAccess.Find(request.Code) is { Length: > 0 } reach)
+                RecordFinding(new(UncheckedDocumentAccess.AutoNoteKind, "(session)", UncheckedDocumentAccess.AutoNote(reach)));
             var outcome = executor.Execute(request.Targets, scoped =>
             {
                 var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)
                 {
                     [request.TargetParameter] = request.SingleTarget ? request.Targets.Single() : Array.AsReadOnly(request.Targets.ToArray()),
                 };
-                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
-                    new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
-                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                execute(scoped, context);
-                context.TryGetResult(out var value);
-                return value;
+                var declared = ObservedReadExecutor.DeclaredDocument(app, request.Targets, caller);
+                try
+                {
+                    var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, declared,
+                        new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
+                        value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                    execute(scoped, context);
+                    context.TryGetResult(out var value);
+                    return value;
+                }
+                finally { ComObjects.Release(declared); }
             }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)),
                 error => services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying,
                     error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
@@ -2073,9 +2236,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         catch (Exception error)
 #pragma warning restore CA1031
         {
-            var lost = Lost(instance, error) || runtime.ReadVerificationLostConnection;
+            var lost = Lost(instance, error) || StampLost(instance, runtime);
             services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
-            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+            var failure = JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
+            return Outcome.Failed(observing ? failure with { Waivers = [ObservedReadExecutor.Waiver(request.Targets)] } : failure,
+                clock.ElapsedMilliseconds, lost ? instance : null);
         }
 
         void RecordFinding(JobFinding finding)
@@ -2092,9 +2257,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
     }
 
-    private static JobError CallbackError(Exception error, CancellationToken cancel)
+    private static JobError CallbackError(Exception error, bool lost, CancellationToken cancel)
     {
-        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false);
+        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost);
         return known is null ? new(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error))
             : known with { Message = SnippetWireLimits.Clip(known.Message, SnippetWireLimits.DetailLength) };
     }
@@ -2145,7 +2310,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             runtime.VerifyRead(workSucceeded: false);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds,
-                lost || runtime.ReadVerificationLostConnection ? instance : null);
+                lost || StampLost(instance, runtime) ? instance : null);
         }
     }
 
@@ -2186,12 +2351,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
             Outcome Run(IKitRuntime activeRuntime)
             {
-                var value = query.Execute(activeRuntime, result =>
+                JsonNode? value;
+                using (JobCommandScope.Script())
                 {
-                    runMs = clock.ElapsedMilliseconds;
-                    services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
-                    return QueryResultWalker.ToJson(result, caller, cancel);
-                });
+                    value = query.Execute(activeRuntime, result =>
+                    {
+                        runMs = clock.ElapsedMilliseconds;
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+                        return QueryResultWalker.ToJson(result, caller, cancel);
+                    });
+                }
                 var serialiseMs = clock.ElapsedMilliseconds - runMs;
                 runtime.VerifyRead(workSucceeded: true);
                 var measurement = (activeRuntime as ObservedQueryRuntime)?.Complete();
@@ -2206,7 +2375,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             runtime.VerifyRead(workSucceeded: false);
             var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
-            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || runtime.ReadVerificationLostConnection ? instance : null, serialised);
+            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || StampLost(instance, runtime) ? instance : null, serialised);
         }
     }
 
@@ -2260,13 +2429,31 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         cancel,
         instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
-    private bool Lost(AttachedInstance? instance, Exception ex)
+    internal bool Lost(AttachedInstance? instance, Exception ex)
     {
         // Every job catch site asks this, on the STA or after it: a fault is noted even when the site reports another code.
         if (ComErrors.IsServerFault(ex))
             Interlocked.Increment(ref _faultsFailing);
-        return instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+        if (instance is null)
+            return false;
+        if (!ReferenceEquals(services.Connection.Instance, instance))
+            return true;
+        if (!ComErrors.IsDisconnect(ex))
+            return false;
+        // Once lost, lost for the rest of the job: each ask of a SolidWorks that fails costs time.
+        if (_lostAnswered || !services.Connection.SurvivedDisconnect(instance, ex))
+            return _lostAnswered = true;
+        _documentClosed ??= JobErrors.DocumentClosedMessage;
+        _closedUnder = instance;
+        return false;
     }
+
+    // A disconnect the read stamp met after the work, decided the same way.
+    private bool StampLost(AttachedInstance? instance, JobKitRuntime runtime) =>
+        runtime.ReadVerificationDisconnect is { } error && Lost(instance, error);
+
+    // For a site that only names a failure: asked only about a disconnect, so that nothing else is recorded twice.
+    private bool Gone(AttachedInstance? instance, Exception error) => ComErrors.IsDisconnect(error) && Lost(instance, error);
 
     private void NoteServerFault() => Interlocked.Increment(ref _faultsSeen);
 
@@ -2274,6 +2461,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     internal static bool IsWriteTool(string? tool) =>
         tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool or AgentWriteRequest.Tool or AgentWriteActRequest.Tool
             or AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct or AgentDocumentTools.Checkpoint;
+
+#if DEBUG
+    // SPEC/12: a test instance's log says, for each write job with the one walk on, how often it gave way to the two walks.
+    private OneWalkCount? OneWalkLog(RunMessage run) =>
+        services.DataRoot.Instance is not null && IsWriteTool(run.Tool) && Verification.CheaperReads.Uses(Verification.CheaperRead.OneWalk)
+            ? new($"{run.JobId}", run.Tool, services.Log.Event)
+            : null;
+
+    private sealed class OneWalkCount(string jobId, string? tool, Action<string, string> log) : IDisposable
+    {
+        private readonly int _before = AgentDocuments.OneWalkFallbacks;
+
+        public void Dispose() => log("job.oneWalkFallbacks", $"{jobId} {tool} {AgentDocuments.OneWalkFallbacks - _before}");
+    }
+#endif
 
     // On the STA, around one job's work. Every job first retries a flag restore that did not take.
     private JobCommandScope? CommandScope(RunMessage run)
@@ -2283,13 +2485,36 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         RetryCommandFlag();
         RetryPreferences();
         if (!IsWriteTool(run.Tool))
-            return null;
+            return IsReadJob(run) ? ReadCommandScope(run, instance) : null;
+#if DEBUG
+        // A write's preflight and act read the same file, which nothing changes between them.
+        Verification.CheaperReads.Load(services.DataRoot, services.Log.Event);
+#endif
         var mode = CommandInProgressSetting.For(services.DataRoot, services.Log.Event);
         services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} {mode}");
         // A test instance also logs what the flag really read around the snippet, so an A/B run can discard mismatches.
         Action<string>? observed = services.DataRoot.Instance is null ? null :
             seen => services.Log.Event("job.commandInProgressSnippet", $"{run.JobId} {seen}");
         return JobCommandScope.Begin(services.SettingsFor(instance), services.StateFor(instance).Journal, mode, observed);
+    }
+
+    /// <summary>The jobs that only read: sw_query, the read-only snippets and extension reads, and sw_feature_tree.</summary>
+    internal static bool IsReadJob(RunMessage run) => run.Kind is JobKind.Query or JobKind.Snippet || run.Tool == FeatureTreeTool.ToolName;
+
+    // SPEC/12 "CommandInProgress in reads": the flag over SW-Agent's own part of a read, never while the user is busy.
+    private JobCommandScope? ReadCommandScope(RunMessage run, AttachedInstance instance)
+    {
+        if (CommandInProgressSetting.For(services.DataRoot, services.Log.Event) == CommandInProgressMode.Off ||
+            !ReadCommandFlagSetting.On(services.DataRoot, services.Log.Event))
+        {
+            return null;
+        }
+        var app = (ISldWorks)instance.App;
+        var settings = services.SettingsFor(instance);
+        var journal = services.StateFor(instance).Journal;
+        services.Log.Event("job.commandInProgress", $"{run.JobId} {run.Tool} reads");
+        return JobCommandScope.BeginRead(settings, journal,
+            new ReadJobFlag(settings, journal, () => InteractivePrecheck.FindBusy(app, instance.Pid) is not null, services.Time));
     }
 
     private void RetryPreferences()
@@ -2404,10 +2629,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                         }
                     }
                     using var command = CommandScope(run);
+#if DEBUG
+                    using var walks = OneWalkLog(run);
+#endif
                     var optionNotes = new List<JobFinding>();
                     using var options = WatchOptions(run, optionNotes.Add);
                     var flagBefore = ReadCommandFlag(run);
                     var outcome = execute();
+                    if (JobCommandScope.Read is { } read)
+                    {
+                        services.Log.Event("job.readCommandFlag", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                            $"{run.JobId} slices={read.Slices} longestMs={read.Longest.TotalMilliseconds:0} totalMs={read.Total.TotalMilliseconds:0} busy={read.Busy}"));
+                    }
                     // The retry once the job's SolidWorks calls have returned, then what the flag really is, for the receipt.
                     RetryCommandFlag();
                     RetryPreferences();

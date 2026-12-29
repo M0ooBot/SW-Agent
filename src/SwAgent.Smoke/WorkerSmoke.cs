@@ -213,7 +213,7 @@ internal static class WorkerSmoke
             }
             finally
             {
-                await sw.StopAsync(path => path.Length == 0 || path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), Say).ConfigureAwait(false);
+                await sw.StopAsync(path => path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), Say).ConfigureAwait(false);
             }
             checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", sw.Foreground.Describe());
         }

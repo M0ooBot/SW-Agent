@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Timing;
 using SwAgent.Host.Verification;
@@ -192,6 +193,29 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
             .Select(reference => reference.Holder).Where(holder => holder.Length != 0 && !PathIdentity.Comparer.Equals(holder, path))
             .Distinct(PathIdentity.Comparer).Order(StringComparer.OrdinalIgnoreCase)];
 
+    /// <summary>
+    /// Refuses, by name, a part an open drawing holds: the route has no check for a drawing, whatever the safety mode
+    /// (SPEC/11 §6.4 item 8).
+    /// </summary>
+    /// <param name="part">The part, by path or title.</param>
+    /// <param name="holders">The holders, by path or untitled title.</param>
+    /// <param name="open">Reads the open documents; asked only for a holder that has no path.</param>
+    /// <param name="unrestrictedOffered">Whether the safety mode runs unrestricted snippets.</param>
+    internal static void RefuseDrawingHolders(string part, IReadOnlyList<string> holders, Func<AgentDocumentState[]> open,
+        bool unrestrictedOffered)
+    {
+        var untitled = holders.Where(holder => !Path.IsPathFullyQualified(holder)).ToArray();
+        var documents = untitled.Length == 0 ? [] : open();
+        string[] drawings = [.. holders.Where(holder => Path.IsPathFullyQualified(holder)
+            ? string.Equals(Path.GetExtension(holder), ".slddrw", StringComparison.OrdinalIgnoreCase)
+            : documents.Any(document => document.Type == 3 && document.Path.Length == 0 &&
+                string.Equals(document.Title, holder, StringComparison.OrdinalIgnoreCase)))];
+        if (drawings.Length == 0)
+            return;
+        throw SafetyRules.MarkNoRelaxedPath(AgentWritePreflight.Block(AgentWritePlan.LiveEdit,
+            DrawingHolderRefusal.Message(part, drawings, unrestrictedOffered), SafetyRules.ProofLiveTargetReferenced));
+    }
+
     /// <summary>The live states of the holders, which must all be visible assemblies.</summary>
     /// <param name="app">SolidWorks.</param>
     /// <param name="holders">The holders, by path or untitled title.</param>
@@ -289,7 +313,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// flag, update stamp and solved values may change.
     /// </summary>
     internal sealed record ParentSnapshot(string? Configuration, ParentFeature[] Tree, ReadModelContent.ReadDimension[] DrivingDimensions,
-        ParentComponent[] Components, ReadModelContent.ReadProperty[] Properties)
+        ParentComponent[] Components, ReadModelContent.ReadProperty[] Properties, string Units)
     {
         /// <summary>The differences from a later snapshot, in words; empty when the assembly kept its structure.</summary>
         /// <param name="after">The snapshot after the rebuild.</param>
@@ -307,6 +331,8 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
                 differences.Add("a component's referenced configuration, fixed or suppression state");
             if (!Properties.SequenceEqual(after.Properties))
                 differences.Add("its custom properties");
+            if (Units != after.Units)
+                differences.Add("its unit settings");
             return [.. differences];
         }
     }
@@ -338,7 +364,8 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
             }
         }
         return new(configuration, [.. tree], [.. driving.OrderBy(row => row.Name, StringComparer.Ordinal)],
-            [.. components.OrderBy(row => row.Name, StringComparer.Ordinal)], ReadModelContent.ReadProperties(model, configuration, cancel));
+            [.. components.OrderBy(row => row.Name, StringComparer.Ordinal)], ReadModelContent.ReadProperties(model, configuration, cancel),
+            DocumentUnits.Read(model));
 
         void Walk(object? first, int depth, bool subfeatures)
         {

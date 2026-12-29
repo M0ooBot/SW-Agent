@@ -313,6 +313,7 @@ internal static partial class KitReader
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var depth = 0;
         runtime.Cancel.ThrowIfCancellationRequested();
+        using var hold = (runtime as IKitWalkHolder)?.HoldWalk();
         var current = doc.FirstFeature();
         for (var count = 0; current is not null; count++)
         {
@@ -323,6 +324,7 @@ internal static partial class KitReader
                 if (count >= MaxFeatures)
                     throw new InvalidOperationException($"The feature tree has more than {MaxFeatures} features; the walk stopped.");
                 runtime.Cancel.ThrowIfCancellationRequested();
+                hold?.Between();
                 if (current is Feature feature)
                 {
                     var name = feature.Name ?? string.Empty;

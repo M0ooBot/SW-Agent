@@ -22,6 +22,11 @@ internal static class ComErrors
     /// </summary>
     public const int ServerFault = unchecked((int)0x80010105);
 
+    /// <summary>RPC_E_DISCONNECTED: the object was cut off from its clients. A closed document gives it too.</summary>
+    public const int ObjectDisconnected = unchecked((int)0x80010108);
+
+    private const string DocumentClosedKey = "SwAgent.DocumentClosed";
+
     /// <summary>Whether an HRESULT means SolidWorks is gone (its process exited or its connection broke).</summary>
     /// <param name="hr">The HRESULT.</param>
     /// <returns>True for the RPC failures that mean the server is gone (RPC_E_SERVERFAULT is not one; it is reported to <see cref="CountServerFaults"/>).</returns>
@@ -38,6 +43,39 @@ internal static class ComErrors
             or 0x800706BEu // RPC_S_CALL_FAILED
             or 0x800706BFu // RPC_S_CALL_FAILED_DNE
             or 0x80080005u; // CO_E_SERVER_EXEC_FAILURE
+    }
+
+    /// <summary>
+    /// Whether an exception's only disconnect is RPC_E_DISCONNECTED, an object cut off from its client: a closed document
+    /// gives it for its own objects, as a lost SolidWorks does, so only asking the application tells which.
+    /// </summary>
+    internal static bool IsObjectDisconnect(Exception exception)
+    {
+        var found = false;
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is COMException com && IsDisconnect(com.HResult))
+            {
+                if (com.HResult != ObjectDisconnected)
+                    return false;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>Records on the exception that the application answered after it: what was closed was a document.</summary>
+    internal static void MarkDocumentClosed(Exception exception) => exception.Data[DocumentClosedKey] = true;
+
+    /// <summary>Whether <see cref="MarkDocumentClosed"/> was recorded anywhere in the chain.</summary>
+    internal static bool IsDocumentClosed(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current.Data[DocumentClosedKey] is true)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Whether an HRESULT means SolidWorks refused the call (busy, or showing a dialog).</summary>

@@ -6,10 +6,11 @@ using SwAgent.Host.Journal;
 namespace SwAgent.Host.Verification;
 
 /// <summary>The live comparison for a model. All reads use the current configuration.</summary>
-internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content)
+internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content, string? Units = null)
 {
     // content: false reads the stamp, save flag and configuration only, for a document whose content nothing compares.
-    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true)
+    // units: whether the unit settings are read; as content, unless the caller says otherwise.
+    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true, bool? units = null)
     {
         using var reads = JobCommandScope.Reads();
         cancel.ThrowIfCancellationRequested();
@@ -21,14 +22,17 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
             throw new InvalidOperationException("The model did not report its active configuration.");
 
         var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
+        // Read whether or not the content is (full): a unit change can show in neither the stamp nor the save flag.
+        var settings = units ?? content ? DocumentUnits.Read(model) : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
-        return new(stamp, dirty, configuration, read);
+        return new(stamp, dirty, configuration, read, settings);
     }
 
     internal bool SameAs(ReadModelState other) =>
         Stamp == other.Stamp && Dirty == other.Dirty && Configuration == other.Configuration &&
+        (Units is null || Units == other.Units) &&
         (Content is null || other.Content is not null && Content.SameAs(other.Content));
 }
 
@@ -55,9 +59,9 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
 
     internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel)
     {
-        var features = new List<string>();
-        var dimensions = new List<ReadDimension>();
-        using var visits = new FeatureVisits<ReadDimension[]>();
+        using var collected = new Collector(cancel);
+        var features = collected.Features;
+        var dimensions = collected.Dimensions;
 #if DEBUG
         if (FromFeatureList)
             ReadFeatureList();
@@ -65,24 +69,11 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
 #endif
             WalkFeatures(model.FirstFeature(), subfeatures: false);
 #if DEBUG
-        LastReused = visits.Reused;
+        LastReused = collected.Reused;
 #endif
-        var properties = ReadProperties(model, configuration, cancel);
-        return new(features.Order(StringComparer.Ordinal).ToArray(),
-            dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(), properties);
+        return collected.Finish(model, configuration);
 
-        void Visit(Feature feature)
-        {
-            features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
-            if (visits.TryGet(feature, out var earlier))
-                dimensions.AddRange(earlier);
-            else
-            {
-                var start = dimensions.Count;
-                ReadDimensions(feature, dimensions, cancel);
-                visits.Add(feature, dimensions.GetRange(start, dimensions.Count - start).ToArray());
-            }
-        }
+        void Visit(Feature feature) => collected.Visit(feature);
 
 #if DEBUG
         void ReadFeatureList()
@@ -118,6 +109,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 try
                 {
                     cancel.ThrowIfCancellationRequested();
+                    JobCommandScope.Between();
                     if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 
@@ -129,6 +121,42 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 current = next;
             }
         }
+    }
+
+    /// <summary>The content of the feature visits of one walk, whoever walks: <see cref="Capture"/>, or the one walk that
+    /// also reads a part's structure.</summary>
+    internal sealed class Collector(CancellationToken cancel) : IDisposable
+    {
+        private readonly FeatureVisits<ReadDimension[]> _visits = new();
+
+        internal List<string> Features { get; } = [];
+        internal List<ReadDimension> Dimensions { get; } = [];
+        internal int Reused => _visits.Reused;
+
+        /// <summary>Records one visit and returns the feature's name.</summary>
+        internal string Visit(Feature feature)
+        {
+            var name = feature.Name ?? throw new InvalidOperationException("A feature has no name.");
+            Features.Add(name);
+            if (_visits.TryGet(feature, out var earlier))
+                Dimensions.AddRange(earlier);
+            else
+            {
+                var start = Dimensions.Count;
+                ReadDimensions(feature, Dimensions, cancel);
+                _visits.Add(feature, Dimensions.GetRange(start, Dimensions.Count - start).ToArray());
+            }
+
+            return name;
+        }
+
+        /// <summary>The visits so far, sorted, with the custom properties read now.</summary>
+        internal ReadModelContent Finish(ModelDoc2 model, string? configuration) => new(
+            Features.Order(StringComparer.Ordinal).ToArray(),
+            Dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(),
+            ReadProperties(model, configuration, cancel));
+
+        public void Dispose() => _visits.Dispose();
     }
 
     private static void ReadDimensions(Feature feature, List<ReadDimension> dimensions, CancellationToken cancel)

@@ -15,8 +15,12 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window, low-level hooks, or both as the product will: `product`, the re-run's part D) |
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
-| `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); runs beside other SolidWorks sessions and touches only its own. Findings: `docs/spikes/11-*.md` |
+| `Spike11.Safety/` | SPEC/11 S0: the #26 read-crash fixture and its isolation (`s0a`, `s0a-advise`, `s0a-simple`), the save/close veto (`s0b`), hidden STEP export (`s0c`) and lightweight reads (`s0d`); refuses to run while another SolidWorks is open. Findings: `docs/spikes/11-*.md` |
+| `Spike12.ChangeNotices/` | SPEC/12: can a checked write re-read only the open documents that raised a change notice or whose stamp, save flag or configuration moved? A second process changes generated parts, assemblies, drawings; the parent subscribes and compares with the worker's own full read. Needs the whole repository (it compiles against `SwAgent.Host`). Running it: below |
 | `Spike13.Refusals/` | The live facts behind three refusals of checked writes (`docs/spikes/checked-write-refusals.md` section 6); `<2024\|2026> [--only ...] [--hand]`. Holds the measuring lock while it runs. `end_to_end.py` there drives the product through a test-instance bridge: a first save beside an open assembly and drawing, and a real checkpoint of a part with suppressed features |
+| `Spike14.CloseCrash/` | The SolidWorks 2024 fault on closing a mated assembly and its drawing while an application event sink is advised (`docs/spikes/14-sw2024-mate-close-crash.md`): the out-of-process driver (`run.py` for sessions; it drives only a SolidWorks a run started), the same build through a test instance (`agent.py`) and the live checks (`live.py`). Holds no lock itself |
+| `Spike15.SketchLinks/` | What SW-Agent's part content read makes of sketches from Convert Entities, Offset Entities and Intersection Curve, across builds (`--host <label>=<SwAgent.Host.dll>`): changes it must see, states it must not, and its cost. The caller holds the measuring lock. Findings and what was not tried: `docs/spikes/15-sketch-links.md` |
+| `Spike16.SaveVeto/` | Saves reported as copies after a refused save (`docs/spikes/16-save-veto-state.md`): the out-of-process driver with its own document sink (`run.py` for step lists; it drives only a SolidWorks a run started) and SW-Agent's own routes through a test instance (`live.py`). Holds no lock itself |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
@@ -26,6 +30,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
 
 ## Safety rules the harness enforces
 
+- **Every SolidWorks it starts has a temporary folder of its own**, a new one under `C:\SwAgentBuild\temp`, in the user's
+  environment with only `TEMP` and `TMP` replaced; the spike's own processes use it too while that SolidWorks runs. It is
+  removed once that SolidWorks has ended, and left (and named in the log) otherwise. The user's temporary folder is not touched.
 - **It never touches a SolidWorks it did not start.** `SwSession.Start` records the PID it launched, with the
   process's start time and image path, under `C:\SwAgentSpikes\state\owned\`. Attach, stop, and both dialog
   calls check that record first and refuse any other PID (also a reused one).
@@ -726,3 +733,51 @@ Spike 1:
 - how long the heavy part's open and rebuild take at each size tried (`fixtures.heavy.attempt`); if the open
   cannot reach about 3 s before the rebuild reaches 30 s, the manifest shows it and step 2's open kills at 10% of T
   may land very early in the call.
+
+## Running spike 12 (change notices against the full read)
+
+Starts one SolidWorks (minimised) and drives only that one, on documents it generates under `C:\SwAgentSpikes\fixtures\`. It
+refuses to start beside another SolidWorks unless `--run-beside-existing-solidworks` is given. A run takes
+`C:\SwAgentBuild\write-speed-measuring.lock` (waiting while another agent holds it) and gives it up between cases after 22
+minutes; `run.ps1` does not build while the lock exists. The timings of `cost` are only good on an otherwise quiet PC. It compiles
+against the product worker, so run it from a full copy of the repository on a local drive (`C:\SwAgentBuild\<branch>\`, rsync
+without `bin`, `obj`, `.git`), not from the `spikes\`-only mirror:
+
+```powershell
+cd C:\SwAgentBuild\write-speed-notices
+.\spikes\run.ps1 -Spike spike12 selftest                            # no SolidWorks
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset pilot          # 16 runs: stop unless it passes
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide         # 38 cases, dirty, plain
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide --modes self-cip
+.\spikes\run.ps1 -Spike spike12 2026 matrix --preset decide-clean   # the narrower rule; also --modes self-cip
+.\spikes\run.ps1 -Spike spike12 2026 matrix --states clean --modes plain --stop-on-miss
+.\spikes\run.ps1 -Spike spike12 2026 delivery                       # can a notice be pending, late, lost?
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes plain,self-cip  # the tamper matrix, the two that matter most
+.\spikes\run.ps1 -Spike spike12 2026 matrix --modes cip,gfx,self    # the other modes
+.\spikes\run.ps1 -Spike spike12 2026 cost                           # 1, 15, 50 documents
+.\spikes\run.ps1 -Spike spike12 2026 hand --states dirty            # the changes only a person can make (interactive terminal)
+.\spikes\run.ps1 -Spike spike12 2026 hand --states clean --cases part.save-ctrl-z,part.ctrl-y,part.dim-dialog,part.rename-tree,part.prop-dialog   # shortest useful set, about 10 minutes
+```
+
+`2024` in place of `2026` repeats a run on SolidWorks 2024. `all` does cost, delivery and the whole matrix in one session.
+`--cases part.dim-value,asm.comp-move` or `--groups drawing` narrow a run; the victims' no-change controls are added. Each run
+writes `result.md`, `result.json`, `plan.json`, `rows.jsonl` (one line per case as it finishes) and `spike12.jsonl` under
+`C:\SwAgentSpikes\runs\<run>\`; `spike12 report <rows.jsonl> <folder>` rebuilds the table (it reads `plan.json` beside the rows).
+
+The staged plan is `pilot`, then `decide` in each of its two modes, then `delivery`; the whole matrix is for what those leave open.
+`decide` runs each missed case again by itself and answers "NO" only for a content miss that repeats; misses in visibility,
+selection or path only, `by-ref-only` and `miss-before-restore` are listed apart, since the cheap check or the sink could be
+extended for them. `delivery` opens with a verdict per kind of change and exits 3 unless all pass.
+
+**Read the first line of `result.md`.** `INCOMPLETE` (planned runs are missing) or `NO CONCLUSION` (something failed, was not
+applied, had no control or an unreadable baseline) or `WEAK ONLY` mean that no misses is not a result; the program then exits 3. `SUBSET COMPLETE` is a sound run of part of
+the matrix.
+
+Verdicts: `MISS` the full read sees a change and there is no notice and no changed stamp, flag or configuration;
+`miss-before-restore` the same for a check made while CommandInProgress or graphics-off was still in force; `weak` no notice left once those the
+no-change control raises too, selection and view notices and unnamed events are removed; `by-ref-only` what is left are events
+the worker's sink refuses today;
+`modify-only` a dirty document heard from ModifyNotify alone;
+`not-dirty` a dirty run whose changed document was not dirty;
+`full-read-blind` / `nothing-sees` the full read does not report the changed document; `failed`, `not-applied`, `no-control` no
+evidence.

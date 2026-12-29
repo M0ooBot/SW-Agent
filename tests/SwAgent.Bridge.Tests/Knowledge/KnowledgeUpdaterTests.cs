@@ -566,9 +566,12 @@ public sealed class KnowledgeUpdaterTests
         clock.Advance(startDelay - TimeSpan.FromSeconds(1));
         Assert.DoesNotContain(rig.Feed.Requests, request => request.Path == "/releases/latest");
         clock.Advance(TimeSpan.FromSeconds(1));
+        // The log, not the cache file: a reader of the file refuses the updater's replace of it, and it then checks again.
         await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(
-            () => rig.Service.PackageVersion == "2.1.0" && rig.Cache.LastCheck is not null,
+            () => rig.Log.Has("knowledge.checked"),
             TimeSpan.FromSeconds(30), "the scheduled check to install the release and record its completion");
+        Assert.Equal("2.1.0", rig.Service.PackageVersion);
+        Assert.False(rig.Log.Has("knowledge.cacheNotWritten"));
 
         // A timer callback can already be queued when a concurrent reschedule sets the next due date.
         var duplicate = await rig.Updater.CheckAsync(fromTray: false, Ct);
@@ -605,6 +608,22 @@ public sealed class KnowledgeUpdaterTests
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
 
         Assert.Single(rig.Feed.Requests);
+    }
+
+    [Fact]
+    public async Task A_check_whose_time_cannot_be_saved_is_not_made_again_at_once()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+        File.Delete(rig.Root.KnowledgeUpdatePath);
+        Directory.CreateDirectory(rig.Root.KnowledgeUpdatePath); // nothing can be written there
+
+        Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.CheckAsync()).Kind);
+        Assert.True(rig.Log.Has("knowledge.cacheNotWritten"));
+        var again = await rig.Updater.CheckAsync(fromTray: false, Ct);
+
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, again.Kind);
+        Assert.Single(rig.Feed.Requests, request => request.Path == "/releases/latest");
     }
 
     [Theory]

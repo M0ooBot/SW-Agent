@@ -72,6 +72,18 @@ internal interface ISessionKitRuntime : IScopedKitRuntime
 {
 }
 
+/// <summary>The host's hold over one of Kit's own walks; <see cref="Between"/> is a point where it may give it back.</summary>
+internal interface IKitWalkHold : IDisposable
+{
+    void Between();
+}
+
+/// <summary>A runtime that speeds up Kit's own walks; null when this job's walks run as they are.</summary>
+internal interface IKitWalkHolder
+{
+    IKitWalkHold? HoldWalk();
+}
+
 /// <summary>Limits an observed query to the measured active configuration.</summary>
 internal interface IObservedKitRuntime : IScopedKitRuntime
 {

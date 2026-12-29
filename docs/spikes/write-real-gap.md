@@ -18,7 +18,7 @@ Seconds, median / p90, unless said otherwise.
    them, real everyday writes are **16.8 / 65.9** (301 writes).
 4. **For a typical write, the gap is about half script and half SW-Agent.** Giving the 301 writes the benchmark's added time brings the
    median to 10.0; giving them the benchmark's script time brings it to 9.6 [D].
-5. **The planned work does not reach the target.** Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
+5. **The planned work does not reach the target.** (This projection, 8.9 / 30, is replaced by section 8.) Projected 8.9 / 30 (range 7 to 11 / 26 to 38), with 11 to 20 % of writes at 3 s or less
    and 45 to 61 % at 10 s or less [P]. Even with *no* added time at all, today's scripts alone take 6.0 / 27.4: 33 % within 3 s, 66 %
    within 10 s [M].
 6. **One large cost is in no plan yet:** the copy of each unsaved document before an unrestricted write. It costs about 0.4 s per
@@ -180,6 +180,9 @@ before using the set for any claim.
 
 ## 5. What the planned work can reach
 
+**The projection in this section (8.9 / 30) is replaced by section 8**, which starts from the records' own step times and the measured new
+build.
+
 Planned: repeated reads gone, the fast mode over our reads and the snippet, the notice rule, reuse of the first read, better scripts.
 Model [P]: our reads fall to 35 % (range 25 to 50), walk scripts to 40 % (25 to 60), other scripts to 85 % (70 to 100); copies of unsaved
 documents unchanged.
@@ -240,3 +243,160 @@ already. The choice: reuse the last copy when stamp and notices show no change a
 **Method notes.** The copy costs come from a weighted fit over the 110 unrestricted writes that list their copied files: 0.36 s, plus 0.21 per
 open document, 0.42 per unsaved document, 37 ms per unsaved MB and 3.3 ms per saved MB; it explains 96 % of the spread, with a median error of 0.6 s.
 Benchmark cells that were not run were filled from the nearest level. Batches were picked by hand from scripts that name or report five or more files.
+
+## 8. The floor: what the scripts alone take (added 2026-12-26, no new measurement)
+
+The same real everyday writes, split from their own change records into the stretch in which the script runs and everything else. The
+filter used here keeps 303 writes where section 1 has 301 (total 17.4 / 68.0 against 16.8 / 65.9). Seconds; medians do not add.
+
+| | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| (a) Total | 17.4 | 68.0 | 9 % | 33 % |
+| (b) Script stage, acting to verifying | 6.1 | 29.4 | 33 % | 65 % |
+| (b') Script stage less SW-Agent's own work in it (estimate) | 5.8 | 28.8 | 34 % | 66 % |
+| (c) SW-Agent, total less script stage | 8.8 | 43.7 | 32 % | 55 % |
+
+**With these scripts as written and run as they were, neither target is reachable for this work:** the script alone is over 3 s at the
+median and over 10 s at p90. This holds for the installed build's way of running a script. The test-only mode `reads+snippet`
+(SPEC/12 "CommandInProgress") holds that flag while the agent's script runs and could lower the floor; it is to be measured, and any
+figure that uses it is a projection.
+
+By route, (b'): checked (68 writes) 6.0 / 23.3; unrestricted (235) 5.4 / 32.6.
+
+### What the scripts do
+
+Text matches on each script; the groups overlap. (b') seconds.
+
+| Scripts | Writes | Median | p90 | At most 3 s | At most 10 s | Share of all script time |
+|---|---|---|---|---|---|---|
+| All | 303 | 5.8 | 28.8 | 34 % | 66 % | 100 % |
+| Open files | 124 | 10.0 | 50.0 | 9 % | 50 % | 57 % |
+| Force a rebuild | 77 | 10.0 | 49.8 | 6 % | 48 % | 37 % |
+| Both | 69 | 10.1 | 50.3 | 4 % | 46 % | 35 % |
+| Neither open files nor force a rebuild | 171 | 2.5 | 21.4 | 53 % | 77 % | 40 % |
+| Walk features, bodies or components | 132 | 7.7 | 50.4 | 32 % | 60 % | 58 % |
+| None of the three | 98 | 1.7 | 20.6 | 56 % | 79 % | 17 % |
+| Unrestricted that open, walk or rebuild | 181 | 8.5 | 46.9 | 18 % | 56 % | 80 % |
+
+Scripts that neither open files nor force a rebuild are under 3 s at the median. Their p90 is still about 21 s, so lighter scripts alone
+would not bring the slow end under 10 s. This compares different writes with each other, not one write before and after a change, so it
+does not say how much any one script would gain by being rewritten.
+
+### Method
+
+- Records: change records of `sw_run_snippet` that reached Acting and finished, 2026-12-07 to 2026-12-23, everyday writes as in section 2
+  (batches and extension jobs left out). `tools/classify-real-writes.py` reads them.
+- (b) is the time from the `acting` stage to the next of `verifying`, `needs_recovery`, `restore_pending` or `done`. (c) is the rest.
+- (b') subtracts, for checked writes only, the SW-Agent work inside that stretch as measured on a newer build with a phase log (export
+  1.2 s, new part 1.7 s, save 0.6 s, other kinds 0.8 s).
+- `python3 tools/classify-real-writes.py <data root> --floor` prints the tables of this section again.
+
+### How certain, and limits
+
+- **Unrestricted writes (78 %) are clean.** In the installed source the session capture and the copies run before `acting` begins and the
+  capture afterwards follows `verifying`, so the stretch is the script itself, with the handlers that veto saves.
+- **Checked writes (22 %) are less certain.** The stretch holds SW-Agent's own saves and their checks; the installed build logs no
+  phases, so (b') is an estimate.
+- `CommandInProgress`: no real script set it. The default `reads` mode sets it around SW-Agent's own reads only, not around the script.
+- Waiting is not the cause: queueing is 0 at the median.
+- The PC's load on those days was not recorded. 118 of the 303 ran on SolidWorks 2024, which is not split out here.
+- The groups are text matches, so a call inside a helper or a branch that did not run is counted too, and some are missed.
+
+### Projection with the new build's SW-Agent time (projection, not a measurement)
+
+**Median about 11 to 16 s, p90 about 35 to 55 s, about 8 to 14 % within 3 s and 32 to 45 % within 10 s**, against 17.4 / 68.0, 9 % and
+33 % as recorded. The range is a judgement, not a measured interval. Neither target comes within reach.
+
+It keeps each real record's script stage and scales its SW-Agent time by one ratio of new (c50e1e3d) to old (7303395) SW-Agent time
+per kind, from docs/spikes/write-speed-final.md: unrestricted 0.64, drawings 0.46, checked export 0.21, first save 0.15, new part 0.28,
+loaded-part dimension and small edits 0.61, assembly edit 0.08.
+
+| 303 real writes | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As recorded | 17.4 | 68.0 | 9 % | 33 % |
+| One ratio per kind | 12.6 | 40.4 | 11 % | 40 % |
+| Drawings 1.30 with nothing else open, 0.22 with more open | 12.6 | 40.4 | 11 % | 39 % |
+| No gain for unrestricted writes with unsaved copies | 14.4 | 50.0 | 10 % | 37 % |
+| Checked scripts faster too | 11.1 | 37.8 | 11 % | 43 % |
+
+Limits:
+
+- One ratio per kind hides wide differences. Drawings were 1.30 with nothing else open and 0.22 with 41 documents open.
+- Unrestricted writes beside a large unsaved part gained almost nothing (0.97), which the single unrestricted ratio does not show.
+- The gain is assumed to hold for files twice as heavy as the fixtures, and for SolidWorks 2024 (118 of the 303), which was not measured.
+- Checked scripts ran faster on the new build too; the first figures ignore that.
+- The fixtures behind the ratios are lighter than the real export part and unsaved documents.
+
+### `reads+snippet` against `reads` (added 2026-12-27)
+
+New build (c50e1e3d), SolidWorks 2026, the writes of the set that open files, walk the model or force a rebuild (64.8 % of the
+weight). Both modes ran in every hold, in the order reads first, then reads+snippet first. Stopped after 2 of 4 planned rounds, as the
+difference was within 10 %, the rule of thumb used here for what two identical builds may differ by (never measured). 10 pairs, no failed write, no write timed beside a build.
+
+| Write | Docs | Total s, reads → reads+snippet | Script s (logged) |
+|---|---|---|---|
+| Drawing edit and PDF | 1 | 7.5 → 7.1 | 7.1 → 6.7 |
+| Drawing edit and PDF, assembly open | 41 | 8.1 → 7.7 | 5.9 → 5.5 |
+| Dump, suppress, rebuild, large part | 9 | 210.8 → 206.4 | 208.4 → 203.8 |
+| Open large part, read errors | 1 | 10.1 → 9.5 | 9.8 → 9.2 |
+| The same, another large part unsaved | 2 | 12.6 → 11.5 | 10.3 → 9.2 |
+| Weighted median / p90 | | 11.2 / 211.1 → 10.4 / 206.8 | 10.9 / 208.7 → 10.1 / 204.2 |
+
+- **The gain is small: at the medians the script is 2 to 10 % faster; single pairs run about 2 to 12 %.** All 10 pairs went the same
+  way, so it is probably real, but it is not larger than the 10 % rule of thumb. The forced rebuild gains almost nothing (2 %). The
+  weighted p90 rests on one kind of write (dump, suppress, rebuild), measured twice per mode.
+- Receipts and a digest of what each script read were equal in all 10 pairs. Change notices and vetoed saves of the timed writes did not
+  differ. A save of an undeclared unsaved document was vetoed in all 8 checks. **The declared save that followed left the document
+  unsaved in 5 of 8 checks**, under both modes: it was recorded as a written copy, not as a save. The cause is the veto, not the mode
+  (below).
+- No write left the flag set.
+- Not covered: the user-busy check, the dialog watchdog, screenshots and UI commands that SPEC/12 asks for before the mode could be
+  switched on. With 2 rounds, the saving round of the open-and-read-errors writes ran `reads` first.
+
+**Floor with this factor (projection, not a measurement).** Scaling the script of the 181 real writes the mode could touch:
+
+| 303 real writes, script stage | Median | p90 | At most 3 s | At most 10 s |
+|---|---|---|---|---|
+| As measured | 5.8 | 28.8 | 34 % | 66 % |
+| Times 0.98 | 5.7 | 28.8 | 34 % | 67 % |
+| Times 0.94 | 5.6 | 28.1 | 35 % | 67 % |
+| Times 0.90 | 5.5 | 27.9 | 35 % | 70 % |
+
+The mode does not change what section 8 says: the scripts alone miss both targets. On the projected total it moves 12.6 / 40.4 s to
+between 12.5 / 40.4 s (times 0.98) and 11.8 / 39.3 s (times 0.90).
+
+### After a vetoed save, later saves do not clear the unsaved state (found 2026-12-27)
+
+SolidWorks 2026, small disposable parts, `tools/save-after-veto-probe.py`. Every "declared save" below is `Save3` of a declared
+unsaved part by an unrestricted snippet.
+
+| Before the save | Build | Document stayed unsaved |
+|---|---|---|
+| No refused save in the session | c50e1e3d | 0 of 22 (10 plain, 6 with the notifications read, 6 after another unsaved part was read) |
+| No refused save in the session | 7303395 | 0 of 10 |
+| A refused save just before each | c50e1e3d | 15 of 16 |
+| A refused save just before each (same SolidWorks as the row above's first run) | 7303395 | 9 of 10 |
+| One refused save, then 8 freshly opened parts with none | c50e1e3d | 8 of 8 |
+| A refused save before each, saving with `swCommands_Save`, in an already affected SolidWorks | c50e1e3d | 8 of 8 |
+
+- "Refused" is SW-Agent's own veto: an undeclared unsaved document's `FileSaveNotify` returns 1 (`floor.save-writes-bystanders`).
+- The `swCommands_Save` row ran after the row above it in the same SolidWorks: it shows that the command does not avoid the state, not
+  that each of its refused saves caused it.
+- **SolidWorks does write the file.** Its time and content changed with the first save in all 40 affected cases whose file was read.
+  Reopening showed the change in the 21 cases that were reopened, each after a second save; none was reopened after the first save
+  alone. SolidWorks reports the save as
+  type 3 (`swFileSaveAsCopy`) instead of 1, and the save flag is still set immediately after `Save3` returns, so nothing made the
+  document dirty afterwards. A second save does the same. `Save3` returns true with no error or warning.
+- It outlasted the refusing job: one veto, then 16 saves on 8 freshly opened parts. A new SolidWorks was clean. Twice a later save in
+  an affected session was normal; why is not known.
+- **The receipt does not tell this plainly.** `saved` is empty and the summary says "saved 0"; the user's own path is listed under
+  `wroteCopies`; nothing says the file was overwritten or that SolidWorks still shows the document unsaved.
+- Not from the write-speed work. The proof is one of 305 unrestricted records of everyday use, of 2026-12-08, before the new build
+  existed: the same signature after a veto in the same SolidWorks, four documents "copied" onto their own paths, none "saved". The veto
+  code is also the same in both builds. The 7303395 row is weaker: it ran after the new build's vetoes in the same SolidWorks.
+- That record is from SolidWorks 2024 (32.5.0), so this has been seen there, though the probe did not test 2024.
+- Not tested by the probe: SolidWorks 2024, a save by keyboard, a save by a person with no SW-Agent job running.
+- Smallest fix proposed (not made): in the unrestricted act, treat a written copy whose path is the document's own path as a save
+  of the file (list it under `saved` with its earlier copies) and, when the flag is still set, warn that the file was written but
+  SolidWorks still shows it unsaved until it is restarted. It does not change the veto. Keeping SolidWorks from entering the state
+  needs its own spike.
