@@ -98,6 +98,7 @@ def check(args):
                 other.join()
         out = dict(ok=bool(result.get("ok")), message=str((result.get("error") or {}).get("message") or result.get("summary")),
                    findings=[item.get("kind") for item in result.get("findings") or []], before=before, after=state(),
+                   artifacts=[item.get("path") for item in result.get("findings") or [] if item.get("kind") == "artifactRetained"],
                    partSame=stamp() == was, lines=lines, other=said.get("other"), seconds=round(seconds, 1))
         r.record("run", label=label, **out)
         print(f"        {label}: ok {out['ok']}; components {before['components']} -> {out['after']['components']}; "
@@ -123,6 +124,17 @@ def check(args):
                and not unused["after"]["inputOpen"] and unused["partSame"], unused)
         broke = run("failed after the insert", FAIL_AFTER)
         expect("a failure after the insert is refused and leaves the part's file untouched", not broke["ok"] and broke["partSame"], broke)
+        # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components.
+        cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"])
+        while cleaned.get("pending"):
+            sleep(2)
+            cleaned = r.call("sw_change", timeout=600, id=cleaned["id"])
+        after = state()
+        r.record("cleanup", result=cleaned, after=after)
+        print(f"        cleanup: ok {cleaned.get('ok')}; components {after['components']}; input open {after['inputOpen']}; "
+              f"{str((cleaned.get('error') or {}).get('message') or cleaned.get('summary'))[:300]}")
+        expect("the cleanup removes the inserted component", bool(cleaned.get("ok")) and after["components"] == 2 and stamp() is not None,
+               dict(cleaned=cleaned, after=after))
 
         early = run("another program writes before the open", c.INSERT,
                     BEFORE_OPEN.replace("__BACKUPS__", r.data + r"\backups").replace("__FILE__", part))
