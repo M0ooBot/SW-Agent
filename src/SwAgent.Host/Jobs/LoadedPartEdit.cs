@@ -313,7 +313,7 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
     /// flag, update stamp and solved values may change.
     /// </summary>
     internal sealed record ParentSnapshot(string? Configuration, ParentFeature[] Tree, ReadModelContent.ReadDimension[] DrivingDimensions,
-        ParentComponent[] Components, ReadModelContent.ReadProperty[] Properties)
+        ParentComponent[] Components, ReadModelContent.ReadProperty[] Properties, string Units)
     {
         /// <summary>The differences from a later snapshot, in words; empty when the assembly kept its structure.</summary>
         /// <param name="after">The snapshot after the rebuild.</param>
@@ -331,6 +331,8 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
                 differences.Add("a component's referenced configuration, fixed or suppression state");
             if (!Properties.SequenceEqual(after.Properties))
                 differences.Add("its custom properties");
+            if (Units != after.Units)
+                differences.Add("its unit settings");
             return [.. differences];
         }
     }
@@ -362,7 +364,8 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents,
             }
         }
         return new(configuration, [.. tree], [.. driving.OrderBy(row => row.Name, StringComparer.Ordinal)],
-            [.. components.OrderBy(row => row.Name, StringComparer.Ordinal)], ReadModelContent.ReadProperties(model, configuration, cancel));
+            [.. components.OrderBy(row => row.Name, StringComparer.Ordinal)], ReadModelContent.ReadProperties(model, configuration, cancel),
+            DocumentUnits.Read(model));
 
         void Walk(object? first, int depth, bool subfeatures)
         {

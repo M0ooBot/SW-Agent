@@ -6,10 +6,11 @@ using SwAgent.Host.Journal;
 namespace SwAgent.Host.Verification;
 
 /// <summary>The live comparison for a model. All reads use the current configuration.</summary>
-internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content)
+internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content, string? Units = null)
 {
     // content: false reads the stamp, save flag and configuration only, for a document whose content nothing compares.
-    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true)
+    // units: whether the unit settings are read; as content, unless the caller says otherwise.
+    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel, bool content = true, bool? units = null)
     {
         using var reads = JobCommandScope.Reads();
         cancel.ThrowIfCancellationRequested();
@@ -21,14 +22,17 @@ internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configurati
             throw new InvalidOperationException("The model did not report its active configuration.");
 
         var read = content && (full || dirty) ? ReadModelContent.Capture(model, configuration, cancel) : null;
+        // Read whether or not the content is (full): a unit change can show in neither the stamp nor the save flag.
+        var settings = units ?? content ? DocumentUnits.Read(model) : null;
         if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
             configuration != KitReader.ActiveConfigurationOf(model, type))
             throw new InvalidOperationException("The model changed while its comparison was captured.");
-        return new(stamp, dirty, configuration, read);
+        return new(stamp, dirty, configuration, read, settings);
     }
 
     internal bool SameAs(ReadModelState other) =>
         Stamp == other.Stamp && Dirty == other.Dirty && Configuration == other.Configuration &&
+        (Units is null || Units == other.Units) &&
         (Content is null || other.Content is not null && Content.SameAs(other.Content));
 }
 
@@ -105,6 +109,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
                 try
                 {
                     cancel.ThrowIfCancellationRequested();
+                    JobCommandScope.Between();
                     if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
                         throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
 

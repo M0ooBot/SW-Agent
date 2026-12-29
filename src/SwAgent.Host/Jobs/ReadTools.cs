@@ -84,7 +84,9 @@ internal sealed class FeatureTreeTool : IToolHandler
     public const int SummaryRows = 500;
 
     /// <inheritdoc/>
-    public string Name => "sw_feature_tree";
+    public string Name => ToolName;
+
+    internal const string ToolName = "sw_feature_tree";
 
     /// <inheritdoc/>
     public bool NeedsSolidWorks => true;

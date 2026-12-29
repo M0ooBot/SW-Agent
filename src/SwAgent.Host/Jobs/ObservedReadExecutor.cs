@@ -8,6 +8,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Verification;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
@@ -58,10 +59,12 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
     {
         ArgumentNullException.ThrowIfNull(targets);
         var app = runtime.App;
+        using var reads = JobCommandScope.Reads();
         IReadOnlyList<(string Held, string Holder)>? held = null;
         foreach (var name in targets)
         {
             runtime.Cancel.ThrowIfCancellationRequested();
+            JobCommandScope.Between();
             ModelDoc2? open;
             string? file = null;
             if (name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
@@ -123,6 +126,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         ObservedSession before;
         try
         {
+            using var reads = JobCommandScope.Reads();
             plan = Plan(app, targets);
             before = ObservedSession.Capture(app, plan.Where(target => target.Path is not null).Select(target => target.Path!), cancel);
         }
@@ -188,7 +192,9 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             runMs = clock.ElapsedMilliseconds - beforeMs;
             try
             {
-                var after = ObservedSession.Capture(app, before.TargetFiles.Keys, CancellationToken.None);
+                ObservedSession after;
+                using (JobCommandScope.Reads())
+                    after = ObservedSession.Capture(app, before.TargetFiles.Keys, CancellationToken.None);
                 findings = [.. ObservedSession.Compare(before, after, keys), .. RestorePreferences(app, before, after)];
                 foreach (var finding in findings)
                     report(finding);
@@ -242,9 +248,14 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             }
             using var scoped = new ObservedScriptRuntime(runtime, held);
             cancel.ThrowIfCancellationRequested();
+            ReadStageTrace.Mark("observed.script");
             onExecuting();
             ran = true;
-            try { value = work(scoped)?.DeepClone(); }
+            try
+            {
+                using var script = JobCommandScope.Script();
+                value = work(scoped)?.DeepClone();
+            }
             catch (Exception error) when (!ComErrors.IsDisconnect(error))
             {
                 scriptError = error;
@@ -253,6 +264,48 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         }
 
         ObservedReadOutcome Failed(JobError error) => new(null, error with { Waivers = [waiver] }, waiver) { Stages = Stages() };
+    }
+
+    /// <summary>
+    /// The read's <c>ctx.Document</c>: the declared target when there is exactly one and it is open, else null. Never the active
+    /// document. The caller releases it.
+    /// </summary>
+    internal static ModelDoc2? DeclaredDocument(ISldWorks app, IReadOnlyList<string> targets, CallerContext caller)
+    {
+        if (targets.Count != 1)
+            return null;
+        var name = targets[0];
+        return name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase)
+            ? FindOnlyByTitle(app, name[4..], caller)
+            : FindOpen(app, SwPath.From(name, caller), caller);
+    }
+
+    // The exact title, as Kit.Docs.FindOpenDocument matches it, and never the first of several: an untitled "Part1" beside a saved
+    // Part1.SLDPRT whose title hides the extension would otherwise be picked by the order SolidWorks lists them in.
+    private static ModelDoc2? FindOnlyByTitle(ISldWorks app, string title, CallerContext caller)
+    {
+        var found = new List<(ModelDoc2 Model, string Name)>();
+        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        {
+            if (item is ModelDoc2 model)
+            {
+                var shown = model.GetTitle() ?? string.Empty;
+                var path = model.GetPathName() ?? string.Empty;
+                if (VerifiedScriptRuntime.IsExactTitle(shown, path, title))
+                {
+                    found.Add((model, path.Length == 0 ? shown + " (not saved)" : KitPaths.FromSolidWorks(path)?.ToString(caller) ?? path));
+                    continue;
+                }
+            }
+            ComObjects.Release(item);
+        }
+        if (found.Count <= 1)
+            return found.Count == 0 ? null : found[0].Model;
+        foreach (var (model, _) in found)
+            ComObjects.Release(model);
+        throw new KitArgumentException($"'doc:{title}' is the title of several open documents: " +
+            $"{string.Join(", ", found.Select(match => match.Name).Order(StringComparer.OrdinalIgnoreCase))}. " +
+            "Declare the saved one by its path, or ask the user to close the other.", nameof(title));
     }
 
     /// <summary>The open document with this title, or null. The caller releases it.</summary>
@@ -293,6 +346,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             var keep = false;
             try
             {
+                JobCommandScope.Between();
                 if (found is not null || conflict is not null || item is not ModelDoc2 model)
                     continue;
                 var docPath = model.GetPathName() ?? string.Empty;
@@ -394,7 +448,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         return findings;
     }
 
-    private static SafetyWaiver Waiver(IReadOnlyList<string> targets) => new(SafetyRules.ModeObservedRead,
+    internal static SafetyWaiver Waiver(IReadOnlyList<string> targets) => new(SafetyRules.ModeObservedRead,
         [.. targets.Take(SafetyWaiver.MaxTargets).Select(target => SnippetWireLimits.Clip(target, SnippetWireLimits.PathLength))],
         "The read ran observed: SW-Agent compared the open documents before and after the script instead of verifying it. " +
         "Differences are reported as findings.");

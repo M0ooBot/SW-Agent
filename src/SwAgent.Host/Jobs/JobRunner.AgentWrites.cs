@@ -177,6 +177,7 @@ internal sealed partial class JobRunner
                     {
                         ComputeLeft = () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed,
                         TimeCheckLog = line => services.Log.Event("assembly.timeCheck", line),
+                        Lost = error => Lost(instance, error),
                         ShadowLog = line => services.Log.Event(
                             line.Contains("DISAGREEMENT", StringComparison.Ordinal) ? "job.cleanShadow.DISAGREEMENT" : "job.cleanShadow", line),
                     };
@@ -207,7 +208,8 @@ internal sealed partial class JobRunner
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;
             }
-        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet);
+        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet,
+            targets: (request.Plan.Document?["path"]?.GetValue<string>() ?? request.Plan.Source) is { Length: > 0 } written ? [written] : []);
         // Only now that the act has wholly succeeded are the component copies it did not need deleted.
         if (outcome.Error is null)
             act?.RemoveUnneededCopies();

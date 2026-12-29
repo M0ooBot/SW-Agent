@@ -20,7 +20,7 @@ Exception `0xC0000005` in the SolidWorks main thread, in its message loop, about
 | Module + offset | Seen |
 | --- | --- |
 | `sldasmu.dll+0x34741b` | nearly all |
-| `sldasmu.dll+0x34740f`, `+0x347423` | occasional |
+| `sldasmu.dll+0x34740f`, `+0x347423` | occasional. `+0x34740f` is in none of this spike's session summaries: it is from one of the fixture-build faults that started the spike (dump of the session started 2026-12-27 01:12:59, in `CXPA\20261227011725_32.5.0.0048.zip`, read on the night of 26-27 December, when it showed `sldasmu.dll+0x34740f`; the zip has since been removed from the `CXPA` folder) |
 | `slduiu.dll+0xe36ab8` | occasional |
 | address 0 | once |
 
@@ -104,10 +104,67 @@ assembly-create bystanders, `AssemblyRebuildSubscription`, and the unrestricted 
 **Idle:** after a job that ended normally, failed or was cancelled, SW-Agent keeps no application sink of its own on 2024, also at
 `73033956`, and a freshly attached worker advises nothing (0 / 18 with it attached). The two witnesses that do outlive their job
 belong to routes refused on 2024 (`revision.unverified`). On 2026 the configuration split's watch also stays between plan and act,
-up to 11 minutes. The exception: a worker killed or crashed during a job may leave a dead sink advised in SolidWorks (tested
-below).
+up to 11 minutes. The exception: a worker killed or crashed during a job may leave a dead sink advised in SolidWorks (second finding below).
 
 SPEC/11 §7.3 item 4 used to ask for open notifications and now says what the job records instead.
+
+## A sink whose process died (second finding)
+
+**An application sink left advised by a process that no longer exists crashes SolidWorks 2024 at the next assembly-and-drawing
+close.** Tested: the driver advises FileOpenPostNotify with its own sink and is killed; another run of the driver then builds, closes
+and reopens. SolidWorks died in 2 of 2 sessions at the first close (`slduiu.dll+0xe36ac4`; `ucrtbase.dll+0xa527e`, a fail-fast
+`0xC0000409`). It does not matter that the owner of the sink is gone: SolidWorks stays exposed until it is restarted or the sink is
+removed.
+
+**Document sinks left behind are harmless here.** With sinks on two parts, their assembly and its drawing, and the documents built by
+one process, advised by a second and closed by a third: 0 crashes in 12 closes over 6 sessions. The control for that split sequence
+crashes with an application sink, one session each: left by a killed process, at the second close
+(`slduiu.dll+0xe36ab8`; the first ran clean); held by a process still running, at the first. So the zeros are not a property of the
+sequence. Through SW-Agent: an unrestricted write on the fixed build, its worker killed while the snippet ran, then
+the closes: 0 in 6. So the write fix holds after a killed worker. That is one session of six cycles on one PC. The driver of that
+time did not log what it closed. The change records list, for each cycle, that cycle's assembly and drawing as open and no earlier
+cycle's, so the documents of cycles 1 to 5 were closed; that cycle 6's were closed rests on timing. That the killed worker had
+subscribed the documents is known from the code only.
+
+## Closes while a verified read runs
+
+A verified read refuses a closed file before anything is advised (`scope.read-closed-target`; a drawing `scope.read-drawing`), so
+SW-Agent's reads do not open and close files themselves. The exposure is a close by someone else while a read is in flight, and it is
+real on the installed build (`73033956`): verified reads of another open part, back to back (20 s sleeping snippets), while the driver
+closed a mated assembly and its drawing. **2 of 2 sessions crashed** (`sldasmu.dll+0x34741b`), at the first and third close cycle.
+
+Idle after jobs is safe: an unrestricted write, a verified read of an open part and a checked agent-v1 edit on the installed build,
+then 12 build-and-close cycles from outside: 0 crashes.
+
+## When SW-Agent's worker ends without removing its sinks
+
+| End | Unadvises? |
+| --- | --- |
+| a job's own end, failure or cancel | yes |
+| deadline passed: the worker is killed | **no** |
+| tray **Stop now** / **Force stop**: killed (an owned-document act is asked to cancel first) | **no** when killed |
+| recycle (memory or script count, **Restart worker**, extension change), tray quit, update: asked to shut down, killed only if it does not exit | a job in flight is cancelled and ends first, so its sinks are removed; long-lived **document** sinks (measurement and owned-artifact witnesses) are not removed by a shutdown |
+| the bridge dies: the job object kills the worker | **no** |
+| **Esc Esc** | releases the input hold; the worker goes on |
+
+So a dead **application** sink needs a kill while a job holding one runs: on 2024 today a verified read, or a hidden open while it shows
+another document. In the owner's logs (2026-11-20 to 2026-12-27, counts only): 33 worker starts; 12 recorded ends, of which 4 were
+kills, all for a passed deadline, and 8 clean exits; 3 recycles; no **Stop now**. Other starts ended with no record. **Nobody is told to
+restart SolidWorks after a kill:** the call's error says a new worker is starting and restores SolidWorks.
+
+## Removing a dead sink by its cookie
+
+Tested once: a process advises, logs its cookie and is killed; another process calls `Unadvise(cookie)` on the application's
+connection point; SolidWorks accepts it, and 12 close cycles run clean (without the removal: a crash at the first).
+
+**It is only safe with care.** SolidWorks hands a freed cookie out again at once (removed 8, the next two `Advise` calls got 8). So
+a recorded cookie may be used once, against the same SolidWorks process (PID and start time), by a worker that knows its predecessor
+never removed it, and the record must be deleted afterwards. A second use would silently remove whoever advised next, another
+add-in's sink included; the cookie says nothing about its owner. While the dead sink is still advised its cookie cannot be handed to
+anyone else. Not tested: whether SolidWorks ever drops a dead sink by itself before being asked.
+
+Against option 5: with no application sink on 2024 there is nothing to remove and no close during a read to crash. The cookie file
+covers only the killed-worker case, not closes during a read.
 
 ## Options
 
@@ -123,6 +180,34 @@ SPEC/11 §7.3 item 4 used to ask for open notifications and now says what the jo
 
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
 done, and the sinks nothing read are gone; nothing else has changed.
+
+### What the run records do not show
+
+The session summaries are in `14-sw2024-mate-close-crash-evidence.jsonl`, one line per session with the arm in `source`. Six
+sessions were discarded and are not in it (folder times of 2026-12-27; their lines were removed from the scratch files before the
+arm was run again):
+
+| Session | Case | Why discarded |
+| --- | --- | --- |
+| 08:48:43 | idle | the verified read was refused: the script passed `timeoutSeconds`, which `sw_run_snippet` does not take. The write and the checked edit ran, and 12 outside cycles were clean |
+| 08:52:55 | reads | the same argument, all 12 reads refused |
+| 09:02:41 | beside | the long query did not parse, so no read ran; 12 outside cycles clean |
+| 10:49:36 | reads | every read of the closed assembly was refused (`scope.read-closed-target`). This is the run behind that statement above; later idle reads of the closed assembly were refused the same way |
+| 10:51:57 | beside | the looping query described below |
+| 11:29:13 | killed | the script failed ending the worker (`Stop-Process` on a process already gone), before any close |
+
+- **The patched arm (0 of 18).** No record survives that the setting reached the worker: the file the patch wrote it to was deleted,
+  and the receipts of the two arms do not differ. It is supported by the control arm of the same build and rounds (crashes) and by
+  the fixed build (0 of 18).
+- **The killed worker had document sinks.** This comes from the code (`UnrestrictedEvents` subscribes every document open at the
+  job's start); no record of that run shows the sinks. The arm is one session of six cycles; its driver did not log its closes. The
+  change records show each cycle's assembly and drawing, and only that cycle's, open at the write, so cycles 1 to 5 were closed;
+  cycle 6 rests on timing.
+- **The outside closes beside a verified read** took four tries. In the first two the read never ran (the query did not parse; then
+  `System.DateTime` was not on the query allow list), so their 12 clean cycles say nothing about reads. In the third a looping
+  query ran: the outside build got `RPC_E_SERVERFAULT` (SolidWorks did not crash; not investigated), the query passed its deadline
+  and its worker was killed, and the run's SolidWorks was left open with one unsaved document, later closed without saving. The
+  fourth, with back-to-back sleeping snippets, is the 2 of 2 above.
 
 ## Option 5: each application sink on 2024, before coding
 

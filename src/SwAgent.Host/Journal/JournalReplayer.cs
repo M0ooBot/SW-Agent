@@ -179,6 +179,8 @@ internal sealed class JournalReplayer<TDoc>(
                 }
                 stillOpen.AddRange(hidden.Replay(entry, scope));
             }
+            // The application is not asked here, unlike in a job (SolidWorksConnection.SurvivedDisconnect): the replayer holds
+            // no connection, and taking it for lost costs only this pass. The entry stays in the journal for the next one.
             catch (Exception ex) when (ComErrors.IsDisconnect(ex))
             {
                 return new ReplayPass(ReplayOutcome.SolidWorksLost, $"SolidWorks went away while the open of '{entry.Path}' was being closed");

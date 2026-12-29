@@ -48,6 +48,26 @@ public sealed class UnrestrictedEventsTests
         Assert.All(record.Notices, notice => Assert.Equal(Bystander.DocumentRef, notice.DocumentRef));
     }
 
+    // The first change of a job, and the first after each save: that one tells a close may have dropped changes.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void A_change_after_a_save_is_noticed_again(int type)
+    {
+        using var record = new UnrestrictedEvents(TimeProvider.System);
+        var handlers = record.Handlers(typeof(DPartDocEvents), Bystander with { Dirty = false }, vetoSaves: false)
+            .ToDictionary(item => item.Event, item => item.Handler);
+        var modify = (Func<int>)handlers["ModifyNotify"];
+        modify();
+        modify();
+        ((Func<int, string, int>)handlers["FileSavePostNotify"])(type, Bystander.Path);
+        modify();
+        modify();
+
+        Assert.Equal([UnrestrictedEvents.Modified, type == 1 ? UnrestrictedEvents.Saved : UnrestrictedEvents.WroteCopy, UnrestrictedEvents.Modified],
+            record.Notices.Select(notice => notice.Kind));
+    }
+
     [Fact]
     public void Another_document_saves_freely_and_a_hidden_component_is_not_a_close()
     {

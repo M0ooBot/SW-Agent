@@ -140,7 +140,7 @@ internal static partial class AgentDocuments
                     initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
                 ],
                 ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage.",
-                    .. SuppressedObservationGap(baseline)]);
+                    .. SuppressedObservationGap(baseline), .. LivePartStructure.UnreadRelationGap(baseline)]);
             if (staging is null)
                 AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
                     JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);

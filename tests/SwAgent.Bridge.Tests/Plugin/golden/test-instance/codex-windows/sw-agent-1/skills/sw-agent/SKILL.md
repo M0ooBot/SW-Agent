@@ -54,6 +54,10 @@ of refusing.
 - **Auto** records each waiver and runs the change without asking. A read-only snippet that
   can't be verified runs as an observed read (`verification: "observed"`, its findings listed);
   send `verification: "observed"` to choose it up front.
+- **Read the declared document, not the active one.** A read-only script that names `ActiveDoc`, or a
+  call that opens, creates or activates a document (`OpenDoc6`, `ActivateDoc3`, `RunCommand`, …), is
+  never verified (`proof.read-unchecked-document`). Declare the document in `targets` and use
+  `ctx.Document` (one target) or `ctx.Sw.GetOpenDocumentByName(path)`.
 - **Unrestricted snippets replace raw COM.** When no route fits (Auto, or Ask with the user's
   answer), send `sw_run_snippet` with `effects: "unrestricted"`, `code`, `purpose`, and
   `targets` and `outputFolder` when known; no `writeContract` or `recoveryPolicy`. `ctx.Sw` is
@@ -119,7 +123,7 @@ SolidWorks calls from a snippet are slow, one by one. Correct results come first
   authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
-- `unchangedByNotices` in a write's result: those documents were not read again after the write; SolidWorks reported no
+- `unchangedByNotices` in a write's result: for those documents, their content was not read again; SolidWorks reported no
   change. `bystandersPreserved` rests on that for them.
 - **A SolidWorks user option (`swUserPreference...`) you need changed for a moment:** use
   `Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { })` around the calls that need it,

@@ -112,7 +112,11 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
 #pragma warning restore CA1031
                     {
                         cancelled = error is OperationCanceledException && cancel.IsCancellationRequested;
-                        scriptError = cancelled ? "The snippet was cancelled." : Diagnose(error);
+                        scriptError = cancelled ? "The snippet was cancelled."
+                            // lost() found SolidWorks still there: what the snippet met was a closed document.
+                            : ComErrors.IsDocumentClosed(error)
+                                ? SnippetWireLimits.Clip($"{JobErrors.DocumentClosedMessage} {Diagnose(error)}", SnippetWireLimits.DetailLength)
+                            : Diagnose(error);
                         if (ComErrors.IsServerFault(error))
                             report(new(JobFinding.ServerFault, "", JobErrors.ServerFaultMessage));
                     }
@@ -218,6 +222,35 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
     private HashSet<string> DeclaredPaths() =>
         Plan.OpenTargets.Where(target => target.Path.Length != 0).Select(target => target.Path).Concat(Plan.ClosedTargets)
             .ToHashSet(PathIdentity.Comparer);
+
+    // Which names a document's notices mean the same file: the same text, or another spelling of it (a short name, a mapped
+    // drive). A local file named through its own network share is not recognised. An empty path, as an untitled document's, or
+    // one that cannot be resolved, matches nothing but the same text. Each name is resolved once.
+    internal sealed class FileNames
+    {
+        private readonly Dictionary<string, string?> _resolved = new(PathIdentity.Comparer);
+
+        internal bool Same(string path, string? file) => path.Length != 0 && !string.IsNullOrEmpty(file) &&
+            (PathIdentity.Comparer.Equals(path, file) || Resolve(path) is { } one && Resolve(file) is { } other &&
+                PathIdentity.Comparer.Equals(one, other));
+
+        private string? Resolve(string name)
+        {
+            if (_resolved.TryGetValue(name, out var known))
+                return known;
+            string? resolved = null;
+            try
+            {
+                var canonical = PathCanonicalizer.Windows.ResolveForGate(Path.GetFullPath(name));
+                if (canonical.Complete)
+                    resolved = Path.TrimEndingDirectorySeparator(canonical.Path);
+            }
+            catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException or PathFormatException)
+            {
+            }
+            return _resolved[name] = resolved;
+        }
+    }
 
     // Runs on a COM RPC thread from the save-as notification: file system only, never SolidWorks.
     internal static bool RefusesOverwrite(string file, IReadOnlySet<string> declared)
@@ -616,8 +649,31 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             var own = noticed[reference].ToArray();
             var current = now?.GetValueOrDefault(reference);
             var isClosed = now is not null ? current is null : own.Any(notice => notice.Kind == UnrestrictedEvents.Closed);
-            var saves = own.Where(notice => notice.Kind is UnrestrictedEvents.Saved or UnrestrictedEvents.SavedAs).ToArray();
-            foreach (var copy in own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy))
+            // After a refused save SolidWorks writes later saves to the document's own file but reports them as copies
+            // (docs/spikes/write-real-gap.md, branch write-speed-bench). So a "copy" is a save when it wrote the file the
+            // document was at the start, the one its save-as notices had given it by then, or the one it has after the job,
+            // which also covers a path that changed with no notice, as an untitled document's first save can.
+            var names = new FileNames();
+            var pathAfter = current?.State.Path ?? "";
+            var given = state.Path;
+            List<UnrestrictedEvents.Notice> ownSaves = [];
+            foreach (var notice in own)
+            {
+                if (notice.Kind == UnrestrictedEvents.SavedAs)
+                    given = notice.FileName ?? given;
+                else if (notice.Kind == UnrestrictedEvents.WroteCopy && (names.Same(state.Path, notice.FileName) ||
+                    names.Same(given, notice.FileName) || names.Same(pathAfter, notice.FileName)))
+                    ownSaves.Add(notice);
+            }
+            var saves = own.Where(notice => notice.Kind is UnrestrictedEvents.Saved or UnrestrictedEvents.SavedAs ||
+                ownSaves.Contains(notice)).ToArray();
+            if (current?.State.Dirty == true && ownSaves.Any(notice => names.Same(pathAfter, notice.FileName)))
+            {
+                var display = Display(current.State);
+                report(new("savedStillShownUnsaved", display, "Written to its own path, but SolidWorks still marks it as unsaved."));
+                warnings.Add($"{display}: the file was written, but SolidWorks still marks the document as unsaved. This can happen after a refused save, but changes made after this save are not in the file. Check, or save again, before closing without saving. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost.");
+            }
+            foreach (var copy in own.Where(notice => notice.Kind == UnrestrictedEvents.WroteCopy && !ownSaves.Contains(notice)))
             {
                 var row = Row(state, null);
                 row["fileName"] = copy.FileName;
@@ -626,12 +682,20 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             if (saves.Length != 0)
             {
                 var row = Row(state, EarlierState(state));
-                if (saves.LastOrDefault(notice => notice.Kind == UnrestrictedEvents.SavedAs) is { FileName: { } renamed })
+                // The new name of a save-as, or of a write SolidWorks called a copy to a path the document did not have before.
+                if ((saves.LastOrDefault(notice => notice.Kind == UnrestrictedEvents.SavedAs) ??
+                    ownSaves.LastOrDefault(notice => !names.Same(state.Path, notice.FileName)))?.FileName is { } renamed)
                     row["savedAs"] = renamed;
                 saved.Add(row);
                 if (veto.Contains(reference))
                     breached.Add(Breach(state, SafetyRules.FloorSaveWritesBystanders,
-                        "A save of this document's unsaved changes got past the veto. " + Recovery(state)));
+                        "A save of this document's unsaved changes got past the veto. " + (isClosed ? SavedThenClosed + " " : "") + Recovery(state)));
+                // Without a breach to say it in, a warning, where a change was noticed after the last save, and always where
+                // SolidWorks reported that save as a copy: the document then stays marked unsaved, and only the change that
+                // first marks it raises a notice (docs/spikes/12-change-notices.md).
+                else if (isClosed && (saves[^1].Kind == UnrestrictedEvents.WroteCopy ||
+                    own.Skip(Array.FindLastIndex(own, saves.Contains) + 1).Any(notice => notice.Kind == UnrestrictedEvents.Modified)))
+                    warnings.Add($"{Display(state)}: {char.ToLowerInvariant(SavedThenClosed[0])}{SavedThenClosed[1..]}");
             }
             else if (current is not null && state.Dirty && !current.State.Dirty)
             {
@@ -644,7 +708,14 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             if (isClosed)
             {
                 closed.Add(Row(state, EarlierState(state)));
-                if (state.Dirty && !declared.Contains(reference))
+                // Not after a save: the changes were written, and a protected document's save is already a breach.
+                if (saves.Length == 0 && !veto.Contains(reference) &&
+                    (state.Dirty || own.Any(notice => notice.Kind == UnrestrictedEvents.Modified)))
+                    // "Noticed": a save whose notice was missed would not be seen here.
+                    warnings.Add($"{Display(state)}: closed, and no save of it was noticed, so what was not saved is gone. " +
+                        (live.GetValueOrDefault(state.DocumentRef)?.Copy is null ? Recovery(state)
+                            : "The live copy listed for it under closed holds its unsaved changes as they were before the snippet."));
+                if (state.Dirty && !declared.Contains(reference) && saves.Length == 0)
                     breached.Add(Breach(state, SafetyRules.FloorAskDiscardUnsaved,
                         "The snippet closed this document with unsaved changes, which SolidWorks discarded. " + Recovery(state)));
                 continue;
@@ -801,6 +872,9 @@ internal sealed class UnrestrictedSnippetAct(UnrestrictedSnippetActRequest reque
             return row;
         }
     }
+
+    // Said without claiming there was a change: what was changed after the save went with the close.
+    private const string SavedThenClosed = "It was saved and then closed by the snippet. Any change made to it after that save is lost.";
 
     private static readonly string[] ReducedSkipped = ["model content", "file content", "documents opened by path"];
     private static readonly string[] NoticesOnlySkipped = [.. ReducedSkipped, "dirty and changed documents", "health"];

@@ -411,8 +411,10 @@ internal static class ClosedStepAct
                 if (only is not null && !only.Contains(ui.Identify(model).Identity))
                     continue;
                 var probe = rule?.Before(model);
+                // The unit settings are read all the same: nothing here rests them on a change notice.
                 if (rule?.Keep(probe) is { } unchanged)
-                    Accept(model, unchanged);
+                    Accept(model, unchanged.State.Units is { } held && DocumentUnits.Read(model) is var units && units != held
+                        ? unchanged with { State = unchanged.State with { Units = units } } : unchanged);
                 else
                     Read(model, probe);
             }

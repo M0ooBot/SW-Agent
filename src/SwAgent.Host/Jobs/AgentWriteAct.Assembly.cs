@@ -19,6 +19,13 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct
 {
+    /// <summary>Says which of a part's sketch relations the edit's comparison of it could not read.</summary>
+    internal static void ReportUnreadRelations(string part, string? content, Action<JobFinding> report)
+    {
+        foreach (var gap in LivePartStructure.UnreadRelationGap(content ?? ""))
+            report(new("sketchRelationNotRead", part, gap));
+    }
+
     private JsonObject EditAssembly(OutputDirectory work)
     {
         const SplineRecord splines = SplineRecord.Exact;
@@ -41,6 +48,9 @@ internal sealed partial class AgentWriteAct
             throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
             .ToDictionary(item => item.Name, item => BindPart(item, captureEmbeddedContent: true), StringComparer.Ordinal);
+        // Embedded parts have no saved path, so their findings name the occurrence.
+        foreach (var (name, binding) in virtualBefore)
+            ReportUnreadRelations(name, binding.EmbeddedContent, report);
         var embeddedIds = virtualBefore.Values.Select(binding => binding.Document.Identity).ToHashSet();
         if (!embeddedIds.IsSubsetOf(beforeSession.Models.Keys))
             throw new IOException("A loaded virtual component is absent from the protected live document inventory.");
@@ -638,8 +648,9 @@ internal sealed partial class AgentWriteAct
                     var inContext = inContextPaths.Contains(part.Path);
                     // Subscribed before the first read of its content, as the rule needs.
                     parts?.WatchPart(ui, current.Model);
-                    protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty,
-                        ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext)), inContext,
+                    var first = ReadProtectedPart(current, ReadsSketchArrays(current.State.Dirty, inContext));
+                    ReportUnreadRelations(part.Path, first.Content, report);
+                    protectedContent.Add(part.Identity, new(part.Path, part.Title, current.State.Dirty, first, inContext,
                         workerOpenedPaths.Contains(part.Path)));
                 }
             }
@@ -1092,7 +1103,15 @@ internal sealed partial class AgentWriteAct
                 }
             }
             if (!expected.SetEquals(current.Models.Keys))
-                throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
+            {
+                // A document closed under the edit is named, and what that leaves: the assembly changed in memory.
+                var closed = expected.Where(identity => !current.Models.ContainsKey(identity) && beforeSession.Models.ContainsKey(identity))
+                    .Select(identity => $"'{ui.NameOf(identity)}'").ToArray();
+                throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs." +
+                    (closed.Length == 0 ? "" : $" {string.Join(", ", closed)} was closed during the edit. " +
+                        (AgentDocuments.Observe(_app, model).Dirty ? $"'{Path.GetFileName(source.Path)}' stays changed and unsaved; " : "") +
+                        $"the checkpoint '{checkpoint.CopyPath}' holds it as it was before the edit."));
+            }
             // What the edit loaded and unloaded, and was just accepted, is its own doing for the clean-documents rule as well.
             foreach (var identity in admitted)
             {

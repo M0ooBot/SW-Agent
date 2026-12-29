@@ -25,6 +25,19 @@ internal enum SplineRecord
 /// <summary>Records sketch geometry that a dimension or final solid comparison would miss.</summary>
 internal sealed partial record LivePartStructure(string[] Features, string[] Sketches)
 {
+    /// <summary>Ends the row of a relation for which SolidWorks reports no entities: its type and suppression are all that is
+    /// compared.</summary>
+    internal const string NoEntitiesMarker = "|entities-not-reported";
+
+    /// <summary>What a result says when a comparison held such relations. It gives no number: a sketch a feature uses is met twice
+    /// in the tree, so its rows are recorded twice.</summary>
+    internal static string[] UnreadRelationGap(params string[] contents) =>
+        !contents.Any(content => content.Contains(NoEntitiesMarker, StringComparison.Ordinal)) ? [] :
+        [
+            "SolidWorks reports no entities for one or more sketch relations made by converting or offsetting model geometry, " +
+                "so each was compared by its type and suppression only. The sketch's segments, points and other relations were compared.",
+        ];
+
     /// <summary>Ends the feature row of a suppressed feature.</summary>
     internal const string SuppressedMarker = "|suppressed";
 
@@ -269,6 +282,10 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             try
             {
                 var items = ComObjects.AsArray(entities);
+                // Converting a face, or offsetting a face or an edge, makes one relation for each segment and one more that
+                // SolidWorks reports no entities for. Its type and suppression are recorded; the segments are read as ever.
+                if (items.Length == 0 && type == OffsetEdge && relation.GetEntitiesCount() == 0 && HasOffsetEdgeEntities())
+                    return new($"relation|{type}|{relation.Suppressed}{NoEntitiesMarker}");
                 if (items.Length == 0 || items.Length != relation.GetEntitiesCount())
                     throw new IOException($"The entities of a {RelationName(type)} relation in sketch '{name}' could not be verified.");
                 var prefix = $"relation|{type}|{relation.Suppressed}|";
@@ -293,7 +310,12 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             }
             finally { ReleaseItems(entities); }
         }
+
+        bool HasOffsetEdgeEntities() => ComObjects.AsArray(values)
+            .Any(value => value is SketchRelation other && other.GetRelationType() == OffsetEdge && other.GetEntitiesCount() > 0);
     }
+
+    private const int OffsetEdge = (int)swConstraintType_e.swConstraintType_OFFSETEDGE;
 
     internal static string RelationName(int type) => Enum.IsDefined((swConstraintType_e)type)
         ? ((swConstraintType_e)type).ToString()["swConstraintType_".Length..].ToLowerInvariant()

@@ -181,4 +181,36 @@ public sealed class JobErrorsTests
 
     private static ErrorCode Code(Exception ex, bool cancelRequested = false, bool connectionLost = false) =>
         JobErrors.Classify(ex, cancelRequested, connectionLost).Code;
+
+    // A closed document disconnects only its own objects: where the caller asked and SolidWorks answered, it is not lost.
+    [Fact]
+    public void A_disconnect_the_application_survived_is_not_a_lost_solidworks()
+    {
+        var closed = ComError(unchecked((int)0x80010108));
+        ComErrors.MarkDocumentClosed(closed);
+
+        Assert.Equal(ErrorCode.QueryFailed, Code(closed));
+        Assert.Equal(ErrorCode.QueryFailed, Code(new InvalidOperationException("wrapped", closed)));
+        Assert.Equal(ErrorCode.SwLost, Code(closed, connectionLost: true));
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80010108), true)]
+    [InlineData(unchecked((int)0x800706BA), false)]
+    [InlineData(unchecked((int)0x80010007), false)]
+    [InlineData(unchecked((int)0x80004005), false)]
+    public void Only_the_disconnected_object_code_can_be_a_closed_document(int hr, bool can)
+    {
+        Assert.Equal(can, ComErrors.IsObjectDisconnect(ComError(hr)));
+        Assert.Equal(can, ComErrors.IsObjectDisconnect(new InvalidOperationException("wrapped", ComError(hr))));
+    }
+
+    [Fact]
+    public void A_chain_holding_another_disconnect_is_not_only_a_disconnected_object()
+    {
+#pragma warning disable CA2201 // Only a COMException carries the chain under test, and none can be made with one from an HRESULT.
+        var chain = new COMException("outer", ComError(unchecked((int)0x800706BA))) { HResult = unchecked((int)0x80010108) };
+#pragma warning restore CA2201
+        Assert.False(ComErrors.IsObjectDisconnect(chain));
+    }
 }
