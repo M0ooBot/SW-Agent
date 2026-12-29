@@ -99,6 +99,7 @@ def check(args):
         out = dict(ok=bool(result.get("ok")), message=str((result.get("error") or {}).get("message") or result.get("summary")),
                    findings=[item.get("kind") for item in result.get("findings") or []], before=before, after=state(),
                    artifacts=[item.get("path") for item in result.get("findings") or [] if item.get("kind") == "artifactRetained"],
+                   change=result.get("changeId"),
                    partSame=stamp() == was, lines=lines, other=said.get("other"), seconds=round(seconds, 1))
         r.record("run", label=label, **out)
         print(f"        {label}: ok {out['ok']}; components {before['components']} -> {out['after']['components']}; "
@@ -125,7 +126,7 @@ def check(args):
         broke = run("failed after the insert", FAIL_AFTER)
         expect("a failure after the insert is refused and leaves the part's file untouched", not broke["ok"] and broke["partSame"], broke)
         # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components.
-        cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"])
+        cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"], changeId=broke["change"])
         while cleaned.get("pending"):
             sleep(2)
             cleaned = r.call("sw_change", timeout=600, id=cleaned["id"])
