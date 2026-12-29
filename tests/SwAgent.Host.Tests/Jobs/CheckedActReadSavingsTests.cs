@@ -969,6 +969,29 @@ public sealed partial class CheckedActRecheckTests
         Assert.NotNull(act.Input);
     });
 
+    // The assembly does not take the input, so the worker closes it again. Its file stays observed: a write that put the
+    // modification time back would otherwise pass the comparison at the end.
+    [Fact]
+    public Task An_input_written_after_the_worker_closed_it_is_refused() => OnSta(() =>
+    {
+        using var act = new ActHarness("empty-assembly", withInput: true);
+        var input = Path.Combine(Path.GetDirectoryName(act.Source)!, "input.sldprt");
+        act.Opening = () => new FileStream(input, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+        var written = false;
+        act.Closing = () =>
+        {
+            var time = File.GetLastWriteTimeUtc(input);
+            File.WriteAllText(input, File.ReadAllText(input));
+            File.SetLastWriteTimeUtc(input, time);
+            written = true;
+        };
+
+        Assert.IsAssignableFrom<IOException>(act.RunThrough());
+
+        Assert.True(written);
+        Assert.Contains(act.Findings, finding => finding.Kind == "protectedFileChanged" || finding.Kind == "coverageLost");
+    });
+
     [Theory]
     [InlineData("other-bytes")]
     [InlineData("time-only")]

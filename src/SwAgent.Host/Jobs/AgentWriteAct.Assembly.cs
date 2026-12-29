@@ -1060,8 +1060,6 @@ internal sealed partial class AgentWriteAct
                             throw new IOException($"The worker-opened input '{input.Path}' was retained because '{holder.Title}' may hold it: {reason}.");
                     }
                     AgentDocuments.RequireUniqueCloseAlias(inventory, part.State);
-                    // Checked and ended before the close, after which the file is compared by VerifyDisk.
-                    inputWatch.Close(input.Path, report);
                     RequireHolding();
                     _app.CloseDoc(input.Title);
                     RequireHolding();

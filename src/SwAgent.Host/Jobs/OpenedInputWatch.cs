@@ -8,10 +8,12 @@ namespace SwAgent.Host.Jobs;
 /// The saved-file watch of the parts a live assembly edit opens itself. SolidWorks' own read-only open of a part breaks the
 /// part's oplock, so one observation cannot span it. Each such file is observed up to the open, compared across it (identity,
 /// length, content hash and modification time against what the preflight and the start of the act recorded), and observed again
-/// from the moment the part is loaded until the worker closes it or the act ends.
+/// from the moment the part is loaded until the act ends, also after the worker closed it because the assembly does not keep it.
 /// </summary>
-/// <remarks>During SolidWorks' open itself the file is not observed: a change there is noticed by the comparison, which a writer
-/// would pass only by restoring the bytes, the identity and the modification time within that open.</remarks>
+/// <remarks>The one span a file is not observed (SPEC/05 §3, accepted by the owner): from the end of its first observation just
+/// before SolidWorks' <c>OpenDoc6</c> until it is observed again just after the call returned. A change there is noticed by the
+/// comparison, which a writer would pass only by restoring the bytes, the identity and the modification time within that span.
+/// </remarks>
 internal sealed class OpenedInputWatch : IDisposable
 {
     private readonly Dictionary<string, Watched> _watched = new(PathIdentity.Comparer);
@@ -72,7 +74,7 @@ internal sealed class OpenedInputWatch : IDisposable
                 LiveEditDiskVerification.RequireUnchanged([path], [], report);
     }
 
-    /// <summary>Verifies and ends the observation of one file, before the worker closes its document.</summary>
+    /// <summary>Verifies and ends the observation of one file, just before something that would break it.</summary>
     internal void Close(string path, Action<JobFinding> report)
     {
         if (!_watched.TryGetValue(path, out var watched) || watched.Observation is not { } observation)
