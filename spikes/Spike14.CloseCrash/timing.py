@@ -1,0 +1,82 @@
+"""Times verified reads of two builds in one disposable SolidWorks, alternating: what looking instead of listening costs on 2024.
+
+    python3 spikes/Spike14.CloseCrash/timing.py 2024 --old readsold --new readsnew
+
+Both are installed test instances. Takes the measuring lock; times compare only within the run.
+"""
+
+import argparse
+import collections
+import importlib.util
+from pathlib import Path
+import signal
+from statistics import median
+import sys
+from time import monotonic
+
+TOOLS = Path(__file__).resolve().parents[2] / "tools"
+_spec = importlib.util.spec_from_file_location("reads", TOOLS / "s12-reads-flag-live-check.py")
+reads = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(reads)
+flag_check, spike, drawing_check = reads.flag_check, reads.spike, reads.drawing_check
+
+
+def use(r, instance):
+    if r.arm is not None:
+        r.stop_bridge()
+    r.instance = instance
+    r.app = reads.wsl(r.local + rf"\SwAgent-{instance}\app")
+    r.data = r.local + rf"\SwAgentData-{instance}"
+    r.shim = reads.wsl(r.data + r"\bin\SwAgent.Shim.exe")
+    r.arm = None
+    r.use("on")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("year", choices=sorted(flag_check.s2.SOLIDWORKS))
+    parser.add_argument("--old", default="readsold")
+    parser.add_argument("--new", default="readsnew")
+    parser.add_argument("--rounds", type=int, default=3)
+    args = parser.parse_args()
+    args.instance, args.keep_solidworks = args.old, False
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
+    release = flag_check.take_lock()
+    r = reads.Run(args)
+    seconds = collections.defaultdict(list)
+    try:
+        r.start_solidworks()
+        folder = reads.fixtures_of(r)
+        others = ["p1.SLDPRT", "p2.SLDPRT", "two.SLDASM", "edit.SLDASM", "one.SLDDRW", "heavy.SLDPRT"]
+        sixteen = ["light.SLDPRT", *[f"copy{i}.SLDPRT" for i in range(9)], *others]
+        r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+        r.ok("build the assembly of many", reads.MANY, params=dict(folder=folder), output=folder)
+        for count, leaves in ((16, sixteen), (50, [*sixteen, "many.SLDASM"])):
+            r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
+            for first in range(0, len(leaves), 10):
+                opened = r.ok("open", spike.OPEN, params=dict(paths="|".join(folder + "\\" + leaf for leaf in leaves[first:first + 10])))["result"]
+            for index in range(args.rounds):
+                for build in ((args.old, args.new) if index % 2 == 0 else (args.new, args.old)):
+                    use(r, build)
+                    for warm in (True, False, False):
+                        clock = monotonic()
+                        result = r.call("sw_run_snippet", timeout=900, code="ctx.SetResult(1);", purpose="Spike 14: time a read.",
+                                        effects="read-only", targets=[folder + r"\light.SLDPRT"], verification="verified")
+                        took = monotonic() - clock
+                        r.record("read", documents=opened, build=build, warm=warm, seconds=took, ok=result.get("ok"), error=result.get("error"))
+                        reads.require(result.get("ok"), "A read failed", result)
+                        if not warm:
+                            seconds[count, build].append(took)
+        for (count, build), taken in sorted(seconds.items()):
+            r.record("timing", documents=count, build=build, median=median(taken), n=len(taken))
+            print(f"TIMING {count} documents, {build}: median {median(taken):.2f} s (n={len(taken)})", flush=True)
+    finally:
+        try:
+            r.close()
+        finally:
+            release()
+
+
+if __name__ == "__main__":
+    main()

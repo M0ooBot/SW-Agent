@@ -7,6 +7,8 @@ idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a c
 reads   12 verified reads that open a closed mated assembly hidden, so SW-Agent opens and closes it itself.
 beside  the driver closes assembly and drawing, 12 cycles, while verified reads of another document run back to back.
 dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
+killedread
+        a verified read's worker is killed while its script runs, then the driver closes assembly and drawing, 6 cycles.
 deaddoc, splitdead, splitlive
         build in one process, advise from another (document sinks, or an application sink), close from a third; the advising
         process is killed first, except in splitlive.
@@ -274,6 +276,38 @@ def killed(args, run, out):
             break
 
 
+def killedread(args, run, out):
+    """As "killed", but the job is a verified read, which on 2024 advises no application sink."""
+    executable = test_worker(args.instance, run.local)
+    out["cycles"] = rows = []
+    for cycle in range(1, 7):
+        work = run.folder + rf"\cycle{cycle}"
+        built = driver(args, run, work, "--build-open")
+        held = {}
+
+        def reading():
+            try:
+                held["result"] = brief(read(run, "a read whose worker is killed", SLEEP, [work + r"\mated1.SLDASM"]))
+            except Exception as error:  # noqa: BLE001 - the kill shows as a failed call
+                held["result"] = str(error)[:300]
+
+        thread = Thread(target=reading)
+        thread.start()
+        sleep(8)
+        workers = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
+                     f"Where-Object {{ $_.ExecutablePath -eq '{executable}' }} | ForEach-Object {{ $_.ProcessId }}").split()
+        if workers:  # this test instance's own
+            ps(f"Stop-Process -Id {','.join(str(int(worker)) for worker in workers)} -Force -ErrorAction SilentlyContinue; exit 0")
+        thread.join()
+        sleep(5)
+        row = dict(built=built["exit"], killedWorkers=len(workers), read=held.get("result"))
+        row["close"] = driver(args, run, work, "--close-open")
+        rows.append(row)
+        if row["close"]["exit"] != 0:
+            unfinished(out, cycle, "close", row["close"])
+            break
+
+
 def cookie(args, run, out):
     """As "dead", but another process removes the dead sink by its recorded cookie before the closes."""
     held = {}
@@ -285,7 +319,7 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             cookie=cookie)
+             killedread=killedread, cookie=cookie)
 
 
 def session(args, number):
