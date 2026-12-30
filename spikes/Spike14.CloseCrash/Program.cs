@@ -187,7 +187,7 @@ try
         void AdviseDocuments()
         {
             var kinds = (options.GetValueOrDefault("raw-docs") ?? "part,asm,drw").Split(',');
-            foreach (var model in (object[])app.GetDocuments())
+            foreach (var model in (object[])(app.GetDocuments() ?? Array.Empty<object>()))
             {
                 var (kind, type) = model is IPartDoc ? ("part", typeof(DPartDocEvents)) :
                     model is IAssemblyDoc ? ("asm", typeof(DAssemblyDocEvents)) : ("drw", typeof(DDrawingDocEvents));
