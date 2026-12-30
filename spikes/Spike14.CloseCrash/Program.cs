@@ -15,7 +15,7 @@ var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
     "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
-    "raw-docs",
+    "raw-docs", "count-sinks",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -92,6 +92,36 @@ void SaveAs(ModelDoc2 model, string path)
 {
     if (!model.Extension.SaveAs3(path, 0, 1, null, null, ref errors, ref warnings))
         throw new InvalidOperationException($"{path} was not saved ({errors}).");
+}
+
+// How many sinks SolidWorks says are advised on the application, whoever advised them; -1 if it will not say. Logged before
+// each close, so that a run shows what was subscribed while the documents closed.
+int ApplicationSinks()
+{
+    try
+    {
+        var iid = typeof(DSldWorksEvents).GUID;
+        ((IConnectionPointContainer)app).FindConnectionPoint(ref iid, out var connection);
+        connection!.EnumConnections(out var connections);
+        var one = new CONNECTDATA[1];
+        var count = 0;
+        while (connections.Next(1, one, 0) == 0)
+        {
+            count++;
+            System.Runtime.InteropServices.Marshal.ReleaseComObject(one[0].pUnk);
+        }
+        return count;
+    }
+    catch (Exception error) when (error is System.Runtime.InteropServices.COMException or NotImplementedException or InvalidCastException)
+    {
+        return -1;
+    }
+}
+
+if (Flag("count-sinks"))
+{
+    log.Event("sinks", new { application = await sta.Run(ApplicationSinks) });
+    return 0;
 }
 
 var done = 0;
@@ -210,7 +240,7 @@ try
                     app.CloseDoc(model.GetTitle());
             return found;
         });
-        log.Event("closing", new { drawings, assemblies, closed = drawings == 1 && assemblies == 1 });
+        log.Event("closing", new { application = await sta.Run(ApplicationSinks), drawings, assemblies, closed = drawings == 1 && assemblies == 1 });
         if ((drawings, assemblies) != (1, 1))
             return 1;
         Step("closed");
@@ -253,6 +283,7 @@ try
                 Watch(assembly);
                 Watch(drawing);
                 if (unadvise is not null) Advise(false);
+                log.Event("sinks", new { application = ApplicationSinks(), cycle });
                 app.CloseDoc(drawing.GetTitle());
                 app.CloseDoc(assembly.GetTitle());
             });
@@ -326,6 +357,7 @@ try
             log.Event("result", new { built = true, gone = process.HasExited });
             return process.HasExited ? 10 : 0;
         }
+        log.Event("sinks", new { application = await sta.Run(ApplicationSinks), cycle });
         await sta.Run(() => app.CloseDoc(mated!.GetTitle()));
         Step("assembly closed");
         if (Flag("assembly-first") && !Flag("no-drawing"))

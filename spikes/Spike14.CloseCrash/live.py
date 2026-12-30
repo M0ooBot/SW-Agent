@@ -240,6 +240,16 @@ def sinkonly(args, run, out):
     split(args, run, out, "docraw", dies=False, cycles=6)
 
 
+def baseline(args, run, out):
+    """No SW-Agent job and no bridge: how many application sinks SolidWorks reports by itself, at once and after a minute."""
+    out["counts"] = counts = []
+    for wait in (0, 60):
+        sleep(wait)
+        output = subprocess.run([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\count", "--count-sinks"],
+                                capture_output=True, text=True, timeout=600)
+        counts.append(next((json.loads(line) for line in output.stdout.splitlines() if '"ev":"sinks"' in line), output.stderr[:300]))
+
+
 def test_worker(name, local):
     """The worker executable of the test instance of that full name; refuses the installed SW-Agent and anything unnamed."""
     s2.require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name or ""), f"Not a test instance's name: {name!r}")
@@ -288,7 +298,7 @@ def killedread(args, run, out):
     out["cycles"] = rows = []
     for cycle in range(1, 7):
         work = run.folder + rf"\cycle{cycle}"
-        built = driver(args, run, work, "--build-open")
+        built = driver(args, run, work, "--build-open", "--other-active")  # a read refuses while a drawing is active
         held = {}
 
         def reading():
@@ -325,11 +335,11 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             killedread=killedread, cookie=cookie, sinkonly=sinkonly)
+             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly")
+    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
