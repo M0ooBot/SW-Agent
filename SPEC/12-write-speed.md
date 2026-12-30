@@ -368,6 +368,15 @@ A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` 
 as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
 `tools/s12-assembly-reads-live-check.py` runs it on generated files.
 
+## The file watch during a repeated assembly capture (awaiting the owner's acceptance)
+
+Where a live assembly edit's checkpoint capture is run once more because SolidWorks' save-copy moved the assembly's update stamp
+(DESIGN.md "One repeated capture"), the preflight is repeated, and it reads the saved files in ways that would break their
+observations. So every watched file, and an input the act opens itself, goes unobserved for that time and is compared afterwards:
+by identity, length and content hash for the assembly, its components and the declared inputs, and by identity, length and
+modification time for the other open documents. This came with the repeated capture (9215b03a), not with the input watch.
+SolidWorks' first save-copy of a freshly opened assembly moves the stamp, so it is common.
+
 ## Clean documents (built, off by default, awaiting the owner's decision)
 
 A checked agent-v1 write reads every open document's full content before it starts and reads it again, usually twice, to prove

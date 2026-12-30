@@ -11,9 +11,10 @@ namespace SwAgent.Host.Jobs;
 /// from the moment the part is loaded until the act ends, also after the worker closed it because the assembly does not keep it.
 /// </summary>
 /// <remarks>A file is not observed from the end of its first observation just before SolidWorks' <c>OpenDoc6</c> until it is
-/// observed again just after the call returned (SPEC/05 §3, accepted by the owner), nor during a repeated checkpoint capture
-/// (<see cref="Suspend"/> to <see cref="Resume"/>), as no watched file then is. A change there is noticed by the comparison, which a
-/// writer would pass only by restoring the bytes, the identity and the modification time within that span.</remarks>
+/// observed again just after the call returned (SPEC/05 §3, accepted by the owner). That is not the only span: during a repeated
+/// checkpoint capture (<see cref="Suspend"/> to <see cref="Resume"/>) no watched file is observed (awaiting the owner's
+/// acceptance). A change in either is noticed by the comparison, which a writer would pass only by restoring the bytes, the
+/// identity and the modification time within that span.</remarks>
 internal sealed class OpenedInputWatch : IDisposable
 {
     private readonly Dictionary<string, Watched> _watched = new(PathIdentity.Comparer);
