@@ -15,7 +15,7 @@ var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
     "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
-    "raw-docs", "count-sinks", "churn",
+    "raw-docs", "count-sinks", "churn", "reads",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -202,6 +202,48 @@ try
         }
         // As a read job does: advise on what is open, wait while it "runs", take the sinks off again, also from documents
         // that were closed meanwhile; again and again until this process is ended.
+        // --reads same|other: during the wait, keep reading documents as a job does (path, stamp, save flag, configuration,
+        // the feature tree, properties): every open one, or only a part of its own that the closer leaves open.
+        var reading = options.GetValueOrDefault("reads");
+        ModelDoc2? bystander = null;
+        if (reading == "other")
+            await sta.Run(() =>
+            {
+                bystander = New(8);
+                bystander.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+                bystander.SketchManager.InsertSketch(true);
+                bystander.SketchManager.CreateCornerRectangle(0, 0, 0, 0.02, 0.02, 0);
+                _ = bystander.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false,
+                    false, false, true, true, true, 0, 0, false);
+            });
+        var read = 0;
+        void ReadDocument(ModelDoc2 model)
+        {
+            _ = (model.GetPathName(), model.GetTitle(), model.GetType(), model.GetUpdateStamp(), model.GetSaveFlag(), model.Visible);
+            _ = model.ConfigurationManager.ActiveConfiguration?.Name;
+            for (var feature = (Feature?)model.FirstFeature(); feature is not null; feature = (Feature?)feature.GetNextFeature())
+                _ = (feature.Name, feature.GetTypeName2(), feature.IsSuppressed());
+            _ = model.Extension.GetWhatsWrongCount();
+            _ = model.Extension.get_CustomPropertyManager("").GetNames();
+            read++;
+        }
+        async Task Meanwhile(int milliseconds)
+        {
+            if (reading is null) { await Task.Delay(milliseconds); return; }
+            var until = clock.ElapsedMilliseconds + milliseconds;
+            while (clock.ElapsedMilliseconds < until && !process.HasExited)
+                try
+                {
+                    await sta.Run(() =>
+                    {
+                        if (reading == "other") ReadDocument(bystander!);
+                        else
+                            foreach (var model in (object[])(app.GetDocuments() ?? Array.Empty<object>()))
+                                ReadDocument((ModelDoc2)model);
+                    });
+                }
+                catch (System.Runtime.InteropServices.COMException) { } // a document that was being closed
+        }
         if (sink == "docraw" && churn > 0)
         {
             log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
@@ -210,7 +252,7 @@ try
                 try
                 {
                     await sta.Run(AdviseDocuments);
-                    await Task.Delay(churn);
+                    await Meanwhile(churn);
                     await sta.Run(() =>
                     {
                         var (removed, failed) = (0, 0);
@@ -222,7 +264,7 @@ try
                         }
                         given_.Clear();
                         watched.Clear();
-                        log.Event("sink.churned", new { removed, failed });
+                        log.Event("sink.churned", new { removed, failed, read });
                     });
                 }
                 catch (System.Runtime.InteropServices.COMException error)

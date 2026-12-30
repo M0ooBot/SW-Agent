@@ -244,7 +244,8 @@ def sinkchurn(args, run, out):
     """As "beside" without SW-Agent: our own document sinks advised and taken off again every 20 s, as back-to-back reads do,
     while another process reopens and closes the assembly and its drawing."""
     holder = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", "docraw",
-                               "--hold-sink", "--churn", "20000", *(["--raw-docs", args.raw_docs] if args.raw_docs else [])],
+                               "--hold-sink", "--churn", "20000", *(["--raw-docs", args.raw_docs] if args.raw_docs else []),
+                               *(["--reads", args.reads] if args.reads else [])],
                               stdout=subprocess.PIPE, text=True)
     own, lines = None, []
     for line in holder.stdout:
@@ -405,6 +406,7 @@ def main():
     parser.add_argument("--sessions", type=int, default=1)
     parser.add_argument("--summary", default=None)
     parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
+    parser.add_argument("--reads", choices=("same", "other"), default=None, help="sinkchurn: COM reads during the wait")
     parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
