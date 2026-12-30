@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,6 +10,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
@@ -18,15 +20,22 @@ internal static class AgentAssemblyEditCleanup
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
     internal sealed record Receipt(InstanceRef Instance, string Owner, string WorkerGeneration, AgentDocumentArtifact Artifact,
-        WriteFileState? Disk, AssemblyObjectSet Created, double Tolerance);
+        WriteFileState? Disk, AssemblyObjectSet Created, double Tolerance, OpenedInput[]? Inputs = null);
+
+    /// <summary>A component input the worker opened itself, hidden and read-only, for the edit.</summary>
+    /// <param name="DocumentRef">The window it was opened as.</param>
+    /// <param name="Path">Its file.</param>
+    /// <param name="Disk">The file as it was approved.</param>
+    internal sealed record OpenedInput(string DocumentRef, string Path, WriteFileState Disk);
 
     internal static AgentDocumentArtifact? Retain(string root, string changeId, string owner, InstanceRef instance,
-        string workerGeneration, AgentDocumentState document, WriteFileState? disk, AssemblyObjectSet created, double tolerance)
+        string workerGeneration, AgentDocumentState document, WriteFileState? disk, AssemblyObjectSet created, double tolerance,
+        OpenedInput[]? inputs = null)
     {
         if (created.Components.Length + created.Mates.Length == 0)
             return null;
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), changeId, document);
-        var receipt = new Receipt(instance, owner, workerGeneration, artifact, disk, created, tolerance);
+        var receipt = new Receipt(instance, owner, workerGeneration, artifact, disk, created, tolerance, inputs);
         AtomicFile.Write(Path.Combine(root, AgentDocumentTools.AssemblyEditReceiptName), JsonSerializer.SerializeToUtf8Bytes(receipt, Wire), flushToDisk: true);
         return artifact;
     }
@@ -140,31 +149,21 @@ internal static class AgentAssemblyEditCleanup
 
         boundary(ChangeBoundary.Verifying);
         trace("verifying");
-        if (!inventory.ToHashSet().SetEquals(ui.Inventory(app)))
-            throw new IOException("The open document inventory changed while removing assembly objects.");
-        var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
-        foreach (var (identity, original) in session.Models.Where(item => item.Key != target.Identity))
+        VerifySurvivors(inventory);
+
+        // The created objects are gone and verified; what the edit left open of its own is closed now, or named. The assembly
+        // is not rebuilt for that: it would run whatever the user has pending.
+        var inputs = receipt.Inputs ?? [];
+        var retainedInputs = CloseInputs(app, ui, inputs, SameEpoch(receipt.WorkerGeneration, workerGeneration), RequireHold,
+            report, cancel);
+        // The closes came after the checks, so the saved files and the survivors are checked again.
+        if (inputs.Length != 0)
         {
-            var current = survivingSession.Models[identity];
-            var bystander = original.Selection.Document;
-            using var live = AgentDocuments.Resolve(app, bystander.Path.Length == 0 ? "doc:" + bystander.Title : bystander.Path);
-            if (original.Visible != current.Visible || !original.State.SameAs(current.State) ||
-                !original.Selection.Matches(ui, current.Selection, live.Model))
-                throw new IOException($"Cleanup changed protected document '{bystander.Title}'.");
-        }
-        var after = AgentAssemblySnapshot.Read(document.Model, cancel);
-        var difference = baseline.Compare(document.Model, after, receipt.Tolerance);
-        if (difference.Created.Components.Length != 0 || difference.Created.Mates.Length != 0 ||
-            difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
-            difference.Moved.Length != 0 || difference.EquationsChanged || difference.FeaturesChanged is not null ||
-            difference.ConfigurationsChanged ||
-            !difference.Removed.Components.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
-                .SetEquals(eligible.Components.Select(item => item.Name)) ||
-            !difference.Removed.Mates.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
-                .SetEquals(eligible.Mates.Select(item => item.Name)))
-        {
-            report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
-            throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
+            if (disk is not null)
+                LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
+            var open = ui.Inventory(app);
+            VerifySurvivors([.. inventory.Where(doc => open.Contains(doc) || inputs.All(input =>
+                !PathIdentity.Comparer.Equals(input.Path, doc.Path)))]);
         }
         return JsonSerializer.SerializeToNode(new
         {
@@ -180,7 +179,40 @@ internal static class AgentAssemblyEditCleanup
             artifacts = new[] { new { act.Plan.Artifact.ArtifactRef, disposition = eligible.Retained.Length == 0 ? "removed" : "partial" } },
             removed,
             retained = eligible.Retained,
+            retainedComponentInputs = retainedInputs,
         }, Wire)!.AsObject();
+
+        // The inventory is the one expected; every other document is as it was; the assembly lost exactly the removed objects.
+        void VerifySurvivors(IReadOnlyCollection<UiDocument> expected)
+        {
+            if (!expected.ToHashSet().SetEquals(ui.Inventory(app)))
+                throw new IOException("The open document inventory changed while removing assembly objects.");
+            var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
+            var closed = inventory.Where(doc => !expected.Contains(doc)).Select(doc => doc.Identity).ToHashSet();
+            foreach (var (identity, original) in session.Models.Where(item => item.Key != target.Identity && !closed.Contains(item.Key)))
+            {
+                var current = survivingSession.Models[identity];
+                var bystander = original.Selection.Document;
+                using var live = AgentDocuments.Resolve(app, bystander.Path.Length == 0 ? "doc:" + bystander.Title : bystander.Path);
+                if (original.Visible != current.Visible || !original.State.SameAs(current.State) ||
+                    !original.Selection.Matches(ui, current.Selection, live.Model))
+                    throw new IOException($"Cleanup changed protected document '{bystander.Title}'.");
+            }
+            var after = AgentAssemblySnapshot.Read(document.Model, cancel);
+            var difference = baseline.Compare(document.Model, after, receipt.Tolerance);
+            if (difference.Created.Components.Length != 0 || difference.Created.Mates.Length != 0 ||
+                difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
+                difference.Moved.Length != 0 || difference.EquationsChanged || difference.FeaturesChanged is not null ||
+                difference.ConfigurationsChanged ||
+                !difference.Removed.Components.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(eligible.Components.Select(item => item.Name)) ||
+                !difference.Removed.Mates.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(eligible.Mates.Select(item => item.Name)))
+            {
+                report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
+                throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
+            }
+        }
 
         AgentAssemblySnapshot SnapshotForRemoval()
         {
@@ -226,6 +258,87 @@ internal static class AgentAssemblyEditCleanup
                     JsonSerializer.SerializeToNode(act.Plan, Wire)))
                 throw new IOException("The approved assembly cleanup state changed.");
         }
+    }
+
+    /// <summary>
+    /// Closes each component input the worker opened that is still the same hidden, read-only, unchanged window with the same
+    /// file and that no open document may hold. Any other that is still the worker's is left open and named. Nothing is
+    /// rebuilt: SolidWorks keeps a removed component's part loaded until the assembly is next rebuilt, and then the close
+    /// does nothing and the part is named.
+    /// </summary>
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="ui">The UI identities of this pass.</param>
+    /// <param name="inputs">The inputs the edit recorded.</param>
+    /// <param name="sameWorker">Whether the worker that opened them is this one.</param>
+    /// <param name="requireHold">Refuses without the input hold.</param>
+    /// <param name="report">Receives one finding per input that is closed or left open.</param>
+    /// <param name="cancel">Cancels between reads.</param>
+    /// <returns>The paths left open.</returns>
+    /// <exception cref="IOException">A close changed the open documents beyond the input.</exception>
+    internal static string[] CloseInputs(ISldWorks app, UiDocumentScope ui, OpenedInput[] inputs, bool sameWorker,
+        Action requireHold, Action<JobFinding> report, CancellationToken cancel)
+    {
+        var retained = new List<string>();
+        foreach (var input in inputs)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var changedOthers = false;
+            try
+            {
+                if (!AgentDocuments.Inventory(app).Any(open => PathIdentity.Comparer.Equals(open.Path, input.Path)))
+                    continue;
+                requireHold();
+                if (!sameWorker)
+                    throw new IOException("The SolidWorks worker changed since, so whether this is the window it opened is unknown.");
+                using var part = AgentDocuments.Resolve(app, input.Path);
+                // Another window of the same file: ours is gone, and this one is not SW-Agent's to name.
+                if (part.State.DocumentRef != input.DocumentRef)
+                    continue;
+                if (part.State.Visible)
+                    throw new IOException("It has a window now.");
+                if (part.State.Dirty)
+                    throw new IOException("It has unsaved changes.");
+                if (!part.Model.IsOpenedReadOnly())
+                    throw new IOException("It is open for writing now.");
+                if (LivePartWritePreflight.ReadFile(input.Path) != input.Disk)
+                    throw new IOException("Its file changed since the edit opened it.");
+                var target = ui.Identify(part.Model);
+                foreach (var holder in ui.Inventory(app).Where(doc => doc.Identity != target.Identity))
+                {
+                    using var borrower = AgentDocuments.Resolve(app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
+                    if (AgentAssemblyReferences.CloseBlocker(borrower.Model, target, ui, cancel) is { } why)
+                        throw new IOException($"'{holder.Title}' may hold it: {why}.");
+                }
+                AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), part.State);
+                requireHold();
+                var expected = ui.Inventory(app).ToHashSet();
+                app.CloseDoc(part.State.Title);
+                var after = ui.Inventory(app);
+                var closed = !after.Contains(target);
+                if (closed)
+                    expected.Remove(target);
+                if (!expected.SetEquals(after))
+                {
+                    changedOthers = true;
+                    throw new IOException($"Closing '{input.Path}' changed which other documents are open.");
+                }
+                if (!closed)
+                    throw new IOException("It is unchanged, but SolidWorks keeps a removed component's part loaded until the " +
+                        "assembly is next rebuilt. It can be closed after that rebuild (Ctrl+B in the assembly): File > Open of " +
+                        "this file shows it, then close it. Closing the assembly releases it too.");
+                report(new("componentInputClosed", input.Path, "Closed the unchanged, unreferenced input the edit had opened."));
+            }
+            // A lost SolidWorks and a cancellation are not a part left open: they end the cleanup.
+            catch (Exception error) when (!changedOthers && !ComErrors.IsDisconnect(error) &&
+                error is IOException or InvalidOperationException or COMException)
+            {
+                retained.Add(input.Path);
+                var whose = sameWorker ? "SW-Agent opened it" : "SW-Agent may have opened it";
+                report(new("componentInputRetained", input.Path,
+                    $"{whose}, hidden and read-only, for the edit; it was left open. {error.Message}"));
+            }
+        }
+        return [.. retained];
     }
 
     private static (Receipt Receipt, string Hash) Read(DataRoot data, AgentCleanupRequest request)

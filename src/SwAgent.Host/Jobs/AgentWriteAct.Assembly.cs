@@ -56,6 +56,9 @@ internal sealed partial class AgentWriteAct
             throw new IOException("A loaded virtual component is absent from the protected live document inventory.");
         // The inputs this act opens itself are watched apart: SolidWorks' own open breaks a file's observation.
         var workerOpenedPaths = inputs.Where(input => input.Live is null).Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
+        // That watch covers the listed files only.
+        if (workerOpenedPaths.Any(path => !files.Any(file => PathIdentity.Comparer.Equals(file.Path, path))))
+            throw new IOException("A component input the edit has to open is not among its protected files.");
         var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app)
                 .Where(doc => !embeddedIds.Contains(doc.Identity)).Select(doc => doc.Path))
             .Where(path => path.Length != 0 && !workerOpenedPaths.Contains(path)).Distinct(PathIdentity.Comparer).ToArray();
@@ -438,10 +441,32 @@ internal sealed partial class AgentWriteAct
         {
             var artifact = AgentAssemblyEditCleanup.Retain(work.Path, request.ChangeId, request.OwnerSessionId, _plan.Request.Instance,
                 _plan.Request.WorkerGeneration, source, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, source.Path))?.State,
-                created, options.TransformTolerance);
+                created, options.TransformTolerance, OpenedInputs());
             if (artifact is not null)
                 report(new("artifactRetained", artifact.ArtifactRef, "Created assembly occurrences and mates can be inspected for cleanup."));
             return artifact;
+        }
+
+        // The inputs this act opened and that are open now, for the cleanup of what it created.
+        AgentAssemblyEditCleanup.OpenedInput[] OpenedInputs()
+        {
+            var left = new List<AgentAssemblyEditCleanup.OpenedInput>();
+            foreach (var input in opened)
+            {
+#pragma warning disable CA1031 // The receipt for the created objects must be kept whatever this read does.
+                try
+                {
+                    using var part = AgentDocuments.Resolve(_app, input.Path);
+                    if (files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, input.Path)) is { } file)
+                        left.Add(new(part.State.DocumentRef, input.Path, file.State));
+                }
+                catch (Exception error)
+                {
+                    report(new("assemblyCleanupEvidenceUnavailable", input.Path, error.Message));
+                }
+#pragma warning restore CA1031
+            }
+            return [.. left];
         }
 
         void RequireAssembly(ModelDoc2 document)

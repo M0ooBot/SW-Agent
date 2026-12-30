@@ -150,9 +150,10 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="virtualComponent">The "empty-assembly" route with one loaded virtual component.</param>
         /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
         /// <param name="revision">What SolidWorks says it is.</param>
+        /// <param name="unlistedInput">The declared input is missing from the protected files, which the preflight never does.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
             bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false,
-            string revision = "34.0.0")
+            string revision = "34.0.0", bool unlistedInput = false)
         {
             CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
@@ -264,7 +265,7 @@ public sealed partial class CheckedActRecheckTests
                         Open.Remove(copy);
                         _activated = null;
                     }
-                    if (Input is { } input && input.Title == (string)args[0]!)
+                    if (Input is { } input && !InputStaysLoaded && input.Title == (string)args[0]!)
                         Open.Remove(input);
                     Closing?.Invoke();
                     return null;
@@ -374,7 +375,8 @@ public sealed partial class CheckedActRecheckTests
                 if (withInput)
                 {
                     var input = Path.Combine(_root, "input.sldprt");
-                    files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
+                    if (!unlistedInput)
+                        files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
                 }
                 evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
                 if (unlisted)
@@ -469,6 +471,8 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>While set, closing the input leaves it open.</summary>
+        internal bool InputStaysLoaded { get; set; }
         /// <summary>The clean-documents setting of this act's data root.</summary>
         internal string CleanDocuments
         {
