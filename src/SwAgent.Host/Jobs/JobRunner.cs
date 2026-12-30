@@ -2033,11 +2033,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return Failed(run, new JobError(ErrorCode.InvalidArgument, "Extension jobs run only on the user slot."), JobTiming.Zero);
         services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
         Dictionary<string, string> files;
-        string[] opens;
         try
         {
             files = await Task.Run(() => WorkerLibraryFiles.Resolve(extension), cancel).ConfigureAwait(false);
-            opens = await Task.Run(() => ExtensionOpenScan.Find(extension.WorkerDirectory, files.Values), cancel).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException or BadImageFormatException)
         {
@@ -2047,17 +2045,32 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var resolveMs = total.ElapsedMilliseconds;
         services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolveMs} ms");
         var outcome = await OnStaAsync(run, () =>
+        {
             // SPEC/11 §4.1: where the open notice cannot be heard, code that can open a file is not run verified.
-            opens.Length != 0 && services.Connection.Instance is { } attached && !SolidWorksEvents.ApplicationSinkAllowed((ISldWorks)attached.App)
-                ? Outcome.Failed(new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.ExtensionRefusal(opens))
+            if (services.Connection.Instance is { } attached && !SolidWorksEvents.ApplicationSinkAllowed((ISldWorks)attached.App))
+            {
+                string[] opens;
+                try
                 {
-                    RuleId = SafetyRules.ProofReadUncheckedDocument,
-                }, 0)
-                : ExecuteVerifiedScript(run, request,
-                    (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
-                        milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
-                        services.ExtensionJobStarted),
-                    findings, cancel)).ConfigureAwait(false);
+                    opens = ExtensionOpenScan.Find(extension.WorkerDirectory, files.Values);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or BadImageFormatException)
+                {
+                    return Outcome.Failed(new JobError(ErrorCode.PreflightFailed,
+                        $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), 0);
+                }
+                if (opens.Length != 0)
+                    return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.ExtensionRefusal(opens))
+                    {
+                        RuleId = SafetyRules.ProofReadUncheckedDocument,
+                    }, 0);
+            }
+            return ExecuteVerifiedScript(run, request,
+                (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
+                    milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                    services.ExtensionJobStarted),
+                findings, cancel);
+        }).ConfigureAwait(false);
         return CompleteVerifiedRead(run, outcome, $"extension {extension.Id}:{extension.Entry}", resolveMs, total);
     }
 

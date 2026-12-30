@@ -179,7 +179,7 @@ covers only the killed-worker case, not closes during a read.
 | 5. Option 2 on 2024 only | yes, on 2024 | as 2, on 2024 only | two code paths |
 
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
-done, and the sinks nothing read are gone; nothing else has changed.
+done, and the sinks nothing read are gone. Option 5 is built (below).
 
 ### What the run records do not show
 
@@ -209,9 +209,9 @@ arm was run again):
   and its worker was killed, and the run's SolidWorks was left open with one unsaved document, later closed without saving. The
   fourth, with back-to-back sleeping snippets, is the 2 of 2 above.
 
-## Option 5: each application sink on 2024, before coding
+## Option 5: each application sink on 2024
 
-Not built. 2024 only; 2026 keeps today's sinks. Document and part sinks stay everywhere. "Samples" are the open-document list and
+Built on branch `fix-2024-read-sinks` (the table is the plan it was built from; SPEC/11 §4.1 is the contract). 2024 only; 2026 keeps today's sinks. Document and part sinks stay everywhere. "Samples" are the open-document list and
 the active document, read where the job already stops to look. **No row lets a write report something as checked that was not**:
 every content, file and document-notice comparison a write rests on comes from document sinks, samples or the disk, not from an
 application event. Three application sinks remain on 2024, all for reads and window restoring:
@@ -231,7 +231,36 @@ remove.
 A trap for whoever builds this: do not pass `trackSession: false`. It also drops the notice list and would blind verified reads;
 `applicationEvents: false` keeps it.
 
-Cost per sample (one `GetDocuments` walk with identification, one `ActiveDoc`): to be measured on a real SolidWorks.
+@@COST@@
+
+### Live test of option 5
+
+@@LIVE@@
+
+**Remaining limit, on 2024:** a file that someone else opens, saves and closes while a read runs goes unnoticed, and so does an
+open a script or extension hides behind a computed name.
+
+### Claims withdrawn: the gate was off in the build under test (2026-12-29)
+
+For about five hours this work reported that the option 5 build still crashed. **It did not. The installed build had the 2024 gate
+switched off.** To show that the unit tests catch the fault, `ApplicationSinkAllowed` was replaced by `return true` in the Windows
+mirror folder and built there. The mirror was then restored by `rsync`, which keeps the source file's older time, so MSBuild took
+the broken output as up to date, and the test instance `readsnew` was installed from that folder. Its `SwAgent.Host.dll` returns
+`true` from the gate, so it advised application sinks as the old build does: the crashes were this spike's crash.
+
+Withdrawn, do not use:
+
+- "option 5 does not stop the crash" and "the new build crashes";
+- every conclusion drawn from arms compared with `readsnew`: that document sinks, COM reads in flight, the reads'
+  `CommandInProgress` flag, sampling, or the diagnostic driver caused or hid a second crash, and that a second cause exists;
+- "the crashing build no longer reproduces" (those runs also had a quoting fault: the driver never started).
+
+What still holds: `readsnew` crashed 8 of 8 and 4 of 4 sessions beside real option 5 builds that crashed 0 of 4 and 0 of 4 in the
+same holds, which is one more control of this spike's finding. No other installed build was made after a deliberate break: the
+instances of the Kit save fix and of the unrestricted write fix were installed before it, and their DLLs contain what they should.
+
+Since then `tools/dev-install.ps1` builds into a fresh artifacts folder every time and writes `app/install-record.json` (commit and
+assembly hashes), and the live check records it. A build broken on purpose is never made in a folder installs come from.
 
 ## How to repeat
 

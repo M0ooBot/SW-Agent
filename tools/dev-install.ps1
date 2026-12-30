@@ -339,29 +339,61 @@ function Publish-Shim([string] $Staging, [string] $Artifacts) {
 
 # ---------------------------------------------------------------- what was installed
 
-# app\install-record.json: the sources' commit and the SHA-256 of the assemblies, so that a test or a live check can tell which
-# build it ran.
-function Write-InstallRecord([string] $App) {
+# app\install-record.json: what was built, so that a test or a live check can tell which build it ran.
+#
+# sourceSha256 is taken over the files the build read (src\ and the root build files): each file's git blob id, with CRLF read as
+# LF, and its path, sorted by path. For an unchanged tree it equals the same digest over `git ls-tree -r <commit>`, which the live
+# check compares with, so a copy that holds other sources than the commit it is said to be is found out.
+function Get-SourceDigest {
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' })
+    foreach ($name in @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props', 'global.json')) {
+        $path = Join-Path $repoRoot $name
+        if (Test-Path -LiteralPath $path) { $files += Get-Item -LiteralPath $path }
+    }
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($file in $files) {
+        $text = $latin1.GetString([System.IO.File]::ReadAllBytes($file.FullName))
+        if ($text.IndexOf([char]0) -lt 0) { $text = $text.Replace("`r`n", "`n") }
+        $bytes = $latin1.GetBytes("blob $($text.Length)`0$text")
+        $id = [System.BitConverter]::ToString($sha1.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+        $lines.Add($file.FullName.Substring($repoRoot.TrimEnd('\').Length + 1).Replace('\', '/') + " $id")
+    }
+    $sorted = $lines.ToArray()
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $all = [System.Text.Encoding]::UTF8.GetBytes(($sorted -join "`n"))
+    [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($all)).Replace('-', '').ToLowerInvariant()
+}
+
+function Write-InstallRecord([string] $App, [string] $SourceDigest) {
     $commit = $SourceCommit
     $changed = $null
     if (-not $commit -and (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $commit = (& git -C $repoRoot rev-parse HEAD 2>$null)
-        $changed = [bool] (& git -C $repoRoot status --porcelain 2>$null)
+        # A function's own preference: git's messages on stderr must not end the install.
+        $ErrorActionPreference = 'Continue'
+        $head = & git -C $repoRoot rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $commit = "$head"
+            $status = & git -C $repoRoot status --porcelain 2>$null
+            if ($LASTEXITCODE -eq 0) { $changed = [bool] $status }
+        }
+        $ErrorActionPreference = 'Stop'
     }
     $hashes = [ordered] @{}
-    foreach ($relative in @('SwAgent.Bridge.dll', 'worker\SwAgent.Host.dll', 'worker\SwAgent.Kit.dll', 'worker\SwAgent.Core.dll')) {
-        $path = Join-Path $App $relative
-        if (Test-Path -LiteralPath $path) { $hashes[$relative] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+    foreach ($file in @(Get-ChildItem -LiteralPath $App -Recurse -File -Filter 'SwAgent*.dll' | Sort-Object FullName)) {
+        $hashes[$file.FullName.Substring($App.TrimEnd('\').Length + 1)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
     }
     $record = [ordered] @{
         commit = if ($commit) { "$commit" } else { 'unknown' }
         uncommittedChanges = $changed
+        sourceSha256 = $SourceDigest
         configuration = $Configuration
         builtAt = [DateTime]::UtcNow.ToString('o')
         sha256 = $hashes
     }
     Write-TextFile (Join-Path $App 'install-record.json') ($record | ConvertTo-Json -Depth 4)
-    Write-Note "Built from commit $($record.commit); SwAgent.Host.dll SHA-256 $($hashes['worker\SwAgent.Host.dll'])."
+    Write-Note "Built from commit $($record.commit), sources $SourceDigest."
 }
 
 # ---------------------------------------------------------------- plugin
@@ -474,7 +506,10 @@ try {
 
     Write-Step 'Publishing the bridge, the worker and the shim'
     New-OwnedFolder $staging
+    # What a failed delete of an earlier build left behind.
+    Get-ChildItem -LiteralPath $workDir -Directory -Filter 'build-*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     $artifacts = Join-Path $workDir ('build-' + [guid]::NewGuid().ToString('N'))
+    $sourceDigest = Get-SourceDigest
     try {
         $app = Publish-App $staging $artifacts
         $shim = Publish-Shim $staging $artifacts
@@ -482,7 +517,8 @@ try {
     finally {
         Remove-Item -LiteralPath $artifacts -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-InstallRecord $app
+    if ((Get-SourceDigest) -cne $sourceDigest) { throw 'The sources changed while they were built; nothing was installed.' }
+    Write-InstallRecord $app $sourceDigest
     $bridgeVersion = (Get-Item -LiteralPath (Join-Path $app 'SwAgent.Bridge.exe')).VersionInfo.ProductVersion
     Write-Note "Bridge version $bridgeVersion; shim $($shim.Mode)."
 

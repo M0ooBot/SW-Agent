@@ -15,6 +15,7 @@ deaddoc, splitdead, splitlive
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -452,8 +453,7 @@ def session(args, number):
         # Who else runs: no other worker may be beside this one, so that only the build under test advises anything.
         out["workers"] = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | ForEach-Object { $_.ExecutablePath }").split("\n")
         if bridged:
-            record = Path(wsl(run.local + rf"\SwAgent-{args.instance}\app\install-record.json"))
-            out["product"] = json.loads(record.read_text(encoding="utf-8-sig")) if record.exists() else None
+            out["product"] = args.product
             if args.reads_flag:
                 Path(wsl(run.data + r"\command-in-progress-reads.txt")).write_text(args.reads_flag, encoding="utf-8")
             run.start_bridge("auto")
@@ -477,6 +477,32 @@ def session(args, number):
     return out
 
 
+def source_digest(commit):
+    """What tools/dev-install.ps1 records as sourceSha256, taken from the commit itself."""
+    repository = Path(__file__).resolve().parents[2]
+    listed = subprocess.run(["git", "-C", str(repository), "ls-tree", "-r", "-z", commit, "--", "src", "Directory.Build.props",
+                             "Directory.Build.targets", "Directory.Packages.props", "global.json"],
+                            capture_output=True, check=True).stdout.decode()
+    lines = sorted(f"{path} {meta.split()[2]}" for meta, path in (row.split("\t", 1) for row in listed.split("\0") if row))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def installed_record(instance, commit):
+    """The instance's install record; with a commit, refuses an install that was not built from that commit's sources."""
+    local = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$env:LOCALAPPDATA"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    app = Path("/mnt/" + local[0].lower() + local[2:].replace("\\", "/")) / f"SwAgent-{instance}" / "app"
+    record = app / "install-record.json"
+    product = json.loads(record.read_text(encoding="utf-8-sig")) if record.exists() else None
+    if commit:
+        if product is None or product.get("sourceSha256") != source_digest(commit):
+            raise SystemExit(f"{instance} was not built from the sources of {commit}; nothing was started.")
+        for name, digest in product["sha256"].items():
+            if hashlib.sha256((app / name.replace("\\", "/")).read_bytes()).hexdigest().upper() != digest:
+                raise SystemExit(f"{instance}: {name} is not the file that was installed; nothing was started.")
+    return product
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("case", choices=CASES)
@@ -484,12 +510,14 @@ def main():
     parser.add_argument("--year", choices=sorted(s2.SOLIDWORKS), default="2024")
     parser.add_argument("--instance", default="wsold")
     parser.add_argument("--sessions", type=int, default=1)
+    parser.add_argument("--expect-commit", default=None, help="refuse to run unless the instance was built from this commit's sources")
     parser.add_argument("--summary", default=None)
     parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
     parser.add_argument("--reads", choices=("same", "other"), default=None, help="sinkchurn: COM reads during the wait")
     parser.add_argument("--clean", choices=("on", "shadow"), default=None, help="writes: the clean-documents rule, for the test instance")
     parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
+    args.product = installed_record(args.instance, args.expect_commit)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     crashes = 0
     for number in range(1, args.sessions + 1):
