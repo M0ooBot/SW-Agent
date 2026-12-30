@@ -140,9 +140,11 @@ def check(args):
         early = run("another program writes before the open", c.INSERT,
                     BEFORE_OPEN.replace("__BACKUPS__", r.data + r"\backups").replace("__FILE__", part))
         expect("a write before the open is refused, nothing inserted", str(early["other"]).startswith("rewritten") and not early["ok"]
-               and early["after"]["components"] == 2, early)
+               and early["after"]["components"] == 2 and "protectedFileChanged" in early["findings"]
+               and "componentInputOpened" not in early["findings"], early)
         late = run("another program writes after the open", INSERT_THEN_WAIT, AFTER_OPEN.replace("__FILE__", part))
-        expect("a write after the open is refused or reported", not late["ok"], late)
+        expect("a write after the open is refused for the file it changed", not late["ok"] and "protectedFileChanged" in late["findings"],
+               late)
 
         for label, code in (("kept", c.INSERT), ("not kept", c.MATE)):
             said = {}

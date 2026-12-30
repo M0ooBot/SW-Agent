@@ -427,8 +427,8 @@ times during the day; none is known to have overlapped these timed runs.
 - Merged since the build: the unrestricted receipt's treatment of a save reported as a copy (c330f4ed to 89e15aef). It does not
   touch a checked write. Both close arms ran with it, on the same installed worker (`d6ad9e41`); nothing else here did.
 - A write that declares a closed part as input to an assembly was refused, off and on in the same words ("Continuous saved-file
-  observation ended without a verified change."): the input fix is not merged. The three such cases show nothing about the rule, and
-  they must be run again on merged code once it is.
+  observation ended without a verified change."): the input fix was not merged then. Those three cases showed nothing about the
+  rule. With the fix they must succeed (`s12-clean-documents-live-check.py`, "edits") and are to be run again on merged code.
 - No derived part was read for depending on a written document. A part edit lists every open document derived from its target as
   expected to change (`AgentWriteAct.Act`, `loadedPart.Dependents`), so the case "edit of a part another is derived from" logs
   `clean=0`. An assembly edit lists the target, its direct holders and the parts with in-context references to it
