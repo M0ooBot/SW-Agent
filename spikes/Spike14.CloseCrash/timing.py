@@ -36,6 +36,15 @@ ctx.SetResult(new[] { active, title });
 '''
 
 
+# A borrow needs the active document to be a part among the targets.
+ACTIVATE = r'''
+var model = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var errors = 0;
+ctx.Sw.ActivateDoc3(model.GetTitle(), false, 0, ref errors);
+ctx.SetResult(errors);
+'''
+
+
 def use(r, instance):
     if r.arm is not None:
         r.stop_bridge()
@@ -76,6 +85,7 @@ def main():
             r.ok("close all", drawing_check.RESET, params=dict(pid=r.sw[0]))
             for first in range(0, len(leaves), 10):
                 opened = r.ok("open", spike.OPEN, params=dict(paths="|".join(folder + "\\" + leaf for leaf in leaves[first:first + 10])))["result"]
+            r.ok("activate", ACTIVATE, params=dict(path=folder + r"\light.SLDPRT"))
             for index in range(args.rounds):
                 for build in ((args.old, args.new) if index % 2 == 0 else (args.new, args.old)):
                     use(r, build)

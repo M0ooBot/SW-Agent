@@ -231,11 +231,35 @@ remove.
 A trap for whoever builds this: do not pass `trackSession: false`. It also drops the notice list and would blind verified reads;
 `applicationEvents: false` keeps it.
 
-@@COST@@
+Measured cost on 2024: about 0.2 s on a read and 0.6 to 1.2 s on a read that borrows a window (table below).
 
 ### Live test of option 5
 
-@@LIVE@@
+Commits `4f120f91` and `d9e05acd` (they differ only on the extension-read refusal path, in the live tooling and in tests: no
+event sink, gate, attach or close code), each installed from a `git archive` with its install record checked. 2024, a mated
+assembly and its drawing closed from outside 12 times a session while verified reads of another part run back to back; the arm
+with the gate off (`readsnew`, below) alternated in the same holds:
+
+| Build | Sessions crashed | Closes that fell inside a read |
+| --- | --- | --- |
+| `4f120f91` | 0 of 6 | 76 of 78 |
+| `d9e05acd` | 0 of 2 | 26 of 26 |
+| gate off, beside them | 6 of 8 (`sldasmu.dll+0x34741b`) | all |
+
+The control is not certain: two of its sessions ran 12 cycles clean. Also: the worker killed during a verified read on
+`d9e05acd`, then the assembly and drawing closed, 6 cycles, SolidWorks alive throughout. 2026 on `4f120f91`, the same closes
+beside reads: 0 of 2 crashed. Changes made during a verified read (`s12-reads-flag-live-check.py --cases changes`, 42 rows a
+build): every row has the same verdict and error code as on the old build `33a89700` on both years; on 2024 the rows where a
+file is opened now also carry `inventoryChanged`.
+
+Read times, median of 6, the two builds alternating in one SolidWorks, a CFD run active on the PC:
+
+| 2024 | 16 documents, old → new | 50 documents, old → new |
+| --- | --- | --- |
+| trivial read | 3.38 → 3.60 s | 7.45 → 7.66 s |
+| read with one window borrow | 7.29 → 7.87 s | 15.32 → 16.55 s |
+
+2026, where nothing changes, run the same way: within 0.05 s (2.37 → 2.34, 5.40 → 5.42, 5.25 → 5.23, 10.93 → 10.82 s).
 
 **Remaining limit, on 2024:** a file that someone else opens, saves and closes while a read runs goes unnoticed, and so does an
 open a script or extension hides behind a computed name.
