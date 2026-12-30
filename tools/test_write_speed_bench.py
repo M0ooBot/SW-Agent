@@ -101,6 +101,12 @@ class Overlap(unittest.TestCase):
         self.assertEqual(hit, [((15, "u-part-edit-save"), 1)])
         self.assertEqual(([s["round"] for s in old["samples"]], [s["round"] for s in new["samples"]]), ([0], [0]))
 
+    def test_the_interval_is_in_the_time_zone_of_the_recording(self):
+        for offset in ("-05:00", "+00:00", "+09:00"):
+            run = result([sample("u-part-edit-save", 1.0) | dict(round=0, started=f"2026-12-25T04:20:00{offset}", ended=f"2026-12-25T04:20:30{offset}")])
+            _, hit = bench.without_overlap(run, run, ["04:20-04:25"])
+            self.assertEqual(hit, [((15, "u-part-edit-save"), 0)], offset)
+
 
 class Plans(unittest.TestCase):
     def test_a_plan_orders_levels_and_rounds(self):

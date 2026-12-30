@@ -727,9 +727,9 @@ def plan(text, levels, rounds):
     return found
 
 
-def interval(text, day):
-    """"HH:MM-HH:MM" (seconds optional) on the given local date, as two aware times."""
-    first, last = (datetime.fromisoformat(f"{day}T{part.strip()}").astimezone() for part in text.split("-"))
+def interval(text, began):
+    """"HH:MM-HH:MM" (seconds optional) on the date and in the time zone of the given aware time, as two aware times."""
+    first, last = (datetime.fromisoformat(f"{began.date().isoformat()}T{part.strip()}").replace(tzinfo=began.tzinfo) for part in text.split("-"))
     return first, last
 
 
@@ -739,7 +739,7 @@ def without_overlap(old, new, intervals):
     for result in (old, new):
         for sample in result["samples"]:
             began, ended = (datetime.fromisoformat(sample[name]) for name in ("started", "ended"))
-            if any(began <= last and ended >= first for first, last in (interval(text, began.date().isoformat()) for text in intervals)):
+            if any(began <= last and ended >= first for first, last in (interval(text, began) for text in intervals)):
                 hit.add((key(sample), sample.get("round")))
     trimmed = []
     for result in (old, new):
@@ -3031,7 +3031,7 @@ def main(argv=None):
     two = commands.add_parser("compare")
     two.add_argument("before")
     two.add_argument("after")
-    two.add_argument("--overlap", action="append", default=[], help="HH:MM-HH:MM local, when something else loaded the PC")
+    two.add_argument("--overlap", action="append", default=[], help="HH:MM-HH:MM in the recording PC's time, when something else loaded it")
     three = commands.add_parser("merge", help="combine the result files of runs that split the set")
     three.add_argument("out")
     three.add_argument("results", nargs="+")
