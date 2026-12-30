@@ -263,7 +263,7 @@ public sealed partial class CheckedActRecheckTests
                         Open.Remove(copy);
                         _activated = null;
                     }
-                    if (Input is { } input && input.Title == (string)args[0]!)
+                    if (Input is { } input && !InputStaysLoaded && input.Title == (string)args[0]!)
                         Open.Remove(input);
                     Closing?.Invoke();
                     return null;
@@ -469,6 +469,8 @@ public sealed partial class CheckedActRecheckTests
         /// <summary>What NewDocument answers; without it, reaching NewDocument ends the run.</summary>
         internal Func<ModelDoc2>? Creating { get; set; }
         internal Action? Closing { get; set; }
+        /// <summary>While set, closing the input leaves it open.</summary>
+        internal bool InputStaysLoaded { get; set; }
         /// <summary>The clean-documents setting of this act's data root.</summary>
         internal string CleanDocuments
         {

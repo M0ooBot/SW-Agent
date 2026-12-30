@@ -147,35 +147,23 @@ internal static class AgentAssemblyEditCleanup
 
         boundary(ChangeBoundary.Verifying);
         trace("verifying");
-        if (!inventory.ToHashSet().SetEquals(ui.Inventory(app)))
-            throw new IOException("The open document inventory changed while removing assembly objects.");
-        var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
-        foreach (var (identity, original) in session.Models.Where(item => item.Key != target.Identity))
-        {
-            var current = survivingSession.Models[identity];
-            var bystander = original.Selection.Document;
-            using var live = AgentDocuments.Resolve(app, bystander.Path.Length == 0 ? "doc:" + bystander.Title : bystander.Path);
-            if (original.Visible != current.Visible || !original.State.SameAs(current.State) ||
-                !original.Selection.Matches(ui, current.Selection, live.Model))
-                throw new IOException($"Cleanup changed protected document '{bystander.Title}'.");
-        }
-        var after = AgentAssemblySnapshot.Read(document.Model, cancel);
-        var difference = baseline.Compare(document.Model, after, receipt.Tolerance);
-        if (difference.Created.Components.Length != 0 || difference.Created.Mates.Length != 0 ||
-            difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
-            difference.Moved.Length != 0 || difference.EquationsChanged || difference.FeaturesChanged is not null ||
-            difference.ConfigurationsChanged ||
-            !difference.Removed.Components.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
-                .SetEquals(eligible.Components.Select(item => item.Name)) ||
-            !difference.Removed.Mates.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
-                .SetEquals(eligible.Mates.Select(item => item.Name)))
-        {
-            report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
-            throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
-        }
+        VerifySurvivors(inventory);
+
         // The created objects are gone and verified; what the edit left open of its own is closed now, or named.
+        var rebuilt = false;
         var retainedInputs = CloseInputs(app, ui, receipt.Inputs ?? [], SameEpoch(receipt.WorkerGeneration, workerGeneration),
-            RequireHold, report, cancel);
+            () =>
+            {
+                rebuilt = true;
+                document.Model.EditRebuild3();
+            }, RequireHold, report, cancel);
+        // A close that needed the rebuild leaves the same survivors, less the inputs it closed.
+        if (rebuilt)
+        {
+            var open = ui.Inventory(app);
+            VerifySurvivors([.. inventory.Where(doc => open.Contains(doc) || receipt.Inputs!.All(input =>
+                !PathIdentity.Comparer.Equals(input.Path, doc.Path)))]);
+        }
         return JsonSerializer.SerializeToNode(new
         {
             outcome = eligible.Retained.Length == 0 ? "success" : "partial",
@@ -192,6 +180,38 @@ internal static class AgentAssemblyEditCleanup
             retained = eligible.Retained,
             retainedComponentInputs = retainedInputs,
         }, Wire)!.AsObject();
+
+        // The inventory is the one expected; every other document is as it was; the assembly lost exactly the removed objects.
+        void VerifySurvivors(IReadOnlyCollection<UiDocument> expected)
+        {
+            if (!expected.ToHashSet().SetEquals(ui.Inventory(app)))
+                throw new IOException("The open document inventory changed while removing assembly objects.");
+            var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
+            var closed = inventory.Where(doc => !expected.Contains(doc)).Select(doc => doc.Identity).ToHashSet();
+            foreach (var (identity, original) in session.Models.Where(item => item.Key != target.Identity && !closed.Contains(item.Key)))
+            {
+                var current = survivingSession.Models[identity];
+                var bystander = original.Selection.Document;
+                using var live = AgentDocuments.Resolve(app, bystander.Path.Length == 0 ? "doc:" + bystander.Title : bystander.Path);
+                if (original.Visible != current.Visible || !original.State.SameAs(current.State) ||
+                    !original.Selection.Matches(ui, current.Selection, live.Model))
+                    throw new IOException($"Cleanup changed protected document '{bystander.Title}'.");
+            }
+            var after = AgentAssemblySnapshot.Read(document.Model, cancel);
+            var difference = baseline.Compare(document.Model, after, receipt.Tolerance);
+            if (difference.Created.Components.Length != 0 || difference.Created.Mates.Length != 0 ||
+                difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
+                difference.Moved.Length != 0 || difference.EquationsChanged || difference.FeaturesChanged is not null ||
+                difference.ConfigurationsChanged ||
+                !difference.Removed.Components.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(eligible.Components.Select(item => item.Name)) ||
+                !difference.Removed.Mates.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(eligible.Mates.Select(item => item.Name)))
+            {
+                report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
+                throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
+            }
+        }
 
         AgentAssemblySnapshot SnapshotForRemoval()
         {
@@ -247,12 +267,14 @@ internal static class AgentAssemblyEditCleanup
     /// <param name="ui">The UI identities of this pass.</param>
     /// <param name="inputs">The inputs the edit recorded.</param>
     /// <param name="sameWorker">Whether the worker that opened them is this one.</param>
+    /// <param name="rebuild">Rebuilds the assembly the objects were removed from: until then SolidWorks keeps a removed
+    /// component's part loaded, and its close does nothing.</param>
     /// <param name="requireHold">Refuses without the input hold.</param>
     /// <param name="report">Receives one finding per input that was still open.</param>
     /// <param name="cancel">Cancels between reads.</param>
     /// <returns>The paths left open.</returns>
     internal static string[] CloseInputs(ISldWorks app, UiDocumentScope ui, OpenedInput[] inputs, bool sameWorker,
-        Action requireHold, Action<JobFinding> report, CancellationToken cancel)
+        Action rebuild, Action requireHold, Action<JobFinding> report, CancellationToken cancel)
     {
         var retained = new List<string>();
         foreach (var input in inputs)
@@ -287,7 +309,15 @@ internal static class AgentAssemblyEditCleanup
                 requireHold();
                 app.CloseDoc(part.State.Title);
                 if (ui.Inventory(app).Contains(target))
-                    throw new IOException("SolidWorks still holds it.");
+                {
+                    requireHold();
+                    rebuild();
+                    requireHold();
+                    if (ui.Inventory(app).Contains(target))
+                        app.CloseDoc(part.State.Title);
+                    if (ui.Inventory(app).Contains(target))
+                        throw new IOException("SolidWorks still holds it.");
+                }
                 report(new("componentInputClosed", input.Path, "Closed the unchanged, unreferenced input the edit had opened."));
             }
             catch (Exception error)

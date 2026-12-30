@@ -11,6 +11,8 @@ public sealed partial class CheckedActRecheckTests
 {
     [Theory]
     [InlineData("unchanged", null)]
+    // As SolidWorks does after a removal: the close does nothing until the assembly is rebuilt.
+    [InlineData("loaded-until-rebuild", null)]
     [InlineData("shown", "window")]
     [InlineData("dirty", "unsaved")]
     [InlineData("writable", "writing")]
@@ -25,6 +27,7 @@ public sealed partial class CheckedActRecheckTests
         var (part, input) = OpenedByTheWorker(act, path);
         switch (state)
         {
+            case "loaded-until-rebuild": act.InputStaysLoaded = true; break;
             case "shown": part.Visible = true; break;
             case "dirty": part.Drift("dirty"); break;
             case "writable": part.ReadOnly = false; break;
@@ -34,9 +37,16 @@ public sealed partial class CheckedActRecheckTests
         }
         var findings = new List<JobFinding>();
         using var ui = new UiDocumentScope();
+        var rebuilds = 0;
 
         var retained = AgentAssemblyEditCleanup.CloseInputs(act.App, ui, [input], sameWorker: state != "worker-changed",
-            static () => { }, findings.Add, CancellationToken.None);
+            () =>
+            {
+                rebuilds++;
+                act.InputStaysLoaded = false;
+            }, static () => { }, findings.Add, CancellationToken.None);
+
+        Assert.Equal(state == "loaded-until-rebuild" ? 1 : 0, rebuilds);
 
         var finding = Assert.Single(findings);
         Assert.Equal(path, finding.Path);
@@ -65,7 +75,7 @@ public sealed partial class CheckedActRecheckTests
         var findings = new List<JobFinding>();
         using var ui = new UiDocumentScope();
 
-        Assert.Empty(AgentAssemblyEditCleanup.CloseInputs(act.App, ui, [input], sameWorker: true, static () => { },
+        Assert.Empty(AgentAssemblyEditCleanup.CloseInputs(act.App, ui, [input], sameWorker: true, static () => { }, static () => { },
             findings.Add, CancellationToken.None));
 
         Assert.Empty(findings);

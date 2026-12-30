@@ -472,7 +472,8 @@ mesh's change and with no approval of its own.
      closed after the removals, only while it is the same window, hidden, read-only, without unsaved changes, its file
      as approved, the worker unchanged and no open document holding it. Otherwise it is left open and listed in
      `retainedComponentInputs` with a `componentInputRetained` finding giving the reason; a close is reported as
-     `componentInputClosed`.
+     `componentInputClosed`. SolidWorks keeps a removed component's part loaded, so that the close does nothing
+     (seen on 2026); the assembly is then rebuilt, the part closed, and the survivors verified again.
 3. **First save of a set.** `effects: "writes-new-files"` with one or more targets, each an untitled document created
    by a change of the same owner: parts, and at most one assembly whose components are parts of the set or files
    already saved. One existing
