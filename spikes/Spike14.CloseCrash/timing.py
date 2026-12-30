@@ -21,6 +21,17 @@ _spec.loader.exec_module(reads)
 flag_check, spike, drawing_check = reads.flag_check, reads.spike, reads.drawing_check
 
 
+TRIVIAL = "ctx.SetResult(1);"
+# Borrows the window for a part that is not the active one, so that SW-Agent switches to it and back.
+BORROW = r'''
+var active = ((ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("target"))).GetTitle();
+var other = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("other"));
+var title = "";
+Kit.Docs.WithActiveDocument(other, () => title = other.GetTitle());
+ctx.SetResult(new[] { active, title });
+'''
+
+
 def use(r, instance):
     if r.arm is not None:
         r.stop_bridge()
@@ -59,18 +70,20 @@ def main():
             for index in range(args.rounds):
                 for build in ((args.old, args.new) if index % 2 == 0 else (args.new, args.old)):
                     use(r, build)
-                    for warm in (True, False, False):
+                    for warm, kind in ((True, "trivial"), (False, "trivial"), (False, "trivial"), (False, "borrow"), (False, "borrow")):
                         clock = monotonic()
-                        result = r.call("sw_run_snippet", timeout=900, code="ctx.SetResult(1);", purpose="Spike 14: time a read.",
-                                        effects="read-only", targets=[folder + r"\light.SLDPRT"], verification="verified")
+                        result = r.call("sw_run_snippet", timeout=900, code=TRIVIAL if kind == "trivial" else BORROW,
+                                        purpose="Spike 14: time a read.", effects="read-only", targets=[folder + r"\light.SLDPRT"],
+                                        params=dict(other=folder + r"\copy0.SLDPRT", target=folder + r"\light.SLDPRT"), verification="verified")
                         took = monotonic() - clock
-                        r.record("read", documents=opened, build=build, warm=warm, seconds=took, ok=result.get("ok"), error=result.get("error"))
+                        r.record("read", documents=opened, build=build, kind=kind, warm=warm, seconds=took, ok=result.get("ok"),
+                                 value=result.get("result", result.get("value")), error=result.get("error"))
                         reads.require(result.get("ok"), "A read failed", result)
                         if not warm:
-                            seconds[count, build].append(took)
-        for (count, build), taken in sorted(seconds.items()):
-            r.record("timing", documents=count, build=build, median=median(taken), n=len(taken))
-            print(f"TIMING {count} documents, {build}: median {median(taken):.2f} s (n={len(taken)})", flush=True)
+                            seconds[count, kind, build].append(took)
+        for (count, kind, build), taken in sorted(seconds.items()):
+            r.record("timing", documents=count, kind=kind, build=build, median=median(taken), n=len(taken))
+            print(f"TIMING {count} documents, {kind}, {build}: median {median(taken):.2f} s (n={len(taken)}, beside CFD)", flush=True)
     finally:
         try:
             r.close()
