@@ -15,7 +15,7 @@ var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
     "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
-    "raw-docs", "count-sinks",
+    "raw-docs", "count-sinks", "churn",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -182,22 +182,59 @@ try
             });
         // --event-sink docraw: our own sink, answering nothing, on the event interface of every open document of the kinds
         // --raw-docs names (part,asm,drw; all without it): what a read job leaves advised, as SolidWorks sees it.
-        if (sink == "docraw")
-            await sta.Run(() =>
+        var churn = Number("churn", 0);
+        var given_ = new List<(IConnectionPoint Point, int Cookie)>();
+        void AdviseDocuments()
+        {
+            var kinds = (options.GetValueOrDefault("raw-docs") ?? "part,asm,drw").Split(',');
+            foreach (var model in (object[])app.GetDocuments())
             {
-                var kinds = (options.GetValueOrDefault("raw-docs") ?? "part,asm,drw").Split(',');
-                foreach (var model in (object[])app.GetDocuments())
+                var (kind, type) = model is IPartDoc ? ("part", typeof(DPartDocEvents)) :
+                    model is IAssemblyDoc ? ("asm", typeof(DAssemblyDocEvents)) : ("drw", typeof(DDrawingDocEvents));
+                if (!kinds.Contains(kind)) continue;
+                var iid = type.GUID;
+                ((IConnectionPointContainer)model).FindConnectionPoint(ref iid, out var connection);
+                connection!.Advise(new SwAgent.Spikes.Spike14.RawSink(0, (_, _) => Interlocked.Increment(ref events), type), out var issued);
+                watched.Add(model);
+                given_.Add((connection, issued));
+                log.Event("sink.advised", new { sink, kind, cookie = issued });
+            }
+        }
+        // As a read job does: advise on what is open, wait while it "runs", take the sinks off again, also from documents
+        // that were closed meanwhile; again and again until this process is ended.
+        if (sink == "docraw" && churn > 0)
+        {
+            log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
+            while (!process.HasExited)
+            {
+                try
                 {
-                    var (kind, type) = model is IPartDoc ? ("part", typeof(DPartDocEvents)) :
-                        model is IAssemblyDoc ? ("asm", typeof(DAssemblyDocEvents)) : ("drw", typeof(DDrawingDocEvents));
-                    if (!kinds.Contains(kind)) continue;
-                    var iid = type.GUID;
-                    ((IConnectionPointContainer)model).FindConnectionPoint(ref iid, out var connection);
-                    connection!.Advise(new SwAgent.Spikes.Spike14.RawSink(0, (_, _) => Interlocked.Increment(ref events), type), out var given);
-                    watched.Add(model);
-                    log.Event("sink.advised", new { sink, kind, cookie = given });
+                    await sta.Run(AdviseDocuments);
+                    await Task.Delay(churn);
+                    await sta.Run(() =>
+                    {
+                        var (removed, failed) = (0, 0);
+                        for (var index = given_.Count - 1; index >= 0; index--)
+                        {
+                            try { given_[index].Point.Unadvise(given_[index].Cookie); removed++; }
+                            catch (System.Runtime.InteropServices.COMException) { failed++; }
+                            System.Runtime.InteropServices.Marshal.ReleaseComObject(given_[index].Point);
+                        }
+                        given_.Clear();
+                        watched.Clear();
+                        log.Event("sink.churned", new { removed, failed });
+                    });
                 }
-            });
+                catch (System.Runtime.InteropServices.COMException error)
+                {
+                    log.Event("churn.failed", new { error = error.Message });
+                }
+                await Task.Delay(500);
+            }
+            return 0;
+        }
+        if (sink == "docraw")
+            await sta.Run(AdviseDocuments);
         log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
         await Task.Delay(Timeout.Infinite);
     }

@@ -240,6 +240,31 @@ def sinkonly(args, run, out):
     split(args, run, out, "docraw", dies=False, cycles=6)
 
 
+def sinkchurn(args, run, out):
+    """As "beside" without SW-Agent: our own document sinks advised and taken off again every 20 s, as back-to-back reads do,
+    while another process reopens and closes the assembly and its drawing."""
+    holder = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", "docraw",
+                               "--hold-sink", "--churn", "20000", *(["--raw-docs", args.raw_docs] if args.raw_docs else [])],
+                              stdout=subprocess.PIPE, text=True)
+    own, lines = None, []
+    for line in holder.stdout:
+        lines.append(line)
+        if '"ev":"held"' in line:
+            own = json.loads(line)["own"]
+            break
+    s2.require(own, "The holder did not start.")
+    drain = Thread(target=lambda: lines.extend(holder.stdout))
+    drain.start()
+    try:
+        out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--keep-others", "--cycles", "12")
+    finally:
+        end_own(holder, own)
+        drain.join(timeout=30)
+        Path(wsl(run.folder) + "/holder.jsonl").write_text("".join(lines), encoding="utf-8")
+        out["churns"] = sum('"sink.churned"' in line for line in lines)
+        out["advised"] = sum('"sink.advised"' in line for line in lines)
+
+
 def baseline(args, run, out):
     """No SW-Agent job and no bridge: how many application sinks SolidWorks reports by itself, at once and after a minute."""
     out["counts"] = counts = []
@@ -335,11 +360,11 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline)
+             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline, sinkchurn=sinkchurn)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline")
+    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline", "sinkchurn")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
