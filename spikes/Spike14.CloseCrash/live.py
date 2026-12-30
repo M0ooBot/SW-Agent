@@ -276,6 +276,84 @@ def baseline(args, run, out):
         counts.append(next((json.loads(line) for line in output.stdout.splitlines() if '"ev":"sinks"' in line), output.stderr[:300]))
 
 
+OWN_CLOSE = r'''
+int errors = 0, warnings = 0;
+var drawing = ctx.Sw.OpenDoc6(ctx.Params.GetString("drawing"), 3, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The drawing did not open ({errors}).");
+var assembly = ctx.Sw.OpenDoc6(ctx.Params.GetString("assembly"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The assembly did not open ({errors}).");
+ctx.Sw.CloseDoc(drawing.GetTitle());
+ctx.Sw.CloseDoc(assembly.GetTitle());
+ctx.SetResult(1);
+'''
+EDIT = r'''
+var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
+using (Kit.Batch(ctx.Document!))
+    depth.SetSystemValue3(ctx.Params.GetNumber("depth"), 1, null);
+'''
+
+
+def writes(args, run, out):
+    """As "beside", with checked edits of another part back to back in place of reads: SW-Agent's own part of a write holds
+    CommandInProgress with document sinks advised."""
+    work = run.folder + r"\fixtures"
+    ps(f"New-Item -ItemType Directory -Force '{work}' | Out-Null")
+    part = work + r"\other.SLDPRT"
+    s2.require(run.snippet("another part", OTHER, params=dict(part=part, pid=run.sw[0]), output=work).get("ok"), "No other part.")
+    if args.clean:
+        Path(wsl(run.data + r"\clean-documents.txt")).write_text(args.clean, encoding="utf-8")
+        run.stop_bridge()
+        run.start_bridge("auto")
+    rows, done = [], []
+
+    def edits():
+        count = 0
+        while not done:
+            count += 1
+            began = monotonic()
+            try:
+                result = brief(run.call("sw_run_snippet", timeout=600, code=EDIT, purpose="Spike 14 live check: an edit beside closes.",
+                                        effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed",
+                                        targets=[part], params=dict(depth=0.012 + 0.001 * (count % 5))))
+            except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+                result = dict(error=str(error)[:200])
+            rows.append(dict(result, seconds=round(monotonic() - began)))
+            sleep(0.5)
+
+    thread = Thread(target=edits)
+    thread.start()
+    sleep(5)
+    try:
+        out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--keep-others", "--cycles", "12")
+    finally:
+        done.append(True)
+        thread.join()
+        out["writes"] = rows
+        if args.clean:
+            Path(wsl(run.data + r"\clean-documents.txt")).unlink(missing_ok=True)
+
+
+def ownclose(args, run, out):
+    """SW-Agent closes a mated assembly and its drawing itself: an unrestricted snippet that opens and closes both, then a
+    feature tree read of the closed assembly, which opens it hidden and closes it."""
+    work = run.folder + r"\fixtures"
+    out["built"] = driver(args, run, work, "--cycles", "1")
+    if out["built"]["exit"] != 0:
+        unfinished(out, 1, "build", out["built"])
+    out["cycles"] = rows = []
+    paths = dict(assembly=work + r"\mated1.SLDASM", drawing=work + r"\mated1.SLDDRW")
+    for cycle in range(1, 13):
+        row = {}
+        rows.append(row)
+        try:
+            row["snippet"] = brief(run.snippet("open and close both", OWN_CLOSE, params=paths))
+            row["tree"] = brief(run.call("sw_feature_tree", timeout=600, file=paths["assembly"]))
+        except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+            row["error"] = str(error)[:200]
+        sleep(3)
+        row["alive"] = run.alive()
+        if not row["alive"]:
+            break
+
+
 def test_worker(name, local):
     """The worker executable of the test instance of that full name; refuses the installed SW-Agent and anything unnamed."""
     s2.require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name or ""), f"Not a test instance's name: {name!r}")
@@ -361,7 +439,7 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline, sinkchurn=sinkchurn)
+             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline, sinkchurn=sinkchurn, writes=writes, ownclose=ownclose)
 
 
 def session(args, number):
@@ -407,6 +485,7 @@ def main():
     parser.add_argument("--summary", default=None)
     parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
     parser.add_argument("--reads", choices=("same", "other"), default=None, help="sinkchurn: COM reads during the wait")
+    parser.add_argument("--clean", choices=("on", "shadow"), default=None, help="writes: the clean-documents rule, for the test instance")
     parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
