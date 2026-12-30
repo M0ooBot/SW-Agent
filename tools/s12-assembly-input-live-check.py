@@ -10,8 +10,9 @@ Install the test instance once from a Windows mirror of the branch (tools\dev-in
 It takes the measuring lock for one hold and starts its own SolidWorks. It never touches the installed SW-Agent or its data.
 
 Cases: the closed part inserted and kept, inserted and mated, declared but not inserted (the worker closes it again), and
-inserted by a snippet that then fails, each followed by the cleanup (once with the part
-shown meanwhile); another program rewriting the part's file before SolidWorks opens it, and while the
+inserted by a snippet that then fails, followed by the cleanup: as it is (then the rebuild, open and close the finding
+names), with the assembly closed, with the part shown meanwhile, with a rebuild pending, and in an assembly holding an
+in-context part; another program rewriting the part's file before SolidWorks opens it, and while the
 snippet runs after the open; and the kept and not-kept writes with the clean-documents rule off, shadow and on.
 """
 import argparse
@@ -27,12 +28,50 @@ from time import sleep, strftime
 _spec = importlib.util.spec_from_file_location("c", Path(__file__).with_name("s12-clean-documents-live-check.py"))
 c = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(c)
+_spec = importlib.util.spec_from_file_location("incontext", Path(__file__).with_name("s12-incontext-write-live-check.py"))
+incontext = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(incontext)
 
 STATE = r'''
 var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
 var input = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("input"));
 var components = asm is null ? new object[0] : (object[])((AssemblyDoc)asm).GetComponents(true);
-ctx.SetResult(new { components = components.Length, dirty = asm is not null && asm.GetSaveFlag(), inputOpen = input is not null });
+var documents = ((object[])ctx.Sw.GetDocuments()).Cast<ModelDoc2>().Where(d => d != input)
+    .Select(d => System.IO.Path.GetFileName(d.GetPathName()) + " unsaved=" + d.GetSaveFlag()).OrderBy(d => d).ToArray();
+ctx.SetResult(new { components = components.Length, dirty = asm is not null && asm.GetSaveFlag(), inputOpen = input is not null,
+    needsRebuild = asm is null ? -1 : asm.Extension.NeedsRebuild2, documents });
+'''
+# A change to the distance mate that the user has not rebuilt yet.
+PEND = r'''
+var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
+var changed = 0;
+for (var feature = (Feature?)asm.FirstFeature(); feature is not null; feature = (Feature?)feature.GetNextFeature())
+    if (feature.GetTypeName2() == "MateGroup")
+        for (var mate = (Feature?)feature.GetFirstSubFeature(); mate is not null && changed == 0; mate = (Feature?)mate.GetNextSubFeature())
+            if (mate.GetFirstDisplayDimension() is DisplayDimension shown)
+            {
+                var dimension = (Dimension)shown.GetDimension2(0);
+                dimension.SystemValue += 0.01;
+                changed++;
+            }
+ctx.SetResult(new { changed, needsRebuild = asm.Extension.NeedsRebuild2 });
+'''
+# What the finding says can be done: rebuild, open the file, which shows the part, and close it.
+REBUILD_SHOW_CLOSE = r'''
+var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
+var path = ctx.Params.GetString("input");
+var errors = 0;
+var warnings = 0;
+var rebuilt = asm.EditRebuild3();
+var part = ctx.Sw.OpenDoc6(path, 1, 1, "", ref errors, ref warnings)!;
+var visible = part.Visible;
+ctx.Sw.CloseDoc(part.GetTitle());
+ctx.SetResult(new { rebuilt, visible, open = ctx.Sw.GetOpenDocumentByName(path) is not null });
+'''
+CLOSE_ASSEMBLY = r'''
+var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
+ctx.Sw.CloseDoc(asm.GetTitle());
+ctx.SetResult(ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("input")) is not null);
 '''
 # The user takes over the part SW-Agent had opened hidden, then goes back to the assembly.
 SHOW = r'''
@@ -87,26 +126,27 @@ def check(args):
         file = Path(c.wsl(part))
         return hashlib.sha256(file.read_bytes()).hexdigest()[:12], file.stat().st_mtime_ns
 
-    def state():
-        return r.ok("state", STATE, params=dict(asm=asm, input=part))["result"]
+    def state(target=asm):
+        return r.ok("state", STATE, params=dict(asm=target, input=part))["result"]
 
-    def run(label, code, beside=None):
+    def run(label, code, beside=None, target=asm):
         """One write on a freshly opened assembly with the part closed; returns what was said and what was left."""
         r.ok("close all", c.drawing_check.RESET, params=dict(pid=r.sw[0]))
         c.ps(f"Copy-Item -Force '{path('asm.pristine')}' '{asm}'; Copy-Item -Force '{path('input.pristine')}' '{part}'")
-        r.ok("open", c.OPEN, params=dict(shown=asm, hidden="|".join([path("p2.SLDPRT"), path("p3.SLDPRT")])))
-        before, was = state(), stamp()
+        hidden = "|".join([path("p2.SLDPRT"), path("p3.SLDPRT")]) if target == asm else ""
+        r.ok("open", c.OPEN, params=dict(shown=target, hidden=hidden))
+        before, was = state(target), stamp()
         said = {}
         other = Thread(target=lambda: said.update(other=c.ps(beside, timeout=300))) if beside else None
         if other:
             other.start()
         try:
-            result, seconds, lines = r.write(label, code, targets=[r.describe(asm), part], params=dict(input=part))
+            result, seconds, lines = r.write(label, code, targets=[r.describe(target), part], params=dict(input=part))
         finally:
             if other:
                 other.join()
         out = dict(ok=bool(result.get("ok")), message=str((result.get("error") or {}).get("message") or result.get("summary")),
-                   findings=[item.get("kind") for item in result.get("findings") or []], before=before, after=state(),
+                   findings=[item.get("kind") for item in result.get("findings") or []], before=before, after=state(target),
                    artifacts=[item.get("path") for item in result.get("findings") or [] if item.get("kind") == "artifactRetained"],
                    change=result.get("changeId"),
                    partSame=stamp() == was, lines=lines, other=said.get("other"), seconds=round(seconds, 1))
@@ -134,32 +174,65 @@ def check(args):
                and not unused["after"]["inputOpen"] and unused["partSame"], unused)
         broke = run("failed after the insert", FAIL_AFTER)
         expect("a failure after the insert is refused and leaves the part's file untouched", not broke["ok"] and broke["partSame"], broke)
-        # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components and closes
-        # the part the edit opened, unless someone else has taken it over.
-        for shown in (False, True):
-            if shown:
-                broke = run("failed after the insert, part then shown", FAIL_AFTER)
-                r.ok("show", SHOW, params=dict(asm=asm, input=part))
-            was = stamp()
-            cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"], changeId=broke["change"])
+        # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components. SolidWorks
+        # keeps the removed component's part loaded until a rebuild, which the cleanup never runs, so the part is named.
+        def cleanup(label, change, target=asm):
+            before, was = state(target), stamp()
+            cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=change["artifacts"], changeId=change["change"])
             while cleaned.get("pending"):
                 sleep(2)
                 cleaned = r.call("sw_change", timeout=600, id=cleaned["id"])
-            after = state()
-            findings = [item.get("kind") for item in cleaned.get("findings") or []]
-            retained = cleaned.get("retainedComponentInputs")
-            r.record("cleanup", shown=shown, result=cleaned, after=after)
-            print(f"        cleanup: ok {cleaned.get('ok')}; components {after['components']}; input open {after['inputOpen']}; "
-                  f"retained {retained}; findings {findings}; "
-                  f"{str((cleaned.get('error') or {}).get('message') or cleaned.get('summary'))[:300]}")
-            removed = bool(cleaned.get("ok")) and after["components"] == 2 and stamp() == was
-            if shown:
-                expect("the cleanup leaves a part the user has taken over open and names it", removed and after["inputOpen"]
-                       and retained == [part] and "componentInputRetained" in findings, dict(cleaned=cleaned, after=after))
-            else:
-                expect("the cleanup removes the inserted component and closes the part the edit opened", removed
-                       and not after["inputOpen"] and retained == [] and "componentInputClosed" in findings,
-                       dict(cleaned=cleaned, after=after))
+            after = state(target)
+            findings = {item.get("kind"): item.get("detail") for item in cleaned.get("findings") or []}
+            out = dict(ok=bool(cleaned.get("ok")), retained=cleaned.get("retainedComponentInputs"),
+                       said=findings.get("componentInputRetained") or findings.get("componentInputClosed"), before=before,
+                       after=after, partSame=stamp() == was, result=cleaned)
+            r.record("cleanup", label=label, **out)
+            print(f"        {label} cleanup: ok {out['ok']}; components {before['components']} -> {after['components']}; needs rebuild "
+                  f"{before['needsRebuild']} -> {after['needsRebuild']}; input open {after['inputOpen']}; retained {out['retained']}")
+            print(f"        documents {before['documents']} -> {after['documents']}")
+            print(f"        said: {out['said'] or str((cleaned.get('error') or {}).get('message'))[:600]}")
+            return out
+
+        def kept_and_named(out, components):
+            return (out["ok"] and out["after"]["components"] == components and out["partSame"] and out["after"]["inputOpen"]
+                    and out["retained"] == [part] and out["before"]["needsRebuild"] == out["after"]["needsRebuild"]
+                    and out["before"]["documents"] == out["after"]["documents"])
+
+        plain = cleanup("failed edit", broke)
+        expect("the cleanup removes the component and names the part SolidWorks still keeps loaded, rebuilding nothing",
+               kept_and_named(plain, 2) and "after that rebuild" in str(plain["said"]), plain)
+        told = r.ok("rebuild, show, close", REBUILD_SHOW_CLOSE, params=dict(asm=asm, input=part))["result"]
+        print(f"        rebuild, open, close: {told}")
+        expect("after a rebuild, opening the file shows the part and it closes", told["visible"] and not told["open"], told)
+
+        again = run("failed after the insert, again", FAIL_AFTER)
+        cleanup("failed edit, then the assembly closed", again)
+        still = r.ok("close the assembly", CLOSE_ASSEMBLY, params=dict(asm=asm, input=part))["result"]
+        expect("closing the assembly releases the part", still is False, still)
+
+        shown = run("failed after the insert, part then shown", FAIL_AFTER)
+        r.ok("show", SHOW, params=dict(asm=asm, input=part))
+        taken = cleanup("part shown", shown)
+        expect("the cleanup leaves a part the user has taken over open and names it",
+               kept_and_named(taken, 2) and "window" in str(taken["said"]), taken)
+
+        pending = run("failed after the insert, rebuild pending", FAIL_AFTER)
+        changed = r.ok("change the mate without a rebuild", PEND, params=dict(asm=asm))["result"]
+        waiting = cleanup(f"pending rebuild {changed}", pending)
+        expect("with a rebuild pending, the cleanup succeeds and the rebuild stays pending",
+               changed["changed"] == 1 and changed["needsRebuild"] != 0 and kept_and_named(waiting, 2), waiting)
+
+        # An assembly holding a part made in the context of another one.
+        context = fixtures + r"\incontext"
+        r.ok("close all", c.drawing_check.RESET, params=dict(pid=r.sw[0]))
+        c.ps(f"New-Item -ItemType Directory -Force '{context}' | Out-Null")
+        built = r.ok("build the in-context fixtures", incontext.BUILD, params=dict(folder=context, pid=r.sw[0]), output=context)
+        reuse = next(item for item in built["result"] if item.endswith("reuse.SLDASM"))
+        held = run("failed after the insert, in-context part", FAIL_AFTER, target=reuse)
+        related = cleanup("in-context part", held, target=reuse)
+        expect("beside an in-context part the cleanup succeeds and marks nothing unsaved",
+               kept_and_named(related, 2), related)
 
         early = run("another program writes before the open", c.INSERT,
                     BEFORE_OPEN.replace("__BACKUPS__", r.data + r"\backups").replace("__FILE__", part))

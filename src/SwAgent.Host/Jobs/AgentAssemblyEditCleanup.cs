@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,6 +10,7 @@ using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 using SwAgent.Core.Timing;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Jobs;
@@ -149,19 +151,18 @@ internal static class AgentAssemblyEditCleanup
         trace("verifying");
         VerifySurvivors(inventory);
 
-        // The created objects are gone and verified; what the edit left open of its own is closed now, or named.
-        var rebuilt = false;
-        var retainedInputs = CloseInputs(app, ui, receipt.Inputs ?? [], SameEpoch(receipt.WorkerGeneration, workerGeneration),
-            () =>
-            {
-                rebuilt = true;
-                document.Model.EditRebuild3();
-            }, RequireHold, report, cancel);
-        // A close that needed the rebuild leaves the same survivors, less the inputs it closed.
-        if (rebuilt)
+        // The created objects are gone and verified; what the edit left open of its own is closed now, or named. The assembly
+        // is not rebuilt for that: it would run whatever the user has pending.
+        var inputs = receipt.Inputs ?? [];
+        var retainedInputs = CloseInputs(app, ui, inputs, SameEpoch(receipt.WorkerGeneration, workerGeneration), RequireHold,
+            report, cancel);
+        // The closes came after the checks, so the saved files and the survivors are checked again.
+        if (inputs.Length != 0)
         {
+            if (disk is not null)
+                LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
             var open = ui.Inventory(app);
-            VerifySurvivors([.. inventory.Where(doc => open.Contains(doc) || receipt.Inputs!.All(input =>
+            VerifySurvivors([.. inventory.Where(doc => open.Contains(doc) || inputs.All(input =>
                 !PathIdentity.Comparer.Equals(input.Path, doc.Path)))]);
         }
         return JsonSerializer.SerializeToNode(new
@@ -261,35 +262,38 @@ internal static class AgentAssemblyEditCleanup
 
     /// <summary>
     /// Closes each component input the worker opened that is still the same hidden, read-only, unchanged window with the same
-    /// file and that no open document may hold. Any other is left open and named.
+    /// file and that no open document may hold. Any other that is still the worker's is left open and named. Nothing is
+    /// rebuilt: SolidWorks keeps a removed component's part loaded until the assembly is next rebuilt, and then the close
+    /// does nothing and the part is named.
     /// </summary>
     /// <param name="app">SolidWorks.</param>
     /// <param name="ui">The UI identities of this pass.</param>
     /// <param name="inputs">The inputs the edit recorded.</param>
     /// <param name="sameWorker">Whether the worker that opened them is this one.</param>
-    /// <param name="rebuild">Rebuilds the assembly the objects were removed from: until then SolidWorks keeps a removed
-    /// component's part loaded, and its close does nothing.</param>
     /// <param name="requireHold">Refuses without the input hold.</param>
-    /// <param name="report">Receives one finding per input that was still open.</param>
+    /// <param name="report">Receives one finding per input that is closed or left open.</param>
     /// <param name="cancel">Cancels between reads.</param>
     /// <returns>The paths left open.</returns>
+    /// <exception cref="IOException">A close changed the open documents beyond the input.</exception>
     internal static string[] CloseInputs(ISldWorks app, UiDocumentScope ui, OpenedInput[] inputs, bool sameWorker,
-        Action rebuild, Action requireHold, Action<JobFinding> report, CancellationToken cancel)
+        Action requireHold, Action<JobFinding> report, CancellationToken cancel)
     {
         var retained = new List<string>();
         foreach (var input in inputs)
         {
-#pragma warning disable CA1031 // The objects are already removed; whatever stops this close is said and the window stays open.
+            cancel.ThrowIfCancellationRequested();
+            var changedOthers = false;
             try
             {
                 if (!AgentDocuments.Inventory(app).Any(open => PathIdentity.Comparer.Equals(open.Path, input.Path)))
                     continue;
                 requireHold();
                 if (!sameWorker)
-                    throw new IOException("The SolidWorks worker changed since, so this window cannot be shown to be the one it opened.");
+                    throw new IOException("The SolidWorks worker changed since, so whether this is the window it opened is unknown.");
                 using var part = AgentDocuments.Resolve(app, input.Path);
+                // Another window of the same file: ours is gone, and this one is not SW-Agent's to name.
                 if (part.State.DocumentRef != input.DocumentRef)
-                    throw new IOException("It was opened again since, so the window is no longer the worker's.");
+                    continue;
                 if (part.State.Visible)
                     throw new IOException("It has a window now.");
                 if (part.State.Dirty)
@@ -307,25 +311,32 @@ internal static class AgentAssemblyEditCleanup
                 }
                 AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), part.State);
                 requireHold();
+                var expected = ui.Inventory(app).ToHashSet();
                 app.CloseDoc(part.State.Title);
-                if (ui.Inventory(app).Contains(target))
+                var after = ui.Inventory(app);
+                var closed = !after.Contains(target);
+                if (closed)
+                    expected.Remove(target);
+                if (!expected.SetEquals(after))
                 {
-                    requireHold();
-                    rebuild();
-                    requireHold();
-                    if (ui.Inventory(app).Contains(target))
-                        app.CloseDoc(part.State.Title);
-                    if (ui.Inventory(app).Contains(target))
-                        throw new IOException("SolidWorks still holds it.");
+                    changedOthers = true;
+                    throw new IOException($"Closing '{input.Path}' changed which other documents are open.");
                 }
+                if (!closed)
+                    throw new IOException("It is unchanged, but SolidWorks keeps a removed component's part loaded until the " +
+                        "assembly is next rebuilt. It can be closed after that rebuild (Ctrl+B in the assembly): File > Open of " +
+                        "this file shows it, then close it. Closing the assembly releases it too.");
                 report(new("componentInputClosed", input.Path, "Closed the unchanged, unreferenced input the edit had opened."));
             }
-            catch (Exception error)
+            // A lost SolidWorks and a cancellation are not a part left open: they end the cleanup.
+            catch (Exception error) when (!changedOthers && !ComErrors.IsDisconnect(error) &&
+                error is IOException or InvalidOperationException or COMException)
             {
                 retained.Add(input.Path);
-                report(new("componentInputRetained", input.Path, $"The edit opened it, hidden and read-only; it was left open. {error.Message}"));
+                var whose = sameWorker ? "SW-Agent opened it" : "SW-Agent may have opened it";
+                report(new("componentInputRetained", input.Path,
+                    $"{whose}, hidden and read-only, for the edit; it was left open. {error.Message}"));
             }
-#pragma warning restore CA1031
         }
         return [.. retained];
     }
