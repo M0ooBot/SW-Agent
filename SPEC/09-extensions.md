@@ -474,7 +474,8 @@ mesh's change and with no approval of its own.
      go without a rebuild: the assembly is never rebuilt for this. (Removing the objects itself leaves the assembly
      rebuilt even where a rebuild was pending, as it did before this close existed, so a user's pending change is carried
      out by the cleanup, and one that moves something fails the check of the survivors; measured on 2026 and 2024.)
-     In every live cleanup so far SolidWorks kept the part loaded, so naming it is the usual result, not the close. A close is reported as `componentInputClosed`.
+     In every live cleanup so far SolidWorks kept the part loaded, so naming it is the usual result, not the close;
+     since the cleanup stopped rebuilding, the close has been seen only in unit tests. A close is reported as `componentInputClosed`.
      Otherwise it is left open and listed in `retainedComponentInputs`, with a `componentInputRetained` finding giving
      the reason and, for a part SolidWorks still keeps loaded, how to see and close it after the next rebuild. A window
      of the same file opened since is not SW-Agent's and is not listed. A lost SolidWorks or a cancellation during a
