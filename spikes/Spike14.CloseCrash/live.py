@@ -452,6 +452,8 @@ def session(args, number):
         # Who else runs: no other worker may be beside this one, so that only the build under test advises anything.
         out["workers"] = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | ForEach-Object { $_.ExecutablePath }").split("\n")
         if bridged:
+            record = Path(wsl(run.local + rf"\SwAgent-{args.instance}\app\install-record.json"))
+            out["product"] = json.loads(record.read_text(encoding="utf-8-sig")) if record.exists() else None
             if args.reads_flag:
                 Path(wsl(run.data + r"\command-in-progress-reads.txt")).write_text(args.reads_flag, encoding="utf-8")
             run.start_bridge("auto")
