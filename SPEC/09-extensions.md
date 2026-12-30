@@ -471,7 +471,8 @@ mesh's change and with no approval of its own.
      A component input the edit opened itself and that is still open (hidden and read-only, after a failed edit or a
      successful one) is closed after the removals, only while it is the same window, hidden, read-only, without unsaved
      changes, its file as approved, the worker unchanged and no open document holding it, and only if SolidWorks lets it
-     go without a rebuild: the assembly is never rebuilt for this. A close is reported as `componentInputClosed`.
+     go without a rebuild: the assembly is never rebuilt for this. (Removing the objects itself leaves the assembly
+     rebuilt even where a rebuild was pending, as it did before this close existed; measured on 2026.) A close is reported as `componentInputClosed`.
      Otherwise it is left open and listed in `retainedComponentInputs`, with a `componentInputRetained` finding giving
      the reason and, for a part SolidWorks still keeps loaded, how to see and close it after the next rebuild. A window
      of the same file opened since is not SW-Agent's and is not listed. A lost SolidWorks or a cancellation during a

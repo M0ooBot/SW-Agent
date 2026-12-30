@@ -41,19 +41,18 @@ var documents = ((object[])ctx.Sw.GetDocuments()).Cast<ModelDoc2>().Where(d => d
 ctx.SetResult(new { components = components.Length, dirty = asm is not null && asm.GetSaveFlag(), inputOpen = input is not null,
     needsRebuild = asm is null ? -1 : asm.Extension.NeedsRebuild2, documents });
 '''
-# A change to the distance mate that the user has not rebuilt yet.
+# A change to a component's dimension that the user has not rebuilt yet. (A changed mate value does not stay pending:
+# SolidWorks has solved it by the next snippet.)
 PEND = r'''
 var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
+var part = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("member"));
 var changed = 0;
-for (var feature = (Feature?)asm.FirstFeature(); feature is not null; feature = (Feature?)feature.GetNextFeature())
-    if (feature.GetTypeName2() == "MateGroup")
-        for (var mate = (Feature?)feature.GetFirstSubFeature(); mate is not null && changed == 0; mate = (Feature?)mate.GetNextSubFeature())
-            if (mate.GetFirstDisplayDimension() is DisplayDimension shown)
-            {
-                var dimension = (Dimension)shown.GetDimension2(0);
-                dimension.SystemValue += 0.01;
-                changed++;
-            }
+for (var feature = (Feature?)part.FirstFeature(); feature is not null && changed == 0; feature = (Feature?)feature.GetNextFeature())
+    if (feature.GetTypeName2() == "Extrusion" && feature.GetFirstDisplayDimension() is DisplayDimension shown)
+    {
+        ((Dimension)shown.GetDimension2(0)).SystemValue += 0.001;
+        changed++;
+    }
 ctx.SetResult(new { changed, needsRebuild = asm.Extension.NeedsRebuild2 });
 '''
 # What the finding says can be done: rebuild, open the file, which shows the part, and close it.
@@ -218,10 +217,14 @@ def check(args):
                kept_and_named(taken, 2) and "window" in str(taken["said"]), taken)
 
         pending = run("failed after the insert, rebuild pending", FAIL_AFTER)
-        changed = r.ok("change the mate without a rebuild", PEND, params=dict(asm=asm))["result"]
+        changed = r.ok("change a dimension without a rebuild", PEND, params=dict(asm=asm, member=path("p2.SLDPRT")))["result"]
         waiting = cleanup(f"pending rebuild {changed}", pending)
-        expect("with a rebuild pending, the cleanup succeeds and the rebuild stays pending",
-               changed["changed"] == 1 and changed["needsRebuild"] != 0 and kept_and_named(waiting, 2), waiting)
+        # Removing the objects itself leaves the assembly rebuilt, with or without an opened input (measured the same at
+        # af44e3c6, before this close existed), so the pending state is only recorded here.
+        expect("with a rebuild pending, the cleanup succeeds and names the part",
+               changed["changed"] == 1 and waiting["before"]["needsRebuild"] != 0 and waiting["ok"]
+               and waiting["after"]["components"] == 2 and waiting["partSame"] and waiting["retained"] == [part]
+               and waiting["before"]["documents"] == waiting["after"]["documents"], waiting)
 
         # An assembly holding a part made in the context of another one.
         context = fixtures + r"\incontext"
