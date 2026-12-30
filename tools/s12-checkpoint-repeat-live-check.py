@@ -21,6 +21,7 @@ Cases (each runs even when an earlier one fails):
           component, once.
   dirty   the same with an unsaved component open in no window of its own, which is copied first and stays unsaved.
   large   the same on an assembly of --parts parts; prints the write's time against the job's 600 s limit.
+  input   the same as repeat with the declared part closed: the worker opens it itself.
   spline  the STEP export of an open part with a spline is refused as not overridable; the same part, closed, exports.
 
 A write that succeeds without a repeat shows nothing about it: the case ends unknown. Only all ok is PASSED.
@@ -39,7 +40,7 @@ flag_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flag_check)
 drawing_check, s2, ps, wsl = flag_check.drawing_check, flag_check.s2, flag_check.ps, flag_check.wsl
 
-CASES = ["repeat", "dirty", "large", "spline"]
+CASES = ["repeat", "dirty", "large", "input", "spline"]
 
 BUILD = drawing_check.GUARD + r'''
 int errors = 0, warnings = 0;
@@ -220,6 +221,10 @@ def check(args):
             open_only("extra.SLDPRT", "large.SLDASM")
             added("large", "large.SLDASM", args.parts)
 
+        def declared():
+            open_only("a.SLDPRT", "one.SLDASM")
+            added("input", "one.SLDASM", 1)
+
         def spline():
             part = fixtures + "\\spline.SLDPRT"
 
@@ -240,7 +245,7 @@ def check(args):
             closed = export("spline-closed", part)
             expect("spline: the closed file exports", bool(closed.get("ok")), closed)
 
-        cases = dict(repeat=repeat, dirty=dirty, large=large, spline=spline)
+        cases = dict(repeat=repeat, dirty=dirty, large=large, input=declared, spline=spline)
         for case in args.cases:
             # One case's failure, or crash, must not stop the others.
             try:

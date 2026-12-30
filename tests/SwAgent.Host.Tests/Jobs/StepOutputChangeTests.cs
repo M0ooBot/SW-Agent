@@ -46,6 +46,107 @@ public sealed class StepOutputChangeTests : IDisposable
         Assert.Equal(OutputChangeStage.Verified, again.Stage);
     }
 
+    // A change that failed before it moved anything needs no ownership walk: an open drawing or assembly that cannot be inspected
+    // must not turn it into a conflict.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_recovery_with_nothing_published_does_not_ask_who_holds_the_folder(bool existing, bool staged)
+    {
+        const string name = "part.step";
+        var data = new DataRoot(_root.CreateSubdirectory("data").FullName);
+        using var output = NewDirectory("output");
+        var backup = Path.Combine(data.BackupsDir, "export");
+        Directory.CreateDirectory(backup);
+        using var work = OutputDirectory.Pin(backup, FileObjectIdentity.ReadDirectory(backup));
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", existing ? ReadPinned(output, name) : null);
+        if (staged)
+        {
+            File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+            // The check before the publication refuses, as a changed session does.
+            Assert.Throws<IOException>(() => transaction.Publish(before, static () => throw new IOException("changed")));
+        }
+        var identity = FileObjectIdentity.ReadDirectory(output.Path);
+        var request = new WriteRecoveryRequest("export", new InstanceRef(1, DateTimeOffset.UnixEpoch), output.Path,
+            new WriteFileIdentity(identity.Volume, identity.Low, identity.High), name);
+        var asked = 0;
+
+        var report = StepRestoreAct.Replay(request, data, static () => { }, () => asked++, static () => { },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, asked);
+        Assert.Equal("restored", report["stage"]!.GetValue<string>());
+        Assert.True(report["nothingPublished"]!.GetValue<bool>());
+        Assert.Equal(existing, File.Exists(destination));
+    }
+
+    // The worker died after renaming the new file into place and before recording it, and the file was then moved away: the
+    // destination is empty again, but something was published.
+    [Fact]
+    public void A_recovery_whose_prepared_file_left_the_work_folder_does_not_say_nothing_was_published()
+    {
+        const string name = "part.step";
+        var data = new DataRoot(_root.CreateSubdirectory("data").FullName);
+        using var output = NewDirectory("output");
+        var backup = Path.Combine(data.BackupsDir, "export");
+        Directory.CreateDirectory(backup);
+        using var work = OutputDirectory.Pin(backup, FileObjectIdentity.ReadDirectory(backup));
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", null);
+        var prepared = Path.Combine(work.Path, StepOutputChange.StagedLeaf);
+        File.WriteAllText(prepared, "exported");
+        Assert.Throws<IOException>(() => transaction.Publish(before, static () => throw new IOException("changed")));
+        File.Move(prepared, Path.Combine(_root.FullName, "moved-away.step"));
+        var identity = FileObjectIdentity.ReadDirectory(output.Path);
+        var request = new WriteRecoveryRequest("export", new InstanceRef(1, DateTimeOffset.UnixEpoch), output.Path,
+            new WriteFileIdentity(identity.Volume, identity.Low, identity.High), name);
+        var asked = 0;
+
+        var report = StepRestoreAct.Replay(request, data, static () => { }, () => asked++, static () => { },
+            TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(0, asked);
+        Assert.Null(report["nothingPublished"]);
+    }
+
+    // Anything else at the destination is something to look into, with the ownership check as before.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_recovery_whose_destination_changed_still_asks_who_holds_the_folder(bool existing)
+    {
+        const string name = "part.step";
+        var data = new DataRoot(_root.CreateSubdirectory("data").FullName);
+        using var output = NewDirectory("output");
+        var backup = Path.Combine(data.BackupsDir, "export");
+        Directory.CreateDirectory(backup);
+        using var work = OutputDirectory.Pin(backup, FileObjectIdentity.ReadDirectory(backup));
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        _ = BackUp(transaction, "export", existing ? ReadPinned(output, name) : null);
+        File.WriteAllText(destination, "someone else's");
+        var identity = FileObjectIdentity.ReadDirectory(output.Path);
+        var request = new WriteRecoveryRequest("export", new InstanceRef(1, DateTimeOffset.UnixEpoch), output.Path,
+            new WriteFileIdentity(identity.Volume, identity.Low, identity.High), name);
+        var asked = 0;
+
+        var report = StepRestoreAct.Replay(request, data, static () => { }, () => asked++, static () => { },
+            TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(0, asked);
+        Assert.Equal("conflict", report["stage"]!.GetValue<string>());
+        Assert.Null(report["nothingPublished"]);
+        Assert.Equal("someone else's", File.ReadAllText(destination));
+    }
+
     [Fact]
     public void A_repeated_recovery_of_a_file_another_program_is_writing_is_retryable()
     {

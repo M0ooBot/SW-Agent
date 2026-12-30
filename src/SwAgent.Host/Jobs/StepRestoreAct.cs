@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
@@ -151,10 +152,16 @@ internal static class StepRestoreAct
         OutputDirectory? output = null;
         OutputDirectory? work = null;
         var replayStarted = false;
+        var nothingPublished = false;
         try
         {
             start();
-            checkOwnership();
+            // Who holds the output folder matters only where something is to be moved. A change that failed before it moved anything
+            // has nothing to recover, whatever cannot be inspected: the files are read first.
+            (nothingPublished, var unreadable) = Untouched(request, directory);
+            if (!nothingPublished)
+                checkOwnership();
+            unreadable?.Throw();
             output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
             work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
             var transaction = new StepOutputChange(output, work, request.FileName);
@@ -173,6 +180,8 @@ internal static class StepRestoreAct
             if (recovered.Stage == OutputChangeStage.Restored)
                 checkDestination();
             var outcome = transaction.Report(recovered);
+            if (nothingPublished && recovered.Stage == OutputChangeStage.Restored)
+                outcome["nothingPublished"] = true;
             if (manifest.Stage == OutputChangeStage.Restored && recovered.Stage == OutputChangeStage.Conflict)
                 outcome["detail"] = "A later writer changed the previously restored path.";
             return outcome;
@@ -204,6 +213,45 @@ internal static class StepRestoreAct
         {
             work?.Dispose();
             output?.Dispose();
+        }
+    }
+
+    // Whether the change stopped before it moved a file, read from the manifest and the destination alone: the manifest is at a
+    // stage before any move, and the destination is still the original, or still vacant. A failure to read them is returned, to be
+    // thrown after the ownership check as before.
+    private static (bool Untouched, ExceptionDispatchInfo? Unreadable) Untouched(WriteRecoveryRequest request, string directory)
+    {
+        if (request.NativeClosure is not null)
+            return (false, null);
+        try
+        {
+            using var output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
+            using var work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+            var manifest = new StepOutputChange(output, work, request.FileName).Read();
+            if (manifest.ChangeId != request.ChangeId || manifest.Stage is not (OutputChangeStage.BackedUp or OutputChangeStage.Staged))
+                return (false, null);
+            // At Staged, a new file may already have been renamed into place, and moved away again since, before the manifest could
+            // say so: only the prepared file still lying in the work folder shows that it never left.
+            if (manifest.Stage == OutputChangeStage.Staged && manifest.Staged is { } prepared)
+            {
+                var leaf = StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, request.FileName);
+                if (work.Find(leaf) != prepared.Identity)
+                    return (false, null);
+                using var waiting = work.Open(leaf);
+                if (waiting.State != prepared)
+                    return (false, null);
+            }
+            var occupant = output.Find(request.FileName);
+            if (manifest.Original is not { } original)
+                return (occupant is null, null);
+            if (occupant != original.Identity)
+                return (false, null);
+            using var existing = output.Open(request.FileName);
+            return (existing.State == original, null);
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or JsonException)
+        {
+            return (false, ExceptionDispatchInfo.Capture(error));
         }
     }
 
