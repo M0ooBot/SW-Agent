@@ -169,8 +169,9 @@ def dead(args, run, out):
 
 def advising(args, run, sink, held=None):
     """A process of ours that has advised and now waits: (the process, how many sinks it advised, its Windows id)."""
+    extra = ["--raw-docs", args.raw_docs] if sink == "docraw" and args.raw_docs else []
     process = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", sink,
-                                "--hold-sink"], stdout=subprocess.PIPE, text=True)
+                                "--hold-sink", *extra], stdout=subprocess.PIPE, text=True)
     own, advised = None, 0
     for line in process.stdout:
         advised += '"ev":"sink.advised"' in line
@@ -197,10 +198,10 @@ def holder(args, run, sink, held=None):
     return advised
 
 
-def split(args, run, out, sink, dies=True):
-    """Build in one process, advise from another, close from a third: two cycles, ending at the first that fails."""
+def split(args, run, out, sink, dies=True, cycles=2):
+    """Build in one process, advise from another, close from a third: `cycles` of them, ending at the first that fails."""
     out["cycles"] = rows = []
-    for cycle in range(1, 3):
+    for cycle in range(1, cycles + 1):
         work = run.folder + rf"\cycle{cycle}"
         built = driver(args, run, work, "--build-open")
         row = dict(built=built["exit"])
@@ -232,6 +233,11 @@ def splitdead(args, run, out):
 
 def splitlive(args, run, out):
     split(args, run, out, "fileopen", dies=False)
+
+
+def sinkonly(args, run, out):
+    """Our own sinks on the open documents, as a read leaves them, alive while another process closes; no job runs."""
+    split(args, run, out, "docraw", dies=False, cycles=6)
 
 
 def test_worker(name, local):
@@ -319,17 +325,21 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             killedread=killedread, cookie=cookie)
+             killedread=killedread, cookie=cookie, sinkonly=sinkonly)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie")
+    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly")
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
     try:
         run.start_solidworks()
+        # Who else runs: no other worker may be beside this one, so that only the build under test advises anything.
+        out["workers"] = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | ForEach-Object { $_.ExecutablePath }").split("\n")
         if bridged:
+            if args.reads_flag:
+                Path(wsl(run.data + r"\command-in-progress-reads.txt")).write_text(args.reads_flag, encoding="utf-8")
             run.start_bridge("auto")
         try:
             CASES[args.case](args, run, out)
@@ -359,6 +369,8 @@ def main():
     parser.add_argument("--instance", default="wsold")
     parser.add_argument("--sessions", type=int, default=1)
     parser.add_argument("--summary", default=None)
+    parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
+    parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     crashes = 0

@@ -15,6 +15,7 @@ var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
     "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
+    "raw-docs",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -50,7 +51,7 @@ var sink = options.GetValueOrDefault("event-sink") is "true" ? "fileopen" : opti
 var unadvise = options.GetValueOrDefault("unadvise");
 var reopen = Flag("reopen");
 var reply = options.GetValueOrDefault("raw-reply") ?? "ok";
-if (reply is not ("ok" or "member-not-found") || sink is not (null or "fileopen" or "active" or "destroy" or "document" or "raw") || unadvise is not (null or "after-opens" or "before-close"))
+if (reply is not ("ok" or "member-not-found") || sink is not (null or "fileopen" or "active" or "destroy" or "document" or "docraw" or "raw") || unadvise is not (null or "after-opens" or "before-close"))
 {
     Console.Error.WriteLine($"Unknown event sink '{sink}' or unadvise point '{unadvise}'.");
     return 2;
@@ -111,7 +112,7 @@ try
     // On the STA only.
     void Advise(bool on)
     {
-        if (on == advised || sink is null or "document") return;
+        if (on == advised || sink is null or "document" or "docraw") return;
         var source = (DSldWorksEvents_Event)app;
         if (sink == "raw")
         {
@@ -148,6 +149,24 @@ try
             await sta.Run(() =>
             {
                 foreach (var model in (object[])app.GetDocuments()) Watch(model);
+            });
+        // --event-sink docraw: our own sink, answering nothing, on the event interface of every open document of the kinds
+        // --raw-docs names (part,asm,drw; all without it): what a read job leaves advised, as SolidWorks sees it.
+        if (sink == "docraw")
+            await sta.Run(() =>
+            {
+                var kinds = (options.GetValueOrDefault("raw-docs") ?? "part,asm,drw").Split(',');
+                foreach (var model in (object[])app.GetDocuments())
+                {
+                    var (kind, type) = model is IPartDoc ? ("part", typeof(DPartDocEvents)) :
+                        model is IAssemblyDoc ? ("asm", typeof(DAssemblyDocEvents)) : ("drw", typeof(DDrawingDocEvents));
+                    if (!kinds.Contains(kind)) continue;
+                    var iid = type.GUID;
+                    ((IConnectionPointContainer)model).FindConnectionPoint(ref iid, out var connection);
+                    connection!.Advise(new SwAgent.Spikes.Spike14.RawSink(0, (_, _) => Interlocked.Increment(ref events), type), out var given);
+                    watched.Add(model);
+                    log.Event("sink.advised", new { sink, kind, cookie = given });
+                }
             });
         log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
         await Task.Delay(Timeout.Infinite);
