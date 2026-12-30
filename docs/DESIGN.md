@@ -1768,6 +1768,13 @@ check:
   comparison that follows.
 - A first save compares its saved file with the content and geometry its checkpoint capture read;
   the checkpoint is validated just before the save.
+- A declared input a live assembly edit opens itself is observed up to SolidWorks' open, compared
+  across it (identity, length, content hash and modification time), and observed again once loaded:
+  SolidWorks' own open ends an observation, so none can span it (the exception to SPEC/05 §3 the
+  owner accepted: unobserved from just before `OpenDoc6` until it is observed again after it). It
+  stays observed after the worker closes a part the assembly does not keep. That span is not the
+  only one: during a repeated checkpoint capture it is unobserved too, as every watched file then
+  is, and compared afterwards (SPEC/12; awaiting the owner's acceptance).
 - A live assembly edit starts from the repeated preflight's read of the assembly. From that read to
   the checkpoint's own copy, each component's save state and its position to the default tolerance
   must not change, whatever tolerance the edit allows. From the copy to `Acting`, the copy and the
@@ -1790,7 +1797,7 @@ check:
   once. A stamp first seen moved elsewhere gets the full verification first. The live assembly edit
   then requires the other open documents as before, discards the copy, repeats the whole preflight,
   compares the loaded virtual parts with what it read when it began, and captures once more, before
-  `Acting`. What may differ is the target document's stamp, moved by one,
+  `Acting`. For that time every watched file is unobserved (awaiting the owner's acceptance; SPEC/12). What may differ is the target document's stamp, moved by one,
   and with it its save flag, off just before SW-Agent's save-copy and on just after it. That preflight
   must observe exactly the new stamp and flag and otherwise bind as approved; the evidence is not
   adjusted. This is not a new permission: a second request from the agent approves exactly that state
