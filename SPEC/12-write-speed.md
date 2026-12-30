@@ -1,6 +1,7 @@
 # SPEC/12: write speed
 
-Status: measured (2026-12-28, started 2026-12-24). **Neither target is met**; see Results.
+Status: closed (2026-12-30, started 2026-12-24). **Neither target is met**; see Results. The owner dropped the target on
+2026-12-30 and settled for the speed reached.
 
 ## Target (owner, 2026-12-24)
 
@@ -128,6 +129,11 @@ read (below, "CommandInProgress in reads"), verified and observed reads with a t
 **measured on 2026-12-28 in ordinary use, after the CFD run had ended**, off and on taking turns. In the owner's records reads were 2 % of the worker's time
 (docs/spikes/17-read-time.md), so this changes how reads feel and not the write figures above.
 
+On SolidWorks 2024 reads then got slower again by a little, since SW-Agent looks at the session there instead of attaching the
+application event sinks that can crash it (SPEC/11; docs/spikes/14-sw2024-mate-close-crash.md): about 0.2 s a read and 0.6 to 1.2 s a
+read that borrows a window, measured 2026-12-30 with a CFD run active. A file another program opens, saves and closes during a read
+goes unnoticed on 2024.
+
 ### What these figures do not show
 
 - SolidWorks 2024 in the benchmark (118 of the 303 real writes ran on it).
@@ -177,8 +183,8 @@ A part becomes the default only after a live test shows the same results with it
 the user-busy check, the dialog watchdog, screenshots and UI commands behave as without it.
 
 **Where `reads` stands (2026-12-25).** The code's default is `reads`. `tools/s12-reads-default-live-check.py` passed in full on
-SolidWorks 2026 and 2024, and the counted-flag check passed on both in all three modes. **Still to do before this is installed
-on the owner's PC: the two-minute check by hand** in `docs/spikes/reads-default-hand-check.md`.
+SolidWorks 2026 and 2024, and the counted-flag check passed on both in all three modes. The two-minute check by hand in
+`docs/spikes/reads-default-hand-check.md` **has not been done**; the owner approved the install on 2026-12-30 without it.
 
 What the live check covers. The one thing `reads` adds is that the flag is held during SW-Agent's read sections, and it is
 always given back before the snippet. So the weight is on change notices: a part's and an assembly's notices for a rename, a
@@ -368,7 +374,7 @@ A Debug test instance names the set in use, or `none`, with `cheaper-reads.txt` 
 as each write job starts. The test job `cheapReads` reads every open document both ways and reports each difference and both times;
 `tools/s12-assembly-reads-live-check.py` runs it on generated files.
 
-## The file watch during a repeated assembly capture (awaiting the owner's acceptance)
+## The file watch during a repeated assembly capture (accepted by the owner, 2026-12-30)
 
 Where a live assembly edit's checkpoint capture is run once more because SolidWorks' save-copy moved the assembly's update stamp
 (DESIGN.md "One repeated capture"), the preflight is repeated, and it reads the saved files in ways that would break their
