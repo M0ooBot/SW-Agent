@@ -468,6 +468,11 @@ mesh's change and with no approval of its own.
    - `sw_cleanup_change` on such a change removes exactly the components and mates it created, each only if it is
      still as the change left it, found by its identity and never by name alone; anything else is left and named.
      Cleanup, like the edit, leaves the assembly marked modified.
+     A component input the edit opened itself and that is still open (after a failed edit, hidden and read-only) is
+     closed after the removals, only while it is the same window, hidden, read-only, without unsaved changes, its file
+     as approved, the worker unchanged and no open document holding it. Otherwise it is left open and listed in
+     `retainedComponentInputs` with a `componentInputRetained` finding giving the reason; a close is reported as
+     `componentInputClosed`.
 3. **First save of a set.** `effects: "writes-new-files"` with one or more targets, each an untitled document created
    by a change of the same owner: parts, and at most one assembly whose components are parts of the set or files
    already saved. One existing

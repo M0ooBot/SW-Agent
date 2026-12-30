@@ -149,8 +149,9 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
         /// <param name="virtualComponent">The "empty-assembly" route with one loaded virtual component.</param>
         /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
+        /// <param name="unlistedInput">The declared input is missing from the protected files, which the preflight never does.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false, bool unlistedInput = false)
         {
             CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
@@ -372,7 +373,8 @@ public sealed partial class CheckedActRecheckTests
                 if (withInput)
                 {
                     var input = Path.Combine(_root, "input.sldprt");
-                    files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
+                    if (!unlistedInput)
+                        files.Add(new(input, LivePartWritePreflight.ReadFile(input)));
                 }
                 evidence["assemblyFiles"] = JsonSerializer.SerializeToNode(files, AgentWritePreflight.Wire);
                 if (unlisted)

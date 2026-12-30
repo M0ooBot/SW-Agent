@@ -10,7 +10,8 @@ Install the test instance once from a Windows mirror of the branch (tools\dev-in
 It takes the measuring lock for one hold and starts its own SolidWorks. It never touches the installed SW-Agent or its data.
 
 Cases: the closed part inserted and kept, inserted and mated, declared but not inserted (the worker closes it again), and
-inserted by a snippet that then fails; another program rewriting the part's file before SolidWorks opens it, and while the
+inserted by a snippet that then fails, each followed by the cleanup (once with the part
+shown meanwhile); another program rewriting the part's file before SolidWorks opens it, and while the
 snippet runs after the open; and the kept and not-kept writes with the clean-documents rule off, shadow and on.
 """
 import argparse
@@ -32,6 +33,14 @@ var asm = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("asm"));
 var input = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("input"));
 var components = asm is null ? new object[0] : (object[])((AssemblyDoc)asm).GetComponents(true);
 ctx.SetResult(new { components = components.Length, dirty = asm is not null && asm.GetSaveFlag(), inputOpen = input is not null });
+'''
+# The user takes over the part SW-Agent had opened hidden, then goes back to the assembly.
+SHOW = r'''
+var input = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("input"));
+input.Visible = true;
+var errors = 0;
+ctx.Sw.ActivateDoc3(ctx.Params.GetString("asm"), false, 0, ref errors);
+ctx.SetResult(errors);
 '''
 FAIL_AFTER = c.INSERT + 'throw new InvalidOperationException("Stopped after the insert.");\n'
 # The snippet waits with the part loaded, so that another program can write its file then.
@@ -125,17 +134,32 @@ def check(args):
                and not unused["after"]["inputOpen"] and unused["partSame"], unused)
         broke = run("failed after the insert", FAIL_AFTER)
         expect("a failure after the insert is refused and leaves the part's file untouched", not broke["ok"] and broke["partSame"], broke)
-        # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components.
-        cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"], changeId=broke["change"])
-        while cleaned.get("pending"):
-            sleep(2)
-            cleaned = r.call("sw_change", timeout=600, id=cleaned["id"])
-        after = state()
-        r.record("cleanup", result=cleaned, after=after)
-        print(f"        cleanup: ok {cleaned.get('ok')}; components {after['components']}; input open {after['inputOpen']}; "
-              f"{str((cleaned.get('error') or {}).get('message') or cleaned.get('summary'))[:300]}")
-        expect("the cleanup removes the inserted component", bool(cleaned.get("ok")) and after["components"] == 2 and stamp() is not None,
-               dict(cleaned=cleaned, after=after))
+        # The component stays, named as the change's artifact: the cleanup of it restores the assembly's components and closes
+        # the part the edit opened, unless someone else has taken it over.
+        for shown in (False, True):
+            if shown:
+                broke = run("failed after the insert, part then shown", FAIL_AFTER)
+                r.ok("show", SHOW, params=dict(asm=asm, input=part))
+            was = stamp()
+            cleaned = r.call("sw_cleanup_change", timeout=600, artifactRefs=broke["artifacts"], changeId=broke["change"])
+            while cleaned.get("pending"):
+                sleep(2)
+                cleaned = r.call("sw_change", timeout=600, id=cleaned["id"])
+            after = state()
+            findings = [item.get("kind") for item in cleaned.get("findings") or []]
+            retained = cleaned.get("retainedComponentInputs")
+            r.record("cleanup", shown=shown, result=cleaned, after=after)
+            print(f"        cleanup: ok {cleaned.get('ok')}; components {after['components']}; input open {after['inputOpen']}; "
+                  f"retained {retained}; findings {findings}; "
+                  f"{str((cleaned.get('error') or {}).get('message') or cleaned.get('summary'))[:300]}")
+            removed = bool(cleaned.get("ok")) and after["components"] == 2 and stamp() == was
+            if shown:
+                expect("the cleanup leaves a part the user has taken over open and names it", removed and after["inputOpen"]
+                       and retained == [part] and "componentInputRetained" in findings, dict(cleaned=cleaned, after=after))
+            else:
+                expect("the cleanup removes the inserted component and closes the part the edit opened", removed
+                       and not after["inputOpen"] and retained == [] and "componentInputClosed" in findings,
+                       dict(cleaned=cleaned, after=after))
 
         early = run("another program writes before the open", c.INSERT,
                     BEFORE_OPEN.replace("__BACKUPS__", r.data + r"\backups").replace("__FILE__", part))

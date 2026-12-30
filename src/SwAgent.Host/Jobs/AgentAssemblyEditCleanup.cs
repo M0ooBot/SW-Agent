@@ -18,15 +18,22 @@ internal static class AgentAssemblyEditCleanup
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
     internal sealed record Receipt(InstanceRef Instance, string Owner, string WorkerGeneration, AgentDocumentArtifact Artifact,
-        WriteFileState? Disk, AssemblyObjectSet Created, double Tolerance);
+        WriteFileState? Disk, AssemblyObjectSet Created, double Tolerance, OpenedInput[]? Inputs = null);
+
+    /// <summary>A component input the worker opened itself, hidden and read-only, for the edit.</summary>
+    /// <param name="DocumentRef">The window it was opened as.</param>
+    /// <param name="Path">Its file.</param>
+    /// <param name="Disk">The file as it was approved.</param>
+    internal sealed record OpenedInput(string DocumentRef, string Path, WriteFileState Disk);
 
     internal static AgentDocumentArtifact? Retain(string root, string changeId, string owner, InstanceRef instance,
-        string workerGeneration, AgentDocumentState document, WriteFileState? disk, AssemblyObjectSet created, double tolerance)
+        string workerGeneration, AgentDocumentState document, WriteFileState? disk, AssemblyObjectSet created, double tolerance,
+        OpenedInput[]? inputs = null)
     {
         if (created.Components.Length + created.Mates.Length == 0)
             return null;
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), changeId, document);
-        var receipt = new Receipt(instance, owner, workerGeneration, artifact, disk, created, tolerance);
+        var receipt = new Receipt(instance, owner, workerGeneration, artifact, disk, created, tolerance, inputs);
         AtomicFile.Write(Path.Combine(root, AgentDocumentTools.AssemblyEditReceiptName), JsonSerializer.SerializeToUtf8Bytes(receipt, Wire), flushToDisk: true);
         return artifact;
     }
@@ -166,6 +173,9 @@ internal static class AgentAssemblyEditCleanup
             report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
             throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
         }
+        // The created objects are gone and verified; what the edit left open of its own is closed now, or named.
+        var retainedInputs = CloseInputs(app, ui, receipt.Inputs ?? [], SameEpoch(receipt.WorkerGeneration, workerGeneration),
+            RequireHold, report, cancel);
         return JsonSerializer.SerializeToNode(new
         {
             outcome = eligible.Retained.Length == 0 ? "success" : "partial",
@@ -180,6 +190,7 @@ internal static class AgentAssemblyEditCleanup
             artifacts = new[] { new { act.Plan.Artifact.ArtifactRef, disposition = eligible.Retained.Length == 0 ? "removed" : "partial" } },
             removed,
             retained = eligible.Retained,
+            retainedComponentInputs = retainedInputs,
         }, Wire)!.AsObject();
 
         AgentAssemblySnapshot SnapshotForRemoval()
@@ -226,6 +237,67 @@ internal static class AgentAssemblyEditCleanup
                     JsonSerializer.SerializeToNode(act.Plan, Wire)))
                 throw new IOException("The approved assembly cleanup state changed.");
         }
+    }
+
+    /// <summary>
+    /// Closes each component input the worker opened that is still the same hidden, read-only, unchanged window with the same
+    /// file and that no open document may hold. Any other is left open and named.
+    /// </summary>
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="ui">The UI identities of this pass.</param>
+    /// <param name="inputs">The inputs the edit recorded.</param>
+    /// <param name="sameWorker">Whether the worker that opened them is this one.</param>
+    /// <param name="requireHold">Refuses without the input hold.</param>
+    /// <param name="report">Receives one finding per input that was still open.</param>
+    /// <param name="cancel">Cancels between reads.</param>
+    /// <returns>The paths left open.</returns>
+    internal static string[] CloseInputs(ISldWorks app, UiDocumentScope ui, OpenedInput[] inputs, bool sameWorker,
+        Action requireHold, Action<JobFinding> report, CancellationToken cancel)
+    {
+        var retained = new List<string>();
+        foreach (var input in inputs)
+        {
+#pragma warning disable CA1031 // The objects are already removed; whatever stops this close is said and the window stays open.
+            try
+            {
+                if (!AgentDocuments.Inventory(app).Any(open => PathIdentity.Comparer.Equals(open.Path, input.Path)))
+                    continue;
+                requireHold();
+                if (!sameWorker)
+                    throw new IOException("The SolidWorks worker changed since, so this window cannot be shown to be the one it opened.");
+                using var part = AgentDocuments.Resolve(app, input.Path);
+                if (part.State.DocumentRef != input.DocumentRef)
+                    throw new IOException("It was opened again since, so the window is no longer the worker's.");
+                if (part.State.Visible)
+                    throw new IOException("It has a window now.");
+                if (part.State.Dirty)
+                    throw new IOException("It has unsaved changes.");
+                if (!part.Model.IsOpenedReadOnly())
+                    throw new IOException("It is open for writing now.");
+                if (LivePartWritePreflight.ReadFile(input.Path) != input.Disk)
+                    throw new IOException("Its file changed since the edit opened it.");
+                var target = ui.Identify(part.Model);
+                foreach (var holder in ui.Inventory(app).Where(doc => doc.Identity != target.Identity))
+                {
+                    using var borrower = AgentDocuments.Resolve(app, holder.Path.Length == 0 ? "doc:" + holder.Title : holder.Path);
+                    if (AgentAssemblyReferences.CloseBlocker(borrower.Model, target, ui, cancel) is { } why)
+                        throw new IOException($"'{holder.Title}' may hold it: {why}.");
+                }
+                AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), part.State);
+                requireHold();
+                app.CloseDoc(part.State.Title);
+                if (ui.Inventory(app).Contains(target))
+                    throw new IOException("SolidWorks still holds it.");
+                report(new("componentInputClosed", input.Path, "Closed the unchanged, unreferenced input the edit had opened."));
+            }
+            catch (Exception error)
+            {
+                retained.Add(input.Path);
+                report(new("componentInputRetained", input.Path, $"The edit opened it, hidden and read-only; it was left open. {error.Message}"));
+            }
+#pragma warning restore CA1031
+        }
+        return [.. retained];
     }
 
     private static (Receipt Receipt, string Hash) Read(DataRoot data, AgentCleanupRequest request)
