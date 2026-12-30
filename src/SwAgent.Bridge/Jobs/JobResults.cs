@@ -47,7 +47,7 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
         if (IsPlainSnippet(job))
-            result = ObservedReads.WithVerification(result, message.Ok ? message.Waivers : message.Error?.Waivers);
+            result = ObservedReads.WithVerification(result, message.Ok ? message.Waivers : message.Error?.Waivers, job.RunsObserved);
         result = WithExtension(job, result);
         result = WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
         return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
@@ -217,8 +217,10 @@ internal static class JobResults
         var result = end.SolidWorksExited && Extension(job) is not null
             ? ToolResult.Failure(ErrorCode.SwLost, "SolidWorks exited during the extension job. Check sw_status before retrying.")
             : WorkerEndResult(job, end);
+        if (IsPlainSnippet(job))
+            result = ObservedReads.WithVerification(result, null, job.RunsObserved);
         return job.Request.StopMode != TrayStopMode.Legacy &&
-            end.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill
+            (end.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill || end.Killed)
             ? result.WithField("workerTerminated", JsonValue.Create(true)!)
                 .WithField("solidWorksExited", JsonValue.Create(end.SolidWorksExited)!)
                 .WithField("inputHeldAtKill", JsonValue.Create(end.InputHeldAtKill)!)
@@ -233,7 +235,25 @@ internal static class JobResults
             if (job.CallbackError is { } error)
                 return ToolResult.Failure(error.Code, error.Message);
             return ToolResult.Failure(ErrorCode.VerifyIncomplete,
-                $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
+                $"The script returned, but {(end.StillRunning ? "SW-Agent lost its worker" : "the worker ended")} during verification ({end.Reason}). Check sw_status before retrying.");
+        }
+        if (end.Quitting)
+        {
+            // A deadline or tray kill that the quit overtook keeps its own code.
+            var cause = end.Kind switch
+            {
+                WorkerEndKind.DeadlineKill => ErrorCode.Timeout,
+                WorkerEndKind.StoppedFromTray => ErrorCode.Cancelled,
+                _ => ErrorCode.BridgeRestarted,
+            };
+            return ToolResult.Failure(cause,
+                $"SW-Agent quit while this call was running ({end.Reason}), so its outcome is unknown. Check sw_status, sw_changes_list and the model before retrying.");
+        }
+        if (end.StillRunning)
+        {
+            return ToolResult.Failure(ErrorCode.QueryFailed,
+                "SW-Agent lost the worker during the call and could not stop it, so the worker may still be running; a new one starts only once it has ended. " +
+                "Check sw_status before retrying.");
         }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {

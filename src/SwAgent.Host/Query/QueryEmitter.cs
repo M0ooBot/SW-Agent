@@ -8,14 +8,16 @@ using Microsoft.CodeAnalysis.Emit;
 
 namespace SwAgent.Host.Query;
 
-/// <summary>What <see cref="QueryEmitter.Emit(string, string, QueryLimits, CompileContract, CancellationToken)"/> made: the assembly and its PDB, or why there is none.</summary>
+/// <summary>What <see cref="QueryEmitter.Emit(string, string, QueryLimits, CompileContract, CancellationToken, bool)"/> made: the assembly and its PDB, or why there is none.</summary>
 /// <param name="Image">The emitted assembly.</param>
 /// <param name="Symbols">Its portable PDB.</param>
+/// <param name="Calls">For a script, whether its calls are timed.</param>
 /// <param name="Error">Why the query did not compile (<c>compile_error</c> or <c>rejected_symbol</c>).</param>
-internal sealed record EmitOutcome(byte[]? Image, byte[]? Symbols, QueryError? Error)
+internal sealed record EmitOutcome(byte[]? Image, byte[]? Symbols, QueryError? Error, CallTimingMode Calls = CallTimingMode.Off)
 {
     /// <summary>An emitted query.</summary>
-    internal static EmitOutcome Emitted(byte[] image, byte[] symbols) => new(image, symbols, null);
+    internal static EmitOutcome Emitted(byte[] image, byte[] symbols, CallTimingMode calls = CallTimingMode.Off) =>
+        new(image, symbols, null, calls);
 
     /// <summary>A refused query.</summary>
     internal static EmitOutcome Failed(QueryError error) => new(null, null, error);
@@ -55,6 +57,9 @@ internal sealed class QueryEmitter
         group new { n, label, Twice = n * 2 } by n > 1 into g
         select new { g.Key, Count = g.Count(), Labels = string.Join(",", g.Select(x => x.label)) }
         """;
+
+    /// <summary>A small script with a Kit and a SolidWorks call, compiled to warm the script and rewriting path.</summary>
+    internal const string WarmUpScript = """ctx.Log(ctx.Sw.RevisionNumber());""";
 
     private static readonly EmitOptions EmitOptions = new(debugInformationFormat: DebugInformationFormat.PortablePdb);
 
@@ -112,7 +117,8 @@ internal sealed class QueryEmitter
     internal EmitOutcome Emit(string code, string key, QueryLimits limits, CancellationToken cancellationToken) =>
         Emit(code, key, limits, CompileContract.Query, cancellationToken);
 
-    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CompileContract contract, CancellationToken cancellationToken)
+    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CompileContract contract, CancellationToken cancellationToken,
+        bool timeCalls = true)
     {
         ArgumentNullException.ThrowIfNull(code);
         ArgumentException.ThrowIfNullOrEmpty(key);
@@ -172,7 +178,14 @@ internal sealed class QueryEmitter
         if (problems.Count > 0)
             return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
 
-        return EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
+        if (!isScript || !timeCalls)
+            return EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
+        // A script's SolidWorks and Kit calls are timed (DESIGN.md §13.1). The size limit is on what the code compiles to, so a
+        // rewrite that would pass it is dropped, not refused.
+        var (timedImage, timedSymbols, mode) = CallInstrumentation.Rewrite(image.ToArray(), symbols.ToArray());
+        return timedImage.Length + timedSymbols.Length <= limits.MaxImageBytes
+            ? EmitOutcome.Emitted(timedImage, timedSymbols, mode)
+            : EmitOutcome.Emitted(image.ToArray(), symbols.ToArray(), CallTimingMode.TooLarge);
     }
 
     /// <summary>The error for code over <see cref="QueryLimits.MaxCodeLength"/>.</summary>

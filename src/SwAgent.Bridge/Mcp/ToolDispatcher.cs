@@ -86,6 +86,9 @@ internal sealed record DispatcherServices(
     /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
     public Func<int> Sessions { get; init; } = () => 0;
 
+    /// <summary>The SolidWorks options SW-Agent changed and has not set back.</summary>
+    public Func<IReadOnlyList<string>> UnrestoredOptions { get; init; } = () => [];
+
     /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3).</summary>
     public bool BridgeElevated { get; init; }
 
@@ -236,6 +239,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     {
                         SafetyMode = services.SafetyMode(),
                         Allowances = services.Allowances?.Describe(session.SessionId),
+                        UnrestoredOptions = services.UnrestoredOptions(),
                     });
                 status = status.WithField("queue", QueueStatus.Answer(services.Slots.All, services.Time.GetUtcNow()));
                 if (services.Changes?.SlotStatus is { } write)
@@ -1060,7 +1064,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
             EstimatedTokens: (characters + 3) / 4, Service: service, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
             JobSessionId: job?.Request.SessionId ?? (answer.ChangeId is not null ? answer.OriginSessionId :
-                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId);
+                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId,
+            Route: timing?.Route, Phases: timing?.Phases, Calls: timing?.Calls,
+            OpenDocuments: timing?.OpenDocuments);
         if (started is not null)
             services.Observations!.FinishCall(started, call, answer.Effect ??
                 (job?.Request.Kind is JobKind.Query or JobKind.Snippet ||

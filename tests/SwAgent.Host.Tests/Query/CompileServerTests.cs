@@ -24,7 +24,7 @@ public sealed class CompileServerTests
         + string.Concat(Enumerable.Range(1, steps).Select(i => string.Create(CultureInfo.InvariantCulture, $"const string c{i} = c{i - 1} + c{i - 1};\n")))
         + string.Create(CultureInfo.InvariantCulture, $"return c{steps}.Length;");
 
-    private static string NestedSums(int depth) =>
+    internal static string NestedSums(int depth) =>
         new StringBuilder().Insert(0, "new[] { 1 }.Sum(x => ", depth).Append('1').Append(new string(')', depth)).ToString();
 
     private static string NestedQueries(int depth) =>

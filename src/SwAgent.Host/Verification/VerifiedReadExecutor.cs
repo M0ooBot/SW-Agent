@@ -6,6 +6,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -77,10 +78,19 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
         }
 
+        static T Unheld<T>(Func<T> work)
+        {
+            using var aside = JobCommandScope.Aside();
+            return work();
+        }
+
         VerifiedReadOutcome ExecuteCore()
         {
+            // SPEC/12 "CommandInProgress in reads": held over the baseline, given back before the script.
+            IDisposable? reading = null;
             try
             {
+                reading = JobCommandScope.Reads();
                 ReadStageTrace.Mark("inventory", string.Join(", ", names));
                 var initial = identities.Inventory(app);
                 ReadStageTrace.Mark("resolve.1", initial.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -94,7 +104,11 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 var watched = plan.Inputs.Concat(initial.Select(doc => doc.Path).Where(path => !string.IsNullOrEmpty(path))
                     .Select(ReadScope.Canonical)).Distinct(PathIdentity.Comparer);
                 ReadStageTrace.Mark("disk.arm");
-                try { disk = FileWriteObservation.Arm(watched, cancel); }
+                try
+                {
+                    using var aside = JobCommandScope.Aside(); // file work, no SolidWorks call
+                    disk = FileWriteObservation.Arm(watched, cancel);
+                }
                 catch (IOException unobservable) when (SafetyRules.RuleOf(unobservable) == SafetyRules.ProofWriteDiskObservation)
                 {
                     // The same storage limits refuse a read's observation; the read has its own rule.
@@ -119,6 +133,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     notices.Track(app, model, identity);
                 }, retain: () => retainedForNotices);
 
+                // What changed while the documents were being tracked is in the count this starts from, as with a notice.
+                notices.Sample();
                 var baselineEpoch = notices.Epoch;
                 ReadStageTrace.Mark("ui.capture");
                 ui = UiSessionSnapshot.Capture(app, identities);
@@ -127,19 +143,23 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
                     throw BaselineChanged("The UI baseline does not match the armed open document inventory.");
                 ReadStageTrace.Mark("disk.baseline");
-                disk.CaptureBaseline(cancel);
+                using (JobCommandScope.Aside()) // reads each file's details, no SolidWorks call
+                    disk.CaptureBaseline(cancel);
                 VisitModels((model, identity) =>
                 {
                     ReadStageTrace.Mark("baseline.capture", identity.Path is { Length: > 0 } ? identity.Path : identity.Title);
                     var key = Key(identity);
                     var isInput = IsInput(identity, key);
-                    liveBaseline.Add(identity.Identity, new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel)));
+                    // Unit settings of the inputs only: a read changes nothing, and they cost each open document on every query.
+                    liveBaseline.Add(identity.Identity,
+                        new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel, units: isInput)));
                     if (notices.PartSample(identity.Identity) is { } sample)
                         baselinePartNotices.Add(identity.Identity, sample);
                 });
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
                     throw BaselineChanged("The live content baseline does not match the open document inventory.");
 
+                notices.Sample();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed while the live baseline was being read.");
 
@@ -173,13 +193,17 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     throw BaselineChanged("The dependency or open document inventory changed before dispatch.");
 
                 ReadStageTrace.Mark("disk.verify");
-                var earlyChanges = disk.Verify(cancel);
+                var earlyChanges = Unheld(() => disk.Verify(cancel));
                 if (earlyChanges.Count != 0)
                 {
                     foreach (var finding in earlyChanges)
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw BaselineChanged("Disk observation changed before the callback could run.");
                 }
+                // The last look before the script, where the session is sampled and not heard (spike 14).
+                notices.Sample();
+                // Given back first, so a notice SolidWorks only delivers then is still counted.
+                reading?.Dispose();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed before the callback could run.");
 
@@ -187,7 +211,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 ReadStageTrace.Mark("callback");
                 onExecuting?.Invoke();
                 dispatched = true;
-                staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
+                using (JobCommandScope.Script())
+                    staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
                 completed = true;
             }
 #pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.
@@ -203,9 +228,15 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     return new(null, ErrorCode.PreflightFailed, findings, error);
                 callbackError = error;
             }
+            finally
+            {
+                reading?.Dispose();
+            }
 
             ReadStageTrace.Mark("verify");
             onVerifying?.Invoke(callbackError);
+            // The look right after the script, before the first count a verification pass compares with.
+            notices!.Sample();
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -295,15 +326,22 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
             void ReadPass(Action<VerifiedReadFinding> report)
             {
-                try { CompareSurvivingModels(report); }
+                try
+                {
+                    // Given back before the pass compares the epoch and reads the notices.
+                    using var comparing = JobCommandScope.Reads();
+                    CompareSurvivingModels(report);
+                }
 #pragma warning disable CA1031 // Preserve disk findings when a live comparison cannot be completed.
                 catch (Exception error) when (error is not OperationCanceledException && !ComErrors.IsDisconnect(error))
 #pragma warning restore CA1031
                 {
                     report(new("comparisonUnavailable", "(session)", error.Message));
                 }
-                foreach (var finding in disk!.Verify(cancel))
+                foreach (var finding in Unheld(() => disk!.Verify(cancel)))
                     report(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                // Last in the pass, also after a comparison that failed: what changed during it moves the count.
+                notices!.Sample();
                 RecordNotices(report);
             }
         }
@@ -319,7 +357,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
         void Compare(ModelDoc2 model, LiveState baseline, Action<VerifiedReadFinding> report)
         {
-            var now = ReadModelState.Capture(model, baseline.State.Content is not null, cancel);
+            var now = ReadModelState.Capture(model, baseline.State.Content is not null, cancel, units: baseline.State.Units is not null);
             if (baseline.State.SameAs(now) && identities.Identify(model) == baseline.Identity)
                 return;
             report(new(baseline.Input ? "inputChanged" : "changedDuringJob", Display(baseline.Key),
@@ -334,6 +372,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 foreach (var item in open)
                 {
                     cancel.ThrowIfCancellationRequested();
+                    JobCommandScope.Between();
                     if (item is not ModelDoc2 model)
                         throw new InvalidOperationException("An open document could not be identified.");
                     visit(model, identities.Identify(model));

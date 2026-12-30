@@ -56,6 +56,18 @@ internal enum WorkerEndKind
 internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reason, int? Pid = null, bool SolidWorksExited = false,
     bool InputHeldAtKill = false, string? WorkerGeneration = null)
 {
+    /// <summary>
+    /// The bridge is quitting. No result of the job in flight will be read, so its outcome is unknown. The worker may still run
+    /// (the kill switched off, or a stop the supervisor never took); it ends with the bridge.
+    /// </summary>
+    public bool Quitting { get; init; }
+
+    /// <summary>The quit's own stop of the worker killed it.</summary>
+    public bool Killed { get; init; }
+
+    /// <summary>The job is given up on, but its worker has not ended: it could not be stopped.</summary>
+    public bool StillRunning { get; init; }
+
     /// <summary><c>STATUS_STACK_OVERFLOW</c>: a process that overflowed its stack ends with this code.</summary>
     public const int StackOverflowExitCode = unchecked((int)0xC00000FD);
 

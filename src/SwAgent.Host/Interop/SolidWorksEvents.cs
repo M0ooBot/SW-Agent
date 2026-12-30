@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Connection;
 
 namespace SwAgent.Host.Interop;
 
@@ -44,8 +45,25 @@ internal static class SolidWorksEvents
     private static readonly object Gate = new();
     private static readonly Dictionary<Key, Connection> Connections = [];
 
-    /// <summary>The live connection points (one per source and interface), for tests and diagnostics.</summary>
-    internal static int ConnectionCount { get { lock (Gate) return Connections.Count; } }
+    /// <summary>SolidWorks 2024.</summary>
+    private const int CrashingMajor = 32;
+
+    /// <summary>
+    /// Whether an application event sink may be advised on this SolidWorks: the one place that decides it. On SolidWorks 2024
+    /// (revision 32) an advised application sink can crash SolidWorks when a drawing and its assembly are closed, whether or not
+    /// its event ever fires (docs/spikes/14-sw2024-mate-close-crash.md). A revision that cannot be read counts as 2024. Where it is
+    /// refused, the session is sampled instead (<see cref="Documents.ActiveDocumentSampler"/>, and the open documents at each
+    /// comparison).
+    /// </summary>
+    internal static bool ApplicationSinkAllowed(ISldWorks app)
+    {
+        string? revision = null;
+        try { revision = app.RevisionNumber(); }
+#pragma warning disable CA1031 // Whatever keeps the revision from being read, the safe answer is the same.
+        catch (Exception error) when (!ComErrors.IsDisconnect(error)) { }
+#pragma warning restore CA1031
+        return InstanceRanking.ParseRevision(revision) is [var major, ..] && major != CrashingMajor;
+    }
 
     /// <summary>The document event interface of a part, assembly or drawing, or null for anything else. Asks for the
     /// document interfaces (plain QueryInterface), never for the <c>_Event</c> interfaces (FindConnectionPoint).</summary>
@@ -70,6 +88,8 @@ internal static class SolidWorksEvents
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(dispinterface);
         ArgumentNullException.ThrowIfNull(handlers);
+        if (dispinterface == typeof(DSldWorksEvents) && source is ISldWorks app && !ApplicationSinkAllowed(app))
+            throw new InvalidOperationException("No application event sink is advised on this SolidWorks (spike 14).");
         var bindings = handlers.Select(entry => SolidWorksEventBinding.Create(dispinterface, entry.Event, entry.Handler, failed)).ToArray();
         if (bindings.Length == 0)
             throw new ArgumentException("No event handlers to subscribe.", nameof(handlers));

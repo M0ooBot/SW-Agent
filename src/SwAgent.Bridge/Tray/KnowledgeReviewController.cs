@@ -12,7 +12,7 @@ internal sealed class KnowledgeReviewController : IDisposable
     private readonly IBridgeLog _log;
     private KnowledgeReviewWindow? _window;
     private bool _disposed;
-    private long _load;
+    private readonly NewestLoad _loads = new();
 
     public KnowledgeReviewController(KnowledgeUpdater updater, Dispatcher dispatcher, bool activate, IBridgeLog log)
     {
@@ -55,7 +55,7 @@ internal sealed class KnowledgeReviewController : IDisposable
                 existing.Activate();
             if (prepared is not null)
             {
-                _load++;
+                _loads.Replace();
                 existing.Render(prepared, null, prepared.Version);
             }
             else
@@ -67,7 +67,7 @@ internal sealed class KnowledgeReviewController : IDisposable
         window.Closed += (_, _) => _window = null;
         if (prepared is not null)
         {
-            _load++;
+            _loads.Replace();
             window.Render(prepared, null, prepared.Version);
         }
         else
@@ -94,13 +94,16 @@ internal sealed class KnowledgeReviewController : IDisposable
             _ = RefreshAsync(window, first: false);
     }
 
-    private async Task RefreshAsync(KnowledgeReviewWindow window, bool first)
+    // A change of the status while a load reads starts another; the first then waits for it, so a request is answered only
+    // once the window shows what was read last.
+    private Task RefreshAsync(KnowledgeReviewWindow window, bool first) => _loads.Start(newest => LoadAsync(window, first, newest));
+
+    private async Task LoadAsync(KnowledgeReviewWindow window, bool first, Func<bool> newest)
     {
-        var load = ++_load;
         try
         {
             var (review, error) = await _updater.ReadReviewAsync().ConfigureAwait(true);
-            if (_disposed || !ReferenceEquals(_window, window) || load != _load)
+            if (_disposed || !ReferenceEquals(_window, window) || !newest())
                 return;
             var previous = window.Review;
             var message = error;
@@ -113,7 +116,7 @@ internal sealed class KnowledgeReviewController : IDisposable
 #pragma warning restore CA1031
         {
             _log.Event("knowledge.reviewFailed", ex.ToString());
-            if (!_disposed && ReferenceEquals(_window, window) && load == _load)
+            if (!_disposed && ReferenceEquals(_window, window) && newest())
                 window.Render(null, $"The review could not be opened: {ex.Message}", _updater.Status.Pending);
         }
     }

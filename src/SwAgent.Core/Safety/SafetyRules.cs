@@ -152,6 +152,8 @@ public static partial class SafetyRules
     public const string ProofReadDependencyMalformed = "proof.read-dependency-malformed";
     /// <summary>The baseline or inventory changed while the read was arming.</summary>
     public const string ProofReadBaselineChanged = "proof.read-baseline-changed";
+    /// <summary>A read-only script that names the active document, or a member that opens, creates or activates a document.</summary>
+    public const string ProofReadUncheckedDocument = "proof.read-unchecked-document";
     /// <summary>Disk observation is unavailable for a read.</summary>
     public const string ProofReadDiskObservation = "proof.read-disk-observation";
     /// <summary>Post-run hard findings other than a save or a lost connection.</summary>
@@ -160,6 +162,8 @@ public static partial class SafetyRules
     public const string ScopeReadClosedTarget = "scope.read-closed-target";
     /// <summary>A drawing whose view configurations are unavailable.</summary>
     public const string ScopeReadDrawing = "scope.read-drawing";
+    /// <summary>An extension read whose code can open a file, where an opened file cannot be watched (SolidWorks 2024).</summary>
+    public const string ScopeReadExtensionOpen = "scope.read-extension-open";
     /// <summary>A lightweight component a query cannot read in place.</summary>
     public const string ScopeReadLightweight = "scope.read-lightweight";
     /// <summary>A target or dependency already loaded invisibly.</summary>
@@ -302,6 +306,9 @@ public static partial class SafetyRules
             "SolidWorks returned a malformed dependency list, so SW-Agent cannot tell which files the read must observe.", ObservedReadPath),
         Rule(ProofReadBaselineChanged, SafetyRuleClass.Proof,
             "The open documents or their dependencies changed while the read was preparing, so its baseline is not reliable.", ObservedReadPath),
+        Rule(ProofReadUncheckedDocument, SafetyRuleClass.Proof,
+            "The script names the active document or a call that opens, creates or activates one, so it could read a document SW-Agent did not check.",
+            ObservedReadPath),
         Rule(ProofReadDiskObservation, SafetyRuleClass.Proof,
             "Disk observation is unavailable for a file the read depends on (OS version, volume type or reparse point), so a write to it would go unseen.",
             ObservedReadPath),
@@ -312,6 +319,8 @@ public static partial class SafetyRules
             "A verified read cannot observe a closed file across the hidden open it would need, so it cannot show the read changed nothing.", ObservedReadPath),
         Rule(ScopeReadDrawing, SafetyRuleClass.Scope,
             "A drawing's view configurations are unavailable, so a verified read cannot show the drawing was left unchanged.", ObservedReadPath),
+        Rule(ScopeReadExtensionOpen, SafetyRuleClass.Scope,
+            "The extension's code can open a file, and on SolidWorks 2024 SW-Agent cannot watch a file opened and closed during a read."),
         Rule(ScopeReadLightweight, SafetyRuleClass.Scope,
             "Reading a lightweight component's file would resolve the component, which changes the user's assembly; SW-Agent never opens it.",
             issues: [7]),

@@ -1,8 +1,9 @@
 using System.Globalization;
 using System.Text;
 using SolidWorks.Interop.sldworks;
-using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 
 namespace SwAgent.Host.Jobs;
 
@@ -14,34 +15,13 @@ namespace SwAgent.Host.Jobs;
 /// </summary>
 internal static class ProtectedPartSettings
 {
-    // The document unit preferences (Tools > Options > Document Properties > Units).
-    private static readonly (string Name, swUserPreferenceIntegerValue_e Id)[] Units =
-    [
-        ("unit system", swUserPreferenceIntegerValue_e.swUnitSystem),
-        ("length unit", swUserPreferenceIntegerValue_e.swUnitsLinear),
-        ("length decimals", swUserPreferenceIntegerValue_e.swUnitsLinearDecimalPlaces),
-        ("dual length unit", swUserPreferenceIntegerValue_e.swUnitsDualLinear),
-        ("angle unit", swUserPreferenceIntegerValue_e.swUnitsAngular),
-        ("angle decimals", swUserPreferenceIntegerValue_e.swUnitsAngularDecimalPlaces),
-        ("mass property length unit", swUserPreferenceIntegerValue_e.swUnitsMassPropLength),
-        ("mass unit", swUserPreferenceIntegerValue_e.swUnitsMassPropMass),
-        ("volume unit", swUserPreferenceIntegerValue_e.swUnitsMassPropVolume),
-    ];
-
     /// <summary>Reads the settings of a part.</summary>
     /// <param name="model">The part.</param>
     /// <returns>The settings, one <c>key=value</c> line each.</returns>
     internal static string Read(ModelDoc2 model)
     {
-        var text = new StringBuilder();
-        var extension = model.Extension;
-        try
-        {
-            foreach (var (name, id) in Units)
-                text.Append(name).Append('=').Append(extension.GetUserPreferenceInteger((int)id,
-                    (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified).ToString(CultureInfo.InvariantCulture)).Append('\n');
-        }
-        finally { ComObjects.Release(extension); }
+        using var reads = JobCommandScope.Reads();
+        var text = new StringBuilder(DocumentUnits.Read(model));
         if (model is PartDoc part)
             foreach (var configuration in ComObjects.AsStrings(model.GetConfigurationNames()).Order(StringComparer.Ordinal))
             {
@@ -49,7 +29,8 @@ internal static class ProtectedPartSettings
                 text.Append("material of '").Append(configuration).Append("'=").Append(material).Append('|').Append(database).Append('\n');
             }
         if (model.MaterialPropertyValues is double[] appearance)
-            text.Append("appearance=").Append(string.Join(",", appearance.Select(value => value.ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
+            text.Append("appearance=").Append(string.Join(",", appearance.Select(value =>
+                LivePartStructure.Unsigned(value).ToString("G9", CultureInfo.InvariantCulture)))).Append('\n');
         return text.ToString();
     }
 

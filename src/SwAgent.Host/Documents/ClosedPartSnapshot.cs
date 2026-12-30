@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Documents;
 
@@ -23,6 +24,8 @@ internal sealed record SourceObservation(FileFingerprint Current, IReadOnlyList<
 /// <summary>Retains the original's one-shot NTFS observation while SolidWorks opens only a private same-name copy.</summary>
 internal sealed class ClosedPartSnapshot : IDisposable
 {
+    internal sealed class SourceReplacedException() : IOException("The approved source identity changed before snapshot capture.");
+
     private readonly FileWriteObservation _observation;
 
     private ClosedPartSnapshot(string source, string backup, string snapshot, FileFingerprint baseline,
@@ -49,6 +52,7 @@ internal sealed class ClosedPartSnapshot : IDisposable
     internal static ClosedPartSnapshot Capture(string source, FileObjectIdentity expected, string privateDirectory,
         CancellationToken cancel, bool neutral = false)
     {
+        using var phase = JobMeasurements.Phase("backup");
         if (neutral ? !SwAgent.Core.Ipc.ClosedStepPlan.IsStepLeaf(Path.GetFileName(source)) :
             !string.Equals(Path.GetExtension(source), ".SLDPRT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The snapshot source has the wrong file type for this write.", nameof(source));
@@ -65,7 +69,7 @@ internal sealed class ClosedPartSnapshot : IDisposable
         try
         {
             if (FileObjectIdentity.Read(source) != expected)
-                throw new IOException("The approved source identity changed before snapshot capture.");
+                throw new SourceReplacedException();
             observation.CaptureBaseline(cancel);
             Copy(source, backup);
             cancel.ThrowIfCancellationRequested();

@@ -2,6 +2,7 @@ using System.Text.Json;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
 using SwAgent.Win32.Files;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -12,6 +13,7 @@ internal sealed partial class AgentWriteAct
     // themselves; none keeps nothing. A copy that fails stops the act before it writes, since the level was what the plan declared.
     private AgentUnverifiedCopy? TakeWeakerRecovery(OutputDirectory work, AgentDocumentState state, string? diskBackup)
     {
+        using var phase = JobMeasurements.Phase("backup");
         switch (_plan.RecoveryLevel)
         {
             case null:

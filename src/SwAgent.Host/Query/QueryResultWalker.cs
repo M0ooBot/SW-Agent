@@ -71,6 +71,7 @@ internal sealed class QueryResultWalker
         typeof(MassPropertiesInfo), typeof(BoundingBoxInfo), typeof(PointMetres),
         typeof(Direction3), typeof(FaceAxis), typeof(FaceQuery), typeof(FaceGeometryInfo), typeof(BodyFaceInfo),
         typeof(CylindricalFaceInfo), typeof(PlanarFaceInfo), typeof(FaceSurfaceCount),
+        typeof(ModelInfo), typeof(DimensionInfo), typeof(BodyInfo), typeof(ComponentInfo),
     ];
 
     private readonly CallerContext _caller;

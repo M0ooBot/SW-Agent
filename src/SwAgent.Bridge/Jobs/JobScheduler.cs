@@ -393,7 +393,16 @@ internal sealed class JobScheduler : IDisposable
             return;
         }
         if (await _port.TrySendAsync(job.ToRunMessage(), job.MarkSendAttempted, job.Request.StopMode).ConfigureAwait(false))
+        {
+            // A cancel made after this job left the queue but before the port took it found no job to cancel there, so
+            // ask again now the run is out. The worker takes a second cancel of the same job as nothing new.
+            bool cancelled;
+            lock (_gate)
+                cancelled = ReferenceEquals(_running, job) && !job.IsDone && job.CancelReason == CancelReason.Owner;
+            if (cancelled)
+                await _port.CancelAsync(job.Id).ConfigureAwait(false);
             return;
+        }
         var requeued = false;
         lock (_gate)
         {

@@ -5,8 +5,10 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -113,6 +115,8 @@ internal sealed partial class JobRunner
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
             if (run.Tool == AgentDocumentTools.CleanupPreflight)
             {
+                JobMeasurements.SetRoute("cleanup/preflight");
+                using var phase = JobMeasurements.Phase("preflight");
                 var request = AgentCleanupRequest.Parse(run.Payload);
                 if (request.Instance != attached)
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),
@@ -143,8 +147,12 @@ internal sealed partial class JobRunner
                     null, cancel), services.ReleaseInput, cancel);
             return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
         }
-        catch (Exception error)
+        catch (Exception caught)
         {
+            var error = caught is IOException unverifiable && run.Tool == AgentDocumentTools.Checkpoint &&
+                SafetyRules.RuleOf(unverifiable) == SafetyRules.BackupCheckpointUnverifiableGeometry
+                ? AgentDocuments.WithoutWeakerCopy(unverifiable, "sw_checkpoint_document makes only a checked copy, in every mode.")
+                : caught;
             var lost = Lost(instance, error);
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {

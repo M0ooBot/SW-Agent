@@ -69,6 +69,30 @@ public static partial class Kit
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
         public static IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter = null) => KitReader.FeatureTree(path, filter);
 
+        /// <summary>
+        /// Features, dimensions, bodies and components of a document in one pass, with bounded output. Use it instead of walking
+        /// them one call at a time, and read once, not before and after each step. Ask only for the <paramref name="parts"/> needed. For <c>ctx.Document</c> or another model
+        /// already in hand, such as an untitled one, use <see cref="Docs.ReadModel"/>.
+        /// </summary>
+        /// <param name="path">The part, assembly or drawing.</param>
+        /// <param name="parts">What to read; ask only for what is needed.</param>
+        /// <param name="filter">
+        /// Keeps only rows whose name contains this text (ignoring case; a dimension's name without its <c>@document</c> suffix),
+        /// features by type and components by path too; null keeps all.
+        /// </param>
+        /// <returns>A <see cref="ModelInfo"/>; a list that was not asked for is empty.</returns>
+        /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing.</exception>
+        /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <example>
+        /// <code>
+        /// var model = Read.Model(@"C:\Models\Gear.sldprt", ModelParts.Dimensions, "Boss");
+        /// return model.Dimensions;
+        /// </code>
+        /// </example>
+        public static ModelInfo Model(SwPath path, ModelParts parts = ModelParts.All, string? filter = null) =>
+            KitReader.Model(path, parts, filter);
+
         /// <summary>The custom properties of a document: file-level, or of one configuration.</summary>
         /// <param name="path">The part, assembly or drawing.</param>
         /// <param name="configuration">A configuration name for its configuration-specific properties; null for the file-level ones.</param>
@@ -319,7 +343,26 @@ public static partial class Kit
             import.ImportStepPart(source, destination);
         }
 
-        /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
+        /// <summary>
+        /// <see cref="Read.Model"/> for a model already in hand, such as <c>ctx.Document</c>: one pass over its features,
+        /// dimensions, bodies and components, with bounded output. Opens, activates and changes nothing.
+        /// </summary>
+        /// <param name="document">An open model. In a job with verified targets it must have a path, inside that scope.</param>
+        /// <param name="parts">What to read; ask only for what is needed.</param>
+        /// <param name="filter">As for <see cref="Read.Model"/>.</param>
+        /// <returns>A <see cref="ModelInfo"/>.</returns>
+        /// <exception cref="OperationCanceledException">The job was cancelled.</exception>
+        public static ModelInfo ReadModel(ModelDoc2 document, ModelParts parts = ModelParts.All, string? filter = null)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            return KitReader.Model(document, parts, filter);
+        }
+
+        /// <summary>
+        /// Finds an open document by a case-insensitive title substring. A verified read searches its verified scope: a single exact
+        /// title (with or without the file extension) wins, else a single substring match, and several matches are refused. An
+        /// observed read searches every open document, the active one first.
+        /// </summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
         /// <entry id="connect-07-find-open-document" />
@@ -417,7 +460,7 @@ public static partial class Kit
         }
     }
 
-    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed.</summary>
+    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     /// <param name="document">The editor borrowed by the active closed-part callback.</param>
     /// <returns>A synchronous scope that rebuilds the part once when disposed. Complete this scope before saving.</returns>
     /// <entry id="curves-08-rebuild-once" />
@@ -428,14 +471,14 @@ public static partial class Kit
         return EditRuntime().BeginBatch(document);
     }
 
-    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once.</summary>
+    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     public static IDisposable Batch(LivePartEditor document)
     {
         ArgumentNullException.ThrowIfNull(document);
         return LiveEditRuntime().BeginBatch(document);
     }
 
-    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by an in-memory edit when the scope is disposed.</summary>
+    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by an in-memory edit when the scope is disposed. Never set CommandInProgress yourself; use using (Kit.Batch(...)): SolidWorks counts that flag.</summary>
     public static IDisposable Batch(ModelDoc2 document)
     {
         ArgumentNullException.ThrowIfNull(document);

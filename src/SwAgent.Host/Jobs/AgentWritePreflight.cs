@@ -20,7 +20,9 @@ internal static class AgentWritePreflight
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
         Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null,
-        IStepScopeProbe? stepScope = null)
+        IStepScopeProbe? stepScope = null, AgentDocumentState? checkpointed = null,
+        Action<AgentAssemblySnapshot>? observeAssembly = null,
+        Func<AgentDocument, (bool, ReparseIdentity?, LoadedPartEdit?)>? standalone = null)
     {
         // SPEC/11 §2.3 item 1: where a check can continue past a relaxable rule that the request's waivable set allows, it records
         // a waiver here instead of throwing. The plan carries them, in its hash.
@@ -85,7 +87,7 @@ internal static class AgentWritePreflight
             document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
         using var resolved = live ? ResolveLive() : null;
         if (resolved?.Model is AssemblyDoc && request.Effect == "edits-open-document")
-            return AgentAssemblyEditPreflight.Inspect(request, instance, data, resolved, cancel);
+            return AgentAssemblyEditPreflight.Inspect(request, instance, data, resolved, cancel, observeAssembly);
         if (request.Targets.Length != 1)
             throw Block(request.Effect, "Supply exactly one independent part target for this route.");
         if (request.ExpectedState is not null)
@@ -102,13 +104,14 @@ internal static class AgentWritePreflight
         var weakened = false;
         if (resolved is not null)
         {
-            (loadedExport, reparse, referencing) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance,
-                stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
+            // standalone: tests stand in for the walk, which needs running SolidWorks processes.
+            (loadedExport, reparse, referencing) = standalone?.Invoke(resolved) ?? RequireStandaloneLive(resolved.Model, resolved.State.Path,
+                instance, stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
                 request.Effect == "edits-open-document" ? waivers : null, cancel, request.Effect == "edits-open-document" ? request.Code : null);
             if (!loadedExport)
                 weakened = RequireCheckpointPart(resolved, stepExport ? waivers : null, backupRoute, ref loadedExport);
             if (backupRoute is not null && !weakened)
-                weakened = ProbeCheckpointContent(resolved, backupRoute, cancel);
+                weakened = ProbeCheckpointContent(resolved, backupRoute, checkpointed, cancel);
             if (resolved.State.Path.Length != 0 && WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))
                 throw Block(request.Effect, "The target is inside SW-Agent's private data. Save a separate user-owned copy first.",
                     SafetyRules.FloorPrivateDataRoot);
@@ -215,7 +218,9 @@ internal static class AgentWritePreflight
                     if (currentOutput is not null && request.Params["overwrite"]?.GetValue<bool>() != true)
                         throw Block(route, "The destination is occupied. Declare params.overwrite=true or choose a vacant native filename.",
                             SafetyRules.FloorOverwriteUndeclared);
-                    WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
+                    var advice = WritePreflight.RequireFirstSaveDestination(destination, instance, new(resolved.Model), cancel).Advice();
+                    if (advice.Length != 0)
+                        evidence[AgentWritePlan.DestinationAdviceEvidence] = new JsonArray([.. advice.Select(line => (JsonNode?)JsonValue.Create(line))]);
                     WritePreflight.RequireBackupCapability(data, outputIdentity, checked(outputTree.Sum(entry => entry.Length ?? 0) +
                         (currentOutput?.Length ?? 0)));
                     if (observations.Verify(cancel).Count != 0)
@@ -571,11 +576,19 @@ internal static class AgentWritePreflight
                 return (loaded, reparse, new LoadedPartEdit([], dependents, rebuildOrder));
             return (loaded, reparse, new LoadedPartEdit([], dependents, LeaveDependents: true));
         }
-        var derivedText = dependents.Length == 0 ? "" :
-            $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
-        var observed = $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
         if (scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
-            throw Block("live-part", observed, SafetyRules.FloorForeignInstance);
+            throw Block("live-part", Observed(), SafetyRules.FloorForeignInstance);
+        // Before any relaxed path of the edit route: none of them takes a drawing (a Guarded refusal must not offer one).
+        if (liveEdit is not null && ownership.Problems.Length == 0)
+            LoadedPartEdit.RefuseDrawingHolders(name, parents, () => AgentDocuments.Inventory((ISldWorks)instance.App),
+                liveEdit.Allows(SafetyRules.ProofLiveTargetReferenced));
+        string Observed()
+        {
+            var derivedText = dependents.Length == 0 ? "" :
+                $" Open documents that depend on it: {string.Join(", ", dependents.Select(document => document.Path.Length != 0 ? document.Path : document.Title))}.";
+            return $"The part must be independently owned. Observed {scope.Display}.{derivedText}";
+        }
+        var observed = Observed();
         // Only a part a visible document loads may be exported from its loaded model or edited in place; an invisible document
         // nothing visible references stays on the floor (SW File Manager's, DESIGN §12.1).
         if ((export is not null && loaded || hiddenEdit) && scope.State is DocumentWritePreflight.State.Hidden or DocumentWritePreflight.State.Unknown)
@@ -645,10 +658,14 @@ internal static class AgentWritePreflight
 
     // SPEC/11 §2.3 item 3, §6.5: the checkpoint's structural read, without saving a copy, so geometry the comparison cannot verify is
     // found before approval and becomes a preflight waiver. It runs only where the backup class is waivable: in Guarded the
-    // checkpoint itself still refuses it in the act, as before. Returns whether the route is weakened.
-    private static bool ProbeCheckpointContent(AgentDocument resolved, WaiverCollector backup, CancellationToken cancel)
+    // checkpoint itself still refuses it in the act, as before. Returns whether the route is weakened. checkpointed: the state of the
+    // document the repeating act holds a verified checkpoint of; that read has just answered this question for the same state
+    // (SPEC/12), and any later change is refused by the session comparison before Acting.
+    internal static bool ProbeCheckpointContent(AgentDocument resolved, WaiverCollector backup, AgentDocumentState? checkpointed,
+        CancellationToken cancel)
     {
-        if (!backup.Allows(SafetyRules.BackupCheckpointUnverifiableGeometry) || resolved.State.Configuration is not { } configuration)
+        if (resolved.State == checkpointed ||
+            !backup.Allows(SafetyRules.BackupCheckpointUnverifiableGeometry) || resolved.State.Configuration is not { } configuration)
             return false;
         try
         {

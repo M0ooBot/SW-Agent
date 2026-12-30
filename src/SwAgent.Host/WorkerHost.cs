@@ -233,6 +233,8 @@ internal sealed class WorkerHost
             }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
+            // After ready, which it must not delay: a plain read, or a worker restarted after a kill, gains nothing from it.
+            var scripts = WarmScriptsAsync(warm, stop.Token);
             scanner?.Start();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
@@ -245,6 +247,7 @@ internal sealed class WorkerHost
             Task later, selecting;
             lock (_gate)
                 (later, selecting) = (_laterRecovery, _selectionApply);
+            await ObserveAsync(scripts, "the script warm-up").ConfigureAwait(false);
             await ObserveAsync(selecting, "a selection change").ConfigureAwait(false);
             await ObserveAsync(later, "a later replay").ConfigureAwait(false);
             await DetachAsync().ConfigureAwait(false);
@@ -309,6 +312,29 @@ internal sealed class WorkerHost
                 _services.Log.Event("query.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
             }
         });
+    }
+
+    // The script and call-timing path (DESIGN.md §13.1), after the query warm-up, off the STA thread like it.
+    // A stopping worker gives both waits up: shutdown detaches from SolidWorks after this task, inside the bridge's limit.
+    private async Task WarmScriptsAsync(Task queryWarm, CancellationToken stop)
+    {
+        if (_services.Queries is not { } queries)
+            return;
+        await queryWarm.WaitAsync(stop).ConfigureAwait(false);
+        await Task.Run(() =>
+        {
+            try
+            {
+                queries.Compiler.WarmScripts(stop);
+                _services.Log.Event("script.warm", "the script compiler is warm");
+            }
+#pragma warning disable CA1031 // As for queries: each script then reports its own compile failure.
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                _services.Log.Event("script.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
+            }
+        }, stop).ConfigureAwait(false);
     }
 
     private async Task WaitForWarmAsync(Task warm)
@@ -709,7 +735,28 @@ internal sealed class WorkerHost
         }
         try
         {
-            var status = await _services.Sta.RunAsync(() => _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false) with
+            var status = await _services.Sta.RunAsync(() =>
+            {
+                try
+                {
+                    // Also the idle retry of a CommandInProgress restore that did not take (SPEC/12).
+                    // A short window: a SolidWorks that rejects calls (a dialog is up) costs this much and is tried again later.
+                    using (_services.Sta.Filter.Brief(CommandInProgressScope.IdleTryWindow))
+                    {
+                        CommandInProgressScope.RetryAbandoned(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                        // And of an option that did not go back, with the same back-off.
+                        PreferenceRestore.Retry(_services.States.For, instance, i => new SldWorksSettings((ISldWorks)i.App), idle: _services.Time);
+                    }
+                    return _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time);
+                }
+                catch (Exception error) when (ComErrors.IsDisconnect(error))
+                {
+                    // A document closed during the read disconnects its own objects. Asked here, not in a later STA turn,
+                    // where other work could keep the answer waiting. The call is bounded as every probe is.
+                    _services.Connection.SurvivedDisconnect(instance, error);
+                    throw;
+                }
+            }).ConfigureAwait(false) with
             {
                 PrivateBytes = _services.PrivateBytes(),
                 ScriptsLoaded = Volatile.Read(ref _extensionJobsStarted),
@@ -728,7 +775,8 @@ internal sealed class WorkerHost
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            if (ComErrors.IsDisconnect(ex))
+            // SolidWorks was asked in the read's own STA turn (above) whether only a document went.
+            if (ComErrors.IsDisconnect(ex) && !ComErrors.IsDocumentClosed(ex))
                 _services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
             else
                 _services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");

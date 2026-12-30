@@ -129,15 +129,21 @@ internal sealed class HiddenOpenPresentation : IHiddenOpenPresentation
 
     public void Dispose() => _scope.Dispose();
 
-    private sealed class ActivationObservation : IDisposable
+    internal sealed class ActivationObservation : IDisposable
     {
         private readonly IDisposable _events;
+        private readonly ActiveDocumentSampler? _sampler;
         private long _activation;
 
-        internal ActivationObservation(ISldWorks app) =>
-            _events = SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActive)]);
+        internal ActivationObservation(ISldWorks app)
+        {
+            if (SolidWorksEvents.ApplicationSinkAllowed(app))
+                _events = SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActive)]);
+            else
+                _events = _sampler = new(app);
+        }
 
-        internal long Read() => Interlocked.Read(ref _activation);
+        internal long Read() => _sampler?.Poll() ?? Interlocked.Read(ref _activation);
 
         private int OnActive()
         {

@@ -96,7 +96,11 @@ internal static class Program
         // a child in a kill-on-close job of the worker's own, so it ends with the worker however the
         // worker ends (and, being started inside the bridge's job, with the bridge's job too).
         using var compiler = new QueryCompiler();
-        using var queries = new QueryCache(compiler);
+        using var queries = new QueryCache(compiler)
+        {
+            TimeScriptCalls = () => !File.Exists(dataRoot.ScriptCallTimingOffPath),
+            ScriptCallsLog = line => log.Event("script.calls", line),
+        };
         var time = TimeProvider.System;
         using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter(heartbeat: new HeartbeatSignal(time)));
         // The slot's instance choice holds from here: before the first ranking, bind or replay (SPEC/02 §4.1).

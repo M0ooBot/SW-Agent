@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 
@@ -14,6 +13,10 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
     internal static readonly TimeSpan RefreshWindow = TimeSpan.FromSeconds(1);
 
     private readonly object _update = new();
+
+    // Test seams for the timeouts and sleeps of the waits, so their tests can order a sample against a wait instead of racing it.
+    internal TimeProvider WaitTime { get; init; } = TimeProvider.System;
+    internal Action<object, TimeSpan> Sleep { get; init; } = static (gate, timeout) => Monitor.Wait(gate, timeout);
 
     internal readonly record struct Reading(TimeSpan Remaining, bool Paused, bool LeaseExpired, long StageSeq, int StageAllowanceMs);
 
@@ -38,11 +41,11 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
         using var released = release.Register(Wake);
         lock (_update)
         {
-            var started = Stopwatch.GetTimestamp();
+            var started = WaitTime.GetTimestamp();
             while (true)
             {
                 var current = Read();
-                var left = timeout - Stopwatch.GetElapsedTime(started);
+                var left = timeout - WaitTime.GetElapsedTime(started);
                 if (!current.Paused)
                 {
                     var available = current.Remaining - unwindReserve;
@@ -55,7 +58,7 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
                     return;
                 // Esc Esc is local to the frame hold, so poll its cheap atomic state while waiting for IPC.
                 var releasePoll = TimeSpan.FromMilliseconds(50);
-                Monitor.Wait(_update, isHolding is not null && releasePoll < left ? releasePoll : left);
+                Sleep(_update, isHolding is not null && releasePoll < left ? releasePoll : left);
             }
         }
 
@@ -76,20 +79,20 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
         CancellationToken cancel, CancellationToken release)
     {
         // Ignore old samples even if they still have ample budget. The bridge owns deadline expiry.
-        var started = Stopwatch.GetTimestamp();
+        var started = WaitTime.GetTimestamp();
         lock (_update)
         {
             while (true)
             {
                 var current = Read();
-                var left = timeout - Stopwatch.GetElapsedTime(started);
+                var left = timeout - WaitTime.GetElapsedTime(started);
                 var arrived = current.StageSeq > sequence || current.StageSeq == sequence && (!requireUnpaused || !current.Paused);
                 if (left <= TimeSpan.Zero || current.LeaseExpired || arrived ||
                     cancel.IsCancellationRequested || release.IsCancellationRequested || isHolding?.Invoke() == false)
                     return current;
                 // Esc Esc changes local hold state without an IPC clock update.
                 var poll = TimeSpan.FromMilliseconds(50);
-                Monitor.Wait(_update, poll < left ? poll : left);
+                Sleep(_update, poll < left ? poll : left);
             }
         }
     }

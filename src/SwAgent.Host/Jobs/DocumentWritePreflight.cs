@@ -111,8 +111,7 @@ internal static class DocumentWritePreflight
     private static Target? Match(string name, WriteOwnership.Inventory inventory,
         Dictionary<string, FileObjectIdentity?> identities)
     {
-        var visiblePath = inventory.Documents.Where(doc => doc.Visible).Select(doc => doc.Path)
-            .FirstOrDefault(path => SamePath(path, name, identities));
+        var visiblePath = VisiblePath(name, inventory.Documents, identities);
         if (visiblePath is not null)
             return new(name, State.Visible, SavedPath: visiblePath);
         var references = inventory.References.Where(reference => SamePath(reference.Held, name, identities)).ToArray();
@@ -124,6 +123,27 @@ internal static class DocumentWritePreflight
         if (inventory.UnloadedReferences.FirstOrDefault(reference => SamePath(reference.Path, name, identities)) is { } unloaded)
             return new(name, State.Unloaded, $"{unloaded.State} component of '{unloaded.Holder}'");
         return null;
+    }
+
+    private static string? VisiblePath(string name, OpenDocument[] documents, Dictionary<string, FileObjectIdentity?> identities) =>
+        documents.Where(doc => doc.Visible).Select(doc => doc.Path).FirstOrDefault(path => SamePath(path, name, identities));
+
+    /// <summary>
+    /// False when classifying these targets cannot read the attached session's references: each is an untitled document name
+    /// (classified from the open documents alone) or the path of a document open visibly (found before any reference).
+    /// </summary>
+    internal static bool NeedsReferences(IReadOnlyList<string> targets, OpenDocument[] documents)
+    {
+        var identities = new Dictionary<string, FileObjectIdentity?>(PathIdentity.Comparer);
+        try
+        {
+            return targets.Any(name => !name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) &&
+                VisiblePath(name, documents, identities) is null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return true;
+        }
     }
 
     internal static string? Refusal(string effect, IReadOnlyList<Target> targets, string? newDocument = null,

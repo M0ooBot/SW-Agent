@@ -215,8 +215,24 @@ internal static class FakeExtension
                 return;
             case "echo_job_cancel":
             case "echo_job_crash":
+                // A test may hold the submission back until it has cancelled the call.
+                if (File.Exists(Path.Combine(data, "hold-submit")))
+                {
+                    File.WriteAllText(Path.Combine(data, "submit-held"), "");
+                    SpinWait.SpinUntil(() => File.Exists(Path.Combine(data, "allow-submit")), TimeSpan.FromSeconds(30));
+                }
                 var job = Submit(service!, meta["grant"]!.GetValue<string>(), query: true).GetAwaiter().GetResult();
-                File.WriteAllText(Path.Combine(data, "job-id"), job.GetProperty("id").GetString());
+                if (!job.TryGetProperty("id", out _))
+                {
+                    var refused = Path.Combine(data, "submit-refused");
+                    File.WriteAllText(refused + ".new", job.GetRawText());
+                    File.Move(refused + ".new", refused);
+                    return;
+                }
+                // Appear whole: the test reads the file as soon as it exists.
+                var jobIdFile = Path.Combine(data, "job-id");
+                File.WriteAllText(jobIdFile + ".new", job.GetProperty("id").GetString());
+                File.Move(jobIdFile + ".new", jobIdFile);
                 if (input["name"]!.GetValue<string>() == "echo_job_crash")
                     Environment.Exit(70);
                 return;

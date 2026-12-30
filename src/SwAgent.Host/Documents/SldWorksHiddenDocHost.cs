@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Documents;
 
@@ -136,12 +137,14 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         bool assemblyComponentsOnly = false,
         Func<Component2, ModelDoc2, string, bool>? takeLoadedComponent = null)
     {
+        using var reads = JobCommandScope.Reads();
         var held = new List<(string, string)>();
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
         {
             foreach (var item in documents)
             {
+                JobCommandScope.Between();
                 if (item is not ModelDoc2 { Visible: true } model)
                     continue;
                 if (model is AssemblyDoc assembly)
@@ -204,6 +207,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     /// </remarks>
     public (string Path, string Holder)? LightweightHolder(IReadOnlyCollection<string> paths)
     {
+        using var reads = JobCommandScope.Reads();
         ArgumentNullException.ThrowIfNull(paths);
         if (paths.Count == 0)
             return null;

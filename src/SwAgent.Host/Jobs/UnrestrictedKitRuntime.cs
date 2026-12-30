@@ -1,19 +1,23 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Interop;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
 /// <summary>
 /// The Kit of an unrestricted snippet (SPEC/11 §7.2 item 3): <c>Kit.Read</c> as in other snippets, and the Kit write boundaries
 /// with grants scoped to the declared targets and the output folder, so an agent can still use checked saves. Each grant checks
-/// its scope before it touches SolidWorks and checks the result after: a save leaves the target clean and its file written, an
+/// its scope before it touches SolidWorks and checks the result after: a save leaves the target clean and its file written (or,
+/// after a refused save, the file written and reported as a copy while SolidWorks still shows the document unsaved), an
 /// export or first save writes a new file in the output folder. A call outside the scope throws, with the floor rule it would
 /// break, and the snippet's raw code is unaffected.
 /// </summary>
@@ -22,6 +26,7 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     : IAgentNativeSaveRuntime, ILivePartSaveRuntime, IDocumentExportRuntime, IModelBatchRuntime, IFirstSavePartRuntime
 {
     private readonly HashSet<string> _batched = new(StringComparer.Ordinal);
+    private readonly List<(string Title, JournaledPartBatch Batch)> _batches = [];
 
     public ISldWorks App => read.App;
 
@@ -29,7 +34,11 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
 
     public CallerContext Caller => read.Caller;
 
-    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader) => read.WithHidden(path, reader);
+    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> reader)
+    {
+        using var write = JobCommandScope.Write(); // a hidden open and close
+        return read.WithHidden(path, reader);
+    }
 
     public bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> reader, [MaybeNullWhen(false)] out T result) =>
         ((IKitRuntime)read).TryWithLoadedComponent(path, reader, out result);
@@ -37,6 +46,8 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.SaveNativePart</c>: a checked save of a declared open target to its own path.</summary>
     public void Save(ModelDoc2 document)
     {
+        using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(document);
         var state = Declared(AgentDocuments.Observe(app, document), "Kit.Docs.SaveNativePart");
         CheckedSave(document, state);
@@ -45,6 +56,8 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.SaveOpenPart</c>: the same for a declared open target named by path.</summary>
     public void SaveOpenPart(SwPath source)
     {
+        using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         var path = WritePreflight.Resolve(source.WindowsPath);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length != 0 && PathIdentity.Comparer.Equals(target.Path, path))
@@ -57,6 +70,8 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
     /// <summary><c>Kit.Docs.Export</c>: a declared target written as a new file in the output folder.</summary>
     public void Export(SwPath source, SwPath destination)
     {
+        using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
         var path = WritePreflight.Resolve(source.WindowsPath);
@@ -87,17 +102,45 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         if (!_batched.Add(state.DocumentRef))
             throw new InvalidOperationException($"'{state.Title}' already had its batch in this snippet.");
         RequireHolding();
-        return JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
+        var batch = JournaledPartBatch.BeginInMemoryEdit(app, document, state.Title, journal,
             () => Declared(AgentDocuments.Observe(app, document), "Kit.Batch"), RequireHolding, issues =>
             {
                 foreach (var issue in issues)
                     report(new("rebuildWarning", state.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
             }, cancel);
+        _batches.Add((state.Title, batch));
+        return batch;
+    }
+
+    /// <summary>
+    /// Restores what a batch the snippet never disposed still holds: graphics, the tree and <c>CommandInProgress</c>, which
+    /// would otherwise stay on in the user's SolidWorks until another worker replayed the journal. Never throws over the
+    /// snippet's own outcome.
+    /// </summary>
+    internal void CloseBatches()
+    {
+        foreach (var (title, batch) in _batches)
+        {
+            try
+            {
+                if (batch.Abandon())
+                    report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch: SW-Agent restored its settings without rebuilding."));
+            }
+#pragma warning disable CA1031 // Reported; the journal keeps what did not restore.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                report(new("batchLeftOpen", title, "The snippet did not dispose Kit.Batch, and not every setting was restored: " + error.Message));
+            }
+        }
+        _batches.Clear();
     }
 
     /// <summary><c>Kit.Docs.FirstSaveOpenPart</c>: a declared untitled target saved to a new path in the output folder.</summary>
     public void FirstSaveOpenPart(string untitledTitle, SwPath destination)
     {
+        using var phase = JobMeasurements.Phase("save");
+        using var write = JobCommandScope.Write();
         ArgumentException.ThrowIfNullOrWhiteSpace(untitledTitle);
         ArgumentNullException.ThrowIfNull(destination);
         var state = plan.OpenTargets.FirstOrDefault(target => target.Path.Length == 0 &&
@@ -143,11 +186,63 @@ internal sealed class UnrestrictedKitRuntime(JobKitRuntime read, ISldWorks app, 
         RequireHolding();
         var written = File.GetLastWriteTimeUtc(state.Path);
         int errors = 0, warnings = 0;
-        var saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
-        if (!saved || errors != 0 || model.GetSaveFlag() || (state.Dirty && File.GetLastWriteTimeUtc(state.Path) == written))
+        var copies = new List<string>();
+        bool saved;
+        // Listening for this one save only, so that no earlier notice can stand for it.
+        var listening = ListenForCopies(model, copies);
+        try { saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
+        finally { StopListening(listening); }
+        var after = File.GetLastWriteTimeUtc(state.Path);
+        var changed = after != written;
+        // A missing file reads as the year 1601, and a restored one as older: neither is a write.
+        var newer = File.Exists(state.Path) && after > written;
+        var unsaved = model.GetSaveFlag();
+        // SolidWorks can write a part's file, report the save as a copy and leave the save flag set; a refused save is the known
+        // cause (docs/spikes/16-save-veto-state.md), which is not checked here. A newer write time and that notice for the own
+        // path then stand for the flag. Parts only: the state was not seen in saves of assemblies and drawings.
+        var shownUnsaved = unsaved && newer && state.Type == (int)swDocumentTypes_e.swDocPART && ReportedOwnPath(copies, state.Path);
+        if (!saved || errors != 0 || (unsaved && !shownUnsaved) || (state.Dirty && !changed))
             throw new IOException(string.Create(CultureInfo.InvariantCulture,
-                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {model.GetSaveFlag()})."));
-        report(new("kitSave", state.Path, "Saved a declared target to its own path and checked the document and file."));
+                $"The save of '{state.Path}' did not check out (saved {saved}, errors {errors}, warnings {warnings}, still unsaved {unsaved}). The file {(newer ? "was written" : "was not written: it has no newer write time")}."));
+        report(new("kitSave", state.Path, shownUnsaved
+            ? "Saved a declared target and checked that its file was written, but SolidWorks still shows the document as unsaved: it reported the save as a copy, as it can after a refused save. This shows that the file was written, not that nothing is unsaved. The mark goes away when SolidWorks is restarted, which is for the user to decide, after saving other open work; anything changed after this save is lost."
+            : "Saved a declared target to its own path and checked the document and file."));
+    }
+
+    // swFileSaveTypes_e.swFileSaveAsCopy.
+    private const int CopySave = 3;
+
+    // The files this document's saves report as copies, until StopListening. SolidWorks raises the notice by a call it waits
+    // for, before Save3 returns; one that came later would not count, and the save would fail as any that leaves the flag set.
+    // Null where the document cannot be listened to, which also leaves the flag to decide.
+    private static IDisposable? ListenForCopies(ModelDoc2 model, List<string> files)
+    {
+        if (SolidWorksEvents.DocumentInterface(model) is not { } events)
+            return null;
+        Func<int, string, int> saved = (type, file) =>
+        {
+            if (type == CopySave)
+                lock (files)
+                    files.Add(file);
+            return 0;
+        };
+        try { return SolidWorksEvents.Subscribe(model, events, [("FileSavePostNotify", saved)]); }
+        catch (Exception error) when (error is InvalidOperationException or COMException or ArgumentException or InvalidCastException) { return null; }
+    }
+
+    private static void StopListening(IDisposable? listening)
+    {
+        try { listening?.Dispose(); }
+#pragma warning disable CA1031 // A failed release must neither fail a good save nor replace what the save itself said or threw.
+        catch (Exception) { }
+#pragma warning restore CA1031
+    }
+
+    private static bool ReportedOwnPath(List<string> files, string path)
+    {
+        var names = new UnrestrictedSnippetAct.FileNames();
+        lock (files)
+            return files.Any(file => names.Same(path, file));
     }
 
     private static void SaveCopy(ModelDoc2 model, string output)

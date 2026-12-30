@@ -239,16 +239,33 @@ internal sealed class WorkerProcess : IAsyncDisposable
     /// Ends the process and its children at once (SPEC/01 §5.4). Only <see cref="WorkerSupervisor"/>
     /// calls this, and only when <see cref="SupervisorOptions.KillEnabled"/>.
     /// </summary>
-    public void Kill()
+    /// <param name="afterKill">Tests only: stands for a failure of the kill, thrown once the processes are ended.</param>
+    /// <returns>Why not all of them could be ended, when the caller has to see whether the worker itself did; else null.</returns>
+    public string? Kill(Action? afterKill = null)
     {
         try
         {
             _process.Kill(entireProcessTree: true);
+            afterKill?.Invoke();
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
             // It has exited already.
         }
+        catch (AggregateException ex)
+        {
+            // A child that cannot be ended (the compiler server, say) is reported so; the worker itself must still go.
+            try
+            {
+                _process.Kill();
+            }
+            catch (Exception again) when (again is InvalidOperationException or Win32Exception)
+            {
+                // It has exited already.
+            }
+            return ex.Message;
+        }
+        return null;
     }
 
     private static void KillStarted(Process process)

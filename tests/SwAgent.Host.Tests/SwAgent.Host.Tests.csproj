@@ -34,6 +34,8 @@
   <ItemGroup>
     <!-- Phase B Smoke's query sizing: plain arithmetic, linked in so it is tested without SolidWorks. -->
     <Compile Include="..\..\src\SwAgent.Smoke\QuerySizing.cs" Link="Smoke\QuerySizing.cs" />
+    <!-- The timing report reads log files only, so it is linked and tested the same way. -->
+    <Compile Include="..\..\src\SwAgent.Smoke\TimingReport.cs" Link="Smoke\TimingReport.cs" />
   </ItemGroup>
 
   <ItemGroup>

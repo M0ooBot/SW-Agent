@@ -12,6 +12,13 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
 {
     private bool _entered;
 
+    // Where no application sink may be advised, the active document is looked at each time the count is read.
+    private long Epoch()
+    {
+        notices.SampleActive();
+        return notices.Epoch;
+    }
+
     internal void Run(ModelDoc2 doc, Feature? feature, int mark, Action read)
     {
         if (_entered)
@@ -24,7 +31,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
 
     private void RunCore(ModelDoc2 doc, Feature? feature, int mark, Action read)
     {
-        var epoch = notices.Epoch;
+        var epoch = Epoch();
         var target = scope.Identify(doc);
         var events = notices.PartObserver(target.Identity);
         if (events is null || doc is not PartDoc || !doc.Visible)
@@ -52,7 +59,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
         var changeSelection = requested is not null && !baseline.Matches(scope, requested, doc);
         if (!switched && !changeSelection)
         {
-            if (notices.Epoch != epoch || !baseline.Matches(scope, UiSelection.Capture(scope, doc), doc) ||
+            if (Epoch() != epoch || !baseline.Matches(scope, UiSelection.Capture(scope, doc), doc) ||
                 scope.Active(app) != target || checkpoint != events.Read())
                 throw new InvalidOperationException("SolidWorks UI changed while checking the requested selection.");
             cancel.ThrowIfCancellationRequested();
@@ -67,7 +74,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             throw new InvalidOperationException("Temporary selection requires an empty list or restorable reference-plane picks.");
         var views = UiPartViews.Capture(app, scope, target, previous ?? target)
             ?? throw new InvalidOperationException("Temporary UI requires exactly one identifiable model window for each affected part.");
-        if (notices.Epoch != epoch || checkpoint != events.Read())
+        if (Epoch() != epoch || checkpoint != events.Read())
             throw new InvalidOperationException("SolidWorks UI changed while preparing temporary UI state.");
 
         var activationInstalled = false;
@@ -80,7 +87,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             {
                 cancel.ThrowIfCancellationRequested();
                 activationInstalled = cleanup.TryActivate(previous!, target, ref checkpoint,
-                    () => notices.Epoch == epoch && !cancel.IsCancellationRequested, () => certain = false, previousEvents,
+                    () => Epoch() == epoch && !cancel.IsCancellationRequested, () => certain = false, previousEvents,
                     windowsMatch: WindowsMatch);
                 if (!activationInstalled)
                     throw new InvalidOperationException("The worker could not verify the temporary active window.");
@@ -131,7 +138,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             if (certain && !selectionInstalled && !activationInstalled)
                 return;
 
-            var before = notices.Epoch;
+            var before = Epoch();
             var active = scope.Active(app);
             var positivePick = false;
             var userWindow = false;
@@ -141,7 +148,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
                 positivePick = latest.ShowsInteractivePickAfter(initial);
                 userWindow = latest.ShowsActiveTakeoverAfter(initial);
             }
-            if (before != notices.Epoch)
+            if (before != Epoch())
             {
                 Report("uiCleanupUnverified", target, "SolidWorks UI changed during the cleanup observation.");
                 return;
@@ -186,9 +193,9 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
                 }
             }
 
-            var restoreEpoch = notices.Epoch;
+            var restoreEpoch = Epoch();
             if (activationInstalled && !userWindow &&
-                !cleanup.TryActivate(target, previous!, ref checkpoint, () => notices.Epoch == restoreEpoch,
+                !cleanup.TryActivate(target, previous!, ref checkpoint, () => Epoch() == restoreEpoch,
                     otherPart: previousEvents, windowsMatch: WindowsMatch))
                 Report("uiCleanupUnverified", target, "Could not restore the previous window with verified ownership.");
         }

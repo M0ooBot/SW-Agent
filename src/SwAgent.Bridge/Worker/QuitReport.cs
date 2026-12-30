@@ -71,7 +71,8 @@ internal static class QuitReport
             var left = new List<string>(5);
             if (instance.Entries.OfType<CommandInProgressEntry>().Any())
                 left.Add("CommandInProgress set");
-            var preferences = instance.Entries.OfType<PreferenceEntry>().Select(e => e.Preference.ToString(CultureInfo.InvariantCulture)).Distinct().ToList();
+            // An owed one is named by the options report every quit makes; a snippet's own entry is not a change of SW-Agent's.
+            var preferences = instance.Entries.OfType<PreferenceEntry>().Where(e => !e.Owed && !e.Watch).Select(e => e.Preference.ToString(CultureInfo.InvariantCulture)).Distinct().ToList();
             if (preferences.Count > 0)
                 left.Add($"user preference {string.Join(", ", preferences)} changed");
             var graphics = instance.Entries.OfType<GraphicsEntry>().Select(e => Path.GetFileName(e.Doc)).Distinct().ToList();

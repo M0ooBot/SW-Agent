@@ -52,6 +52,23 @@ internal sealed class ComMessageFilter : IOleMessageFilter
     /// <summary>How long a rejected call is retried before it is cancelled.</summary>
     public TimeSpan RetryWindow { get; }
 
+    private TimeSpan? _brief;
+
+    /// <summary>
+    /// Shortens the retry window until disposed, for a call whose answer is not worth <see cref="RetryWindow"/> of waiting. On
+    /// the filter's STA thread. It bounds only calls SolidWorks rejects, not one it accepted and is slow to answer.
+    /// </summary>
+    internal IDisposable Brief(TimeSpan window)
+    {
+        _brief = window;
+        return new Restore(this);
+    }
+
+    private sealed class Restore(ComMessageFilter filter) : IDisposable
+    {
+        public void Dispose() => filter._brief = null;
+    }
+
     /// <summary>How many times a rejected call has been retried since the filter was made.</summary>
     public long Retries => Interlocked.Read(ref _retries);
 
@@ -81,7 +98,7 @@ internal sealed class ComMessageFilter : IOleMessageFilter
     public int RetryRejectedCall(nint taskCallee, int tickCount, int rejectType)
     {
         Heartbeat.OnRetryRejected(tickCount);
-        var delay = RetryDelay(tickCount, (int)Math.Min(int.MaxValue, RetryWindow.TotalMilliseconds));
+        var delay = RetryDelay(tickCount, (int)Math.Min(int.MaxValue, (_brief ?? RetryWindow).TotalMilliseconds));
         Interlocked.Increment(ref delay == CancelCall ? ref _cancelled : ref _retries);
         return delay;
     }

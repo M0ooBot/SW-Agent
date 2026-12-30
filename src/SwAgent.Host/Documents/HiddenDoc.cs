@@ -10,6 +10,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
 using SwAgent.Internal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Documents;
 
@@ -178,6 +179,7 @@ internal sealed class HiddenDoc<TDoc>
         Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null, bool retainLoadedDependencies = false,
         bool refuseLightweightDependencies = false)
     {
+        using var phase = JobMeasurements.Phase("reopenedCopy");
         if (retainLoadedDependencies && retainedDependencies is not null)
             throw new ArgumentException("Retain either the loaded dependencies found under the gate or an exact set, not both.", nameof(retainLoadedDependencies));
         ArgumentException.ThrowIfNullOrEmpty(path);

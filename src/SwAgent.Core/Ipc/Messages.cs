@@ -437,6 +437,15 @@ public sealed record JobFinding(string Kind, string Path, string Detail)
     /// caught it and carried on: the bridge keeps a warning, not a restart (issue #12).
     /// </summary>
     public const string ServerFaultCaught = "solidWorksFaultCaught";
+
+    /// <summary>
+    /// The kind of the finding an act carries when SolidWorks' <c>CommandInProgress</c> flag is left on (SPEC/12). Every such
+    /// result carries it; the tray says it once for each SolidWorks session.
+    /// </summary>
+    public const string CommandInProgressOn = "commandInProgressOn";
+
+    /// <summary>The kind of the finding that says a snippet changed a per-user SolidWorks option.</summary>
+    public const string UserOptionChanged = "userOptionChanged";
 }
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>
@@ -506,9 +515,34 @@ public sealed record JobTiming(long CompileMs, long RunMs, long SerialiseMs, lon
     /// <summary>The duration of the named Kit operation, when available.</summary>
     public long? SlowMemberMs { get; init; }
 
+    /// <summary>The write route, such as <c>agent-v1/LiveEdit</c>; null for a job that is not a write.</summary>
+    public string? Route { get; init; }
+
+    /// <summary>How many documents were open when a write first listed them; null when unknown.</summary>
+    public int? OpenDocuments { get; init; }
+
+    /// <summary>
+    /// A write's exclusive phase times, which add up to <see cref="TotalMs"/>: what no phase covers is <c>unattributed</c>.
+    /// </summary>
+    public IReadOnlyList<PhaseTiming>? Phases { get; init; }
+
+    /// <summary>The members a write's script spent the most time in, by self time.</summary>
+    public IReadOnlyList<CallTiming>? Calls { get; init; }
+
     /// <summary>No time recorded.</summary>
     public static JobTiming Zero { get; } = new(0, 0, 0, 0);
 }
+
+/// <summary>One phase of a write.</summary>
+/// <param name="Name">The phase.</param>
+/// <param name="Ms">Its time, excluding the phases nested in it.</param>
+public sealed record PhaseTiming(string Name, long Ms);
+
+/// <summary>One SolidWorks or Kit member a write's script called.</summary>
+/// <param name="Member">The type and member name, or <c>(other)</c>.</param>
+/// <param name="Count">How often it was called.</param>
+/// <param name="Ms">Its total self time.</param>
+public sealed record CallTiming(string Member, long Count, long Ms);
 
 /// <summary>Bridge → worker: close what it opened, restore journaled state, exit.</summary>
 public sealed record ShutdownMessage : IpcMessage;

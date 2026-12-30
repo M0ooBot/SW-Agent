@@ -388,6 +388,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
             var state = ReceiptText(result, "stage");
+            // Quitting, only a recovery that finished is recorded: cancelled, never run, refused or lost with its worker, the
+            // record keeps its stage for the next start to recover.
+            if (_stopping && (!recovery.Ok || state is not ("restored" or "conflict" or "verified")))
+                return;
             if (UsesAgentFileRestore(record) && recovery.Ok &&
                 (!PathIdentity.Comparer.Equals(ReceiptText(result, "destination"), Path.Combine(target.Request.OutputFolder, target.Request.FileName)) ||
                     state is ("restored" or "verified") && ReceiptText(result, "changeId") != id))
@@ -441,14 +445,24 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             };
             var wireCode = record.Interruption?["error"]?["code"]?.GetValue<string>();
             var cause = ErrorCodes.TryParse(wireCode, out var original) ? original : ErrorCode.BridgeRestarted;
-            var message = state switch
+            var recoveredNote = state switch
             {
+                // The worker found the destination untouched: there was nothing to recover, so recovery is not mentioned.
+                "restored" when result["nothingPublished"] is JsonValue untouched && untouched.TryGetValue<bool>(out var nothing) && nothing =>
+                    // The change the comparison found may still be unsaved in the user's document.
+                    selectedRestoredOnly
+                        ? "Nothing was published. Other watched state remains unresolved: inspect the changed document first."
+                        : "Nothing was published.",
                 "restored" when selectedRestoredOnly =>
                     "The approved destinations were reconciled. Other watched state remains unresolved.",
                 "restored" => "The requested file change did not complete. Recovery restored and verified its original baseline.",
                 "conflict" => "Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.",
                 _ => "A completed publication receipt was found and its output was retained.",
             };
+            // Why the change failed leads; what recovery found follows.
+            var failure = record.Interruption?["error"]?["message"]?.GetValue<string>()?.TrimEnd();
+            var message = string.IsNullOrEmpty(failure) ? recoveredNote :
+                $"{failure}{(failure[^1] is '.' or '!' or '?' ? "" : ".")} {recoveredNote}";
             var report = ToolResult.Failure(cause, message).WithField("recovery", result);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
@@ -500,6 +514,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 Origin: new(record.Owner.Client, null)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
+        // As in ReconcileAsync: quitting, only a recovery that finished is recorded.
+        if (_stopping && (!recovered.Ok || ReceiptText(recovered.ToJson(), "stage") == "retryable"))
+            return;
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
         {
             changes.RecordRecoveryAttempt(record.Id, recovered);
@@ -1273,6 +1290,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         try
         {
             var check = await JobResultAsync(running.Job).ConfigureAwait(false);
+            // A preflight and a checkpoint write no model or output, so one a quit lost has a known outcome.
+            var lostAtQuit = !check.Ok && running.Job.EndedWorker is { Quitting: true };
+            if (lostAtQuit)
+                check = CancelledByQuit(check, running.CheckpointRef is null
+                    ? "SW-Agent quit before this change started to write, so nothing was written. Submit it again once SW-Agent runs."
+                    : "SW-Agent quit before the checkpoint was finished, so none was recorded and nothing was written to the model.");
             if (running.CheckpointRef is { } checkpoint)
                 return FinishCheckpoint(running, checkpoint, check);
             if (running.Job.Request.OwnedStagePlan is not null)
@@ -1286,7 +1309,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 }
             }
             if (running.Cancellation.IsCancellationRequested)
-                return Finish(running, ChangeStage.Preflight, Cancelled());
+                return Finish(running, ChangeStage.Preflight, lostAtQuit ? check : Cancelled());
+            if (lostAtQuit)
+                return Finish(running, ChangeStage.Preflight, check);
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, running.Unrestricted is { } refusedUnrestricted
                     ? AddWriteDiagnostic(check, running.Revision, UnrestrictedSnippetRequest.Route, refusedUnrestricted.Targets, "request",
@@ -2288,6 +2313,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         lock (_gate)
             durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        // No act boundary was crossed and none can be now, so this outcome is known: cancelled, as a start after a crash there says.
+        if (stage == ChangeStage.Backup && !result.Ok && running.Job.EndedWorker is { Quitting: true })
+            result = CancelledByQuit(result, "SW-Agent quit before this change started to write, so nothing was written. Submit it again once SW-Agent runs.");
         if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet)
             result = WithOwnedWorkerExit(running, result);
         result = ClassifyOwnedStop(running.Job, result);
@@ -2337,7 +2365,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 MatchesItemPaths(receipt, running.Id, paths, "partial") && receipt["items"] is JsonArray partialItems &&
                 partialItems.OfType<JsonObject>().All(item => ReceiptText(item, "diskOutcome") is "untouched" or "put_back" or "replaced");
             canRetry |= running.PreviousOutput.LoadedPrior?.Interrupted != true &&
-                result.Error is ErrorCode.Cancelled or ErrorCode.Timeout &&
+                (result.Error is ErrorCode.Cancelled or ErrorCode.Timeout || running.Job.EndedWorker is { Quitting: true }) &&
                 File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
             if (!result.Ok)
             {
@@ -3200,6 +3228,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind,
             QualifiedAssembly: qualifiedAssembly, QualifiedPart: qualifiedPart, QualifiedDrawing: qualifiedDrawing);
         return HasCapability(supervisor, instance, supervisor.WorkerGeneration, scope.RequiredCapability) ? scope : null;
+    }
+
+    private static ToolResult CancelledByQuit(ToolResult lost, string message)
+    {
+        var body = lost.ToJson();
+        body["error"]!["code"] = ErrorCode.Cancelled.ToWire();
+        body["error"]!["message"] = message;
+        body["summary"] = $"{ErrorCode.Cancelled.ToWire()}: {message}";
+        return ToolResult.FromPersisted(body, ErrorCode.Cancelled);
     }
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");

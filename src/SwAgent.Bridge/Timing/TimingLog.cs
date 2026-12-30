@@ -59,6 +59,18 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
             ["flags"] = record.Flags is { } flags ? new JsonArray(flags.Select(code => (JsonNode?)code).ToArray()) : null,
             ["outcome"] = record.Outcome,
         };
+// Present only for writes, so lines of other calls are as before.
+        if (record.Route is { } route)
+            line["route"] = route;
+        if (record.OpenDocuments is { } openDocuments)
+            line["openDocuments"] = openDocuments;
+        if (record.Phases is { } phases)
+            line["phases"] = new JsonArray([.. phases.Select(phase => (JsonNode?)new JsonObject { ["name"] = phase.Name, ["ms"] = phase.Ms })]);
+        if (record.Calls is { } calls)
+            line["calls"] = new JsonArray([.. calls.Select(call => (JsonNode?)new JsonObject
+            {
+                ["member"] = call.Member, ["count"] = call.Count, ["ms"] = call.Ms,
+            })]);
         if (record.Service is { } service)
             line["service"] = new JsonObject
             {

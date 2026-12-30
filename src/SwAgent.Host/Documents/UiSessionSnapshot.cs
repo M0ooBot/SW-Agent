@@ -1,4 +1,5 @@
 using SolidWorks.Interop.sldworks;
+using SwAgent.Host.Journal;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Documents;
@@ -17,6 +18,7 @@ internal sealed record UiSessionSnapshot(UiDocument? Active, IReadOnlyList<UiDoc
             var documents = new List<UiDocumentState>(open.Length);
             foreach (var item in open)
             {
+                JobCommandScope.Between();
                 if (item is not ModelDoc2 doc)
                     throw new InvalidOperationException("The worker could not inspect an open document.");
                 documents.Add(new(UiSelection.Capture(scope, doc), doc.Visible));

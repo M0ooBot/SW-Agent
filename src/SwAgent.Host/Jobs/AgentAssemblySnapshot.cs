@@ -7,11 +7,15 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
+using SwAgent.Host.Journal;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
 internal sealed record AssemblyOccurrence(string Identity, string Name, string Path, string Configuration,
     int Suppression, bool Fixed, bool Virtual, double[]? Transform, bool? DocumentDirty);
+/// <summary>Where one component is and whether its part has unsaved changes.</summary>
+internal sealed record AssemblyPlacement(string Name, double[]? Transform, bool? DocumentDirty);
 internal sealed record AssemblyMate(string Identity, string Name, string Type, bool Suppressed, int Error, bool Warning,
     double[] Dimensions, AssemblyMateEndpoint[] Endpoints, int? NativeType = null, int? Alignment = null,
     bool? Flipped = null, bool? RotationLocked = null, int? FirstArcCondition = null, int? SecondArcCondition = null,
@@ -62,6 +66,15 @@ internal sealed class AssemblyObjectObservations
     }
 }
 
+/// <summary>A mate end SolidWorks returned no geometry for; the ends of a suppressed component's mates are such.</summary>
+/// <param name="mate">The mate's name.</param>
+/// <param name="component">The component the end belongs to, when SolidWorks names one.</param>
+internal sealed class UnresolvedMateEndpointException(string mate, string? component)
+    : IOException($"Mate '{mate}' returned an unresolved endpoint.")
+{
+    internal string? Component { get; } = component;
+}
+
 internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccurrence[] Components, AssemblyMate[] Mates,
     AssemblyEquation[] Equations, AssemblyFeature[]? Features = null, AssemblyEquationSettings? EquationSettings = null,
     string[]? Configurations = null, ReadModelContent.ReadProperty[]? Properties = null)
@@ -72,8 +85,27 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
 
+    /// <summary>Only the placements and save flags of the components, for a few calls each instead of a full read.</summary>
+    internal static AssemblyPlacement[] ReadPlacements(ModelDoc2 model, CancellationToken cancel)
+    {
+        using var flag = JobCommandScope.Reads();
+        using var reads = new AssemblyReads();
+        var raw = ReadNativeArray(((AssemblyDoc)model).GetComponents(false), "assembly occurrences");
+        reads.KeepAll(raw);
+        return [.. raw.Select(item =>
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (item is not Component2 component)
+                throw new IOException("The assembly returned an unreadable occurrence.");
+            var child = reads.Keep(component.GetModelDoc2()) as ModelDoc2;
+            return new AssemblyPlacement(component.Name2, reads.Keep(component.Transform2)?.ArrayData as double[], child?.GetSaveFlag());
+        })];
+    }
+
     internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
     {
+        using var phase = JobMeasurements.PhaseUnlessInPhase("assemblyRead");
+        using var flag = JobCommandScope.Reads();
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");
         using var reads = new AssemblyReads();
@@ -177,7 +209,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     if (owner is not null && ReferenceEquals(reads.Keep(owner.GetModelDoc2()), model))
                         owner = null;
                     var reference = reads.Keep(entity.Reference) ??
-                        throw new IOException($"Mate '{feature.Name}' returned an unresolved endpoint.");
+                        throw new UnresolvedMateEndpointException(feature.Name, owner?.Name2);
                     var endpointType = entity.ReferenceType2;
                     if (endpointType <= 0) throw new IOException($"Mate '{feature.Name}' has an unknown endpoint type.");
                     string portable = PortableReference(owner, reference, endpointType);
@@ -319,7 +351,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             {
                 var sketch = new List<string>();
                 LivePartStructure.ReadSketch(feature, type == "3DProfileFeature", sketch, cancel);
-                definition = JsonSerializer.Serialize(sketch);
+                definition = JsonSerializer.Serialize(LivePartStructure.Unsigned([.. sketch]));
             }
             else if (type == "RefPlane")
             {
@@ -327,7 +359,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     reads.Keep(plane.Transform)?.ArrayData is not double[] { Length: 16 } geometry ||
                     geometry.Any(value => !double.IsFinite(value)))
                     throw new IOException($"Plane '{name}' has an unreadable transform.");
-                definition = JsonSerializer.Serialize(geometry);
+                definition = JsonSerializer.Serialize(geometry.Select(LivePartStructure.Unsigned));
             }
             else if (type == "NotesAreaFtrFolder" && parentType == "DetailCabinet")
             {
@@ -348,7 +380,8 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     throw new IOException($"The native light '{name}' has incomplete properties.");
                 definition = JsonSerializer.Serialize(new
                 {
-                    nativeName = model.GetLightSourceName(id), userName = model.LightSourceUserName[id], properties,
+                    nativeName = model.GetLightSourceName(id), userName = model.LightSourceUserName[id],
+                    properties = properties.Select(LivePartStructure.Unsigned),
                     locked = model.IsLightLockedToModel(id), enabledInRender = extension.GetLightEnabledInRender(id),
                     keepInRenderScene = extension.GetKeepLightInRenderScene(id),
                 });
@@ -388,7 +421,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 var dimension = reads.Keep(display.GetDimension2(0));
                 if (dimension is null || !double.IsFinite(dimension.SystemValue))
                     throw new IOException($"A dimension on '{feature.Name}' is unreadable.");
-                dimensions.Add(dimension.SystemValue);
+                dimensions.Add(LivePartStructure.Unsigned(dimension.SystemValue));
             }
             return dimensions.ToArray();
         }
@@ -539,6 +572,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
 
     internal AssemblyDifference Compare(ModelDoc2 model, AgentAssemblySnapshot after, double tolerance)
     {
+        using var flag = JobCommandScope.Reads();
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
         var currentComponents = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
@@ -760,14 +794,18 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         AssemblyMateEndpoint[] endpoints) => definition switch
     {
         AngleMateFeatureData angle when !angle.IsAdvancedMate && angle.ReferenceEntity is null =>
-            JsonSerializer.Serialize(new { angle.Angle, angle.FlipDimension, angle.MateAlignment }),
+            JsonSerializer.Serialize(new { Angle = LivePartStructure.Unsigned(angle.Angle), angle.FlipDimension, angle.MateAlignment }),
         DistanceMateFeatureData distance when type == (int)swMateType_e.swMateDISTANCE =>
             DistanceDefinition(featureType, distance, alignment, endpoints),
         GearMateFeatureData gear => JsonSerializer.Serialize(new { gear.GearRatioNumerator, gear.GearRatioDenominator, gear.Reverse }),
         ConcentricMateFeatureData concentric => JsonSerializer.Serialize(new { concentric.LockRotation, concentric.MateAlignment }),
         CoincidentMateFeatureData when type == (int)swMateType_e.swMateCOINCIDENT => "coincident",
         ParallelMateFeatureData when type == (int)swMateType_e.swMatePARALLEL =>
-            JsonSerializer.Serialize(new { mate.MaximumVariation, mate.MinimumVariation }),
+            JsonSerializer.Serialize(new
+            {
+                MaximumVariation = LivePartStructure.Unsigned(mate.MaximumVariation),
+                MinimumVariation = LivePartStructure.Unsigned(mate.MinimumVariation),
+            }),
         PerpendicularMateFeatureData when type == (int)swMateType_e.swMatePERPENDICULAR => "perpendicular",
         _ => null,
     };
@@ -778,14 +816,20 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         if (distance.IsAdvancedMate)
             return null;
         if (featureType != "MateDistanceDim" || !IsExternalPointPlane(endpoints))
-            return JsonSerializer.Serialize(new { distance.Distance, distance.FlipDimension, distance.MateAlignment });
+            return JsonSerializer.Serialize(new
+            {
+                Distance = LivePartStructure.Unsigned(distance.Distance), distance.FlipDimension, distance.MateAlignment,
+            });
 
         // SolidWorks 2024 SP5 returns out-of-enum and unstable MateAlignment on this
         // feature-data object. The same alignment comes from IMate2.Alignment, which
         // is validated here and compared by SameMate for every snapshot.
         if (!IsVerifiedAlignment(alignment))
             return null;
-        return JsonSerializer.Serialize(new { distance.Distance, distance.FlipDimension, MateAlignment = alignment });
+        return JsonSerializer.Serialize(new
+        {
+            Distance = LivePartStructure.Unsigned(distance.Distance), distance.FlipDimension, MateAlignment = alignment,
+        });
     }
 
     private static bool IsVerifiedAlignment(int? alignment) => alignment is

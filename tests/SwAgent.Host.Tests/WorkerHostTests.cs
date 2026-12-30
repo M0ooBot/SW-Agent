@@ -48,6 +48,95 @@ public sealed class WorkerHostTests : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // A status read cut off by a closed document asks SolidWorks in the same STA turn: asked in a later one, behind other
+    // work, no answer in time would pass for a lost SolidWorks.
+    [Fact]
+    public async Task A_status_read_that_meets_a_closed_document_keeps_the_connection_whatever_waits_for_the_sta()
+    {
+        var reads = 0;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(("GetProcessID", _ => FakeFinder.Instance().Pid));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        using var behind = new ManualResetEventSlim();
+        await StartAsync(configure: services => services with
+        {
+            ReadStatus = attached =>
+            {
+                if (Interlocked.Increment(ref reads) != 1)
+                    return new StatusMessage(0, DateTimeOffset.UtcNow);
+                Task.Run(() => { _ = _sta.RunAsync(() => { Thread.Sleep(TimeSpan.FromSeconds(7)); behind.Set(); }); }, Ct).Wait(Ct);
+                throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010108))!;
+            },
+        });
+        await AttachedReadyAsync();
+
+        await Until(() => behind.IsSet && _log.Has("status.failed"), "the failed read and the work behind it");
+
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task An_idle_worker_retries_a_CommandInProgress_restore_that_did_not_take()
+    {
+        var flag = false;
+        var rejecting = false;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("get_CommandInProgress", _ => Volatile.Read(ref flag)),
+            ("set_CommandInProgress", args =>
+            {
+                if (Volatile.Read(ref rejecting))
+                    throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80010001))!;
+                Volatile.Write(ref flag, (bool)args[0]!);
+                return null;
+            }));
+        var instance = FakeFinder.Instance() with { App = app };
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        _finder.Next(instance);
+        await StartAsync(states: states, configure: services => services with { ReadStatus = _ => new StatusMessage(0, DateTimeOffset.UtcNow) });
+        Assert.Equal(instance.Pid, (await AttachedReadyAsync()).SwPid);
+
+        await _sta.RunAsync(() =>
+        {
+            var journal = states.For(instance).Journal;
+            var scope = CommandInProgressScope.Enter(new SldWorksSettings(app), journal)!;
+            Volatile.Write(ref rejecting, true);
+            scope.Dispose();
+            Volatile.Write(ref rejecting, false);
+            Assert.True(Volatile.Read(ref flag));
+        }).WaitAsync(Generous, Ct);
+
+        await Until(() => !Volatile.Read(ref flag), "the idle retry");
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task An_idle_worker_sets_back_an_option_that_did_not_take()
+    {
+        var prompt = false;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("GetUserPreferenceToggle", _ => Volatile.Read(ref prompt)),
+            ("SetUserPreferenceToggle", args =>
+            {
+                Volatile.Write(ref prompt, (bool)args[1]!);
+                return null;
+            }));
+        var instance = FakeFinder.Instance() with { App = app };
+        var states = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
+        _finder.Next(instance);
+        await StartAsync(states: states, configure: services => services with { ReadStatus = _ => new StatusMessage(0, DateTimeOffset.UtcNow) });
+        Assert.Equal(instance.Pid, (await AttachedReadyAsync()).SwPid);
+
+        await _sta.RunAsync(() =>
+        {
+            var journal = states.For(instance).Journal;
+            var entry = journal.BeforePreference(PreferenceType.Toggle, 10, PreferenceEntry.ToJson(true));
+            PreferenceRestore.Owe(journal, [entry.Id]);
+        }).WaitAsync(Generous, Ct);
+
+        await Until(() => Volatile.Read(ref prompt), "the idle retry");
+        await ShutdownAsync();
+    }
+
     [Fact]
     public async Task Ready_comes_first_and_carries_the_kit_version_and_state()
     {
@@ -212,6 +301,10 @@ public sealed class WorkerHostTests : IAsyncDisposable
         await StartAsync(queries: queries);
         Assert.IsType<ReadyMessage>(await ReceiveAsync());
         Assert.True(_log.Has("query.warm"), string.Join("\n", _log.Lines)); // warmed (the compile server started) before ready
+        var waited = System.Diagnostics.Stopwatch.StartNew(); // the script path is warmed after ready, in the background
+        while (!_log.Has("script.warm") && waited.Elapsed < Generous)
+            await Task.Delay(20, Ct);
+        Assert.True(_log.Has("script.warm"), string.Join("\n", _log.Lines));
 
         var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "Enumerable.Range(1, 3).Select(i => new { I = i })" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
         await SendAsync(run);
@@ -221,6 +314,43 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal("""[{"I":1},{"I":2},{"I":3}]""", result.Value!.Value.GetRawText());
         Assert.Equal([JobPhase.Compiling, JobPhase.Running, JobPhase.Serialising], phases);
         await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Shutdown_does_not_wait_for_a_script_warm_up_behind_a_compilation_that_hangs()
+    {
+        using var compiler = new QueryCompiler(new QueryLimits
+        {
+            MaxLambdaNesting = 10,
+            MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
+            CompileBudget = TimeSpan.FromSeconds(1),
+            ServerWallClockLimit = TimeSpan.FromSeconds(15),
+        });
+        using var queries = new QueryCache(compiler);
+        Task<string?>? slow = null;
+        var log = new TestLog(name =>
+        {
+            if (name != "query.warm")
+                return;
+            // Hold the compile server, as a compilation that hangs would, before the script warm-up asks for it.
+            slow = Task.Run(() =>
+            {
+                using var result = compiler.Compile(Query.CompileServerTests.NestedSums(7), Ct);
+                return result.Error?.Message;
+            }, Ct);
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            while (!compiler.Server.Busy && waiting.Elapsed < Generous)
+                Thread.Sleep(10);
+        });
+        await StartAsync(queries: queries, configure: services => services with { Log = log });
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+
+        await ShutdownAsync();
+
+        Assert.False(slow!.IsCompleted, "the worker's exit lasted as long as the compilation holding the server");
+        Assert.False(log.Has("script.warm"), string.Join("\n", log.Lines));
+        Assert.False(log.Has("script.warmFailed"), string.Join("\n", log.Lines));
+        await slow;
     }
 
     [Fact]

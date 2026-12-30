@@ -14,6 +14,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- What the spikes and Smoke do with a disposable SolidWorks' temporary files and idle time, which have no tests of
+         their own: the same file, compiled here. -->
+    <Compile Include="..\..\spikes\Common\DisposableSolidWorks.cs" Link="DisposableSolidWorks.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Win32\SwAgent.Win32.csproj" />
   </ItemGroup>
 </Project>

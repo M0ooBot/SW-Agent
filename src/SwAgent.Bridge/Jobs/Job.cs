@@ -233,6 +233,9 @@ internal sealed class Job
     internal JobTiming? TakeObservationTiming() =>
         Timing is { } timing && Interlocked.Exchange(ref _observedTiming, 1) == 0 ? timing : null;
 
+    // True once, for a finished job the worker gave no timing for, so that it is logged once.
+    internal bool TakeUnanswered() => Timing is null && Interlocked.Exchange(ref _observedTiming, 1) == 0;
+
     public CancelReason CancelReason { get; set; }
 
     /// <summary>Whether the deadline has been reported (it is acted on once).</summary>

@@ -195,11 +195,17 @@ internal sealed partial class WriteAdmission
         if (LeavesDependents(plan))
             recoverySummary += " The documents derived from the part are left as they are and show its earlier geometry until rebuilt.";
         // SPEC/11 §6.4 item 6: unsaved component state is outside the assembly copy; a snippet that can reach the parts' documents gets
-        // an unverified live copy of each loaded part with unsaved changes before it runs. One sentence, whichever applies (third review, F).
-        if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["componentCopies"] is JsonArray { Count: > 0 } copied)
-            recoverySummary += " Unsaved component state is outside that copy; because the snippet can reach the parts' documents, each loaded " +
-                "part with unsaved changes gets an unverified live copy before it runs: " +
-                string.Join(", ", copied.OfType<JsonObject>().Select(part => ReceiptText(part, "title"))) + ".";
+        // an unverified live copy of each loaded part with unsaved changes before it runs, and every such part without a window gets one
+        // whatever the snippet names. One sentence, whichever applies (third review, F).
+        string[] copied = plan.Route != AgentWritePlan.LiveAssemblyEdit ? [] :
+            [.. (plan.Evidence["componentCopies"] as JsonArray ?? []).OfType<JsonObject>().Select(part => ReceiptText(part, "title") ?? ""),
+                .. (plan.Evidence["componentCopiesUnlisted"] as JsonArray ?? []).Select(path => path!.GetValue<string>())];
+        if (copied.Length != 0)
+            recoverySummary += " Unsaved component state is outside that copy, so an unverified live copy is taken before the snippet " +
+                "runs of each of these documents with unsaved changes (those without a window would lose them if their last occurrence were " +
+                "suppressed, deleted or replaced): " + string.Join(", ", copied) +
+                (plan.Evidence["componentCopyBytes"]?.GetValue<long>() is { } bytes
+                    ? FormattableString.Invariant($" (saved files {bytes / 1048576.0:0.#} MB).") : ".");
         else if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
@@ -217,6 +223,7 @@ internal sealed partial class WriteAdmission
         var skipped = plan.Waivers is { Length: > 0 } recorded && mode == SafetyMode.Auto
             ? " Checks skipped under Auto: " + string.Join(" ", recorded.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
             : "";
+        recoverySummary += plan.DestinationAdvice();
         var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}{skipped}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
             request.Extension is null ? request.Code : null, paths, outputFolder, hash);
@@ -771,7 +778,13 @@ internal sealed partial class WriteAdmission
             originalError = body["error"] as JsonObject;
         var reason = originalError is null ? "The requested write could not be verified." :
             ReceiptText(originalError, "message") ?? "The requested write could not be verified.";
-        var next = restored ? "The requested edit did not complete. Inspect the restored baseline and fix the original failure before submitting a new attempt." :
+        var untouched = body["recovery"]?["nothingPublished"] is JsonValue published && published.TryGetValue<bool>(out var nothing) && nothing;
+        var unresolved = body["unreconciledFindings"] is JsonArray { Count: > 0 };
+        var next = untouched ? unresolved
+                ? "Nothing was published, but other watched state remains unresolved. Inspect the changed document first: it may hold " +
+                    "an unsaved change. Then fix the original failure before submitting a new attempt."
+                : "Nothing was published. Fix the original failure before submitting a new attempt." :
+            restored ? "The requested edit did not complete. Inspect the restored baseline and fix the original failure before submitting a new attempt." :
             canUndo ? "Inspect the retained output and request a separately confirmed sw_undo_change if you need to restore the backup." :
             dispatched ? "Inspect the retained state and recovery evidence before deciding on a new attempt." :
             "Check the attachment and submit a fresh preflight if the write is still needed.";
@@ -855,8 +868,22 @@ internal sealed partial class WriteAdmission
             !MatchesCheckpoint(receipt, reference, Path.Combine(backupsDirectory, "checkpoints"))))
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not return a complete verified checkpoint for the requested document.")
                 .WithField("observation", receipt);
-        return FinishScopedAct(running, ChangeStage.Preflight, result, outcome: result.Ok ? "checkpointed" : "failed");
+        return FinishScopedAct(running, ChangeStage.Preflight, result,
+            outcome: result.Ok ? "checkpointed" : running.Job.EndedWorker is { Quitting: true } ? "cancelled" : "failed");
     }
+
+    // The checkpoint holds the approved document. SPEC/12: a repeated capture holds it under the update stamp it moved to, which the
+    // receipt must report, from the approved number to the captured one. It may hold the save flag on where the approval had it off,
+    // reported as that. Everything else is equal.
+    private static bool MatchesCapturedState(AgentDocumentState approved, AgentDocumentState captured, JsonNode? repeated) =>
+        captured == approved ||
+        repeated is JsonObject move && Is(move["stampBefore"], approved.Stamp) && Is(move["stampAfter"], captured.Stamp) &&
+        (captured with { Stamp = approved.Stamp } == approved ||
+            !approved.Dirty && captured.Dirty && Is(move["saveFlagBefore"], false) && Is(move["saveFlagAfter"], true) &&
+            captured with { Stamp = approved.Stamp, Dirty = false } == approved);
+
+    private static bool Is<T>(JsonNode? node, T expected) =>
+        node is JsonValue value && value.TryGetValue<T>(out var found) && EqualityComparer<T>.Default.Equals(found, expected);
 
     private bool MatchesLiveWriteReceipt(string id, AgentWritePlan plan, JsonObject receipt)
     {
@@ -867,7 +894,8 @@ internal sealed partial class WriteAdmission
                 assemblyBefore.DocumentRef == currentAssembly.DocumentRef && assemblyBefore.Configuration == currentAssembly.Configuration &&
                 PathIdentity.Comparer.Equals(assemblyBefore.Path, currentAssembly.Path) &&
                 receipt["checkpoint"] is JsonObject assemblyCheckpoint &&
-                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) == assemblyBefore &&
+                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) is { } captured &&
+                MatchesCapturedState(assemblyBefore, captured, receipt["checkpointRepeated"]) &&
                 ReceiptText(receipt, "checkpointId") == ReceiptText(assemblyCheckpoint, "checkpointId") &&
                 MatchesCheckpoint(assemblyCheckpoint, assemblyBefore.DocumentRef, Path.Combine(backupsDirectory, id), type: 2) &&
                 receipt["created"] is JsonObject && receipt["removed"] is JsonObject && receipt["changed"] is JsonObject &&

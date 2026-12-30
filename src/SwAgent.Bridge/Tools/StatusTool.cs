@@ -36,6 +36,9 @@ internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full
 
     /// <summary>The calling session's allowances (SPEC/11 §8.3), as <c>safetyMode.allowances</c> lists them; none when not given.</summary>
     public JsonArray? Allowances { get; init; }
+
+    /// <summary>The SolidWorks options SW-Agent changed and has not set back (<see cref="Worker.OptionNotices"/>).</summary>
+    public IReadOnlyList<string> UnrestoredOptions { get; init; } = [];
 }
 
 /// <summary>
@@ -143,6 +146,8 @@ internal static class StatusTool
             fields.Add(("notice", snapshot.Notice));
         if (snapshot.RecoveryReport is not null)
             fields.Add(("recoveryReport", snapshot.RecoveryReport));
+        if (bridge.UnrestoredOptions.Count > 0)
+            fields.Add(("unrestoredOptions", new JsonArray([.. bridge.UnrestoredOptions.Select(option => (JsonNode?)JsonValue.Create(option))])));
         if (bridge.Full)
         {
             fields.Add(("instances", snapshot.Instances is not { } report ? null : new JsonArray([.. report.List.Select(i => (JsonNode)new JsonObject
@@ -182,7 +187,8 @@ internal static class StatusTool
         var update = knowledge.Pending is { } pending ? $" Knowledge update {pending} waiting for review (the user reviews it from the SW-Agent tray)." : "";
         var mode = bridge.SafetyMode.Mode == Core.Safety.SafetyMode.Guarded ? ""
             : $" The user set SW-Agent's safety mode to {SafetyModeText.Name(bridge.SafetyMode.Mode)} (safetyMode).";
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + HealthStatus.Summary(snapshot) + Elevation(bridge, unreachable) + mode + update, fields);
+        var options = bridge.UnrestoredOptions.Count == 0 ? "" : " Tell the user: " + string.Join(" ", bridge.UnrestoredOptions);
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + HealthStatus.Summary(snapshot) + Elevation(bridge, unreachable) + mode + update + options, fields);
     }
 
     // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.

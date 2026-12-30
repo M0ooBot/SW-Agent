@@ -143,7 +143,9 @@ internal sealed class WorkerJournal : IWorkerJournal
                         break;
                     if (swMajor is { } major && section.SwMajor == major)
                     {
-                        adopted.AddRange(preferences);
+                        // A snippet's entry is only read and reported from here on: the user may have chosen since.
+                        adopted.AddRange(preferences.Select(entry =>
+                            entry is PreferenceEntry { Watch: true } watched ? watched with { Orphaned = true } : entry));
                         log.Event("journal.preferencesAdopted", $"{preferences.Count} user preference entries of SolidWorks PID {section.SwPid} started {section.SwStart:O} (major {major}), which no longer runs, are kept and replayed on SolidWorks PID {swPid}");
                         break;
                     }
@@ -199,14 +201,56 @@ internal sealed class WorkerJournal : IWorkerJournal
     /// <param name="type">Its type.</param>
     /// <param name="preference">Its id.</param>
     /// <param name="old">Its value now.</param>
+    /// <param name="left">The value SW-Agent is about to leave it at, when it knows it.</param>
     /// <returns>The entry, for <see cref="Restored"/>.</returns>
     /// <exception cref="ArgumentException"><paramref name="old"/> is not a value of <paramref name="type"/>.</exception>
     /// <exception cref="IOException">The journal could not be written; change nothing.</exception>
-    public PreferenceEntry BeforePreference(PreferenceType type, int preference, JsonElement old)
+    public PreferenceEntry BeforePreference(PreferenceType type, int preference, JsonElement old, JsonElement? left = null)
     {
         if (!PreferenceEntry.IsValueOf(type, old))
             throw new ArgumentException($"{old.GetRawText()} is not a {type} preference value.", nameof(old));
-        return Write(new PreferenceEntry(JournalEntry.NewId(), _time.GetUtcNow(), type, preference, old.Clone()));
+        return Write(new PreferenceEntry(JournalEntry.NewId(), _time.GetUtcNow(), type, preference, old.Clone(),
+            Says: WatchedOptions.Says(type, preference, old), Left: left?.Clone()));
+    }
+
+    /// <summary>Records the watched options before a snippet, in one write.</summary>
+    /// <param name="values">Each option's type, id and value now.</param>
+    /// <returns>The entries, to remove once the snippet has been compared.</returns>
+    /// <exception cref="IOException">The journal could not be written.</exception>
+    public PreferenceEntry[] BeforeSnippetOptions(IReadOnlyList<(PreferenceType Type, int Id, JsonElement Value)> values)
+    {
+        var at = _time.GetUtcNow();
+        PreferenceEntry[] entries = [.. values.Select(value => new PreferenceEntry(JournalEntry.NewId(), at, value.Type, value.Id,
+            value.Value.Clone(), Watch: true, Says: WatchedOptions.Says(value.Type, value.Id, value.Value)))];
+        Append(entries);
+        return entries;
+    }
+
+    /// <summary>Marks preference entries whose restore failed, keeping their order.</summary>
+    /// <param name="ids">The entries.</param>
+    /// <param name="left">The value SW-Agent left, for the entries where it is now known.</param>
+    /// <exception cref="IOException">The journal could not be written.</exception>
+    public void MarkOwed(IReadOnlyCollection<string> ids, IReadOnlyDictionary<string, JsonElement>? left = null)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var next = _document with
+        {
+            Instances = [.. _document.Instances.Select(section => section.IsFor(_swPid, _swStart)
+                ? section with
+                {
+                    Entries = [.. section.Entries.Select(entry =>
+                        entry is PreferenceEntry preference && ids.Contains(preference.Id)
+                            ? preference with
+                            {
+                                Owed = true,
+                                Left = left is not null && left.TryGetValue(preference.Id, out var value) ? value.Clone() : preference.Left,
+                            }
+                            : entry)],
+                }
+                : section)],
+        };
+        _store.Save(next);
+        _document = next;
     }
 
     /// <summary>The state an entry describes is back as it was: the entry goes.</summary>

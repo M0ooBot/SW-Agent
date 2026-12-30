@@ -1,4 +1,6 @@
+using SolidWorks.Interop.sldworks;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.ComponentModel;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Logging;
@@ -30,6 +32,7 @@ internal sealed class SolidWorksConnection : IDisposable
     private readonly int? _pinnedPid;
     private readonly IWorkerLog _log;
     private readonly Func<AttachedInstance, Action, IDisposable?> _watchExit;
+    private readonly Func<AttachedInstance, bool> _hung;
     private readonly object _gate = new();
     private ConnectionState _state = ConnectionState.NoSolidWorks;
     private AttachedInstance? _instance;
@@ -46,12 +49,14 @@ internal sealed class SolidWorksConnection : IDisposable
     /// Starts watching an attached instance's process and calls the action once when it exits;
     /// returns what stops the watch. Null watches the real process.
     /// </param>
+    /// <param name="hung">Whether an instance's main window is hung. Null asks Windows.</param>
     public SolidWorksConnection(
         StaRunner sta,
         ISolidWorksFinder finder,
         int? pinnedPid,
         IWorkerLog log,
-        Func<AttachedInstance, Action, IDisposable?>? watchExit = null)
+        Func<AttachedInstance, Action, IDisposable?>? watchExit = null,
+        Func<AttachedInstance, bool>? hung = null)
     {
         ArgumentNullException.ThrowIfNull(sta);
         ArgumentNullException.ThrowIfNull(finder);
@@ -61,6 +66,7 @@ internal sealed class SolidWorksConnection : IDisposable
         _pinnedPid = pinnedPid;
         _log = log;
         _watchExit = watchExit ?? WatchProcessExit;
+        _hung = hung ?? MainWindowHung;
     }
 
     /// <summary>Raised after every state change, with the message the bridge is sent.</summary>
@@ -255,6 +261,93 @@ internal sealed class SolidWorksConnection : IDisposable
             // stopping: the process is exiting anyway
         }
     }
+
+    /// <summary>How long a rejected probe call is retried: a SolidWorks that stays busy longer has not answered.</summary>
+    private static readonly TimeSpan ProbeWindow = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Whether SolidWorks is still there after a failure whose only disconnect is RPC_E_DISCONNECTED, which a closed document
+    /// gives for its own objects. The one place that decides it (<see cref="Answers"/>); any other failure leaves it lost.
+    /// A yes is recorded on the exception (<see cref="ComErrors.IsDocumentClosed"/>).
+    /// </summary>
+    /// <param name="instance">The instance the job is bound to.</param>
+    /// <param name="error">What failed.</param>
+    /// <returns>True when the connection is to be kept.</returns>
+    public bool SurvivedDisconnect(AttachedInstance instance, Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(error);
+        if (!ComErrors.IsObjectDisconnect(error) || !Answers(instance))
+            return false;
+        ComErrors.MarkDocumentClosed(error);
+        _log.Event("attach.documentDisconnected", $"pid={instance.Pid}: SolidWorks answered after a disconnected object");
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the attached instance answers now: asked for its process id on the STA thread, unless its main window is hung.
+    /// A call that fails or stays rejected, another process answering, or an exit seen meanwhile is no.
+    /// </summary>
+    /// <param name="instance">The instance.</param>
+    public bool Answers(AttachedInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        if (!_sta.IsCurrentThread || !ReferenceEquals(Instance, instance) || instance.App is not ISldWorks app || _hung(instance))
+            return false;
+        try
+        {
+            using var window = _sta.Filter.Brief(ProbeWindow);
+            if (app.GetProcessID() != instance.Pid)
+                return false;
+        }
+#pragma warning disable CA1031 // Whatever the call failed with, SolidWorks has not answered.
+        catch (Exception failed)
+#pragma warning restore CA1031
+        {
+            _log.Event("attach.probeFailed", $"pid={instance.Pid}: {failed.GetType().Name} {ComErrors.Hex(failed.HResult)}");
+            return false;
+        }
+        return ReferenceEquals(Instance, instance);
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="window"/> for the instance to be let go. A SolidWorks that is shutting down closes its
+    /// documents first and still answers; its exit follows. Any thread but the STA's work is not needed.
+    /// </summary>
+    /// <param name="instance">The instance.</param>
+    /// <param name="window">How long to wait.</param>
+    /// <returns>True when it is no longer the attached instance.</returns>
+    public async Task<bool> LostWithinAsync(AttachedInstance instance, TimeSpan window)
+    {
+        var waited = Stopwatch.StartNew();
+        while (ReferenceEquals(Instance, instance))
+        {
+            if (waited.Elapsed >= window)
+                return false;
+            await Task.Delay(TimeSpan.FromMilliseconds(50)).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    // Asked of Windows, not of SolidWorks. A process or window that cannot be looked at is not called hung: the call tells.
+    private static bool MainWindowHung(AttachedInstance instance)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(instance.Pid);
+            var window = process.MainWindowHandle;
+            return window != 0 && IsHungAppWindow(window);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsHungAppWindow(nint window);
 
     /// <summary>Looks for SolidWorks every <paramref name="interval"/> while there is none, until cancelled.</summary>
     /// <param name="interval">The polling interval.</param>

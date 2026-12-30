@@ -50,7 +50,7 @@ internal sealed class CheapReadStamp(Func<ReadSessionStamp> capture, List<JobFin
     private ReadSessionStamp? _before;
     private bool _verified;
 
-    internal bool Disconnected { get; private set; }
+    internal Exception? Disconnect { get; private set; }
 
     internal void Begin() => _before ??= capture();
 
@@ -66,11 +66,11 @@ internal sealed class CheapReadStamp(Func<ReadSessionStamp> capture, List<JobFin
         }
         catch (Exception ex) when (ex is COMException or InvalidComObjectException or InvalidOperationException)
         {
-            Disconnected = ComErrors.IsDisconnect(ex);
+            Disconnect = ComErrors.IsDisconnect(ex) ? ex : null;
             findings.Add(new("readStampUnavailable", string.Empty, $"Could not verify SolidWorks after the read: {ex.Message}"));
             if (workSucceeded)
             {
-                if (Disconnected)
+                if (Disconnect is not null)
                     throw;
                 cancel.ThrowIfCancellationRequested();
                 throw new ReadCleanupVerificationException("Could not verify SolidWorks after the read. Check sw_status before retrying.", ex);

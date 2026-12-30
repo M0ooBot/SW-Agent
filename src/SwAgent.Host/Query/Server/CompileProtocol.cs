@@ -9,7 +9,9 @@ namespace SwAgent.Host.Query.Server;
 /// <param name="Key">Its cache key (names the assembly).</param>
 /// <param name="Limits">What the compilation may cost.</param>
 /// <param name="Contract">Which source and reference contract to compile.</param>
-internal sealed record CompileRequest(string Code, string Key, QueryLimits Limits, CompileContract Contract = CompileContract.Query);
+/// <param name="TimeCalls">Whether a script's SolidWorks and Kit calls are to be timed.</param>
+internal sealed record CompileRequest(string Code, string Key, QueryLimits Limits, CompileContract Contract = CompileContract.Query,
+    bool TimeCalls = true);
 
 /// <summary>What the compile server answers.</summary>
 internal abstract record CompileResponse
@@ -18,7 +20,7 @@ internal abstract record CompileResponse
     internal TimeSpan ServerElapsed { get; init; }
 
     /// <summary>The query compiled: the assembly and its portable PDB.</summary>
-    internal sealed record Compiled(byte[] Image, byte[] Symbols) : CompileResponse;
+    internal sealed record Compiled(byte[] Image, byte[] Symbols, CallTimingMode Calls = CallTimingMode.Off) : CompileResponse;
 
     /// <summary>The query was refused (<c>compile_error</c>, <c>rejected_symbol</c>).</summary>
     internal sealed record Refused(QueryError Error) : CompileResponse;
@@ -72,6 +74,7 @@ internal static class CompileProtocol
             writer.Write(l.CompileBudget.Ticks);
             writer.Write(l.ServerWallClockLimit.Ticks);
             writer.Write(l.ServerMemoryLimitBytes);
+            writer.Write(request.TimeCalls);
         });
     }
 
@@ -105,7 +108,7 @@ internal static class CompileProtocol
             ServerWallClockLimit = TimeSpan.FromTicks(reader.ReadInt64()),
             ServerMemoryLimitBytes = reader.ReadInt64(),
         };
-        return new CompileRequest(code, key, limits, contract);
+        return new CompileRequest(code, key, limits, contract, reader.ReadBoolean());
     }
 
     /// <summary>Writes a response frame.</summary>
@@ -121,6 +124,7 @@ internal static class CompileProtocol
                     writer.Write(ResponseCompiled);
                     WriteBytes(writer, compiled.Image);
                     WriteBytes(writer, compiled.Symbols);
+                    writer.Write((byte)compiled.Calls);
                     break;
                 case CompileResponse.Refused refused:
                     writer.Write(ResponseRefused);
@@ -156,7 +160,7 @@ internal static class CompileProtocol
             return null;
         CompileResponse response = reader.ReadByte() switch
         {
-            ResponseCompiled => new CompileResponse.Compiled(ReadBytes(reader), ReadBytes(reader)),
+            ResponseCompiled => new CompileResponse.Compiled(ReadBytes(reader), ReadBytes(reader), (CallTimingMode)reader.ReadByte()),
             ResponseRefused => new CompileResponse.Refused(ReadError(reader)),
             ResponseExhausted => new CompileResponse.Exhausted(reader.ReadString(), reader.ReadBoolean()),
             var kind => throw new InvalidDataException($"Unknown compile response kind {kind}."),

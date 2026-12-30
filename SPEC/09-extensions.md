@@ -468,6 +468,18 @@ mesh's change and with no approval of its own.
    - `sw_cleanup_change` on such a change removes exactly the components and mates it created, each only if it is
      still as the change left it, found by its identity and never by name alone; anything else is left and named.
      Cleanup, like the edit, leaves the assembly marked modified.
+     A component input the edit opened itself and that is still open (hidden and read-only, after a failed edit or a
+     successful one) is closed after the removals, only while it is the same window, hidden, read-only, without unsaved
+     changes, its file as approved, the worker unchanged and no open document holding it, and only if SolidWorks lets it
+     go without a rebuild: the assembly is never rebuilt for this. (Removing the objects itself leaves the assembly
+     rebuilt even where a rebuild was pending, as it did before this close existed, so a user's pending change is carried
+     out by the cleanup, and one that moves something fails the check of the survivors; measured on 2026 and 2024.)
+     In every live cleanup so far SolidWorks kept the part loaded, so naming it is the usual result, not the close;
+     since the cleanup stopped rebuilding, the close has been seen only in unit tests. A close is reported as `componentInputClosed`.
+     Otherwise it is left open and listed in `retainedComponentInputs`, with a `componentInputRetained` finding giving
+     the reason and, for a part SolidWorks still keeps loaded, how to see and close it after the next rebuild. A window
+     of the same file opened since is not SW-Agent's and is not listed. A lost SolidWorks or a cancellation during a
+     close ends the cleanup as such, and the saved files and the surviving documents are checked again after the closes.
 3. **First save of a set.** `effects: "writes-new-files"` with one or more targets, each an untitled document created
    by a change of the same owner: parts, and at most one assembly whose components are parts of the set or files
    already saved. One existing

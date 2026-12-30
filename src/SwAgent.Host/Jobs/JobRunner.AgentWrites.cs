@@ -9,6 +9,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Query;
+using SwAgent.Core.Timing;
 
 namespace SwAgent.Host.Jobs;
 
@@ -89,6 +90,8 @@ internal sealed partial class JobRunner
         CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
+        JobMeasurements.SetRoute("agent-v1/preflight");
+        using var phase = JobMeasurements.Phase("preflight");
         using var timingJournal = AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params)
             ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
                 maxGuardStages: run.OwnedStagePlan?.StageStarts)
@@ -151,7 +154,9 @@ internal sealed partial class JobRunner
         using var stages = CreateOwnedStages(run, captureJournal, cancel);
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
-        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        JobMeasurements.SetRoute("agent-v1/" + request.Plan.Route);
+        AgentWriteAct? act = null;
+        var outcome = ExecuteControlledWrite(run, identity, (instance, boundary) =>
         {
             StartOwnedSetup(run, stages, total);
             var app = (ISldWorks)instance.App;
@@ -165,10 +170,18 @@ internal sealed partial class JobRunner
                 services.Send, findings.Add, hold =>
                 {
                     stages?.BindHold(hold);
-                    return new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                    act = new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal, stages).Run();
+                        captureJournal, stages)
+                    {
+                        ComputeLeft = () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed,
+                        TimeCheckLog = line => services.Log.Event("assembly.timeCheck", line),
+                        Lost = error => Lost(instance, error),
+                        ShadowLog = line => services.Log.Event(
+                            line.Contains("DISAGREEMENT", StringComparison.Ordinal) ? "job.cleanShadow.DISAGREEMENT" : "job.cleanShadow", line),
+                    };
+                    return act.Run();
                 },
                 services.ReleaseInput, cancel, services.BridgeClock);
 
@@ -195,6 +208,11 @@ internal sealed partial class JobRunner
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;
             }
-        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet);
+        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet,
+            targets: (request.Plan.Document?["path"]?.GetValue<string>() ?? request.Plan.Source) is { Length: > 0 } written ? [written] : []);
+        // Only now that the act has wholly succeeded are the component copies it did not need deleted.
+        if (outcome.Error is null)
+            act?.RemoveUnneededCopies();
+        return outcome;
     }
 }

@@ -2,8 +2,10 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Interop;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Verification;
 
@@ -26,15 +28,100 @@ internal sealed class ReadSessionNotices : IDisposable
     private bool _overflowed;
     private string? _lost;
 
-    internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
+    private readonly bool _applicationEvents;
+    private readonly ActiveDocumentSampler? _sampler;
+    private readonly HashSet<Guid> _known = [];
+    private long _switches;
+
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="trackSession">Whether to keep the notices and hear of opens and window switches; false keeps only counts.</param>
+    /// <param name="applicationEvents">False for an owner that reads only its documents' notices: nothing is advised on the
+    /// application, for the session or for a tracked part. On SolidWorks 2024 such a sink can crash SolidWorks when documents
+    /// are closed (spike 14), so there none is advised for anyone, and <see cref="Sample"/> looks instead.</param>
+    internal ReadSessionNotices(ISldWorks app, bool trackSession = true, bool applicationEvents = true)
     {
         // Long-lived model witnesses need only per-model epochs, with no app-wide subscriptions or retained history.
         if (!trackSession)
             return;
         _notices = [];
+        _applicationEvents = applicationEvents;
+        if (!applicationEvents)
+            return;
+        if (!SolidWorksEvents.ApplicationSinkAllowed(app))
+        {
+            _applicationEvents = false;
+            _sampler = new(app);
+            _detach.Add(_sampler.Dispose);
+            foreach (var document in _sampler.Inventory())
+                _known.Add(document.Identity);
+            return;
+        }
         _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
             [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
             error => Lost(null, error)).Dispose);
+    }
+
+    /// <summary>
+    /// Where no application sink may be advised, looks at the active document and the open documents and records what the sink
+    /// would have said of the difference: a switch moves the epoch, a document not seen before was opened. Call it, on the STA,
+    /// wherever a comparison is about to be made; elsewhere it does nothing. A document opened and closed again between two
+    /// samples, and a switch away and back, go unnoticed.
+    /// </summary>
+    internal void Sample()
+    {
+        if (_sampler is null)
+            return;
+        try
+        {
+            using var reads = JobCommandScope.Reads();
+            CountSwitches();
+            foreach (var document in _sampler.Inventory())
+            {
+                if (!_known.Add(document.Identity))
+                    continue;
+                // An untitled document is new, not opened from a file: no notice of an open would have named it.
+                if (document.Path.Length != 0)
+                    Opened(document.Path);
+                else
+                    Changed();
+            }
+        }
+#pragma warning disable CA1031 // A sample that could not be taken is lost coverage, as a notice that could not be read is.
+        catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+        {
+            Lost(null, error);
+        }
+    }
+
+    /// <summary>
+    /// The active document alone, for a temporary UI borrow: it walks no document. An open that takes the window is seen as a
+    /// switch; any other is found by the next <see cref="Sample"/>.
+    /// </summary>
+    internal void SampleActive()
+    {
+        if (_sampler is null)
+            return;
+        try
+        {
+            using var reads = JobCommandScope.Reads();
+            CountSwitches();
+        }
+#pragma warning disable CA1031
+        catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+        {
+            Lost(null, error);
+        }
+    }
+
+    private void CountSwitches()
+    {
+        var switches = _sampler!.Poll();
+        if (switches == _switches)
+            return;
+        _switches = switches;
+        Changed();
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
@@ -81,7 +168,7 @@ internal sealed class ReadSessionNotices : IDisposable
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
         Func<int, string, bool>? preparedSave = null,
         Func<string, string, string, string, int, bool>? preparedDrawingProperty = null, bool trackPartUi = true,
-        Func<string, string, bool>? preparedNativeProperty = null)
+        Func<string, string, bool>? preparedNativeProperty = null, bool reloads = false, bool sketchSolves = false)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         var events = SolidWorksEvents.DocumentInterface(model)
@@ -106,13 +193,24 @@ internal sealed class ReadSessionNotices : IDisposable
             ("NewSelectionNotify", (Func<int>)Changed),
             ("DestroyNotify2", (Func<int, int>)Destroyed),
         ];
+        // Only for a witness that judges a document unchanged by its silence: after a reload the object may stay and hold another
+        // state, and a change of units changes what is read of it (a property linked to the mass, say) without marking it changed.
+        if (reloads)
+        {
+            handlers.Add(("FileReloadPreNotify", (Func<int>)ContentChanged));
+            handlers.Add(("FileReloadNotify", (Func<int>)ContentChanged));
+            handlers.Add(("UnitsChangeNotify", (Func<int>)ContentChanged));
+        }
+        // Deleting a sketch relation with no sketch open changes what the part-content read reads and raises nothing else.
+        if (sketchSolves)
+            handlers.Add(("SketchSolveNotify", (Func<string, int>)SketchSolved));
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
         _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
 
         if (trackPartUi && events == typeof(DPartDocEvents) && model is PartDoc part)
         {
-            var observer = new PartUiObservation(app, part);
+            var observer = new PartUiObservation(_applicationEvents ? app : null, part, _sampler);
             _detach.Add(observer.Dispose);
             _parts.Add(identity.Identity, observer);
         }
@@ -122,6 +220,7 @@ internal sealed class ReadSessionNotices : IDisposable
         int ContentChanged() => Attributed(ReadNoticeKind.Content);
         int ConfigurationChanged() => Attributed(ReadNoticeKind.Configuration);
         int DimensionChanged(object _) => ContentChanged();
+        int SketchSolved(string _) => ContentChanged();
         int PropertyChanged(string name, string configuration, string _oldValue, string _newValue, int _type) =>
             preparedNativeProperty?.Invoke(name, configuration) == true ? 0 : ContentChanged();
         int PropertyAddedOrDeleted(string name, string configuration, string _value, int _type) =>
@@ -178,7 +277,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
     /// <summary>Event delivery failed: notices may be missing, so coverage is lost for the session and the model's epoch
     /// moves, which invalidates every comparison in flight.</summary>
-    private void Lost(Guid? model, Exception error)
+    internal void Lost(Guid? model, Exception error)
     {
         lock (_gate)
         {

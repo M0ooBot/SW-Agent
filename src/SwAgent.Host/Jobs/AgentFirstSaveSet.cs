@@ -166,13 +166,19 @@ internal static class AgentFirstSaveSet
                 AgentAssemblySnapshot.Read(live.Model, cancel), AgentWritePreflight.Wire);
         }
 
+        var advice = new List<string>();
         for (var index = 0; index < targets.Length; index++)
         {
             stages?.Start("inspectDestination", OwnedStagePlan.TargetRef(index));
             var target = targets[index];
             observingMember?.Invoke(target);
-            RequireDestinationClosed(target.Destination, instance, assembly?.Document, cancel);
+            using var source = AgentDocuments.Resolve(app, target.Document.DocumentRef);
+            using var parent = assembly is null ? null : AgentDocuments.Resolve(app, assembly.Document.DocumentRef);
+            advice.AddRange(RequireDestinationClosed(target.Destination, instance, new(source.Model, parent?.Model), assembly?.Document,
+                cancel).Advice());
         }
+        if (advice.Count != 0)
+            evidence[AgentWritePlan.DestinationAdviceEvidence] = new JsonArray([.. advice.Distinct(StringComparer.Ordinal).Select(line => (JsonNode?)JsonValue.Create(line))]);
         observingMember?.Invoke(null);
         stages?.Start("writeManifest");
 
@@ -254,7 +260,7 @@ internal static class AgentFirstSaveSet
     internal static AgentDocumentState RecheckState(AgentDocumentState observed, AgentDocumentState approved) =>
         observed.Type == 1 ? observed with { Dirty = approved.Dirty, Stamp = approved.Stamp } : observed;
 
-    internal static void RequireDestinationClosed(string path, AttachedInstance instance,
+    internal static FirstSaveDestinationResult RequireDestinationClosed(string path, AttachedInstance instance, FirstSaveSource save,
         AgentDocumentState? inspectedAssembly, CancellationToken cancel)
     {
         // The exact owned assembly has a checked component inventory even before SaveAs gives it a path.
@@ -262,7 +268,7 @@ internal static class AgentFirstSaveSet
         OpenDocument? row = inspectedAssembly is { Visible: true, Path.Length: 0, Type: 2 } assembly
             ? new OpenDocument("", assembly.Title, true)
             : null;
-        WritePreflight.RequireSplitOutputClosed(path, instance, cancel, observeUntitledParts: true, inspectedUntitledAssembly: row);
+        return WritePreflight.RequireFirstSaveDestination(path, instance, save, cancel, inspectedUntitledAssembly: row);
     }
 
     internal static Component[] ReadComponents(ISldWorks app, AssemblyDoc assembly, AgentFirstSaveSetScope scope,

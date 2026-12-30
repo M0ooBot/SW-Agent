@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
@@ -106,15 +107,61 @@ internal static class StepRestoreAct
         CancellationToken cancel)
     {
         RequireRevision(instance, request.ServiceOpenStep, WriteCapabilities.ClosedStepRecovery);
+        NativeClosureRestoreGuard? closure = null;
+        try
+        {
+            return Replay(request, data, () => closure = NativeClosureRestoreGuard.Start(request.NativeClosure, cancel),
+                CheckOwnership, CheckClosureDestination, cancel);
+        }
+        finally
+        {
+            closure?.Dispose();
+        }
+
+        void CheckOwnership()
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
+                    verifyClosedDependencies: false, cancel);
+                closure?.Verify(instance, null, cancel);
+            }
+            catch (IOException error) when (error is not WritePreflight.BusyException &&
+                (error.HResult & 0xffff) is not (32 or 33))
+            {
+                throw new RecoveryOwnershipException(error);
+            }
+        }
+
+        void CheckClosureDestination()
+        {
+            if (closure is null)
+                return;
+            var destination = Path.Combine(request.OutputFolder, request.FileName);
+            try { closure.Verify(instance, File.Exists(destination) ? destination : null, cancel); }
+            catch (IOException error) { throw new RecoveryOwnershipException(error); }
+        }
+    }
+
+    /// <summary>The disk part of <see cref="Recover"/>; what it asks SolidWorks comes in as the three actions.</summary>
+    internal static JsonObject Replay(WriteRecoveryRequest request, DataRoot data, Action start, Action checkOwnership,
+        Action checkDestination, CancellationToken cancel)
+    {
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         OutputDirectory? output = null;
         OutputDirectory? work = null;
-        NativeClosureRestoreGuard? closure = null;
         var replayStarted = false;
+        var nothingPublished = false;
         try
         {
-            closure = NativeClosureRestoreGuard.Start(request.NativeClosure, cancel);
-            CheckOwnership();
+            start();
+            // Who holds the output folder matters only where something is to be moved. A change that failed before it moved anything
+            // has nothing to recover, whatever cannot be inspected: the files are read first.
+            (nothingPublished, var unreadable) = Untouched(request, directory);
+            if (!nothingPublished)
+                checkOwnership();
+            unreadable?.Throw();
             output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
             work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
             var transaction = new StepOutputChange(output, work, request.FileName);
@@ -124,14 +171,20 @@ internal static class StepRestoreAct
             cancel.ThrowIfCancellationRequested();
             if (manifest.Stage == OutputChangeStage.Verified)
             {
-                CheckClosureDestination();
+                checkDestination();
                 return transaction.Report(manifest);
             }
-            replayStarted = true;
-            var recovered = transaction.Recover(manifest, CheckOwnership);
+            // A recovery that finished before only reads the file, so one that cannot read it now may be asked again.
+            replayStarted = manifest.Stage != OutputChangeStage.Restored;
+            var recovered = transaction.Recover(manifest, checkOwnership);
             if (recovered.Stage == OutputChangeStage.Restored)
-                CheckClosureDestination();
-            return transaction.Report(recovered);
+                checkDestination();
+            var outcome = transaction.Report(recovered);
+            if (nothingPublished && recovered.Stage == OutputChangeStage.Restored)
+                outcome["nothingPublished"] = true;
+            if (manifest.Stage == OutputChangeStage.Restored && recovered.Stage == OutputChangeStage.Conflict)
+                outcome["detail"] = "A later writer changed the previously restored path.";
+            return outcome;
         }
         catch (Exception error) when (error is RecoveryOwnershipException or WritePreflight.BusyException ||
             (!replayStarted && error is (IOException or Win32Exception or UnauthorizedAccessException or JsonException)))
@@ -160,32 +213,45 @@ internal static class StepRestoreAct
         {
             work?.Dispose();
             output?.Dispose();
-            closure?.Dispose();
         }
+    }
 
-        void CheckOwnership()
+    // Whether the change stopped before it moved a file, read from the manifest and the destination alone: the manifest is at a
+    // stage before any move, and the destination is still the original, or still vacant. A failure to read them is returned, to be
+    // thrown after the ownership check as before.
+    private static (bool Untouched, ExceptionDispatchInfo? Unreadable) Untouched(WriteRecoveryRequest request, string directory)
+    {
+        if (request.NativeClosure is not null)
+            return (false, null);
+        try
         {
-            cancel.ThrowIfCancellationRequested();
-            try
+            using var output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
+            using var work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+            var manifest = new StepOutputChange(output, work, request.FileName).Read();
+            if (manifest.ChangeId != request.ChangeId || manifest.Stage is not (OutputChangeStage.BackedUp or OutputChangeStage.Staged))
+                return (false, null);
+            // At Staged, a new file may already have been renamed into place, and moved away again since, before the manifest could
+            // say so: only the prepared file still lying in the work folder shows that it never left.
+            if (manifest.Stage == OutputChangeStage.Staged && manifest.Staged is { } prepared)
             {
-                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
-                    verifyClosedDependencies: false, cancel);
-                closure?.Verify(instance, null, cancel);
+                var leaf = StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, request.FileName);
+                if (work.Find(leaf) != prepared.Identity)
+                    return (false, null);
+                using var waiting = work.Open(leaf);
+                if (waiting.State != prepared)
+                    return (false, null);
             }
-            catch (IOException error) when (error is not WritePreflight.BusyException &&
-                (error.HResult & 0xffff) is not (32 or 33))
-            {
-                throw new RecoveryOwnershipException(error);
-            }
+            var occupant = output.Find(request.FileName);
+            if (manifest.Original is not { } original)
+                return (occupant is null, null);
+            if (occupant != original.Identity)
+                return (false, null);
+            using var existing = output.Open(request.FileName);
+            return (existing.State == original, null);
         }
-
-        void CheckClosureDestination()
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or JsonException)
         {
-            if (closure is null)
-                return;
-            var destination = Path.Combine(request.OutputFolder, request.FileName);
-            try { closure.Verify(instance, File.Exists(destination) ? destination : null, cancel); }
-            catch (IOException error) { throw new RecoveryOwnershipException(error); }
+            return (false, ExceptionDispatchInfo.Capture(error));
         }
     }
 
