@@ -433,6 +433,8 @@ try
         if (pause > 0) await Task.Delay(pause);
         if (Flag("build-open"))
         {
+            // Left selected, what the drawing's annotations pick makes a verified read refuse its window.
+            await sta.Run(() => { sheet?.ClearSelection2(true); mated!.ClearSelection2(true); });
             log.Event("result", new { built = true, gone = process.HasExited });
             return process.HasExited ? 10 : 0;
         }

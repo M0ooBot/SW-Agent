@@ -68,8 +68,10 @@ internal static partial class UncheckedDocumentAccess
 
     /// <summary>The refusal, on SolidWorks 2024, of an extension read whose package can open a document.</summary>
     internal static string ExtensionRefusal(IReadOnlyList<string> members) =>
-        $"The extension's code calls {string.Join(", ", members)}, which can open a file. On SolidWorks 2024 SW-Agent cannot watch a file " +
-        "that is opened and closed during a read, so this read cannot be verified. The read did not run.";
+        $"The extension's code names {string.Join(", ", members)}, which can open a file. On SolidWorks 2024 SW-Agent cannot watch a file " +
+        "that is opened and closed during a read, so this read cannot be verified. The read did not run. Read the files with SW-Agent's " +
+        "own read tools instead (sw_query, sw_feature_tree, sw_references), or attach a newer SolidWorks. Only the extension's author " +
+        "can change what its code names.";
 
     /// <summary>
     /// Whether the worker runs a read observed: as asked, or for <c>auto</c> (the Auto mode's default) when the script names a member

@@ -444,7 +444,7 @@ CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, 
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline", "sinkchurn")
+    bridged = args.case not in UNBRIDGED
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
@@ -477,6 +477,10 @@ def session(args, number):
     return out
 
 
+# The cases that run no SW-Agent.
+UNBRIDGED = ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline", "sinkchurn")
+
+
 def source_digest(commit):
     """What tools/dev-install.ps1 records as sourceSha256, taken from the commit itself."""
     repository = Path(__file__).resolve().parents[2]
@@ -487,13 +491,19 @@ def source_digest(commit):
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
-def installed_record(instance, commit):
-    """The instance's install record; with a commit, refuses an install that was not built from that commit's sources."""
+def installed_record(instance, commit, allow_unrecorded=False):
+    """The instance's install record; with a commit, refuses an install that was not built from that commit's sources. An install
+    with no record is refused unless that is allowed, and then said."""
     local = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$env:LOCALAPPDATA"], capture_output=True, text=True,
                            check=True).stdout.strip()
     app = Path("/mnt/" + local[0].lower() + local[2:].replace("\\", "/")) / f"SwAgent-{instance}" / "app"
     record = app / "install-record.json"
     product = json.loads(record.read_text(encoding="utf-8-sig")) if record.exists() else None
+    if product is None and not commit:
+        if not allow_unrecorded:
+            raise SystemExit(f"{instance} has no install record, so what it was built from is unknown; nothing was started. "
+                             "Pass --allow-unrecorded to run it all the same.")
+        print(f"WARNING: {instance} has no install record: what it was built from is unknown.", flush=True)
     if commit:
         if product is None or product.get("sourceSha256") != source_digest(commit):
             raise SystemExit(f"{instance} was not built from the sources of {commit}; nothing was started.")
@@ -510,6 +520,7 @@ def main():
     parser.add_argument("--year", choices=sorted(s2.SOLIDWORKS), default="2024")
     parser.add_argument("--instance", default="wsold")
     parser.add_argument("--sessions", type=int, default=1)
+    parser.add_argument("--allow-unrecorded", action="store_true", help="run an instance installed without a record")
     parser.add_argument("--expect-commit", default=None, help="refuse to run unless the instance was built from this commit's sources")
     parser.add_argument("--summary", default=None)
     parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
@@ -517,7 +528,7 @@ def main():
     parser.add_argument("--clean", choices=("on", "shadow"), default=None, help="writes: the clean-documents rule, for the test instance")
     parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
-    args.product = installed_record(args.instance, args.expect_commit)
+    args.product = None if args.case in UNBRIDGED else installed_record(args.instance, args.expect_commit, args.allow_unrecorded)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     crashes = 0
     for number in range(1, args.sessions + 1):

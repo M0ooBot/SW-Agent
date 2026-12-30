@@ -1,13 +1,14 @@
 """Times verified reads of two builds in one disposable SolidWorks, alternating: what looking instead of listening costs on 2024.
 
-    python3 spikes/Spike14.CloseCrash/timing.py 2024 --old readsold --new readsnew
+    python3 spikes/Spike14.CloseCrash/timing.py 2024 --old <instance> --old-commit <commit> --new <instance> --new-commit <commit>
 
-Both are installed test instances. Takes the measuring lock; times compare only within the run.
+Both are installed test instances, and nothing starts unless each was built from the sources of the commit given for it. Takes the measuring lock; times compare only within the run.
 """
 
 import argparse
 import collections
 import importlib.util
+import json
 from pathlib import Path
 import signal
 from statistics import median
@@ -19,6 +20,9 @@ _spec = importlib.util.spec_from_file_location("reads", TOOLS / "s12-reads-flag-
 reads = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(reads)
 flag_check, spike, drawing_check = reads.flag_check, reads.spike, reads.drawing_check
+_spec = importlib.util.spec_from_file_location("live", Path(__file__).resolve().parent / "live.py")
+live = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(live)
 
 
 TRIVIAL = "ctx.SetResult(1);"
@@ -46,13 +50,18 @@ def use(r, instance):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("year", choices=sorted(flag_check.s2.SOLIDWORKS))
-    parser.add_argument("--old", default="readsold")
-    parser.add_argument("--new", default="readsnew")
+    parser.add_argument("--old", required=True)
+    parser.add_argument("--old-commit", required=True)
+    parser.add_argument("--new", required=True)
+    parser.add_argument("--new-commit", required=True)
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
     args.instance, args.keep_solidworks = args.old, False
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, frame: sys.exit(128 + received))
+    for instance, commit in ((args.old, args.old_commit), (args.new, args.new_commit)):
+        record = live.installed_record(instance, commit)
+        print(f"BUILD {instance}: {json.dumps(record)}", flush=True)
     release = flag_check.take_lock()
     r = reads.Run(args)
     seconds = collections.defaultdict(list)
@@ -73,7 +82,9 @@ def main():
                     for warm, kind in ((True, "trivial"), (False, "trivial"), (False, "trivial"), (False, "borrow"), (False, "borrow")):
                         clock = monotonic()
                         result = r.call("sw_run_snippet", timeout=900, code=TRIVIAL if kind == "trivial" else BORROW,
-                                        purpose="Spike 14: time a read.", effects="read-only", targets=[folder + r"\light.SLDPRT"],
+                                        purpose="Spike 14: time a read.", effects="read-only",
+                                        # A borrow reaches only documents among the targets.
+                                        targets=[folder + r"\light.SLDPRT", folder + r"\copy0.SLDPRT"],
                                         params=dict(other=folder + r"\copy0.SLDPRT", target=folder + r"\light.SLDPRT"), verification="verified")
                         took = monotonic() - clock
                         r.record("read", documents=opened, build=build, kind=kind, warm=warm, seconds=took, ok=result.get("ok"),

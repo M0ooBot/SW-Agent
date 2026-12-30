@@ -343,7 +343,8 @@ function Publish-Shim([string] $Staging, [string] $Artifacts) {
 #
 # sourceSha256 is taken over the files the build read (src\ and the root build files): each file's git blob id, with CRLF read as
 # LF, and its path, sorted by path. For an unchanged tree it equals the same digest over `git ls-tree -r <commit>`, which the live
-# check compares with, so a copy that holds other sources than the commit it is said to be is found out.
+# check compares with, so a copy that holds other sources than the commit it is said to be is found out. It does not cover what
+# else the install ships from the tree (plugin\, tools\, wezterm\, knowledge.pin): it says which sources the programs came from.
 function Get-SourceDigest {
     $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' })
     foreach ($name in @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props', 'global.json')) {

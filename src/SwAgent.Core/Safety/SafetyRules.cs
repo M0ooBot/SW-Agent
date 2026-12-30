@@ -162,6 +162,8 @@ public static partial class SafetyRules
     public const string ScopeReadClosedTarget = "scope.read-closed-target";
     /// <summary>A drawing whose view configurations are unavailable.</summary>
     public const string ScopeReadDrawing = "scope.read-drawing";
+    /// <summary>An extension read whose code can open a file, where an opened file cannot be watched (SolidWorks 2024).</summary>
+    public const string ScopeReadExtensionOpen = "scope.read-extension-open";
     /// <summary>A lightweight component a query cannot read in place.</summary>
     public const string ScopeReadLightweight = "scope.read-lightweight";
     /// <summary>A target or dependency already loaded invisibly.</summary>
@@ -317,6 +319,8 @@ public static partial class SafetyRules
             "A verified read cannot observe a closed file across the hidden open it would need, so it cannot show the read changed nothing.", ObservedReadPath),
         Rule(ScopeReadDrawing, SafetyRuleClass.Scope,
             "A drawing's view configurations are unavailable, so a verified read cannot show the drawing was left unchanged.", ObservedReadPath),
+        Rule(ScopeReadExtensionOpen, SafetyRuleClass.Scope,
+            "The extension's code can open a file, and on SolidWorks 2024 SW-Agent cannot watch a file opened and closed during a read."),
         Rule(ScopeReadLightweight, SafetyRuleClass.Scope,
             "Reading a lightweight component's file would resolve the component, which changes the user's assembly; SW-Agent never opens it.",
             issues: [7]),
