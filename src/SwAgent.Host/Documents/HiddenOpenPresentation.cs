@@ -129,7 +129,7 @@ internal sealed class HiddenOpenPresentation : IHiddenOpenPresentation
 
     public void Dispose() => _scope.Dispose();
 
-    private sealed class ActivationObservation : IDisposable
+    internal sealed class ActivationObservation : IDisposable
     {
         private readonly IDisposable _events;
         private readonly ActiveDocumentSampler? _sampler;

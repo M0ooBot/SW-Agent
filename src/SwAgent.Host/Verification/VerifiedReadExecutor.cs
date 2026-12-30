@@ -133,6 +133,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     notices.Track(app, model, identity);
                 }, retain: () => retainedForNotices);
 
+                // What changed while the documents were being tracked is in the count this starts from, as with a notice.
+                notices.Sample();
                 var baselineEpoch = notices.Epoch;
                 ReadStageTrace.Mark("ui.capture");
                 ui = UiSessionSnapshot.Capture(app, identities);
@@ -231,11 +233,10 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 reading?.Dispose();
             }
 
-            // The look right after the script, before the first count a verification pass compares with.
-            using (JobCommandScope.Reads())
-                notices!.Sample();
             ReadStageTrace.Mark("verify");
             onVerifying?.Invoke(callbackError);
+            // The look right after the script, before the first count a verification pass compares with.
+            notices!.Sample();
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -310,7 +311,6 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             if (!final.Documents.Select(state => state.Selection.Document.Identity).ToHashSet().SetEquals(seen))
                 report(new("inventoryChanged", "(session)", "The open document inventory changed during final verification."));
 
-            notices!.Sample();
             ReadStageTrace.Mark("resolve.final");
             var finalScope = ReadScope.Resolve(app, names, identities.Inventory(app), identities, caller, cancel);
             if (!plan!.SameTopology(finalScope))
@@ -340,6 +340,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 }
                 foreach (var finding in Unheld(() => disk!.Verify(cancel)))
                     report(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                // Last in the pass, also after a comparison that failed: what changed during it moves the count.
+                notices!.Sample();
                 RecordNotices(report);
             }
         }

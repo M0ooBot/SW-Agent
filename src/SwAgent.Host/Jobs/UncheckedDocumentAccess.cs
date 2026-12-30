@@ -59,6 +59,18 @@ internal static partial class UncheckedDocumentAccess
         return [.. found.Distinct(StringComparer.Ordinal)];
     }
 
+    /// <summary>Whether a member name is one of the listed ones that opens, reloads or creates a document, or can by running a macro
+    /// or command: all of them but those that only name or switch the active document.</summary>
+    internal static bool CanOpen(string name) => Listed().IsMatch(name) && !SwitchesOnly().IsMatch(name);
+
+    [GeneratedRegex(@"\AI?(?:ActiveDoc\d*|ActivateDoc\d*|Activate)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SwitchesOnly();
+
+    /// <summary>The refusal, on SolidWorks 2024, of an extension read whose package can open a document.</summary>
+    internal static string ExtensionRefusal(IReadOnlyList<string> members) =>
+        $"The extension's code calls {string.Join(", ", members)}, which can open a file. On SolidWorks 2024 SW-Agent cannot watch a file " +
+        "that is opened and closed during a read, so this read cannot be verified. The read did not run.";
+
     /// <summary>
     /// Whether the worker runs a read observed: as asked, or for <c>auto</c> (the Auto mode's default) when the script names a member
     /// or a target needs observing. A verified request that names one is then refused.

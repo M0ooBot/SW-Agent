@@ -74,12 +74,7 @@ internal sealed class ReadSessionNotices : IDisposable
         try
         {
             using var reads = JobCommandScope.Reads();
-            var switches = _sampler.Poll();
-            if (switches != _switches)
-            {
-                _switches = switches;
-                Changed();
-            }
+            CountSwitches();
             foreach (var document in _sampler.Inventory())
             {
                 if (!_known.Add(document.Identity))
@@ -97,6 +92,36 @@ internal sealed class ReadSessionNotices : IDisposable
         {
             Lost(null, error);
         }
+    }
+
+    /// <summary>
+    /// The active document alone, for a temporary UI borrow: it walks no document. An open that takes the window is seen as a
+    /// switch; any other is found by the next <see cref="Sample"/>.
+    /// </summary>
+    internal void SampleActive()
+    {
+        if (_sampler is null)
+            return;
+        try
+        {
+            using var reads = JobCommandScope.Reads();
+            CountSwitches();
+        }
+#pragma warning disable CA1031
+        catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+        {
+            Lost(null, error);
+        }
+    }
+
+    private void CountSwitches()
+    {
+        var switches = _sampler!.Poll();
+        if (switches == _switches)
+            return;
+        _switches = switches;
+        Changed();
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }

@@ -79,6 +79,45 @@ public sealed partial class CheckedActRecheckTests
         Assert.Contains(outcome.Findings, finding => finding.Kind == "solidWorksSave");
     });
 
+    // The pass that saw the old window is not the last one: the look at its end moves the count and the pass is made again.
+    [Fact]
+    public Task A_switch_during_the_comparison_that_stays_is_reported() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1, events: true, revision: "32.5.0");
+        var after = false;
+        var switched = false;
+        act.Part.Reading = _ =>
+        {
+            if (!after || switched)
+                return;
+            switched = true;
+            act.App.ActivateDoc3(act.Bystanders[0].Title, false, 0, 0);
+        };
+
+        var outcome = Read(act, () => after = true);
+
+        Assert.True(switched);
+        Assert.Contains(outcome.Findings, finding => finding.Kind == "activationUnattributed");
+    });
+
+    [Fact]
+    public Task A_switch_while_the_baseline_is_read_refuses_the_read_in_the_words_of_the_baseline() => OnSta(() =>
+    {
+        using var act = new ActHarness("live-edit", bystanders: 1, events: true, revision: "32.5.0");
+        var switched = false;
+        act.Part.Reading = _ =>
+        {
+            if (switched)
+                return;
+            switched = true;
+            act.App.ActivateDoc3(act.Bystanders[0].Title, false, 0, 0);
+        };
+
+        var outcome = Read(act, () => { });
+
+        Assert.Equal(ErrorCode.PreflightFailed, outcome.Error);
+    });
+
     [Fact]
     public Task A_document_opened_while_the_baseline_is_read_refuses_the_read() => OnSta(() =>
     {

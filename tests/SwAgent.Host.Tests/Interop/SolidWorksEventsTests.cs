@@ -403,6 +403,45 @@ public sealed class SolidWorksEventsTests
         Assert.Equal(after.ActivationNotices, observer.Read().ActivationNotices);
     });
 
+    [Fact]
+    public void Sampled_activation_observation_counts_the_switch_a_show_makes_and_none_when_the_window_stays() => OnSta(() =>
+    {
+        var first = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\a.sldprt"), ("GetTitle", _ => "a"));
+        var second = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\b.sldprt"), ("GetTitle", _ => "b"));
+        var active = first;
+        var (app, point) = Source<IComApp>(typeof(DSldWorksEvents), ("RevisionNumber", _ => "32.5.0"), ("get_ActiveDoc", _ => active));
+        using var observation = new HiddenOpenPresentation.ActivationObservation(app);
+        var checkpoint = observation.Read();
+
+        Assert.Equal(checkpoint, observation.Read());
+        active = second;
+        // Exactly one more, which is what restoring the earlier window after a show asks for.
+        Assert.Equal(checkpoint + 1, observation.Read());
+        Assert.Equal(0, point.Advised);
+    });
+
+    // A temporary borrow looks at the active window alone: no walk of the open documents.
+    [Fact]
+    public void Sampling_the_active_window_moves_the_epoch_and_walks_no_document() => OnSta(() =>
+    {
+        var first = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\a.sldprt"), ("GetTitle", _ => "a"));
+        var second = StandIn.Create<ModelDoc2>(("GetPathName", _ => @"C:\Work\b.sldprt"), ("GetTitle", _ => "b"));
+        var active = first;
+        var walks = 0;
+        var app = StandIn.Create<ISldWorks>(("RevisionNumber", _ => "32.5.0"), ("get_ActiveDoc", _ => active),
+            ("GetDocuments", _ => { walks++; return Array.Empty<object>(); }));
+        using var notices = new ReadSessionNotices(app);
+        var (epoch, walked) = (notices.Epoch, walks);
+
+        notices.SampleActive();
+        Assert.Equal(epoch, notices.Epoch);
+        active = second;
+        notices.SampleActive();
+
+        Assert.NotEqual(epoch, notices.Epoch);
+        Assert.Equal(walked, walks);
+    });
+
     internal static void OnSta(Action action) => OnThread(ApartmentState.STA, action);
 
     private static void OnMta(Action action) => OnThread(ApartmentState.MTA, action);

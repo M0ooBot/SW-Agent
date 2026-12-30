@@ -12,6 +12,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Interop;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
 using SwAgent.Host.Query;
@@ -2032,22 +2033,31 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return Failed(run, new JobError(ErrorCode.InvalidArgument, "Extension jobs run only on the user slot."), JobTiming.Zero);
         services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
         Dictionary<string, string> files;
+        string[] opens;
         try
         {
             files = await Task.Run(() => WorkerLibraryFiles.Resolve(extension), cancel).ConfigureAwait(false);
+            opens = await Task.Run(() => ExtensionOpenScan.Find(extension.WorkerDirectory, files.Values), cancel).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException or BadImageFormatException)
         {
             return Failed(run, new JobError(cancel.IsCancellationRequested ? ErrorCode.Cancelled : ErrorCode.PreflightFailed,
                 $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), JobTiming.Zero);
         }
         var resolveMs = total.ElapsedMilliseconds;
         services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolveMs} ms");
-        var outcome = await OnStaAsync(run, () => ExecuteVerifiedScript(run, request,
-            (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
-                milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
-                services.ExtensionJobStarted),
-            findings, cancel)).ConfigureAwait(false);
+        var outcome = await OnStaAsync(run, () =>
+            // SPEC/11 §4.1: where the open notice cannot be heard, code that can open a file is not run verified.
+            opens.Length != 0 && services.Connection.Instance is { } attached && !SolidWorksEvents.ApplicationSinkAllowed((ISldWorks)attached.App)
+                ? Outcome.Failed(new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.ExtensionRefusal(opens))
+                {
+                    RuleId = SafetyRules.ProofReadUncheckedDocument,
+                }, 0)
+                : ExecuteVerifiedScript(run, request,
+                    (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
+                        milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                        services.ExtensionJobStarted),
+                    findings, cancel)).ConfigureAwait(false);
         return CompleteVerifiedRead(run, outcome, $"extension {extension.Id}:{extension.Entry}", resolveMs, total);
     }
 

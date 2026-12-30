@@ -12,10 +12,10 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
 {
     private bool _entered;
 
-    // Where no application sink may be advised, the session is looked at each time the count is read.
+    // Where no application sink may be advised, the active document is looked at each time the count is read.
     private long Epoch()
     {
-        notices.Sample();
+        notices.SampleActive();
         return notices.Epoch;
     }
 

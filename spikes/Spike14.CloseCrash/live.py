@@ -344,6 +344,9 @@ def session(args, number):
             run.close()
         finally:
             out["crash"] = getattr(run, "crash", None)
+            if out.get("gone") and run.sw:  # its own error report, told by its parent; the harness has copied the dump
+                out["reportsEnded"] = ps(f"Get-CimInstance Win32_Process -Filter \"Name='sldexitapp.exe'\" | Where-Object {{ "
+                                         f"$_.ParentProcessId -eq {run.sw[0]} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}").split()
             out["folder"] = run.folder
     return out
 
