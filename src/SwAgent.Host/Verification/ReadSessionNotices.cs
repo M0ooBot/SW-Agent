@@ -2,8 +2,10 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Safety;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Interop;
+using SwAgent.Host.Journal;
 
 namespace SwAgent.Host.Verification;
 
@@ -27,12 +29,15 @@ internal sealed class ReadSessionNotices : IDisposable
     private string? _lost;
 
     private readonly bool _applicationEvents;
+    private readonly ActiveDocumentSampler? _sampler;
+    private readonly HashSet<Guid> _known = [];
+    private long _switches;
 
     /// <param name="app">SolidWorks.</param>
     /// <param name="trackSession">Whether to keep the notices and hear of opens and window switches; false keeps only counts.</param>
     /// <param name="applicationEvents">False for an owner that reads only its documents' notices: nothing is advised on the
     /// application, for the session or for a tracked part. On SolidWorks 2024 such a sink can crash SolidWorks when documents
-    /// are closed (spike 14).</param>
+    /// are closed (spike 14), so there none is advised for anyone, and <see cref="Sample"/> looks instead.</param>
     internal ReadSessionNotices(ISldWorks app, bool trackSession = true, bool applicationEvents = true)
     {
         // Long-lived model witnesses need only per-model epochs, with no app-wide subscriptions or retained history.
@@ -42,9 +47,81 @@ internal sealed class ReadSessionNotices : IDisposable
         _applicationEvents = applicationEvents;
         if (!applicationEvents)
             return;
+        if (!SolidWorksEvents.ApplicationSinkAllowed(app))
+        {
+            _applicationEvents = false;
+            _sampler = new(app);
+            _detach.Add(_sampler.Dispose);
+            foreach (var document in _sampler.Inventory())
+                _known.Add(document.Identity);
+            return;
+        }
         _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
             [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
             error => Lost(null, error)).Dispose);
+    }
+
+    /// <summary>
+    /// Where no application sink may be advised, looks at the active document and the open documents and records what the sink
+    /// would have said of the difference: a switch moves the epoch, a document not seen before was opened. Call it, on the STA,
+    /// wherever a comparison is about to be made; elsewhere it does nothing. A document opened and closed again between two
+    /// samples, and a switch away and back, go unnoticed.
+    /// </summary>
+    internal void Sample()
+    {
+        if (_sampler is null)
+            return;
+        try
+        {
+            using var reads = JobCommandScope.Reads();
+            CountSwitches();
+            foreach (var document in _sampler.Inventory())
+            {
+                if (!_known.Add(document.Identity))
+                    continue;
+                // An untitled document is new, not opened from a file: no notice of an open would have named it.
+                if (document.Path.Length != 0)
+                    Opened(document.Path);
+                else
+                    Changed();
+            }
+        }
+#pragma warning disable CA1031 // A sample that could not be taken is lost coverage, as a notice that could not be read is.
+        catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+        {
+            Lost(null, error);
+        }
+    }
+
+    /// <summary>
+    /// The active document alone, for a temporary UI borrow: it walks no document. An open that takes the window is seen as a
+    /// switch; any other is found by the next <see cref="Sample"/>.
+    /// </summary>
+    internal void SampleActive()
+    {
+        if (_sampler is null)
+            return;
+        try
+        {
+            using var reads = JobCommandScope.Reads();
+            CountSwitches();
+        }
+#pragma warning disable CA1031
+        catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+        {
+            Lost(null, error);
+        }
+    }
+
+    private void CountSwitches()
+    {
+        var switches = _sampler!.Poll();
+        if (switches == _switches)
+            return;
+        _switches = switches;
+        Changed();
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
@@ -133,7 +210,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
         if (trackPartUi && events == typeof(DPartDocEvents) && model is PartDoc part)
         {
-            var observer = new PartUiObservation(_applicationEvents ? app : null, part);
+            var observer = new PartUiObservation(_applicationEvents ? app : null, part, _sampler);
             _detach.Add(observer.Dispose);
             _parts.Add(identity.Identity, observer);
         }

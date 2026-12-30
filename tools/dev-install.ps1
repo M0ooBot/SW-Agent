@@ -62,6 +62,9 @@
     Release (the default) or Debug (the default, and the only choice, for a test instance, whose
     --instance switches exist only in Debug builds).
 
+.PARAMETER SourceCommit
+The commit the sources were taken from, for install-record.json, when the folder is not a git checkout (a copy or an archive).
+
 .PARAMETER KnowledgeZip
     Schema-2 SW-Macro-Database ZIP to install for a Debug test instance. Without it a fresh
     test instance gets no package. The production install uses the real pinned release.
@@ -131,6 +134,7 @@ param(
     [string] $Instance,
     [ValidateSet('Release', 'Debug')] [string] $Configuration,
     [string] $KnowledgeZip,
+    [string] $SourceCommit,
     [switch] $RequireAot,
     [string[]] $WslDistro,
     [switch] $SkipWsl,
@@ -287,13 +291,16 @@ function Wait-BridgeQuit {
 
 # The bridge into <staging>\app\ and the worker into <staging>\app\worker\, each self-contained
 # with its own runtime set; the bridge starts worker\SwAgent.Host.exe.
-function Publish-App([string] $Staging) {
+# Every install builds into an artifacts folder of its own, so that nothing built before is reused. A folder that sources are
+# copied into keeps their older timestamps, and MSBuild would take an earlier output, built from other sources, as up to date
+# (it installed a build with a safety check switched off once: docs/spikes/14-sw2024-mate-close-crash.md).
+function Publish-App([string] $Staging, [string] $Artifacts) {
     $app = Join-Path $Staging 'app'
     $worker = Join-Path $app 'worker'
-    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Bridge\SwAgent.Bridge.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $app, '--nologo')
-    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Host\SwAgent.Host.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $worker, '--nologo')
+    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Bridge\SwAgent.Bridge.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $app, '--artifacts-path', $Artifacts, '--nologo')
+    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Host\SwAgent.Host.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $worker, '--artifacts-path', $Artifacts, '--nologo')
     Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Monitor\SwAgent.Monitor.csproj'), '-c', $Configuration, '-r', 'win-x64',
-        '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-o', (Join-Path $app 'monitor'), '--nologo')
+        '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-o', (Join-Path $app 'monitor'), '--artifacts-path', $Artifacts, '--nologo')
 
     # kit_help and the sw_query description read SwAgent.Kit.xml beside the bridge (SPEC/01 section
     # 3); the worker's publish carries it as Kit's documentation file.
@@ -306,11 +313,11 @@ function Publish-App([string] $Staging) {
     $app
 }
 
-function Publish-Shim([string] $Staging) {
+function Publish-Shim([string] $Staging, [string] $Artifacts) {
     $out = Join-Path $Staging 'shim'
     $project = Join-Path $repoRoot 'src\SwAgent.Shim\SwAgent.Shim.csproj'
     if (Test-MsvcLinker) {
-        Invoke-Dotnet @('publish', $project, '-c', $Configuration, '-o', $out, '--nologo')
+        Invoke-Dotnet @('publish', $project, '-c', $Configuration, '-o', $out, '--artifacts-path', $Artifacts, '--nologo')
         $mode = 'Native AOT'
     }
     elseif ($RequireAot) {
@@ -320,7 +327,7 @@ function Publish-Shim([string] $Staging) {
         Add-InstallWarning ('No MSVC linker (Visual Studio "Desktop development with C++"), so the shim is not Native AOT: it is ' +
             'published self-contained, single-file and ReadyToRun. It runs the same code but starts slower, and the deny ' +
             'hook starts it on every Read, Edit, Write and Grep. Install the linker and run the install again for the AOT shim.')
-        Invoke-Dotnet @('publish', $project, '-c', $Configuration, '-o', $out, '--nologo', '-p:PublishAot=false',
+        Invoke-Dotnet @('publish', $project, '-c', $Configuration, '-o', $out, '--artifacts-path', $Artifacts, '--nologo', '-p:PublishAot=false',
             '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:PublishReadyToRun=true')
         $mode = 'self-contained single-file, not AOT'
     }
@@ -328,6 +335,66 @@ function Publish-Shim([string] $Staging) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $required))) { throw "The published shim has no $required." }
     }
     [pscustomobject]@{ Dir = $out; Mode = $mode }
+}
+
+# ---------------------------------------------------------------- what was installed
+
+# app\install-record.json: what was built, so that a test or a live check can tell which build it ran.
+#
+# sourceSha256 is taken over the files the build read (src\ and the root build files): each file's git blob id, with CRLF read as
+# LF, and its path, sorted by path. For an unchanged tree it equals the same digest over `git ls-tree -r <commit>`, which the live
+# check compares with, so a copy that holds other sources than the commit it is said to be is found out. It does not cover what
+# else the install ships from the tree (plugin\, tools\, wezterm\, knowledge.pin): it says which sources the programs came from.
+function Get-SourceDigest {
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' })
+    foreach ($name in @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props', 'global.json')) {
+        $path = Join-Path $repoRoot $name
+        if (Test-Path -LiteralPath $path) { $files += Get-Item -LiteralPath $path }
+    }
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($file in $files) {
+        $text = $latin1.GetString([System.IO.File]::ReadAllBytes($file.FullName))
+        if ($text.IndexOf([char]0) -lt 0) { $text = $text.Replace("`r`n", "`n") }
+        $bytes = $latin1.GetBytes("blob $($text.Length)`0$text")
+        $id = [System.BitConverter]::ToString($sha1.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+        $lines.Add($file.FullName.Substring($repoRoot.TrimEnd('\').Length + 1).Replace('\', '/') + " $id")
+    }
+    $sorted = $lines.ToArray()
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $all = [System.Text.Encoding]::UTF8.GetBytes(($sorted -join "`n"))
+    [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($all)).Replace('-', '').ToLowerInvariant()
+}
+
+function Write-InstallRecord([string] $App, [string] $SourceDigest) {
+    $commit = $SourceCommit
+    $changed = $null
+    if (-not $commit -and (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        # A function's own preference: git's messages on stderr must not end the install.
+        $ErrorActionPreference = 'Continue'
+        $head = & git -C $repoRoot rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $commit = "$head"
+            $status = & git -C $repoRoot status --porcelain 2>$null
+            if ($LASTEXITCODE -eq 0) { $changed = [bool] $status }
+        }
+        $ErrorActionPreference = 'Stop'
+    }
+    $hashes = [ordered] @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $App -Recurse -File -Filter 'SwAgent*.dll' | Sort-Object FullName)) {
+        $hashes[$file.FullName.Substring($App.TrimEnd('\').Length + 1)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    $record = [ordered] @{
+        commit = if ($commit) { "$commit" } else { 'unknown' }
+        uncommittedChanges = $changed
+        sourceSha256 = $SourceDigest
+        configuration = $Configuration
+        builtAt = [DateTime]::UtcNow.ToString('o')
+        sha256 = $hashes
+    }
+    Write-TextFile (Join-Path $App 'install-record.json') ($record | ConvertTo-Json -Depth 4)
+    Write-Note "Built from commit $($record.commit), sources $SourceDigest."
 }
 
 # ---------------------------------------------------------------- plugin
@@ -440,8 +507,19 @@ try {
 
     Write-Step 'Publishing the bridge, the worker and the shim'
     New-OwnedFolder $staging
-    $app = Publish-App $staging
-    $shim = Publish-Shim $staging
+    # What a failed delete of an earlier build left behind.
+    Get-ChildItem -LiteralPath $workDir -Directory -Filter 'build-*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    $artifacts = Join-Path $workDir ('build-' + [guid]::NewGuid().ToString('N'))
+    $sourceDigest = Get-SourceDigest
+    try {
+        $app = Publish-App $staging $artifacts
+        $shim = Publish-Shim $staging $artifacts
+    }
+    finally {
+        Remove-Item -LiteralPath $artifacts -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ((Get-SourceDigest) -cne $sourceDigest) { throw 'The sources changed while they were built; nothing was installed.' }
+    Write-InstallRecord $app $sourceDigest
     $bridgeVersion = (Get-Item -LiteralPath (Join-Path $app 'SwAgent.Bridge.exe')).VersionInfo.ProductVersion
     Write-Note "Bridge version $bridgeVersion; shim $($shim.Mode)."
 

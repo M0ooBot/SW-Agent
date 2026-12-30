@@ -187,6 +187,8 @@ public sealed partial class SolidWorksEventGuardTests
             [
                 "SwAgent.Host/Documents/HiddenOpenPresentation.cs",
                 "SwAgent.Host/Documents/PartUiObservation.cs",
+                // Names it to refuse it where it can crash SolidWorks.
+                "SwAgent.Host/Interop/SolidWorksEvents.cs",
                 "SwAgent.Host/Verification/ReadSessionNotices.cs",
             ], named);
     }

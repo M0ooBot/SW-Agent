@@ -15,6 +15,7 @@ var known = new HashSet<string>(StringComparer.Ordinal)
 {
     "pid", "work", "cycles", "settle-ms", "pause-ms", "command-in-progress", "no-mate", "no-drawing", "no-dims", "assembly-first",
     "minimize", "other-active", "event-sink", "raw-reply", "unadvise", "reopen", "hold-sink", "build-open", "close-open", "unadvise-cookie", "keep-others",
+    "raw-docs", "count-sinks", "churn", "reads",
 };
 for (var i = 0; i < args.Length; i++)
 {
@@ -50,7 +51,7 @@ var sink = options.GetValueOrDefault("event-sink") is "true" ? "fileopen" : opti
 var unadvise = options.GetValueOrDefault("unadvise");
 var reopen = Flag("reopen");
 var reply = options.GetValueOrDefault("raw-reply") ?? "ok";
-if (reply is not ("ok" or "member-not-found") || sink is not (null or "fileopen" or "active" or "destroy" or "document" or "raw") || unadvise is not (null or "after-opens" or "before-close"))
+if (reply is not ("ok" or "member-not-found") || sink is not (null or "fileopen" or "active" or "destroy" or "document" or "docraw" or "raw") || unadvise is not (null or "after-opens" or "before-close"))
 {
     Console.Error.WriteLine($"Unknown event sink '{sink}' or unadvise point '{unadvise}'.");
     return 2;
@@ -93,6 +94,36 @@ void SaveAs(ModelDoc2 model, string path)
         throw new InvalidOperationException($"{path} was not saved ({errors}).");
 }
 
+// How many sinks SolidWorks says are advised on the application, whoever advised them; -1 if it will not say. Logged before
+// each close, so that a run shows what was subscribed while the documents closed.
+int ApplicationSinks()
+{
+    try
+    {
+        var iid = typeof(DSldWorksEvents).GUID;
+        ((IConnectionPointContainer)app).FindConnectionPoint(ref iid, out var connection);
+        connection!.EnumConnections(out var connections);
+        var one = new CONNECTDATA[1];
+        var count = 0;
+        while (connections.Next(1, one, 0) == 0)
+        {
+            count++;
+            System.Runtime.InteropServices.Marshal.ReleaseComObject(one[0].pUnk);
+        }
+        return count;
+    }
+    catch (Exception error) when (error is System.Runtime.InteropServices.COMException or NotImplementedException or InvalidCastException)
+    {
+        return -1;
+    }
+}
+
+if (Flag("count-sinks"))
+{
+    log.Event("sinks", new { application = await sta.Run(ApplicationSinks) });
+    return 0;
+}
+
 var done = 0;
 try
 {
@@ -111,7 +142,7 @@ try
     // On the STA only.
     void Advise(bool on)
     {
-        if (on == advised || sink is null or "document") return;
+        if (on == advised || sink is null or "document" or "docraw") return;
         var source = (DSldWorksEvents_Event)app;
         if (sink == "raw")
         {
@@ -149,6 +180,103 @@ try
             {
                 foreach (var model in (object[])app.GetDocuments()) Watch(model);
             });
+        // --event-sink docraw: our own sink, answering nothing, on the event interface of every open document of the kinds
+        // --raw-docs names (part,asm,drw; all without it): what a read job leaves advised, as SolidWorks sees it.
+        var churn = Number("churn", 0);
+        var given_ = new List<(IConnectionPoint Point, int Cookie)>();
+        void AdviseDocuments()
+        {
+            var kinds = (options.GetValueOrDefault("raw-docs") ?? "part,asm,drw").Split(',');
+            foreach (var model in (object[])(app.GetDocuments() ?? Array.Empty<object>()))
+            {
+                var (kind, type) = model is IPartDoc ? ("part", typeof(DPartDocEvents)) :
+                    model is IAssemblyDoc ? ("asm", typeof(DAssemblyDocEvents)) : ("drw", typeof(DDrawingDocEvents));
+                if (!kinds.Contains(kind)) continue;
+                var iid = type.GUID;
+                ((IConnectionPointContainer)model).FindConnectionPoint(ref iid, out var connection);
+                connection!.Advise(new SwAgent.Spikes.Spike14.RawSink(0, (_, _) => Interlocked.Increment(ref events), type), out var issued);
+                watched.Add(model);
+                given_.Add((connection, issued));
+                log.Event("sink.advised", new { sink, kind, cookie = issued });
+            }
+        }
+        // As a read job does: advise on what is open, wait while it "runs", take the sinks off again, also from documents
+        // that were closed meanwhile; again and again until this process is ended.
+        // --reads same|other: during the wait, keep reading documents as a job does (path, stamp, save flag, configuration,
+        // the feature tree, properties): every open one, or only a part of its own that the closer leaves open.
+        var reading = options.GetValueOrDefault("reads");
+        ModelDoc2? bystander = null;
+        if (reading == "other")
+            await sta.Run(() =>
+            {
+                bystander = New(8);
+                bystander.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+                bystander.SketchManager.InsertSketch(true);
+                bystander.SketchManager.CreateCornerRectangle(0, 0, 0, 0.02, 0.02, 0);
+                _ = bystander.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0, false, false, false, false, 0, 0, false, false,
+                    false, false, true, true, true, 0, 0, false);
+            });
+        var read = 0;
+        void ReadDocument(ModelDoc2 model)
+        {
+            _ = (model.GetPathName(), model.GetTitle(), model.GetType(), model.GetUpdateStamp(), model.GetSaveFlag(), model.Visible);
+            _ = model.ConfigurationManager.ActiveConfiguration?.Name;
+            for (var feature = (Feature?)model.FirstFeature(); feature is not null; feature = (Feature?)feature.GetNextFeature())
+                _ = (feature.Name, feature.GetTypeName2(), feature.IsSuppressed());
+            _ = model.Extension.GetWhatsWrongCount();
+            _ = model.Extension.get_CustomPropertyManager("").GetNames();
+            read++;
+        }
+        async Task Meanwhile(int milliseconds)
+        {
+            if (reading is null) { await Task.Delay(milliseconds); return; }
+            var until = clock.ElapsedMilliseconds + milliseconds;
+            while (clock.ElapsedMilliseconds < until && !process.HasExited)
+                try
+                {
+                    await sta.Run(() =>
+                    {
+                        if (reading == "other") ReadDocument(bystander!);
+                        else
+                            foreach (var model in (object[])(app.GetDocuments() ?? Array.Empty<object>()))
+                                ReadDocument((ModelDoc2)model);
+                    });
+                }
+                catch (System.Runtime.InteropServices.COMException) { } // a document that was being closed
+        }
+        if (sink == "docraw" && churn > 0)
+        {
+            log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
+            while (!process.HasExited)
+            {
+                try
+                {
+                    await sta.Run(AdviseDocuments);
+                    await Meanwhile(churn);
+                    await sta.Run(() =>
+                    {
+                        var (removed, failed) = (0, 0);
+                        for (var index = given_.Count - 1; index >= 0; index--)
+                        {
+                            try { given_[index].Point.Unadvise(given_[index].Cookie); removed++; }
+                            catch (System.Runtime.InteropServices.COMException) { failed++; }
+                            System.Runtime.InteropServices.Marshal.ReleaseComObject(given_[index].Point);
+                        }
+                        given_.Clear();
+                        watched.Clear();
+                        log.Event("sink.churned", new { removed, failed, read });
+                    });
+                }
+                catch (System.Runtime.InteropServices.COMException error)
+                {
+                    log.Event("churn.failed", new { error = error.Message });
+                }
+                await Task.Delay(500);
+            }
+            return 0;
+        }
+        if (sink == "docraw")
+            await sta.Run(AdviseDocuments);
         log.Event("held", new { own = System.Environment.ProcessId, sink, cookie });
         await Task.Delay(Timeout.Infinite);
     }
@@ -191,7 +319,7 @@ try
                     app.CloseDoc(model.GetTitle());
             return found;
         });
-        log.Event("closing", new { drawings, assemblies, closed = drawings == 1 && assemblies == 1 });
+        log.Event("closing", new { application = await sta.Run(ApplicationSinks), drawings, assemblies, closed = drawings == 1 && assemblies == 1 });
         if ((drawings, assemblies) != (1, 1))
             return 1;
         Step("closed");
@@ -234,6 +362,7 @@ try
                 Watch(assembly);
                 Watch(drawing);
                 if (unadvise is not null) Advise(false);
+                log.Event("sinks", new { application = ApplicationSinks(), cycle });
                 app.CloseDoc(drawing.GetTitle());
                 app.CloseDoc(assembly.GetTitle());
             });
@@ -304,9 +433,12 @@ try
         if (pause > 0) await Task.Delay(pause);
         if (Flag("build-open"))
         {
+            // Left selected, what the drawing's annotations pick makes a verified read refuse its window.
+            await sta.Run(() => { sheet?.ClearSelection2(true); mated!.ClearSelection2(true); });
             log.Event("result", new { built = true, gone = process.HasExited });
             return process.HasExited ? 10 : 0;
         }
+        log.Event("sinks", new { application = await sta.Run(ApplicationSinks), cycle });
         await sta.Run(() => app.CloseDoc(mated!.GetTitle()));
         Step("assembly closed");
         if (Flag("assembly-first") && !Flag("no-drawing"))

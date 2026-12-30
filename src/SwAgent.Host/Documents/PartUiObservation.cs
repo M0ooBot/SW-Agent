@@ -11,6 +11,9 @@ internal sealed class PartUiObservation : IDisposable
 {
     private readonly IDisposable? _app;
     private readonly IDisposable _part;
+    private readonly ActiveDocumentSampler? _sampler;
+    private long _switches;
+    private long _lastRead;
     private readonly object _gate = new();
     private long _sequence;
     private long _activation;
@@ -20,10 +23,17 @@ internal sealed class PartUiObservation : IDisposable
     private long _selectionNotices;
     private long _userSelectionNotices;
 
-    /// <param name="app">SolidWorks, to count window switches; null for an owner that reads only the part's selections.</param>
+    /// <param name="app">SolidWorks, to count window switches by its notices; null when they are sampled or not read at all.</param>
     /// <param name="part">The part.</param>
-    internal PartUiObservation(ISldWorks? app, PartDoc part)
+    /// <param name="sampler">Counts window switches where SolidWorks may not be asked to raise them.</param>
+    internal PartUiObservation(ISldWorks? app, PartDoc part, ActiveDocumentSampler? sampler = null)
     {
+        _sampler = sampler;
+        if (sampler is not null)
+        {
+            _switches = sampler.Poll();
+            _lastRead = ++_sequence;
+        }
         // Through the worker's shared sinks (#51), with the part's other subscribers.
         _app = app is null ? null : SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActivation)]);
         try
@@ -52,8 +62,23 @@ internal sealed class PartUiObservation : IDisposable
 
     internal Sample Read()
     {
+        var switches = _sampler?.Poll();
         lock (_gate)
+        {
+            if (switches is { } count)
+            {
+                if (count != _switches)
+                {
+                    // The switch happened after the last read, so it is placed there: before every pick heard since, which
+                    // is where a notice of it would have stood for a pick in the window switched to.
+                    _activation = _lastRead;
+                    _activationNotices += count - _switches;
+                    _switches = count;
+                }
+                _lastRead = ++_sequence;
+            }
             return new(_activation, _selection, _userSelection, _selectionNotices, _userSelectionNotices, _activationNotices);
+        }
     }
 
     private int OnActivation() => Record(ref _activation, ref _activationNotices);

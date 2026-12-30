@@ -1,11 +1,15 @@
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
+using SwAgent.Extensions;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
@@ -88,6 +92,43 @@ public sealed class ReadDocumentJobTests : IDisposable
 
         Assert.False(result.Ok);
         Assert.Equal(SafetyRules.ModeObservedRead, Assert.Single(result.Error!.Waivers!).RuleId);
+    }
+
+    // SPEC/11 §4.1: refused where an opened file cannot be watched (2024, or a revision that cannot be read), run elsewhere.
+    [Theory]
+    [InlineData("32.5.0", false)]
+    [InlineData(null, false)]
+    [InlineData("34.0.0", true)]
+    public async Task An_extension_read_that_can_open_a_file_runs_only_where_an_open_is_heard(string? revision, bool runs)
+    {
+        await Attach(revision: () => revision);
+        var (result, sent) = await RunExtension();
+
+        if (runs)
+        {
+            Assert.True(result.Ok, result.Error?.Message);
+        }
+        else
+        {
+            Assert.Equal((ErrorCode.PreflightFailed, SafetyRules.ScopeReadExtensionOpen), (result.Error?.Code, result.Error?.RuleId));
+            Assert.Equal(UncheckedDocumentAccess.ExtensionRefusal(["OpenDoc6"]), result.Error?.Message);
+            Assert.DoesNotContain(sent.OfType<PhaseMessage>(), phase => phase.Phase == JobPhase.Acting);
+        }
+    }
+
+    [Fact]
+    public async Task An_extension_read_that_finds_SolidWorks_gone_says_so_and_drops_the_connection()
+    {
+        var gone = false;
+        await Attach(revision: () => gone
+            ? throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x800706BA))!
+            : "32.5.0");
+        gone = true;
+
+        var (result, _) = await RunExtension();
+
+        Assert.Equal(ErrorCode.SwLost, result.Error?.Code);
+        Assert.Null(_connection.Instance);
     }
 
     [Fact]
@@ -175,7 +216,7 @@ public sealed class ReadDocumentJobTests : IDisposable
             : title.EndsWith(".SLDPRT", StringComparison.Ordinal) ? title : title + ".SLDPRT")))];
 
     // Untitled, empty parts; the active one is never a target.
-    private async Task Attach(bool loseDocuments = false)
+    private async Task Attach(bool loseDocuments = false, Func<string?>? revision = null)
     {
         var other = Part("Other");
         object[] open = [Part("Part10"), Part("Part1"), Part("Part2"), other];
@@ -185,6 +226,7 @@ public sealed class ReadDocumentJobTests : IDisposable
                 ? throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x800706BA))!
                 : open.ToArray()),
             ("GetDocumentCount", _ => open.Length),
+            ("RevisionNumber", _ => revision?.Invoke()),
             ("get_ActiveDoc", _ => other),
             ("GetCurrentWorkingDirectory", _ => @"C:\"),
             ("GetDocumentVisible", _ => true));
@@ -207,7 +249,53 @@ public sealed class ReadDocumentJobTests : IDisposable
         ("GetSaveFlag", _ => false),
         ("GetUpdateStamp", _ => 1));
 
-    private async Task<(ResultMessage Result, List<IpcMessage> Sent)> Run(string code, ReadVerification verification, params string[] targets)
+    // An installed extension whose code names a member that can open a file and does nothing.
+    private Task<(ResultMessage Result, List<IpcMessage> Sent)> RunExtension()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "extension")).FullName;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(path => !string.Equals(path, typeof(IExtensionJob).Assembly.Location, StringComparison.OrdinalIgnoreCase))
+            .Append(typeof(IExtensionJob).Assembly.Location)
+            .Select(path => MetadataReference.CreateFromFile(path));
+        using (var stream = File.Create(Path.Combine(folder, "Entry.dll")))
+        {
+            var emitted = CSharpCompilation.Create("Entry", [CSharpSyntaxTree.ParseText("""
+                using SwAgent.Extensions;
+                namespace Tests;
+                public sealed class Entry : IExtensionJob
+                {
+                    public void Run(ExtensionJobContext ctx) => System.GC.KeepAlive("OpenDoc6");
+                }
+                """, cancellationToken: Ct)], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                .Emit(stream, cancellationToken: Ct);
+            Assert.True(emitted.Success, string.Join("; ", emitted.Diagnostics));
+        }
+        var job = JsonSerializer.SerializeToElement(new { });
+        var extension = new ExtensionInvocation("test", "Test extension", "1.0.0", new string('a', 64), "unknown", "entry",
+            "Tests.Entry", folder, "Entry.dll", WorkerLibraryFiles.Capture(folder), job, ExtensionInvocation.HashJob(job), [], false, []);
+        return Send(new Dictionary<string, object>
+        {
+            ["verifiedSnippet"] = new Dictionary<string, object>
+            {
+                ["code"] = ExtensionInvocation.SourceStub, ["purpose"] = "Run an extension read", ["effects"] = "read-only",
+                ["targets"] = new List<string> { "doc:Part1" },
+            },
+            ["extension"] = JsonSerializer.SerializeToElement(extension, JsonSerializerOptions.Web),
+        });
+    }
+
+    private Task<(ResultMessage Result, List<IpcMessage> Sent)> Run(string code, ReadVerification verification, params string[] targets)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["code"] = code, ["purpose"] = "Read a title", ["effects"] = "read-only", ["targets"] = targets,
+        };
+        if (verification != ReadVerification.Verified)
+            payload["verification"] = verification.ToWire();
+        return Send(payload);
+    }
+
+    private async Task<(ResultMessage Result, List<IpcMessage> Sent)> Send(Dictionary<string, object> payload)
     {
         var sent = new List<IpcMessage>();
         var dataRoot = new DataRoot(_root);
@@ -221,12 +309,6 @@ public sealed class ReadDocumentJobTests : IDisposable
         {
             Queries = _cache,
         });
-        var payload = new Dictionary<string, object>
-        {
-            ["code"] = code, ["purpose"] = "Read a title", ["effects"] = "read-only", ["targets"] = targets,
-        };
-        if (verification != ReadVerification.Verified)
-            payload["verification"] = verification.ToWire();
         var result = await runner.RunAsync(new RunMessage(JobId.New(), JobKind.Snippet, JsonSerializer.SerializeToElement(payload),
             CallerInfo.Windows, new JobDeadlines(60_000, 600_000)), Ct).WaitAsync(Generous, Ct);
         lock (sent)

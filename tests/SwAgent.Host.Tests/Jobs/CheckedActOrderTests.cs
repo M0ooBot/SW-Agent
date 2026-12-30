@@ -149,9 +149,11 @@ public sealed partial class CheckedActRecheckTests
         /// <param name="unlisted">With <paramref name="component"/>: its part is unsaved and missing from the document list.</param>
         /// <param name="virtualComponent">The "empty-assembly" route with one loaded virtual component.</param>
         /// <param name="unsavedComponent">The component's part has unsaved changes from before the plan.</param>
+        /// <param name="revision">What SolidWorks says it is.</param>
         /// <param name="unlistedInput">The declared input is missing from the protected files, which the preflight never does.</param>
         internal ActHarness(string name, int bystanders = 0, bool realPreflight = false, bool component = false,
-            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false, bool unlistedInput = false)
+            bool withInput = false, JsonObject? parameters = null, bool unlisted = false, bool unsavedComponent = false, bool events = false, bool virtualComponent = false,
+            string revision = "34.0.0", bool unlistedInput = false)
         {
             CheckedActRecheckTests.Part.RaiseEvents = events;
             var assembly = name == "empty-assembly";
@@ -226,7 +228,7 @@ public sealed partial class CheckedActRecheckTests
                 ("GetCurrentWorkingDirectory", _ => WorkingDirectory ?? _root),
                 // What a verified read asks of the application: the target's dependencies and the windows' visibility.
                 ("GetDocumentDependencies2", args => { if ((bool)args[2]!) Searching?.Invoke((string)args[0]!); return null; }), ("VersionHistory", _ => (string[])["34.0.0"]), ("GetDocumentVisible", _ => true),
-                ("RevisionNumber", _ => "34.0.0"),
+                ("RevisionNumber", _ => revision),
                 ("GetRunningCommandInfo", args =>
                 {
                     (args[0], args[1], args[2]) = (NoCommand, "", false);

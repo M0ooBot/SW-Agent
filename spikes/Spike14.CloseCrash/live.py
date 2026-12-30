@@ -7,12 +7,15 @@ idle    SW-Agent runs ordinary jobs (a verified read, an unrestricted write, a c
 reads   12 verified reads that open a closed mated assembly hidden, so SW-Agent opens and closes it itself.
 beside  the driver closes assembly and drawing, 12 cycles, while verified reads of another document run back to back.
 dead    a process advises an application event and is killed; then the driver closes assembly and drawing, 12 cycles.
+killedread
+        a verified read's worker is killed while its script runs, then the driver closes assembly and drawing, 6 cycles.
 deaddoc, splitdead, splitlive
         build in one process, advise from another (document sinks, or an application sink), close from a third; the advising
         process is killed first, except in splitlive.
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -167,8 +170,9 @@ def dead(args, run, out):
 
 def advising(args, run, sink, held=None):
     """A process of ours that has advised and now waits: (the process, how many sinks it advised, its Windows id)."""
+    extra = ["--raw-docs", args.raw_docs] if sink == "docraw" and args.raw_docs else []
     process = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", sink,
-                                "--hold-sink"], stdout=subprocess.PIPE, text=True)
+                                "--hold-sink", *extra], stdout=subprocess.PIPE, text=True)
     own, advised = None, 0
     for line in process.stdout:
         advised += '"ev":"sink.advised"' in line
@@ -195,10 +199,10 @@ def holder(args, run, sink, held=None):
     return advised
 
 
-def split(args, run, out, sink, dies=True):
-    """Build in one process, advise from another, close from a third: two cycles, ending at the first that fails."""
+def split(args, run, out, sink, dies=True, cycles=2):
+    """Build in one process, advise from another, close from a third: `cycles` of them, ending at the first that fails."""
     out["cycles"] = rows = []
-    for cycle in range(1, 3):
+    for cycle in range(1, cycles + 1):
         work = run.folder + rf"\cycle{cycle}"
         built = driver(args, run, work, "--build-open")
         row = dict(built=built["exit"])
@@ -230,6 +234,125 @@ def splitdead(args, run, out):
 
 def splitlive(args, run, out):
     split(args, run, out, "fileopen", dies=False)
+
+
+def sinkonly(args, run, out):
+    """Our own sinks on the open documents, as a read leaves them, alive while another process closes; no job runs."""
+    split(args, run, out, "docraw", dies=False, cycles=6)
+
+
+def sinkchurn(args, run, out):
+    """As "beside" without SW-Agent: our own document sinks advised and taken off again every 20 s, as back-to-back reads do,
+    while another process reopens and closes the assembly and its drawing."""
+    holder = subprocess.Popen([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\holder", "--event-sink", "docraw",
+                               "--hold-sink", "--churn", "20000", *(["--raw-docs", args.raw_docs] if args.raw_docs else []),
+                               *(["--reads", args.reads] if args.reads else [])],
+                              stdout=subprocess.PIPE, text=True)
+    own, lines = None, []
+    for line in holder.stdout:
+        lines.append(line)
+        if '"ev":"held"' in line:
+            own = json.loads(line)["own"]
+            break
+    s2.require(own, "The holder did not start.")
+    drain = Thread(target=lambda: lines.extend(holder.stdout))
+    drain.start()
+    try:
+        out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--keep-others", "--cycles", "12")
+    finally:
+        end_own(holder, own)
+        drain.join(timeout=30)
+        Path(wsl(run.folder) + "/holder.jsonl").write_text("".join(lines), encoding="utf-8")
+        out["churns"] = sum('"sink.churned"' in line for line in lines)
+        out["advised"] = sum('"sink.advised"' in line for line in lines)
+
+
+def baseline(args, run, out):
+    """No SW-Agent job and no bridge: how many application sinks SolidWorks reports by itself, at once and after a minute."""
+    out["counts"] = counts = []
+    for wait in (0, 60):
+        sleep(wait)
+        output = subprocess.run([wsl(args.exe), "--pid", str(run.sw[0]), "--work", run.folder + r"\count", "--count-sinks"],
+                                capture_output=True, text=True, timeout=600)
+        counts.append(next((json.loads(line) for line in output.stdout.splitlines() if '"ev":"sinks"' in line), output.stderr[:300]))
+
+
+OWN_CLOSE = r'''
+int errors = 0, warnings = 0;
+var drawing = ctx.Sw.OpenDoc6(ctx.Params.GetString("drawing"), 3, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The drawing did not open ({errors}).");
+var assembly = ctx.Sw.OpenDoc6(ctx.Params.GetString("assembly"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The assembly did not open ({errors}).");
+ctx.Sw.CloseDoc(drawing.GetTitle());
+ctx.Sw.CloseDoc(assembly.GetTitle());
+ctx.SetResult(1);
+'''
+EDIT = r'''
+var depth = (Dimension)ctx.Document!.Parameter("D1@Boss-Extrude1");
+using (Kit.Batch(ctx.Document!))
+    depth.SetSystemValue3(ctx.Params.GetNumber("depth"), 1, null);
+'''
+
+
+def writes(args, run, out):
+    """As "beside", with checked edits of another part back to back in place of reads: SW-Agent's own part of a write holds
+    CommandInProgress with document sinks advised."""
+    work = run.folder + r"\fixtures"
+    ps(f"New-Item -ItemType Directory -Force '{work}' | Out-Null")
+    part = work + r"\other.SLDPRT"
+    s2.require(run.snippet("another part", OTHER, params=dict(part=part, pid=run.sw[0]), output=work).get("ok"), "No other part.")
+    if args.clean:
+        Path(wsl(run.data + r"\clean-documents.txt")).write_text(args.clean, encoding="utf-8")
+        run.stop_bridge()
+        run.start_bridge("auto")
+    rows, done = [], []
+
+    def edits():
+        count = 0
+        while not done:
+            count += 1
+            began = monotonic()
+            try:
+                result = brief(run.call("sw_run_snippet", timeout=600, code=EDIT, purpose="Spike 14 live check: an edit beside closes.",
+                                        effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed",
+                                        targets=[part], params=dict(depth=0.012 + 0.001 * (count % 5))))
+            except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+                result = dict(error=str(error)[:200])
+            rows.append(dict(result, seconds=round(monotonic() - began)))
+            sleep(0.5)
+
+    thread = Thread(target=edits)
+    thread.start()
+    sleep(5)
+    try:
+        out["outside"] = driver(args, run, run.folder + r"\outside", "--reopen", "--keep-others", "--cycles", "12")
+    finally:
+        done.append(True)
+        thread.join()
+        out["writes"] = rows
+        if args.clean:
+            Path(wsl(run.data + r"\clean-documents.txt")).unlink(missing_ok=True)
+
+
+def ownclose(args, run, out):
+    """SW-Agent closes a mated assembly and its drawing itself: an unrestricted snippet that opens and closes both, then a
+    feature tree read of the closed assembly, which opens it hidden and closes it."""
+    work = run.folder + r"\fixtures"
+    out["built"] = driver(args, run, work, "--cycles", "1")
+    if out["built"]["exit"] != 0:
+        unfinished(out, 1, "build", out["built"])
+    out["cycles"] = rows = []
+    paths = dict(assembly=work + r"\mated1.SLDASM", drawing=work + r"\mated1.SLDDRW")
+    for cycle in range(1, 13):
+        row = {}
+        rows.append(row)
+        try:
+            row["snippet"] = brief(run.snippet("open and close both", OWN_CLOSE, params=paths))
+            row["tree"] = brief(run.call("sw_feature_tree", timeout=600, file=paths["assembly"]))
+        except Exception as error:  # noqa: BLE001 - a fault shows as a failed call
+            row["error"] = str(error)[:200]
+        sleep(3)
+        row["alive"] = run.alive()
+        if not row["alive"]:
+            break
 
 
 def test_worker(name, local):
@@ -274,6 +397,38 @@ def killed(args, run, out):
             break
 
 
+def killedread(args, run, out):
+    """As "killed", but the job is a verified read, which on 2024 advises no application sink."""
+    executable = test_worker(args.instance, run.local)
+    out["cycles"] = rows = []
+    for cycle in range(1, 7):
+        work = run.folder + rf"\cycle{cycle}"
+        built = driver(args, run, work, "--build-open", "--other-active")  # a read refuses while a drawing is active
+        held = {}
+
+        def reading():
+            try:
+                held["result"] = brief(read(run, "a read whose worker is killed", SLEEP, [work + r"\mated1.SLDASM"]))
+            except Exception as error:  # noqa: BLE001 - the kill shows as a failed call
+                held["result"] = str(error)[:300]
+
+        thread = Thread(target=reading)
+        thread.start()
+        sleep(8)
+        workers = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
+                     f"Where-Object {{ $_.ExecutablePath -eq '{executable}' }} | ForEach-Object {{ $_.ProcessId }}").split()
+        if workers:  # this test instance's own
+            ps(f"Stop-Process -Id {','.join(str(int(worker)) for worker in workers)} -Force -ErrorAction SilentlyContinue; exit 0")
+        thread.join()
+        sleep(5)
+        row = dict(built=built["exit"], killedWorkers=len(workers), read=held.get("result"))
+        row["close"] = driver(args, run, work, "--close-open")
+        rows.append(row)
+        if row["close"]["exit"] != 0:
+            unfinished(out, cycle, "close", row["close"])
+            break
+
+
 def cookie(args, run, out):
     """As "dead", but another process removes the dead sink by its recorded cookie before the closes."""
     held = {}
@@ -285,17 +440,22 @@ def cookie(args, run, out):
 
 
 CASES = dict(idle=idle, reads=reads, beside=beside, dead=dead, deaddoc=deaddoc, splitdead=splitdead, splitlive=splitlive, killed=killed,
-             cookie=cookie)
+             killedread=killedread, cookie=cookie, sinkonly=sinkonly, baseline=baseline, sinkchurn=sinkchurn, writes=writes, ownclose=ownclose)
 
 
 def session(args, number):
-    bridged = args.case not in ("dead", "deaddoc", "splitdead", "splitlive", "cookie")
+    bridged = args.case not in UNBRIDGED
     run = drawing_check.Run(argparse.Namespace(year=args.year, instance=args.instance, keep_solidworks=False)) if bridged else \
         s2.Run(argparse.Namespace(year=args.year, instance="crash-spike", keep_solidworks=False))
     out = {"case": args.case, "session": number, "year": args.year, "instance": args.instance if bridged else None}
     try:
         run.start_solidworks()
+        # Who else runs: no other worker may be beside this one, so that only the build under test advises anything.
+        out["workers"] = ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | ForEach-Object { $_.ExecutablePath }").split("\n")
         if bridged:
+            out["product"] = args.product
+            if args.reads_flag:
+                Path(wsl(run.data + r"\command-in-progress-reads.txt")).write_text(args.reads_flag, encoding="utf-8")
             run.start_bridge("auto")
         try:
             CASES[args.case](args, run, out)
@@ -310,8 +470,47 @@ def session(args, number):
             run.close()
         finally:
             out["crash"] = getattr(run, "crash", None)
+            if out.get("gone") and run.sw:  # its own error report, told by its parent; the harness has copied the dump
+                out["reportsEnded"] = ps(f"Get-CimInstance Win32_Process -Filter \"Name='sldexitapp.exe'\" | Where-Object {{ "
+                                         f"$_.ParentProcessId -eq {run.sw[0]} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}").split()
             out["folder"] = run.folder
     return out
+
+
+# The cases that run no SW-Agent.
+UNBRIDGED = ("dead", "deaddoc", "splitdead", "splitlive", "cookie", "sinkonly", "baseline", "sinkchurn")
+
+
+def source_digest(commit):
+    """What tools/dev-install.ps1 records as sourceSha256, taken from the commit itself."""
+    repository = Path(__file__).resolve().parents[2]
+    listed = subprocess.run(["git", "-C", str(repository), "ls-tree", "-r", "-z", commit, "--", "src", "Directory.Build.props",
+                             "Directory.Build.targets", "Directory.Packages.props", "global.json"],
+                            capture_output=True, check=True).stdout.decode()
+    lines = sorted(f"{path} {meta.split()[2]}" for meta, path in (row.split("\t", 1) for row in listed.split("\0") if row))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def installed_record(instance, commit, allow_unrecorded=False):
+    """The instance's install record; with a commit, refuses an install that was not built from that commit's sources. An install
+    with no record is refused unless that is allowed, and then said."""
+    local = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$env:LOCALAPPDATA"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    app = Path("/mnt/" + local[0].lower() + local[2:].replace("\\", "/")) / f"SwAgent-{instance}" / "app"
+    record = app / "install-record.json"
+    product = json.loads(record.read_text(encoding="utf-8-sig")) if record.exists() else None
+    if product is None and not commit:
+        if not allow_unrecorded:
+            raise SystemExit(f"{instance} has no install record, so what it was built from is unknown; nothing was started. "
+                             "Pass --allow-unrecorded to run it all the same.")
+        print(f"WARNING: {instance} has no install record: what it was built from is unknown.", flush=True)
+    if commit:
+        if product is None or product.get("sourceSha256") != source_digest(commit):
+            raise SystemExit(f"{instance} was not built from the sources of {commit}; nothing was started.")
+        for name, digest in product["sha256"].items():
+            if hashlib.sha256((app / name.replace("\\", "/")).read_bytes()).hexdigest().upper() != digest:
+                raise SystemExit(f"{instance}: {name} is not the file that was installed; nothing was started.")
+    return product
 
 
 def main():
@@ -321,8 +520,15 @@ def main():
     parser.add_argument("--year", choices=sorted(s2.SOLIDWORKS), default="2024")
     parser.add_argument("--instance", default="wsold")
     parser.add_argument("--sessions", type=int, default=1)
+    parser.add_argument("--allow-unrecorded", action="store_true", help="run an instance installed without a record")
+    parser.add_argument("--expect-commit", default=None, help="refuse to run unless the instance was built from this commit's sources")
     parser.add_argument("--summary", default=None)
+    parser.add_argument("--reads-flag", choices=("on", "off"), default=None, help="CommandInProgress in reads, for the test instance")
+    parser.add_argument("--reads", choices=("same", "other"), default=None, help="sinkchurn: COM reads during the wait")
+    parser.add_argument("--clean", choices=("on", "shadow"), default=None, help="writes: the clean-documents rule, for the test instance")
+    parser.add_argument("--raw-docs", default=None, help="sinkonly: the kinds of document given a sink (part,asm,drw)")
     args = parser.parse_args()
+    args.product = None if args.case in UNBRIDGED else installed_record(args.instance, args.expect_commit, args.allow_unrecorded)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     crashes = 0
     for number in range(1, args.sessions + 1):

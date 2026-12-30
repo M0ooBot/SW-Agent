@@ -179,7 +179,7 @@ covers only the killed-worker case, not closes during a read.
 | 5. Option 2 on 2024 only | yes, on 2024 | as 2, on 2024 only | two code paths |
 
 **Recommended:** option 1, then option 2 limited to 2024 (option 5). Option 2 gives up a check, so the owner decides it. Option 1 is
-done, and the sinks nothing read are gone; nothing else has changed.
+done, and the sinks nothing read are gone. Option 5 is built (below).
 
 ### What the run records do not show
 
@@ -208,6 +208,83 @@ arm was run again):
   query ran: the outside build got `RPC_E_SERVERFAULT` (SolidWorks did not crash; not investigated), the query passed its deadline
   and its worker was killed, and the run's SolidWorks was left open with one unsaved document, later closed without saving. The
   fourth, with back-to-back sleeping snippets, is the 2 of 2 above.
+
+## Option 5: each application sink on 2024
+
+Built on branch `fix-2024-read-sinks` (the table is the plan it was built from; SPEC/11 §4.1 is the contract). 2024 only; 2026 keeps today's sinks. Document and part sinks stay everywhere. "Samples" are the open-document list and
+the active document, read where the job already stops to look. **No row lets a write report something as checked that was not**:
+every content, file and document-notice comparison a write rests on comes from document sinks, samples or the disk, not from an
+application event. Three application sinks remain on 2024, all for reads and window restoring:
+
+| Sink (who holds it) | What it catches today | Replaced on 2024 by | What would go unnoticed, for example | Worst consequence |
+| --- | --- | --- | --- | --- |
+| `ReadSessionNotices` of `VerifiedReadExecutor` | an open (`inventoryChanged`), and window switches as far as the count is compared: the preflight refuses, the final passes repeat. **Not every switch**: during the script a switch only raises a counter that is never compared with its value before the script, so a script using `ActiveDoc` can already return another document's value, on 2026 too | samples before and after arming the watch, at dispatch and in each verification pass | a read-only script that itself opens X, changes or reads it, and closes it again; the same done by the user while the read runs | **such a read comes back verified**, where today the open notice fails it |
+| `PartUiObservation` of every part a verified read tracks | that the user switched window or picked, and whether SW-Agent's own activation was the only one | samples of the active document around each of SW-Agent's own activations; the "exactly one activation" test has to go | the user switches to another window and back between two samples | SW-Agent takes the window for untouched and restores its own earlier window or selection over the user's. A real switch that stays is still seen but can no longer be told from an unexplained one, so the read fails instead of keeping the user's window. No file or model changes |
+| `HiddenOpenPresentation`, only while a hidden open shows another document that appeared invisibly (reads and writes) | a window switch during that moment | samples of the active document before and after | the user switches away and back meanwhile | the earlier window is activated over the user's choice. No file or model changes |
+
+Nothing changes on 2024 for these, because their routes are allowed on 2026 only: `LivePartBystander`, both witnesses that outlive a
+job, `OpenConfigurationSplitSource` (its watch also stays between plan and act, up to 11 minutes), the version-save watch and
+`PairedStandaloneObservation`. The sinks that nothing read (the witnesses, the split, the version save, clean documents) are
+already gone. Also advising: `UiOwnershipProbeJob` (Debug builds only), and a snippet can subscribe itself, which SW-Agent cannot
+remove.
+
+A trap for whoever builds this: do not pass `trackSession: false`. It also drops the notice list and would blind verified reads;
+`applicationEvents: false` keeps it.
+
+Measured cost on 2024: about 0.2 s on a read and 0.6 to 1.2 s on a read that borrows a window (table below).
+
+### Live test of option 5
+
+Commits `4f120f91` and `d9e05acd` (they differ only on the extension-read refusal path, in the live tooling and in tests: no
+event sink, gate, attach or close code), each installed from a `git archive` with its install record checked. 2024, a mated
+assembly and its drawing closed from outside 12 times a session while verified reads of another part run back to back; the arm
+with the gate off (`readsnew`, below) alternated in the same holds:
+
+| Build | Sessions crashed | Closes that fell inside a read |
+| --- | --- | --- |
+| `4f120f91` | 0 of 6 | 76 of 78 |
+| `d9e05acd` | 0 of 2 | 26 of 26 |
+| gate off, beside them | 6 of 8 (`sldasmu.dll+0x34741b`) | all |
+
+The control is not certain: two of its sessions ran 12 cycles clean. Also: the worker killed during a verified read on
+`d9e05acd`, then the assembly and drawing closed, 6 cycles, SolidWorks alive throughout. 2026 on `4f120f91`, the same closes
+beside reads: 0 of 2 crashed. Changes made during a verified read (`s12-reads-flag-live-check.py --cases changes`, 42 rows a
+build): every row has the same verdict and error code as on the old build `33a89700` on both years; on 2024 the rows where a
+file is opened now also carry `inventoryChanged`.
+
+Read times, median of 6, the two builds alternating in one SolidWorks, a CFD run active on the PC:
+
+| 2024 | 16 documents, old → new | 50 documents, old → new |
+| --- | --- | --- |
+| trivial read | 3.38 → 3.60 s | 7.45 → 7.66 s |
+| read with one window borrow | 7.29 → 7.87 s | 15.32 → 16.55 s |
+
+2026, where nothing changes, run the same way: within 0.05 s (2.37 → 2.34, 5.40 → 5.42, 5.25 → 5.23, 10.93 → 10.82 s).
+
+**Remaining limit, on 2024:** a file that someone else opens, saves and closes while a read runs goes unnoticed, and so does an
+open a script or extension hides behind a computed name.
+
+### Claims withdrawn: the gate was off in the build under test (2026-12-29)
+
+For about five hours this work reported that the option 5 build still crashed. **It did not. The installed build had the 2024 gate
+switched off.** To show that the unit tests catch the fault, `ApplicationSinkAllowed` was replaced by `return true` in the Windows
+mirror folder and built there. The mirror was then restored by `rsync`, which keeps the source file's older time, so MSBuild took
+the broken output as up to date, and the test instance `readsnew` was installed from that folder. Its `SwAgent.Host.dll` returns
+`true` from the gate, so it advised application sinks as the old build does: the crashes were this spike's crash.
+
+Withdrawn, do not use:
+
+- "option 5 does not stop the crash" and "the new build crashes";
+- every conclusion drawn from arms compared with `readsnew`: that document sinks, COM reads in flight, the reads'
+  `CommandInProgress` flag, sampling, or the diagnostic driver caused or hid a second crash, and that a second cause exists;
+- "the crashing build no longer reproduces" (those runs also had a quoting fault: the driver never started).
+
+What still holds: `readsnew` crashed 8 of 8 and 4 of 4 sessions beside real option 5 builds that crashed 0 of 4 and 0 of 4 in the
+same holds, which is one more control of this spike's finding. No other installed build was made after a deliberate break: the
+instances of the Kit save fix and of the unrestricted write fix were installed before it, and their DLLs contain what they should.
+
+Since then `tools/dev-install.ps1` builds into a fresh artifacts folder every time and writes `app/install-record.json` (commit and
+assembly hashes), and the live check records it. A build broken on purpose is never made in a folder installs come from.
 
 ## How to repeat
 

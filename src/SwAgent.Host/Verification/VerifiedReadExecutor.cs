@@ -133,6 +133,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     notices.Track(app, model, identity);
                 }, retain: () => retainedForNotices);
 
+                // What changed while the documents were being tracked is in the count this starts from, as with a notice.
+                notices.Sample();
                 var baselineEpoch = notices.Epoch;
                 ReadStageTrace.Mark("ui.capture");
                 ui = UiSessionSnapshot.Capture(app, identities);
@@ -157,6 +159,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
                     throw BaselineChanged("The live content baseline does not match the open document inventory.");
 
+                notices.Sample();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed while the live baseline was being read.");
 
@@ -197,6 +200,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw BaselineChanged("Disk observation changed before the callback could run.");
                 }
+                // The last look before the script, where the session is sampled and not heard (spike 14).
+                notices.Sample();
                 // Given back first, so a notice SolidWorks only delivers then is still counted.
                 reading?.Dispose();
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
@@ -230,6 +235,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
             ReadStageTrace.Mark("verify");
             onVerifying?.Invoke(callbackError);
+            // The look right after the script, before the first count a verification pass compares with.
+            notices!.Sample();
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -333,6 +340,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 }
                 foreach (var finding in Unheld(() => disk!.Verify(cancel)))
                     report(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                // Last in the pass, also after a comparison that failed: what changed during it moves the count.
+                notices!.Sample();
                 RecordNotices(report);
             }
         }

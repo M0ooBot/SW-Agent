@@ -33,19 +33,17 @@ public interface IRawDispatch
 /// </summary>
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
-public sealed class RawSink(int reply, Action<int, string> received) : IRawDispatch, ICustomQueryInterface
+public sealed class RawSink(int reply, Action<int, string> received, Type? events = null) : IRawDispatch, ICustomQueryInterface
 {
+    private readonly Type _events = events ?? typeof(DSldWorksEvents);
+    private Dictionary<int, string>? _names;
     /// <summary>DISP_E_MEMBERNOTFOUND.</summary>
     public const int MemberNotFound = unchecked((int)0x80020003);
-
-    private static readonly Guid Events = typeof(DSldWorksEvents).GUID;
-    private static readonly Dictionary<int, string> Names = typeof(DSldWorksEvents).GetMethods()
-        .ToDictionary(method => method.GetCustomAttribute<DispIdAttribute>()!.Value, method => method.Name);
 
     CustomQueryInterfaceResult ICustomQueryInterface.GetInterface(ref Guid iid, out nint ppv)
     {
         ppv = 0;
-        if (iid != Events && iid != typeof(IRawDispatch).GUID)
+        if (iid != _events.GUID && iid != typeof(IRawDispatch).GUID)
             return CustomQueryInterfaceResult.NotHandled;
         ppv = Marshal.GetComInterfaceForObject(this, typeof(IRawDispatch), CustomQueryInterfaceMode.Ignore);
         return CustomQueryInterfaceResult.Handled;
@@ -71,7 +69,7 @@ public sealed class RawSink(int reply, Action<int, string> received) : IRawDispa
     /// <inheritdoc/>
     public int Invoke(int dispId, ref Guid riid, uint locale, ushort flags, nint parameters, nint result, nint exception, nint argumentError)
     {
-        received(dispId, Names.GetValueOrDefault(dispId, "?"));
+        received(dispId, (_names ??= _events.GetMethods().ToDictionary(method => method.GetCustomAttribute<DispIdAttribute>()!.Value, method => method.Name)).GetValueOrDefault(dispId, "?"));
         return reply;
     }
 }

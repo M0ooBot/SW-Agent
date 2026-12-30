@@ -12,6 +12,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Interop;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
 using SwAgent.Host.Query;
@@ -2036,19 +2037,54 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             files = await Task.Run(() => WorkerLibraryFiles.Resolve(extension), cancel).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException or BadImageFormatException)
         {
             return Failed(run, new JobError(cancel.IsCancellationRequested ? ErrorCode.Cancelled : ErrorCode.PreflightFailed,
                 $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), JobTiming.Zero);
         }
         var resolveMs = total.ElapsedMilliseconds;
         services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolveMs} ms");
-        var outcome = await OnStaAsync(run, () => ExecuteVerifiedScript(run, request,
-            (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
-                milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
-                services.ExtensionJobStarted),
-            findings, cancel)).ConfigureAwait(false);
+        var outcome = await OnStaAsync(run, () => RefuseExtensionThatOpens(run, extension, files, cancel) ??
+            ExecuteVerifiedScript(run, request,
+                (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
+                    milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                    services.ExtensionJobStarted),
+                findings, cancel)).ConfigureAwait(false);
         return CompleteVerifiedRead(run, outcome, $"extension {extension.Id}:{extension.Entry}", resolveMs, total);
+    }
+
+    // SPEC/11 §4.1: where the open notice cannot be heard, code that can open a file is not run verified. Null to run the read.
+    private Outcome? RefuseExtensionThatOpens(RunMessage run, ExtensionInvocation extension, Dictionary<string, string> files,
+        CancellationToken cancel)
+    {
+        var instance = services.Connection.Instance;
+        if (instance is null)
+            return null;
+        try
+        {
+            // Asks SolidWorks for its revision, so SolidWorks can be found gone here.
+            if (SolidWorksEvents.ApplicationSinkAllowed((ISldWorks)instance.App))
+                return null;
+            var opens = ExtensionOpenScan.Find(extension.WorkerDirectory, files.Values);
+            return opens.Length == 0 ? null : Outcome.Failed(
+                new JobError(ErrorCode.PreflightFailed, UncheckedDocumentAccess.ExtensionRefusal(opens))
+                {
+                    RuleId = SafetyRules.ScopeReadExtensionOpen,
+                }, 0);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or BadImageFormatException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed,
+                $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), 0);
+        }
+#pragma warning disable CA1031 // Errors from the job's COM connection become its result, as in ExecuteVerifiedScript.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {error.Message}");
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), 0, lost ? instance : null);
+        }
     }
 
     private ResultMessage CompleteVerifiedRead(RunMessage run, Outcome outcome, string subject, long preparationMs, Stopwatch total)
